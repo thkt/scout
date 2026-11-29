@@ -11,6 +11,7 @@ use crate::envelope::ErrorCode;
 use crate::fetch::EgressMode;
 use crate::search::Lang;
 use crate::test_support::http_fixture::HttpFixture;
+use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 
 /// [T-HP001] A slow optional section cannot postpone fetching the README body.
@@ -217,7 +218,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .expect(0)
         .mount(&server)
         .await;
-    let fetch_http = reqwest::Client::builder()
+    let fetch_http = test_client_builder()
         .proxy(reqwest::Proxy::all(server.uri()).unwrap())
         .redirect(Policy::none())
         .build()

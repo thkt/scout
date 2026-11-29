@@ -1,5 +1,5 @@
 use super::*;
-use reqwest::Client;
+use crate::test_support::test_client;
 
 /// [T-SK033] A token neither the env var nor the Keychain held surfaces as
 /// `SlackError::TokenNotSet`.
@@ -7,7 +7,7 @@ use reqwest::Client;
 fn missing_token_is_rejected_as_token_not_set() {
     // `.map(|_| ())` drops the `SlackClient` (no `Debug`) so the failure
     // message can format the `Result`.
-    let result = SlackClient::from_secret(Client::new(), DEFAULT_MAX_RETRIES, None).map(|_| ());
+    let result = SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None).map(|_| ());
     assert!(
         matches!(result, Err(SlackError::TokenNotSet)),
         "expected TokenNotSet, got: {result:?}"
@@ -18,7 +18,7 @@ fn missing_token_is_rejected_as_token_not_set() {
 #[test]
 fn user_token_builds_a_client_on_the_slack_api_base() {
     let result = SlackClient::from_secret(
-        Client::new(),
+        test_client(),
         DEFAULT_MAX_RETRIES,
         Redacted::new("xoxp-real"),
     );
@@ -33,7 +33,7 @@ fn user_token_builds_a_client_on_the_slack_api_base() {
 #[test]
 fn bot_token_is_rejected_as_wrong_type() {
     let result = SlackClient::from_secret(
-        Client::new(),
+        test_client(),
         DEFAULT_MAX_RETRIES,
         Redacted::new("xoxb-bot-token"),
     )
@@ -50,7 +50,7 @@ fn bot_token_is_rejected_as_wrong_type() {
 #[test]
 fn token_without_user_prefix_is_rejected_as_wrong_type() {
     let result =
-        SlackClient::from_secret(Client::new(), DEFAULT_MAX_RETRIES, Redacted::new("garbage"))
+        SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, Redacted::new("garbage"))
             .map(|_| ());
     assert!(
         matches!(result, Err(SlackError::TokenWrongType)),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::test_client;
 use crate::test_support::try_spawn_mock_server;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, ResponseTemplate};
@@ -26,7 +27,7 @@ async fn search_emits_info_dispatch_and_complete_events() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     client.search("foo", None).await.unwrap();
 
     assert!(
@@ -60,7 +61,7 @@ async fn search_sends_query_unmodified() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await.unwrap();
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].url, "https://example.com");
@@ -79,7 +80,7 @@ async fn search_includes_search_lang_ja() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", Some("ja")).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 }
@@ -97,7 +98,7 @@ async fn search_includes_search_lang_en() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", Some("en")).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 }
@@ -115,7 +116,7 @@ async fn search_omits_search_lang_for_auto() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 }
@@ -132,7 +133,7 @@ async fn search_sends_subscription_token_header() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 }
@@ -156,7 +157,7 @@ async fn search_retries_after_429_then_succeeds() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await.unwrap();
     assert_eq!(result.len(), 1);
 }
@@ -172,7 +173,7 @@ async fn search_429_persistent_returns_rate_limited() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         matches!(result, Err(BraveError::RateLimited { .. })),
@@ -192,7 +193,7 @@ async fn search_401_returns_unauthorized() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         matches!(result, Err(BraveError::Unauthorized)),
@@ -212,7 +213,7 @@ async fn search_403_returns_unauthorized() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         matches!(result, Err(BraveError::Unauthorized)),
@@ -231,7 +232,7 @@ async fn search_503_persistent_returns_server_error() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         matches!(result, Err(BraveError::Server(503))),
@@ -254,7 +255,7 @@ async fn search_oversized_body_returns_too_large() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         matches!(result, Err(BraveError::ResponseTooLarge)),
@@ -273,7 +274,7 @@ async fn search_malformed_json_returns_parse_error() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     match result {
         Err(BraveError::ParseJson(e)) => {
@@ -301,7 +302,7 @@ async fn search_logs_warn_on_parse_failure() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let _ = client.search("foobar", None).await;
 
     assert!(
@@ -340,7 +341,7 @@ async fn search_408_retries_once_then_succeeds() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", None).await;
     assert!(
         result.is_ok(),
@@ -359,7 +360,7 @@ async fn search_400_message_is_the_body_without_a_second_status() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::with_base_url(Client::new(), &server.uri());
+    let client = BraveClient::with_base_url(test_client(), &server.uri());
     let err = client.search("foo", None).await.expect_err("400 must fail");
     assert!(
         matches!(&err, BraveError::Api { code: 400, message } if message == "bad query"),

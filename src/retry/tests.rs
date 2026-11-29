@@ -7,6 +7,7 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::clock::FixedClock;
 use crate::rng::{FastrandRng, Rng};
+use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
@@ -258,7 +259,7 @@ async fn is_transient_network_recognizes_mid_stream_body_drop() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
         return; // loopback bind unavailable — skip
     };
-    let client = reqwest::Client::new();
+    let client = test_client();
     let resp = client.get(&url).send().await.expect("send");
     let result: Result<serde_json::Value, _> = resp.json().await;
     let err = result.expect_err("mid-stream drop must fail body decode");
@@ -292,7 +293,7 @@ async fn is_transient_network_rejects_schema_fail() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::new();
+    let client = test_client();
     let resp = client.get(server.uri()).send().await.expect("send");
     let result: Result<serde_json::Value, _> = resp.json().await;
     let err = result.expect_err("malformed JSON must fail body decode");

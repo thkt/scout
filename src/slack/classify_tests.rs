@@ -7,6 +7,7 @@ use crate::retry::is_transient_network;
 use crate::test_support::{connection_refused_error, try_spawn_mock_server};
 
 use super::*;
+use crate::test_support::{test_client, test_client_builder};
 
 /// [T-SLC001]
 #[test]
@@ -136,7 +137,7 @@ async fn reqwest_timeout_error_classifies_as_timeout() {
         .mount(&server)
         .await;
 
-    let client = reqwest::Client::builder()
+    let client = test_client_builder()
         .timeout(Duration::from_millis(50))
         .build()
         .expect("client build");
@@ -189,7 +190,7 @@ async fn reqwest_error_neither_timeout_nor_transient_classifies_as_unknown() {
         .mount(&server)
         .await;
 
-    let resp = reqwest::Client::new()
+    let resp = test_client()
         .get(server.uri())
         .send()
         .await

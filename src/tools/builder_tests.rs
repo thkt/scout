@@ -5,6 +5,7 @@ use crate::fetch::{EgressMode, FailingDnsResolver, StaticDnsResolver};
 use crate::redacted::Redacted;
 use crate::search::Lang;
 use crate::secret_source::SecretSource;
+use crate::test_support::test_client_builder;
 use crate::test_support::{join_server_thread, spawn_forward_proxy, try_spawn_mock_server};
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
@@ -168,7 +169,7 @@ async fn scout_builder_with_egress_routes_proxied_fetch_through_proxy() {
     // proxied, guard-free client (no `SsrfResolver`, which by design blocks the
     // loopback proxy). `for_test`'s default `fetch_http` is the Direct
     // guard-carrying client, so it must be replaced via `with_fetch_http`.
-    let fetch_http = reqwest::Client::builder()
+    let fetch_http = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()

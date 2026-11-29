@@ -1,5 +1,6 @@
 use super::ssrf::EgressMode;
 use super::*;
+use crate::test_support::test_client_builder;
 use crate::test_support::{
     join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy,
 };
@@ -64,7 +65,7 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn fetch_blocks_dns_rebind_at_connect_time() {
-    let client = Client::builder()
+    let client = test_client_builder()
         .redirect(Policy::none())
         .dns_resolver(Arc::new(SsrfResolver::new(StaticDnsResolver::single(
             "10.0.0.1",
@@ -132,7 +133,7 @@ async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_d
 
     // Match production proxied egress: the proxy dials destinations, so the
     // connect-time resolver must not reject the loopback proxy itself.
-    let client = Client::builder()
+    let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
@@ -193,7 +194,7 @@ async fn fetch_article_via_proxy(
     configure_opts: impl FnOnce(FetchOptions) -> FetchOptions,
 ) -> Option<(Result<FetchResult, FetchError>, JoinHandle<io::Result<()>>)> {
     let (proxy_url, handle) = spawn_forward_proxy(html)?;
-    let client = Client::builder()
+    let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()

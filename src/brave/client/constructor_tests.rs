@@ -1,10 +1,11 @@
 use super::*;
+use crate::test_support::test_client;
 
 /// [T-RC001] A key neither the env var nor the Keychain held surfaces as
 /// `BraveError::ApiKeyNotSet`.
 #[test]
 fn from_secret_returns_api_key_not_set_without_a_key() {
-    let result = BraveClient::from_secret(Client::new(), DEFAULT_MAX_RETRIES, None);
+    let result = BraveClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None);
     assert!(
         matches!(result, Err(BraveError::ApiKeyNotSet)),
         "expected ApiKeyNotSet, got: {result:?}"
@@ -16,7 +17,7 @@ fn from_secret_returns_api_key_not_set_without_a_key() {
 #[test]
 fn from_secret_constructs_client_with_api_base_and_exposed_key() {
     let result = BraveClient::from_secret(
-        Client::new(),
+        test_client(),
         DEFAULT_MAX_RETRIES,
         Redacted::new("real-key"),
     );
@@ -30,7 +31,7 @@ fn from_secret_constructs_client_with_api_base_and_exposed_key() {
 /// must be `false` when the client comes from `from_secret`.
 #[test]
 fn from_secret_does_not_set_skip_https_check() {
-    let client = BraveClient::from_secret(Client::new(), DEFAULT_MAX_RETRIES, Redacted::new("k"))
+    let client = BraveClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, Redacted::new("k"))
         .expect("expected Ok(client) from valid key");
     assert!(
         !client.skip_https_check,

@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use reqwest::Client;
 use reqwest::redirect::Policy;
+use reqwest::{Client, ClientBuilder};
 use wiremock::{MockServer, ResponseTemplate};
 
 use crate::fetch::{DnsResolver, TokioDnsResolver};
@@ -32,9 +32,28 @@ pub(crate) fn real_resolver() -> Arc<dyn DnsResolver> {
     Arc::new(TokioDnsResolver)
 }
 
+/// Ignores HTTP_PROXY / HTTPS_PROXY / ALL_PROXY so a request aimed at a local
+/// mock never leaves for a proxy set in the environment running the suite.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one test-side constructor every other test client is built from"
+)]
+pub(crate) fn test_client_builder() -> ClientBuilder {
+    Client::builder().no_proxy()
+}
+
+pub(crate) fn test_client() -> Client {
+    test_client_builder()
+        .build()
+        .expect("a test client without a proxy builds")
+}
+
 /// Redirects are disabled; callers must bound requests that need a timeout.
 pub(crate) fn no_redirect_client() -> Client {
-    Client::builder().redirect(Policy::none()).build().unwrap()
+    test_client_builder()
+        .redirect(Policy::none())
+        .build()
+        .unwrap()
 }
 
 /// Reserve and synchronously close a loopback port before requesting it.
@@ -45,7 +64,7 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     drop(listener);
 
     Some(
-        Client::new()
+        test_client()
             .get(format!("http://{addr}/should-refuse"))
             .send()
             .await
