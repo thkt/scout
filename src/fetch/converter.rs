@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::extractor::ExtractedArticle;
 use crate::markdown::shift_headings;
-use crate::yaml::{neutralize_yaml_markers_outside_fences, write_yaml_str};
+use crate::yaml::{neutralize_yaml_markers_outside_fences, write_yaml_str, write_yaml_str_whole};
 
 /// Private fields restrict production construction to media-specific output
 /// boundaries. for_test can supply a body directly for formatter fixtures.
@@ -119,6 +119,11 @@ fn format_with_frontmatter(article: &ExtractedArticle, markdown: &str) -> String
     }
     if let Some(date) = &article.published_time {
         write_yaml_str(&mut fields, "date", date);
+    }
+    if let Some(endpoint) = &article.agent_search_endpoint {
+        fields.push_str("agent:\n");
+        write_yaml_str_whole(&mut fields, "  endpoint", endpoint);
+        write_yaml_str_whole(&mut fields, "  method", "GET");
     }
 
     format_body(&fields, markdown)

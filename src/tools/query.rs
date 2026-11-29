@@ -70,6 +70,7 @@ impl Scout {
             js: params.js,
             raw: params.raw,
             egress: self.egress.clone(),
+            agent_search: true,
         };
         if let Some(path) = params.output {
             return self.fetch_image_to(&url, &opts, Path::new(&path)).await;

@@ -196,6 +196,17 @@ scout fetch https://react.dev/blog/2024/12/05/react-19
 
 ページのメタデータ（タイトル/著者/日付）は YAML フロントマターとして付与されます。フロントマターブロックは常に出力され、各フィールドはページから取得できた場合に含まれます。
 
+**サイトの検索 API** — HTML ページが `<meta name="agent:endpoint">` と `<meta name="agent:method">` で GET の検索先を案内している場合、フロントマターに入れ子の `agent:` ブロックが入り、`endpoint`（`{query}` を含むテンプレートをそのまま）と `method: "GET"` を持ちます。通常・`--raw`・`--js` の fetch に適用され、`--json` では `data.markdown` に入ります。ブロックは次の条件をすべて満たすときだけ出ます。2 つの meta タグがどちらもある（name は ASCII の大文字小文字を区別せずに比べ、同じ name は文書順で最初のタグを使う）。method が大文字小文字を問わず `GET` である。endpoint が `http` か `https` の絶対 URL で、オリジン（scheme、host、port）がリダイレクト後の最終 URL と同じである。endpoint が `{query}` を含み、2,048 バイト以下である。endpoint にバックスラッシュが無く、authority（`://` の後から最初の `/`、`?`、`#` まで）が空でなく、`@`、`%`、タブ、LF、CR を含まない。これにより、どの URL パーサーでも同じ host に読めます。条件を満たさない場合はブロックを出さず、本文と他の項目は変わりません。`agent:instructions` と `agent:documentation` は出力せず、`research` の出力にもブロックは入りません。[DR-0040](docs/decisions/0040-surface-site-announced-search-endpoint-in-fetch-frontmatter.md)を参照してください。
+
+```yaml
+---
+title: "Cloudflare Docs"
+agent:
+  endpoint: "https://developers.cloudflare.com/.well-known/search?q={query}"
+  method: "GET"
+---
+```
+
 明示的な受理済み非HTML text/XML 応答（`text/html` を除く `text/*`、`application/xml`、`application/xhtml+xml` を除く `application/*+xml`）では、通常・`--raw` とも HTML 抽出・変換を省きます。デコード済みの本文は、タグ・属性・文字参照のリテラル・コード・見出し風の文字列、末尾空行を含む改行を保持し、空のフロントマター付きで Markdown または JSON（`data.markdown`）へ届きます。初期の YAML マーカー中和は両形式に適用されます。既存の100,000バイトの出力上限と、切断後の YAML マーカー再中和は Markdown 出力だけに適用されます。JSON の `data.markdown` は、既存のレスポンス取得上限内の、出力切断前の本文を含みます。明示的な非HTML応答では JS レンダリングを自動実行しません。`--js` は引き続きブラウザー出力を明示的に要求します。HTML・XHTML、および Content-Type が欠落・空・読取り不能の場合は従来の HTML 経路を使います。`application/json` などの未対応媒体は引き続き拒否します。
 
 **画像** — `fetch <url> --output <path>` は、`image/png`・`image/jpeg`・`image/gif`・`image/webp` の応答をバイト列のまま `<path>` へ保存します。エージェントはそのファイルを画像入力として開けます。Content-Type ヘッダが無いか空の応答と `application/octet-stream` の応答は、先頭12バイトが4形式のいずれかのシグネチャに合えば保存します。`image/jpg` は `image/jpeg` として扱います。標準出力は `path`・`url`・`content_type`・`bytes` を持つフロントマターブロックだけで、本文は出しません。`--json` では同じ4項目が `data` に入ります。scout は本文の先頭バイトを Content-Type と照合し、一致しない応答を書き込み前に終了65で拒否します。既存のファイルは置き換えません。保存先が既にある場合とディレクトリが無い場合は、リクエストの前に終了74になります。書き込みに失敗した場合も終了74で、書きかけのファイルは削除します。保存先のパスは UTF-8 に限り、長さにかかわらず全体を返します。`--output` の無い画像URL、画像以外の応答への `--output`、画像への `--js` は終了65です。`image/svg+xml` とその他の画像媒体は引き続き拒否し、`research` は画像を保存しません。ダウンロード上限の10MBも適用されます。[DR-0037](docs/decisions/0037-save-image-responses-to-a-caller-named-file.md)と[DR-0038](docs/decisions/0038-identify-untyped-image-responses-by-signature.md)を参照してください。

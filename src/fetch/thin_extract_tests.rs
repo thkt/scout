@@ -8,6 +8,7 @@ fn article(content_html: &str, used_raw_fallback: bool) -> ExtractedArticle {
         published_time: None,
         content_html: content_html.to_owned(),
         used_raw_fallback,
+        agent_search_endpoint: None,
     }
 }
 
