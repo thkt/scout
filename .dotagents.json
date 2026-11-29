@@ -1,0 +1,9 @@
+{
+  "repository": "thkt/scout",
+  "remote": "origin",
+  "baseBranch": "main",
+  "setup": [],
+  "check": "cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo clippy --all-targets --all-features -- -D warnings && SCOUT_NETWORK_TESTS=1 cargo nextest run --profile ci && SCOUT_NETWORK_TESTS=1 cargo nextest run --all-features --run-ignored all --profile ci",
+  "capture": null,
+  "ciChecks": ["test", "coverage", "security"]
+}
