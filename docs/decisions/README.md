@@ -45,7 +45,7 @@ This directory contains important decisions about the project.
 | [0037](0037-save-image-responses-to-a-caller-named-file.md) | 画像の応答を呼び出し側が指定したファイルへ保存する | accepted | 2026-11-12 |
 | [0038](0038-identify-untyped-image-responses-by-signature.md) | Content-Type が画像を名乗らない応答を先頭バイトで画像と判定する | accepted | 2026-11-28 |
 | [0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) | Brave と Slack の秘密を、環境変数に無いとき macOS の Keychain から読む | accepted | 2026-11-28 |
-| [0040](0040-surface-site-announced-search-endpoint-in-fetch-frontmatter.md) | サイトが案内する検索 API を fetch の frontmatter に出す | proposed | 2026-11-29 |
+| [0040](0040-surface-site-announced-search-endpoint-in-fetch-frontmatter.md) | サイトが案内する検索 API を fetch の frontmatter に出す | accepted | 2026-11-29 |
 
 ## By Status
 
@@ -90,9 +90,6 @@ This directory contains important decisions about the project.
 - **0037**: 画像の応答を呼び出し側が指定したファイルへ保存する
 - **0038**: Content-Type が画像を名乗らない応答を先頭バイトで画像と判定する
 - **0039**: Brave と Slack の秘密を、環境変数に無いとき macOS の Keychain から読む
-
-### Proposed
-
 - **0040**: サイトが案内する検索 API を fetch の frontmatter に出す
 
 ## About MADR Format
