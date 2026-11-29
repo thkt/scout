@@ -67,10 +67,22 @@ jobs:
         run: cargo nextest run --features js-rendering --run-ignored all --profile ci
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        shell: bash
+        run: |
+          cargo clippy --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log"
+          if grep -E -- '--> .*clippy\.toml:[0-9]+:[0-9]+' "$RUNNER_TEMP/clippy.log"; then
+            echo "::error::clippy reported a diagnostic in clippy.toml"
+            exit 1
+          fi
 
       - name: Clippy (all features)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        shell: bash
+        run: |
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy-all-features.log"
+          if grep -E -- '--> .*clippy\.toml:[0-9]+:[0-9]+' "$RUNNER_TEMP/clippy-all-features.log"; then
+            echo "::error::clippy reported a diagnostic in clippy.toml"
+            exit 1
+          fi
 
       - name: Format check
         run: cargo fmt -- --check
