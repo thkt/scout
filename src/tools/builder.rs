@@ -168,8 +168,8 @@ impl ScoutBuilder {
 
     /// Test entry point. Uses `RuntimeConfig::for_test()` and does NOT read
     /// `SCOUT_*` env vars so a stray `SCOUT_MAX_RETRIES=abc` in the developer
-    /// environment cannot panic unrelated tests. `Client::builder().build()`
-    /// only fails on TLS init, which would be a real bug — `.expect` is
+    /// environment cannot panic unrelated tests. Building the clients only
+    /// fails on TLS init, which would be a real bug — `.expect` is
     /// appropriate.
     ///
     /// `token_source` is not the production `GhCliSource`: a test reaching

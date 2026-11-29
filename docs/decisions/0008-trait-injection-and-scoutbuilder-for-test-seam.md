@@ -6,6 +6,8 @@ decision-makers: thkt (project owner)
 
 # Test seam architecture via `Arc<dyn Trait>` fields and `ScoutBuilder`
 
+> 2026-11-29追記：#577 で、2 つのグラフが共有するヘルパーは `build_default_clients()` (`src/tools/builder.rs`) から `build_clients_from` (`src/tools/builder.rs`) へ移った。`from_env` (`src/tools/builder.rs`) は `build_default_clients` (`src/tools/builder.rs`) を経由して `build_clients_from` (`src/tools/builder.rs`) に reqwest の `Client::builder` を渡す。`for_test` (`src/tools/builder.rs`) は `build_clients_from` (`src/tools/builder.rs`) を直接呼んで、プロキシ変数を読まない `test_client_builder` (`src/test_support.rs`) を渡す。base の builder 以外の設定は、両者が `build_clients_from` (`src/tools/builder.rs`) を通して共有する。以下の本文にある「`build_default_clients()` を共有する」という記述は、#577 より前の実装を記録したものである。
+
 ## Context and Problem Statement
 
 Issue #103 surfaced four overlapping gaps in the dependency graph of `Scout`:
