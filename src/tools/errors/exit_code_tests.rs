@@ -1,5 +1,6 @@
 use super::*;
 use crate::fetch::DeclaredType;
+use crate::test_support::test_client;
 
 /// [T-ER001a] UsageError errors surface with exit 64 (EX_USAGE per ADR-0002)
 #[test]
@@ -225,8 +226,6 @@ async fn fetch_error_http_connection_refused_is_transient() {
 )]
 #[tokio::test]
 async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
-    use reqwest::Client;
-
     use wiremock::matchers::method;
     use wiremock::{Mock, ResponseTemplate};
 
@@ -246,7 +245,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         .mount(&server)
         .await;
 
-    let resp = Client::new()
+    let resp = test_client()
         .get(server.uri())
         .send()
         .await
@@ -269,7 +268,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
 
     for (label, kind) in [
         ("github", {
-            let e = Client::new()
+            let e = test_client()
                 .get(server.uri())
                 .send()
                 .await
@@ -280,7 +279,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
             GitHubError::Network(e).classify().kind
         }),
         ("brave", {
-            let e = Client::new()
+            let e = test_client()
                 .get(server.uri())
                 .send()
                 .await
@@ -328,7 +327,7 @@ async fn slack_persistent_internal_error_reaches_exit_code_75_via_scout_error() 
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(reqwest::Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = parse_slack_url("https://acme.slack.com/archives/C1/p1000000001")
         .expect("valid slack permalink parses");
     let result = client.fetch_message(&url).await;

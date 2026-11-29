@@ -8,6 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fetch::StaticDnsResolver;
+use crate::test_support::test_client_builder;
 
 /// Answers `GET /repos/owner/repo` with the metadata repo commands read.
 pub(super) async fn mount_repo_info(server: &MockServer) {
@@ -64,7 +65,7 @@ pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
 /// address. Installing the guard instead would block loopback, and dropping the
 /// pre-flight would stop testing the path under test.
 pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
-    let fetch_http = reqwest::Client::builder()
+    let fetch_http = test_client_builder()
         .redirect(Policy::none())
         .resolve("scout-test.example", addr)
         .build()

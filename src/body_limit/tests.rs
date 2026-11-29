@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::no_redirect_client;
+use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, spawn_close_delimited_body_server, spawn_declared_length_no_body_server,
     try_spawn_mock_server,
@@ -16,7 +17,7 @@ async fn read_body_capped_rejects_close_delimited_oversized_body() {
     let Some((url, handle)) = spawn_close_delimited_body_server(CAP + 1) else {
         return; // loopback bind unavailable — skip
     };
-    let resp = reqwest::Client::new().get(&url).send().await.expect("send");
+    let resp = test_client().get(&url).send().await.expect("send");
 
     assert!(
         resp.content_length().is_none(),
@@ -48,7 +49,7 @@ async fn content_length_over_cap_with_no_body_rejects_too_large_without_reading_
     let Some((url, handle)) = spawn_declared_length_no_body_server(CAP + 1) else {
         return; // loopback bind unavailable — skip
     };
-    let resp = reqwest::Client::new().get(&url).send().await.expect("send");
+    let resp = test_client().get(&url).send().await.expect("send");
 
     assert_eq!(
         resp.content_length(),
@@ -82,11 +83,7 @@ async fn body_of_exactly_cap_bytes_returns_in_full() {
         .mount(&server)
         .await;
 
-    let resp = reqwest::Client::new()
-        .get(server.uri())
-        .send()
-        .await
-        .expect("send");
+    let resp = test_client().get(server.uri()).send().await.expect("send");
 
     let result: Result<Vec<u8>, &str> =
         read_body_capped(resp, CAP, || "too_large", |_e| "network").await;
@@ -136,7 +133,11 @@ async fn read_body_snippet_returns_a_short_body_intact() {
         .mount(&server)
         .await;
 
-    let response = reqwest::get(server.uri()).await.expect("request");
+    let response = test_client()
+        .get(server.uri())
+        .send()
+        .await
+        .expect("request");
     let body = read_body_snippet(response, 1024)
         .await
         .expect("snippet read");
@@ -165,11 +166,7 @@ async fn bytes_already_read_count_toward_the_download_limit() {
         ),
         (b"head!".to_vec(), Err("too_large")),
     ] {
-        let resp = reqwest::Client::new()
-            .get(server.uri())
-            .send()
-            .await
-            .expect("send");
+        let resp = test_client().get(server.uri()).send().await.expect("send");
         let result: Result<Vec<u8>, &str> =
             read_rest_capped(resp, head, None, CAP, || "too_large", |_e| "network").await;
         assert_eq!(result, expected);
@@ -184,7 +181,7 @@ async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
     let Some((url, handle)) = spawn_declared_length_no_body_server(1) else {
         return; // loopback bind unavailable — skip
     };
-    let resp = reqwest::Client::new().get(&url).send().await.expect("send");
+    let resp = test_client().get(&url).send().await.expect("send");
 
     let result: Result<Vec<u8>, &str> = read_rest_capped(
         resp,

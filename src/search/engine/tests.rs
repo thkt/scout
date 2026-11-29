@@ -1,5 +1,6 @@
 use super::*;
 use crate::fetch::StaticDnsResolver;
+use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 use reqwest::redirect::Policy;
 use wiremock::matchers::{method, path};
@@ -179,7 +180,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         .await;
 
     let addr = *server.address();
-    let http = Client::builder()
+    let http = test_client_builder()
         .redirect(Policy::none())
         .resolve("scout-test.example", addr)
         .build()

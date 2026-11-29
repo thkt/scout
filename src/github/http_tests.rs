@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use super::*;
 use crate::clock::FixedClock;
 use crate::envelope::ErrorCode;
+use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, mount_get, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
@@ -31,7 +32,7 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let err = client
         .get_contents(parse_repo("owner/repo").unwrap(), "src", None)
         .await
@@ -56,7 +57,7 @@ async fn get_json_404_returns_not_found() {
     };
     mount_get(&server, "/repos/owner/repo", ResponseTemplate::new(404)).await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(matches!(result, Err(GitHubError::NotFound(_))));
 }
@@ -69,7 +70,7 @@ async fn get_json_429_returns_rate_limited() {
     };
     mount_get(&server, "/repos/owner/repo", ResponseTemplate::new(429)).await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
 }
@@ -94,7 +95,7 @@ async fn get_json_429_without_retry_after_uses_ratelimit_reset() {
 
     // `get_json_once`, not `get_json`: the retry loop honors the returned delay,
     // so driving the full loop here would sleep for the window under test.
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri())
+    let client = GitHubClient::with_base_url(test_client(), &server.uri())
         .with_clock(Arc::new(FixedClock(1_000_000)));
     let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
     assert!(
@@ -123,7 +124,7 @@ async fn get_json_403_with_zero_remaining_returns_rate_limited() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
 }
@@ -143,7 +144,7 @@ async fn get_json_403_with_remaining_returns_forbidden() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(matches!(result, Err(GitHubError::Forbidden(ref msg)) if msg == "access denied"));
 }
@@ -164,7 +165,7 @@ async fn get_json_403_with_retry_after_and_remaining_returns_rate_limited() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
     assert!(
         matches!(
@@ -191,7 +192,7 @@ async fn get_json_403_with_missing_remaining_returns_rate_limited() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
 }
@@ -251,7 +252,7 @@ async fn authorization_sent_with(source: &dyn TokenSource) -> Option<Option<Stri
         .respond_with(ResponseTemplate::new(404))
         .mount(&server)
         .await;
-    let client = GitHubClient::from_env_with_source(Client::new(), 0, source)
+    let client = GitHubClient::from_env_with_source(test_client(), 0, source)
         .await
         .at_base_url(&server.uri());
 
@@ -281,7 +282,7 @@ async fn get_json_500_returns_api_error() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<serde_json::Value, _> = client.get_json("/test").await;
     assert!(matches!(result, Err(GitHubError::Api { code: 500, .. })));
 }
@@ -299,7 +300,7 @@ async fn get_json_429_with_retry_after_carries_delay() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
     assert!(matches!(
         result,
@@ -326,7 +327,7 @@ async fn get_json_403_with_ratelimit_reset_carries_delay() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri())
+    let client = GitHubClient::with_base_url(test_client(), &server.uri())
         .with_clock(Arc::new(FixedClock(1000)));
     let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
     assert!(
@@ -357,7 +358,7 @@ async fn get_json_2xx_malformed_body_returns_decode() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(
         matches!(result, Err(GitHubError::Decode(_))),
@@ -378,7 +379,7 @@ async fn get_json_2xx_mid_stream_drop_exhausts_retries() {
         return;
     };
 
-    let client = GitHubClient::with_base_url(Client::new(), &url);
+    let client = GitHubClient::with_base_url(test_client(), &url);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
 
     assert!(
@@ -412,7 +413,7 @@ async fn get_json_2xx_oversized_body_returns_too_large() {
         .mount(&server)
         .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert!(
         matches!(result, Err(GitHubError::ResponseTooLarge)),
@@ -446,7 +447,7 @@ async fn get_json_408_retries_once_then_succeeds() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(Client::new(), &server.uri());
+    let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<serde_json::Value, _> = client.get_json("/repos/owner/repo").await;
     assert!(
         result.is_ok(),

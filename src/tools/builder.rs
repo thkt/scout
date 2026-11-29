@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, Proxy};
+use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::{OnceCell, watch};
 
 #[cfg(test)]
@@ -20,6 +20,8 @@ use crate::secret_source::StaticSecretSource;
 use crate::secret_source::{EnvThenKeychain, SecretSource};
 #[cfg(test)]
 use crate::slack::SlackClient;
+#[cfg(test)]
+use crate::test_support::test_client_builder;
 #[cfg(test)]
 use crate::token_source::StaticTokenSource;
 use crate::token_source::{GhCliSource, TokenSource};
@@ -82,9 +84,22 @@ pub(super) struct ScoutBuilder {
 /// loopback/private proxy address itself. `ssrf_check` still rejects literal
 /// private/loopback targets per hop, so dropping the guard does not open SSRF to
 /// a caller-supplied URL.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one production constructor; it sets each client's proxy policy itself"
+)]
 fn build_default_clients(egress: &EgressMode) -> Result<(Client, Client), ScoutError> {
+    build_clients_from(egress, Client::builder)
+}
+
+/// `base` is the only part tests replace: they pass a builder that ignores the
+/// proxy variables, and every other setting stays shared with production.
+fn build_clients_from(
+    egress: &EgressMode,
+    base: fn() -> ClientBuilder,
+) -> Result<(Client, Client), ScoutError> {
     // Set a shared User-Agent so a new API call cannot silently omit it.
-    let http = Client::builder()
+    let http = base()
         .user_agent(crate::USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
@@ -94,7 +109,7 @@ fn build_default_clients(egress: &EgressMode) -> Result<(Client, Client), ScoutE
 
     // Automatic redirects would bypass download's per-hop SSRF validation
     // (ADR-0001); the client must leave redirect handling to scout.
-    let fetch_builder = Client::builder()
+    let fetch_builder = base()
         .user_agent(crate::USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
@@ -164,7 +179,7 @@ impl ScoutBuilder {
     #[cfg(test)]
     pub(super) fn for_test() -> Self {
         let (http, fetch_http) =
-            build_default_clients(&EgressMode::Direct).expect("test client init");
+            build_clients_from(&EgressMode::Direct, test_client_builder).expect("test client init");
         Self {
             http,
             fetch_http,

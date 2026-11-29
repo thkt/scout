@@ -52,6 +52,15 @@ jobs:
       - name: Test
         run: cargo nextest run --profile ci
 
+      # An unreachable proxy fails any unit test whose client reads the proxy
+      # variables. --lib leaves out tests/, whose binary reads them by design.
+      - name: Test (unreachable proxy in env)
+        run: cargo nextest run --lib --profile ci
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+
       # --run-ignored all runs every #[ignore] test, not only the chromium-gated
       # one, so a runner missing chromium fails here instead of skipping silently.
       - name: Test (js-rendering)

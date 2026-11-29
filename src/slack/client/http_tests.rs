@@ -7,8 +7,8 @@ use crate::test_support::{
     join_server_thread, mount_get, mount_users_info_resolving, spawn_mid_stream_drop_server,
     try_spawn_mock_server,
 };
+use crate::test_support::{test_client, test_client_builder};
 use crate::tools::ScoutError;
-use reqwest::Client;
 use reqwest::redirect::Policy;
 use tracing_test::traced_test;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
@@ -35,7 +35,7 @@ async fn api_get_once_429_returns_rate_limited() {
     };
     mount_get(&server, "/test.method", ResponseTemplate::new(429)).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     assert!(matches!(
         result,
@@ -60,7 +60,7 @@ async fn api_get_once_502_returns_a_retriable_server_error() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a 502 body is not a Slack API response");
     assert!(
@@ -91,7 +91,7 @@ async fn api_get_once_429_with_retry_after_header() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     assert!(matches!(
         result,
@@ -115,7 +115,7 @@ async fn api_get_once_body_ratelimited_returns_rate_limited() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     assert!(matches!(result, Err(SlackError::RateLimited { .. })));
 }
@@ -134,7 +134,7 @@ async fn api_get_once_api_error_returns_api_variant() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     assert!(matches!(
         result,
@@ -157,7 +157,7 @@ async fn api_get_once_ok_false_without_error_field_returns_decode() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     assert!(
         matches!(result, Err(SlackError::Decode(_))),
@@ -186,7 +186,7 @@ async fn api_get_once_oversized_body_returns_decode() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     match result {
         Err(SlackError::Decode(msg)) => assert!(
@@ -215,7 +215,7 @@ async fn resolve_channel_null_name_warns_then_falls_back() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let (name, failed) = client.resolve_channel("C123").await;
     assert_eq!(name, "C123", "falls back to the raw channel ID");
     assert!(
@@ -244,7 +244,7 @@ async fn fetch_user_name_null_user_warns_then_falls_back() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let (name, failed) = client.fetch_user_name("U123").await;
     assert_eq!(name, "U123", "falls back to the raw user ID");
     assert!(
@@ -297,7 +297,7 @@ async fn fetch_replies_paginates_to_find_target_on_page_two() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(target_ts, Some(parent_ts));
     let out = client
         .fetch_message(&url)
@@ -345,7 +345,7 @@ async fn fetch_message_caps_users_info_lookups_on_mass_mentions() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url("1000.000001", None);
     let outcome = client
         .fetch_message(&url)
@@ -406,7 +406,7 @@ async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
     // its raw ID in the output.
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let out = client
         .fetch_message(&url)
@@ -471,7 +471,7 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
         .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let outcome = client
         .fetch_message(&url)
@@ -520,7 +520,7 @@ async fn fetch_replies_stops_at_page_cap_and_warns() {
     .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let outcome = client
         .fetch_message(&url)
@@ -572,7 +572,7 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url("9999.999999", Some(parent_ts));
     let Err(err) = client.fetch_message(&url).await else {
         panic!("a target absent from every fetched page cannot resolve");
@@ -634,7 +634,7 @@ async fn fetch_message_link_with_replies_fetches_thread() {
     .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, None);
     let out = client
         .fetch_message(&url)
@@ -685,7 +685,7 @@ async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
     .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let out = client
         .fetch_message(&url)
@@ -756,7 +756,7 @@ async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
     .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let out = client
         .fetch_message(&url)
@@ -801,7 +801,7 @@ async fn api_error_internal_error_retries_once_then_succeeds() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
     assert!(
         result.is_ok(),
@@ -847,7 +847,7 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let url = slack_url(parent_ts, Some(parent_ts));
     let result = client.fetch_message(&url).await;
 
@@ -880,7 +880,7 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     )
     .await;
 
-    let redirect_limit_1 = Client::builder()
+    let redirect_limit_1 = test_client_builder()
         .redirect(Policy::limited(1))
         .build()
         .expect("client builds");
@@ -917,7 +917,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
         return;
     };
-    let client = SlackClient::with_base_url(Client::new(), &url);
+    let client = SlackClient::with_base_url(test_client(), &url);
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a mid-stream drop must not resolve to a body");
     assert!(
@@ -950,7 +950,7 @@ async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
     )
     .await;
 
-    let http = Client::builder()
+    let http = test_client_builder()
         .timeout(Duration::from_millis(50))
         .build()
         .expect("client build");
@@ -993,7 +993,7 @@ async fn users_info_500_returns_after_1_request_per_id() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let (name, failed) = client.fetch_user_name("U123").await;
     assert_eq!(
         name, "U123",
@@ -1019,7 +1019,7 @@ async fn conversations_info_500_returns_after_1_request() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(Client::new(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
     let (name, failed) = client.resolve_channel("C123").await;
     assert_eq!(
         name, "C123",
