@@ -58,7 +58,8 @@ fn authority_reads_alike_in_every_parser(endpoint: &str) -> bool {
         return false;
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    !rest[..authority_end].contains(['@', '\t', '\n', '\r'])
+    let authority = &rest[..authority_end];
+    !authority.is_empty() && !authority.contains(['@', '%', '\t', '\n', '\r'])
 }
 
 pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
@@ -514,8 +515,9 @@ mod tests {
 
     /// [T-FX025] Host, scheme or port differing from the final URL yields no
     /// endpoint, nor does a template whose authority another URL parser could
-    /// read differently (a backslash anywhere, or `@`, tab, LF or CR in the
-    /// authority, or no `//`), while the explicit default port is the same origin
+    /// read differently (a backslash anywhere, no `//`, an empty authority, or
+    /// `@`, `%`, tab, LF or CR in the authority), while the explicit default
+    /// port is the same origin
     #[test]
     fn endpoint_must_share_the_final_url_origin() {
         for endpoint in [
@@ -529,6 +531,8 @@ mod tests {
             "https://developers.exa\tmple.com/search?q={query}",
             "https://developers.exa\nmple.com/search?q={query}",
             "https:developers.example.com/search?q={query}",
+            "https:///developers.example.com/search?q={query}",
+            "https://developers%2Eexample.com/search?q={query}",
         ] {
             assert_eq!(
                 endpoint_for(&agent_meta(endpoint, "GET")),

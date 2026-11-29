@@ -45,7 +45,7 @@ Chosen option: 「入れ子の `agent:` の下に `endpoint` と `method` を置
 
 | 項目 | 決定 |
 | --- | --- |
-| 読み違えの起きる authority | `content` に `\` を含むもの、`://` を含まないもの、`://` から最初の `/`・`?`・`#` までの authority に `@`、タブ、LF、CR を含むものは出さない。オリジンは WHATWG の `url::Url` で比べるが、出すのは `content` の生の文字列である。WHATWG は `\` を `/` と読み、タブと改行を取り除き、`//` の無い `https:host` も host として読む。RFC 3986 系のパーサーはこれらを別の host と読むことがあるので、条件 4 を通った文字列が別ドメインへ質問文を送る |
+| 読み違えの起きる authority | `content` に `\` を含むもの、`://` を含まないもの、`://` から最初の `/`・`?`・`#` までの authority が空のもの、authority に `@`、`%`、タブ、LF、CR を含むものは出さない。オリジンは WHATWG の `url::Url` で比べるが、出すのは `content` の生の文字列である。WHATWG は `\` を `/` と読み、タブと改行を取り除き、`//` の無い `https:host` と `https:///host` も host として読み、host の `%` を復号する。RFC 3986 系のパーサーはこれらを別の host と読むことがあるので、条件 4 を通った文字列が別ドメインへ質問文を送る |
 | 判定する関数 | `agent_search_endpoint`（`src/fetch/extractor.rs`）。`content` は dom_query で解析した値なので、文字参照（`&amp;` など）は復号済みである |
 | 出す値 | `content` の前後の空白を除いた文字列そのもの。`url::Url` で再シリアライズすると、パス中の `{query}` が `%7Bquery%7D` に変わる |
 | YAML への書き出し | `format_with_frontmatter`（`src/fetch/converter.rs`）が `write_yaml_str_whole` で書く。`escape_yaml` が `"` と改行をエスケープする。`write_yaml_str` の項目上限（450 バイト）で切ると条件 5 の 2,048 バイトを満たせないので、上限のない方を使う |
