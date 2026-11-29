@@ -141,6 +141,10 @@ impl ValidatedUrl {
         self.0.as_str()
     }
 
+    pub(super) fn as_url(&self) -> &url::Url {
+        &self.0
+    }
+
     /// Resolve `relative` against this URL, for following a `Location` header.
     /// Reuses the parse [`ssrf_check`] already did — resolving from `as_str()`
     /// would re-parse a string that came out of a `url::Url` in the first place,

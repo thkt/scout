@@ -394,6 +394,59 @@ fn to_data_value_maps_serialize_failure_to_internal_bug() {
     );
 }
 
+/// [T-TS048] `fetch` turns on site search discovery: a same-origin GET
+/// template reaches both the Markdown output and `data.markdown`
+#[tokio::test]
+async fn fetch_writes_the_announced_search_endpoint() {
+    let Some(server) = try_spawn_mock_server("query::fetch_agent_search").await else {
+        return;
+    };
+    let addr = *server.address();
+    let endpoint = format!(
+        "http://scout-test.example:{}/.well-known/search?q={{query}}",
+        addr.port()
+    );
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "<html><head><title>Scout Test</title>\
+             <meta name=\"agent:endpoint\" content=\"{endpoint}\">\
+             <meta name=\"agent:method\" content=\"GET\"></head>\
+             <body><article><h1>Scout Test</h1>\
+             <p>This is a sufficiently long article body so Readability extracts it cleanly \
+             rather than falling back to raw conversion. Lorem ipsum dolor sit amet, \
+             consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et \
+             dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation.</p>\
+             </article></body></html>"
+            ),
+            "text/html",
+        ))
+        .mount(&server)
+        .await;
+    let scout = scout_reaching(addr);
+
+    let params = super::params::FetchParams::for_test(&format!(
+        "http://scout-test.example:{}/page",
+        addr.port()
+    ));
+    let output = scout.fetch(params).await.expect("fetch should succeed");
+
+    let block = format!("agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n");
+    assert!(
+        output.markdown().contains(&block),
+        "the Markdown frontmatter must carry the agent block: {}",
+        output.markdown()
+    );
+    let data = output.data();
+    assert!(
+        data["markdown"]
+            .as_str()
+            .is_some_and(|m| m.contains(&block)),
+        "data.markdown must carry the agent block, got: {data}"
+    );
+}
+
 /// [T-TS042] Mock fetch retains the host and title in data and emits nonempty
 /// Markdown. The loopback client/public resolver is a test seam, not a
 /// production connect-time guard.

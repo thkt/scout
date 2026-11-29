@@ -33,7 +33,7 @@ use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::{DownloadedImage, ImageFormat};
 use download::{DownloadedPage, MediaType, download, is_fetchable_as_text, open_image};
-use extractor::{extract_article, extract_raw};
+use extractor::{ExtractedArticle, agent_search_endpoint, extract_article, extract_raw};
 
 /// Options for [`fetch_page`] that control rendering, output, and egress.
 #[derive(Debug, Clone, Default)]
@@ -46,6 +46,7 @@ pub(crate) struct FetchOptions {
     /// pre-check and dials the host directly; `Proxied` skips the pre-check and
     /// routes via the configured HTTP proxy (which resolves and dials instead).
     pub(crate) egress: EgressMode,
+    pub(crate) agent_search: bool,
 }
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
@@ -360,6 +361,13 @@ pub(crate) async fn fetch_page(
     }
 
     debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
+    let article = ExtractedArticle {
+        agent_search_endpoint: opts
+            .agent_search
+            .then(|| agent_search_endpoint(&html, final_url.as_url()))
+            .flatten(),
+        ..article
+    };
     Ok(to_fetch_result(
         &article,
         final_url.as_str().to_owned(),

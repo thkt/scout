@@ -8,5 +8,6 @@ pub(super) fn article(html: &str) -> ExtractedArticle {
         published_time: None,
         content_html: html.into(),
         used_raw_fallback: false,
+        agent_search_endpoint: None,
     }
 }

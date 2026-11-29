@@ -1,6 +1,7 @@
 use dom_query::Document;
 use dom_smoothie::{Config, Readability};
 use tracing::warn;
+use url::Url;
 
 use super::RedactedLogUrl;
 
@@ -11,6 +12,53 @@ pub(super) struct ExtractedArticle {
     pub(super) content_html: String,
     /// False for both successful extraction and explicit raw mode.
     pub(super) used_raw_fallback: bool,
+    pub(super) agent_search_endpoint: Option<String>,
+}
+
+const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
+
+pub(super) fn agent_search_endpoint(html: &str, page_url: &Url) -> Option<String> {
+    find_ascii_ci(html.as_bytes(), b"agent:endpoint")?;
+    let document = Document::from(html);
+    let metas = document.select("meta");
+    let first_content = |name: &str| {
+        metas
+            .nodes()
+            .iter()
+            .find(|meta| {
+                meta.attr("name")
+                    .is_some_and(|value| value.eq_ignore_ascii_case(name))
+            })
+            .and_then(|meta| meta.attr("content"))
+    };
+
+    let method = first_content("agent:method")?;
+    if !method.trim().eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    let content = first_content("agent:endpoint")?;
+    let endpoint = content.trim();
+    if endpoint.len() > MAX_AGENT_ENDPOINT_BYTES || !endpoint.contains("{query}") {
+        return None;
+    }
+    if !authority_reads_alike_in_every_parser(endpoint) {
+        return None;
+    }
+    let parsed = Url::parse(endpoint).ok()?;
+    let same_origin =
+        matches!(parsed.scheme(), "http" | "https") && parsed.origin() == page_url.origin();
+    same_origin.then(|| endpoint.to_owned())
+}
+
+fn authority_reads_alike_in_every_parser(endpoint: &str) -> bool {
+    if endpoint.contains('\\') {
+        return false;
+    }
+    let Some((_, rest)) = endpoint.split_once("://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    !rest[..authority_end].contains(['@', '\t', '\n', '\r'])
 }
 
 pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
@@ -39,6 +87,7 @@ pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
                 published_time: article.published_time.map(|t| t.to_string()),
                 content_html: article.content.to_string(),
                 used_raw_fallback: false,
+                agent_search_endpoint: None,
             }
         }
         Err(e) => {
@@ -63,6 +112,7 @@ fn make_raw(html: &str, used_raw_fallback: bool) -> ExtractedArticle {
         published_time: None,
         content_html: html.to_owned(),
         used_raw_fallback,
+        agent_search_endpoint: None,
     }
 }
 
@@ -355,5 +405,199 @@ mod tests {
             "a relative document URL must take the fallback"
         );
         assert_eq!(result.content_html, html);
+    }
+
+    const PAGE_URL: &str = "https://developers.example.com/docs/page";
+    const TEMPLATE: &str = "https://developers.example.com/.well-known/search?q={query}";
+
+    fn page_with_head(head: &str) -> String {
+        format!("<html><head><title>Docs</title>{head}</head><body><p>body</p></body></html>")
+    }
+
+    fn agent_meta(endpoint: &str, method: &str) -> String {
+        format!(
+            "<meta name=\"agent:endpoint\" content=\"{endpoint}\">\
+            <meta name=\"agent:method\" content=\"{method}\">"
+        )
+    }
+
+    fn endpoint_for(head: &str) -> Option<String> {
+        let page_url = Url::parse(PAGE_URL).unwrap();
+        agent_search_endpoint(&page_with_head(head), &page_url)
+    }
+
+    /// [T-FX019] A same-origin GET template comes back as written, `{query}` unencoded
+    #[test]
+    fn same_origin_get_template_is_returned_verbatim() {
+        assert_eq!(
+            endpoint_for(&agent_meta(TEMPLATE, "GET")).as_deref(),
+            Some(TEMPLATE)
+        );
+    }
+
+    /// [T-FX020] Names and the method match without ASCII case, and the
+    /// content is trimmed
+    #[test]
+    fn names_and_method_match_case_insensitively_and_content_is_trimmed() {
+        let head = format!(
+            "<META NAME=\"Agent:Endpoint\" CONTENT=\"  {TEMPLATE}\n\">\
+            <meta name=\"AGENT:METHOD\" content=\" get \">"
+        );
+        assert_eq!(endpoint_for(&head).as_deref(), Some(TEMPLATE));
+    }
+
+    /// [T-FX021] A page without both meta tags yields no endpoint
+    #[test]
+    fn missing_endpoint_or_method_yields_none() {
+        assert_eq!(endpoint_for(""), None);
+        assert_eq!(
+            endpoint_for(&format!(
+                "<meta name=\"agent:endpoint\" content=\"{TEMPLATE}\">"
+            )),
+            None
+        );
+        assert_eq!(
+            endpoint_for("<meta name=\"agent:method\" content=\"GET\">"),
+            None
+        );
+        assert_eq!(
+            endpoint_for(
+                "<meta name=\"agent:endpoint\"><meta name=\"agent:method\" content=\"GET\">"
+            ),
+            None,
+            "an endpoint meta without content must not count"
+        );
+    }
+
+    /// [T-FX022] A method other than GET yields no endpoint
+    #[test]
+    fn non_get_method_yields_none() {
+        for method in ["POST", "GETX", ""] {
+            assert_eq!(
+                endpoint_for(&agent_meta(TEMPLATE, method)),
+                None,
+                "method: {method:?}"
+            );
+        }
+    }
+
+    /// [T-FX023] A relative endpoint yields no endpoint
+    #[test]
+    fn relative_endpoint_yields_none() {
+        for endpoint in [
+            "/.well-known/search?q={query}",
+            "//developers.example.com/s?q={query}",
+        ] {
+            assert_eq!(
+                endpoint_for(&agent_meta(endpoint, "GET")),
+                None,
+                "endpoint: {endpoint}"
+            );
+        }
+    }
+
+    /// [T-FX024] A scheme other than http or https yields no endpoint
+    #[test]
+    fn non_http_scheme_yields_none() {
+        for endpoint in [
+            "ftp://developers.example.com/search?q={query}",
+            "javascript:alert('{query}')",
+            "data:text/html,{query}",
+        ] {
+            assert_eq!(
+                endpoint_for(&agent_meta(endpoint, "GET")),
+                None,
+                "endpoint: {endpoint}"
+            );
+        }
+    }
+
+    /// [T-FX025] Host, scheme or port differing from the final URL yields no
+    /// endpoint, nor does a template whose authority another URL parser could
+    /// read differently (a backslash anywhere, or `@`, tab, LF or CR in the
+    /// authority, or no `//`), while the explicit default port is the same origin
+    #[test]
+    fn endpoint_must_share_the_final_url_origin() {
+        for endpoint in [
+            "https://evil.example.net/search?q={query}",
+            "https://search.developers.example.com/search?q={query}",
+            "http://developers.example.com/search?q={query}",
+            "https://developers.example.com:8443/search?q={query}",
+            "https://developers.example.com\\@evil.example.net/search?q={query}",
+            "https://developers.example.com/search\\?q={query}",
+            "https://evil.example.net@developers.example.com/search?q={query}",
+            "https://developers.exa\tmple.com/search?q={query}",
+            "https://developers.exa\nmple.com/search?q={query}",
+            "https:developers.example.com/search?q={query}",
+        ] {
+            assert_eq!(
+                endpoint_for(&agent_meta(endpoint, "GET")),
+                None,
+                "endpoint: {endpoint}"
+            );
+        }
+        let default_port = "https://developers.example.com:443/search?q={query}";
+        assert_eq!(
+            endpoint_for(&agent_meta(default_port, "GET")).as_deref(),
+            Some(default_port)
+        );
+    }
+
+    /// [T-FX026] A template without `{query}` yields no endpoint
+    #[test]
+    fn template_without_query_placeholder_yields_none() {
+        assert_eq!(
+            endpoint_for(&agent_meta(
+                "https://developers.example.com/search?q=",
+                "GET"
+            )),
+            None
+        );
+    }
+
+    /// [T-FX027] A 2,048-byte template is returned and a 2,049-byte one is not
+    #[test]
+    fn template_length_cap_is_2048_bytes() {
+        let prefix = "https://developers.example.com/search?q={query}&pad=";
+        let at_cap = format!("{prefix}{}", "a".repeat(2_048 - prefix.len()));
+        let over_cap = format!("{at_cap}a");
+        assert_eq!(at_cap.len(), 2_048);
+
+        assert_eq!(
+            endpoint_for(&agent_meta(&at_cap, "GET")).as_deref(),
+            Some(at_cap.as_str())
+        );
+        assert_eq!(endpoint_for(&agent_meta(&over_cap, "GET")), None);
+    }
+
+    /// [T-FX028] Only the first meta per name counts; a later valid one does
+    /// not replace an invalid first one
+    #[test]
+    fn first_meta_in_document_order_decides() {
+        let later_valid_endpoint = format!(
+            "{}{}",
+            agent_meta("https://evil.example.net/search?q={query}", "GET"),
+            agent_meta(TEMPLATE, "GET")
+        );
+        assert_eq!(endpoint_for(&later_valid_endpoint), None);
+
+        let later_valid_method = format!(
+            "<meta name=\"agent:method\" content=\"POST\">{}",
+            agent_meta(TEMPLATE, "GET")
+        );
+        assert_eq!(endpoint_for(&later_valid_method), None);
+    }
+
+    /// [T-FX029] Character references in the content are decoded
+    #[test]
+    fn content_character_references_are_decoded() {
+        let head = agent_meta(
+            "https://developers.example.com/search?q={query}&amp;lang=en",
+            "GET",
+        );
+        assert_eq!(
+            endpoint_for(&head).as_deref(),
+            Some("https://developers.example.com/search?q={query}&lang=en")
+        );
     }
 }
