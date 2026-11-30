@@ -93,4 +93,4 @@ subprocess を先に試し env を fallback にする。
 - `src/github.rs` (`Auth resolution order` コメント、未認証時の rate limit ヒント)
 - ADR-0015 (Redacted。解決トークンの carrier)
 - ADR-0019 (env-var fail-fast/timeout 規約と整合)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit)

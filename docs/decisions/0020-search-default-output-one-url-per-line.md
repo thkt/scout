@@ -42,7 +42,7 @@ Option B は最頻ユースケース (URL を次へ渡す) に後処理を強い
 
 ### Confirmation
 
-`src/tools/query_tests.rs` の `search_returns_plain_url_list_and_exact_source_data` は、2件・1件・0件の検索結果を使う。各ケースで URL の行順と JSON 全体を照合する。0件では Markdown が空文字列になり、実 CLI の標準出力も0バイトになる。[実 CLI での比較記録](../audit/2026-11-30-search-research-contracts.md)
+`src/tools/query_tests.rs` の `search_returns_plain_url_list_and_exact_source_data` は、2件・1件・0件の検索結果を使う。各ケースで URL の行順と JSON 全体を照合する。0件では Markdown が空文字列になり、実 CLI の標準出力も0バイトになる。[実 CLI での比較記録](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-11-30-search-research-contracts.md)
 
 ## Pros and Cons of the Options
 
@@ -85,7 +85,7 @@ markdown 自体を構造化配列にする。
 - `src/tools/query_tests.rs` (`search_returns_plain_url_list_and_exact_source_data`)
 - `src/lib.rs` の `write_output` (空出力の保持)
 - ADR-0010 (JSON envelope。markdown / data の二面性契約)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 keep #8 / #15)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 keep #8 / #15)
 
 ## Addendum (2026-11-10): 消えた参照
 

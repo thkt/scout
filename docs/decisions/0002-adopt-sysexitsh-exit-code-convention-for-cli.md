@@ -129,8 +129,8 @@ The **JSON output schema portion** of ADR-0065 (`error.code` field, `--json` mod
 
 - `<sysexits.h>` man page: https://man.openbsd.org/sysexits
 - [日本語 README の終了コード表](../../README.ja.md#終了コード)
-- `docs/audit/2026-05-13-undocumented-decisions.md` (本 ADR の根拠 audit)
-- `docs/audit/2026-05-14-adr-drift.md` (PR #94 後の追従 audit)
+- [`docs/audit/2026-05-13-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions.md) (本 ADR の根拠 audit)
+- [`docs/audit/2026-05-14-adr-drift.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-14-adr-drift.md) (PR #94 後の追従 audit)
 
 > **Note (2026-05-14, post-implementation update)**: PR #94 で 5 non-zero codes (64/65/66/74/75) → 8 non-zero codes に拡張。`70 EX_SOFTWARE` (scout-side schema bug、`ScoutError::internal_bug`)、`104 PJ extension` (unclassifiable 退避、`ScoutError::unknown`)、`124 GNU coreutils` (timeout 専用 retry path、`ScoutError::timeout`) を追加。`~/.claude/docs/decisions/0065-...` の 9-code policy 採用に合わせ、本 ADR の Decision table と "採用 code 詳細" を同期し、T-H000 ref line range を最新化。実装側 (`src/tools/errors.rs`, `src/lib.rs`, `tests/cli_integration.rs`) は本更新前から ADR-0065 と整合済みで、本更新は ADR-0002 文言のみの追従。
 

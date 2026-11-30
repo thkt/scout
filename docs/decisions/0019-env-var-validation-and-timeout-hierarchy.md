@@ -100,7 +100,7 @@ audit の downgrade 候補 (env 検証の散在) は本 ADR に統合した。�
 - ADR-0002 (sysexits。範囲外は `EX_USAGE` = 64)
 - ADR-0017 (drain timeout。中断時の別系統の上限)
 - ADR-0018 (token resolve timeout)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、downgrade を統合)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、downgrade を統合)
 
 ## Addendum (2026-11-28): `SCOUT_SEARCH_TIMEOUT_SECS` を足し、`search` にも外側の上限を置く
 

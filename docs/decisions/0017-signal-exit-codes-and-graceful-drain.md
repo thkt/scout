@@ -93,7 +93,7 @@ drain 対象は主に CDP browser 操作 (`fetch_with_cdp`: cancel で navigate 
 - `src/signals.rs` の `InterruptSignal` / `wait_for_signal` と `mod tests` (signal 写像 + テスト)
 - `src/lib.rs` の `drive` (drain orchestration) と `mod tests` (テスト)
 - ADR-0002 (sysexits.h 終了コード規約。130/143 はその POSIX 拡張)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 #9)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #9)
 
 ## Addendum (2026-08-17): `--json` 下の中断は envelope で報告する
 
