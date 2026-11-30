@@ -415,3 +415,5 @@ fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod classify_tests;
 #[cfg(test)]
 mod fetch_page_tests;
+#[cfg(all(test, feature = "js-rendering"))]
+mod js_fallback_tests;
