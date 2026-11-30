@@ -1,5 +1,3 @@
-//! Frontmatter YAML neutralization helpers shared by the fetch and Slack paths.
-
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::iter::repeat_n;
@@ -7,12 +5,6 @@ use std::iter::repeat_n;
 use crate::markdown::{dangling_report_fence, track_fence, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
-/// Neutralize YAML document markers in untrusted body text appended after a
-/// `---`-delimited frontmatter block.
-///
-/// `***` renders as the same thematic break as `---` but is not a YAML marker,
-/// so the body cannot forge a document boundary. Indented and inline `---` are
-/// left intact: they are ordinary content to a YAML reader.
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     for (i, line) in body.split('\n').enumerate() {
@@ -35,9 +27,6 @@ fn append_marker_rewritten(out: &mut String, line: &str) {
     }
 }
 
-/// Preserve markers inside closed conservative fences; rewrite the whole body
-/// if a fence remains open so its tail cannot bypass YAML defense.
-/// Slack uses unconditional rewriting because its input is nearly raw.
 pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut fence: Option<(char, usize)> = None;
@@ -57,8 +46,6 @@ pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
     out
 }
 
-/// Rewrite the dangling tail exposed by truncation of fence-neutralized text.
-/// A forward scan distinguishes opening fences from inner delimiter-like lines.
 pub(crate) fn reneutralize_dangling_fence(truncated: &str) -> Cow<'_, str> {
     let dangling_start = conservative_dangling_start(truncated);
     match dangling_start {
@@ -89,18 +76,12 @@ fn conservative_dangling_start(truncated: &str) -> Option<usize> {
     dangling_start
 }
 
-/// The two report inputs have different preexisting YAML guarantees.
 #[derive(Clone, Copy)]
 pub(crate) enum ReportBody {
-    /// Fetch output is already neutralized; only exposed tails need rewriting.
     Fetched,
-    /// Raw README needs outside-fence rewriting and whole-body fallback.
     Readme,
 }
 
-/// Select the union of required YAML ranges before rewriting each line once,
-/// then close the actual top-level fence. Never let a synthetic close hide
-/// the source's dangling fence from either defense.
 pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     let actual = dangling_report_fence(body);
     let conservative = conservative_dangling_start(body);
@@ -140,8 +121,6 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Truncate already fence-neutralized output; a cut must also re-neutralize
-/// any newly dangling fence.
 pub(crate) fn truncate_and_reneutralize(s: &str, max_bytes: usize) -> Cow<'_, str> {
     let truncated = match truncate_with_note(s, max_bytes) {
         unchanged @ Cow::Borrowed(_) => return unchanged,
@@ -153,9 +132,6 @@ pub(crate) fn truncate_and_reneutralize(s: &str, max_bytes: usize) -> Cow<'_, st
     }
 }
 
-/// If `line` is a YAML document marker (`---` start or `...` end) at column 0 —
-/// the three chars followed by end-of-line or whitespace — return the text after
-/// the marker (`""` for a bare marker).  `----` and `...foo` are not markers.
 fn yaml_marker_rest(line: &str) -> Option<&str> {
     let token = line
         .strip_prefix("---")
@@ -163,18 +139,12 @@ fn yaml_marker_rest(line: &str) -> Option<&str> {
     (token.is_empty() || token.starts_with([' ', '\t', '\r'])).then_some(token)
 }
 
-/// Per-field byte cap for a frontmatter string value, applied before escaping.
-///
-/// Derived from `search::engine::MAX_PAGE_BYTES` (4_500), the tightest budget a
-/// frontmatter block competes with. One field at 1/10 of it holds title, author
-/// and date to 3/10 before escaping. [`escape_yaml`] can double a value, so the
-/// worst case — every byte a backslash — reaches 6/10 and still leaves the body
-/// room inside the page budget.
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
+const FRONTMATTER_FIELDS: usize = 3;
+const WORST_CASE_ESCAPE_GROWTH: usize = 2;
+const _: () =
+    assert!(FRONTMATTER_FIELDS * WORST_CASE_ESCAPE_GROWTH * MAX_FIELD_BYTES < MAX_PAGE_BYTES);
 
-/// Truncate raw values at a UTF-8 boundary before escaping: cutting escaped
-/// backslashes could leave one that escapes the closing YAML quote. Use a
-/// compact ellipsis rather than a multiline truncation note inside the scalar.
 fn truncate_field(value: &str) -> Cow<'_, str> {
     if value.len() <= MAX_FIELD_BYTES {
         return Cow::Borrowed(value);
@@ -185,20 +155,14 @@ fn truncate_field(value: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Write an escaped, double-quoted scalar atomically so callers cannot omit
-/// half of the YAML breakout defense.
 pub(crate) fn write_yaml_str(out: &mut String, key: &str, value: &str) {
     write_yaml_str_whole(out, key, &truncate_field(value));
 }
 
-/// [`write_yaml_str`] without the field budget, for a value the reader must
-/// get back exactly, such as the path of a saved file.
 pub(crate) fn write_yaml_str_whole(out: &mut String, key: &str, value: &str) {
     let _ = writeln!(out, "{key}: \"{}\"", escape_yaml(value));
 }
 
-/// Escape a double-quoted scalar; callers use [`write_yaml_str`] to add the key
-/// and quotes together.
 fn escape_yaml(s: &str) -> Cow<'_, str> {
     if !s
         .bytes()
@@ -227,7 +191,6 @@ mod tests {
 
     use super::*;
 
-    /// An unchanged, already-neutralized dangling fence needs no copy.
     #[test]
     fn truncation_borrows_uncut_neutralized_body() {
         let body = "---\n---\n\n```yaml\n***\nbody\n\n";
@@ -254,14 +217,11 @@ mod tests {
         );
     }
 
-    /// escape_yaml borrows input that needs no escaping (no allocation)
     #[test]
     fn escape_yaml_borrows_when_no_escape_needed() {
         assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
     }
 
-    /// C0 characters outside `\0\n\r\t` pass through unescaped.
-    /// ESC remains borrowed even though strict YAML rejects it as non-printable.
     #[test]
     fn escape_yaml_passes_control_characters_through() {
         let with_esc = "title\u{1b}[31m";
@@ -274,7 +234,6 @@ mod tests {
         assert_eq!(escape_yaml("bell\u{7}"), "bell\u{7}");
     }
 
-    /// neutralize_yaml_markers rewrites bare ---/... lines to ***
     #[test]
     fn neutralize_yaml_markers_rewrites_bare_doc_markers() {
         assert_eq!(
@@ -285,7 +244,6 @@ mod tests {
         assert_eq!(neutralize_yaml_markers("...\r"), "***");
     }
 
-    /// neutralize_yaml_markers leaves indented and inline --- intact
     #[test]
     fn neutralize_yaml_markers_preserves_non_markers() {
         assert_eq!(neutralize_yaml_markers("  ---"), "  ---");
@@ -295,8 +253,6 @@ mod tests {
         assert_eq!(neutralize_yaml_markers("plain"), "plain");
     }
 
-    /// neutralize_yaml_markers catches markers carrying inline content
-    /// (`--- evil: true`), which a YAML parser still honors as a document start
     #[test]
     fn neutralize_yaml_markers_rewrites_marker_with_content() {
         assert_eq!(neutralize_yaml_markers("--- evil: true"), "*** evil: true");
@@ -311,9 +267,6 @@ mod tests {
             neutralize_yaml_markers_outside_fences("```yaml\n---\nfoo"),
             "```yaml\n***\nfoo"
         );
-        // The inline-code shape of
-        // `closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_output`
-        // must trigger the conservative YAML fallback.
         assert_eq!(
             neutralize_yaml_markers_outside_fences(
                 "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail"
@@ -346,9 +299,6 @@ mod tests {
         );
     }
 
-    /// Field-level truncation only;
-    /// `a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body` checks the
-    /// closed frontmatter after the caller's output cap.
     #[test]
     fn truncates_title_over_the_cap() {
         let long_title = "A".repeat(10_000);
@@ -361,8 +311,6 @@ mod tests {
         );
     }
 
-    /// Truncate before escaping so a cut cannot split a doubled
-    /// backslash and escape the closing scalar quote.
     #[test]
     fn truncated_all_escapable_value_still_closes_the_quote() {
         let long_backslashes = "\\".repeat(10_000);

@@ -1,8 +1,5 @@
-//! Output envelopes and typed degradation reasons.
-
 use serde::Serialize;
 
-/// Typed JSON degradation reasons; callers need not parse free-form notes.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -23,7 +20,6 @@ pub(crate) enum DegradedReason {
     DecodeUncertain,
 }
 
-/// Private fields and [`Degradation::push`] keep notes paired with reasons.
 #[derive(Debug, Default)]
 pub(crate) struct Degradation {
     notes: Vec<String>,
@@ -50,8 +46,6 @@ impl Degradation {
     }
 }
 
-/// Handler output for Markdown or JSON. Private fields keep the degraded flag
-/// consistent with notes and reasons through [`Self::with_degradation`].
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct CommandOutput {
@@ -89,7 +83,6 @@ impl CommandOutput {
     }
 }
 
-/// Borrowing accessors for tests; production consumes the output.
 #[cfg(test)]
 impl CommandOutput {
     pub(crate) fn markdown(&self) -> &str {
@@ -105,9 +98,6 @@ impl CommandOutput {
     }
 }
 
-/// JSON error classification. `Internal` denotes scout invariants;
-/// `Unknown` denotes unclassified failures. `Timeout` is separate
-/// from temporary failures so callers can choose a longer backoff.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -130,14 +120,11 @@ impl ErrorCode {
         self as u8
     }
 
-    /// Derive retryability from the code to keep ScoutError and JSON in sync.
     pub(crate) fn is_retryable(self) -> bool {
         matches!(self, Self::TempFailure | Self::Timeout)
     }
 }
 
-/// Success envelope wrapping command output. `degraded_reasons`
-/// is additive, so it is omitted from JSON when empty.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct SuccessEnvelope {
@@ -148,19 +135,15 @@ pub(crate) struct SuccessEnvelope {
     degraded_reasons: Vec<DegradedReason>,
 }
 
-/// Error envelope.
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorEnvelope<'a> {
     pub(crate) error: ErrorPayload<'a>,
 }
 
-/// Envelope serialization is infallible for these crate-owned payloads;
-/// an error would be an invariant violation.
 pub(crate) fn to_json_line<T: Serialize>(envelope: &T) -> String {
     serde_json::to_string(envelope).expect("envelope is Serialize")
 }
 
-/// Error payload nested under `ErrorEnvelope::error`.
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorPayload<'a> {
     pub(crate) code: ErrorCode,

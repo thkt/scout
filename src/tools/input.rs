@@ -1,5 +1,3 @@
-//! Resolve CLI positionals in order from arguments and one optional stdin read.
-
 use std::io::{self, IsTerminal, Read};
 use std::thread;
 use std::time::Duration;
@@ -32,9 +30,7 @@ async fn read_args<const N: usize>(
         None => !terminal,
         Some(_) => false,
     }) {
-        // A stalled terminal or pipe can block an OS read after cancellation.
-        // The runtime waits for its own blocking workers on exit, so this read
-        // must be independent of the runtime for deadlines and signals to work.
+        // why-not: spawn_blocking; runtime shutdown waits for its blocking workers, so a stalled stdin read would outlive deadlines and signals
         let (sender, receiver) = oneshot::channel();
         let read_error = |e| ScoutError::user_error(format!("failed to read stdin: {e}"));
         thread::Builder::new()
@@ -117,9 +113,8 @@ mod tests {
     const GUIDANCE: &str =
         "Pass <QUERY>, pipe it via stdin, or use `-` to read stdin interactively";
 
-    /// Explicit values win, pipes trim, and only a dash reads a terminal.
     #[tokio::test]
-    async fn positional_sources() {
+    async fn explicit_value_wins_pipe_is_trimmed_and_only_dash_reads_a_terminal() {
         for (value, terminal, bytes, expected) in [
             (Some(" from_arg "), false, &[0xff][..], Ok(" from_arg ")),
             (None, false, b"  facebook/react\n", Ok("facebook/react")),
@@ -139,7 +134,6 @@ mod tests {
         }
     }
 
-    /// Invalid stdin identifies the byte offset and incomplete sequences.
     #[tokio::test]
     async fn invalid_utf8_reports_the_offset_and_incomplete_sequence() {
         for (bytes, detail) in [
@@ -157,10 +151,8 @@ mod tests {
         }
     }
 
-    /// Explicit arguments preserve the buffer, the first
-    /// stdin consumer takes it, and a second gets guidance specific to its spelling.
     #[tokio::test]
-    async fn one_read_for_all_positionals() {
+    async fn first_stdin_consumer_takes_the_read_and_a_second_gets_spelling_specific_guidance() {
         for (first, second, expected) in [
             (Some("repo"), Some("file"), Ok(["repo", "file"])),
             (None, Some("file"), Ok(["piped", "file"])),

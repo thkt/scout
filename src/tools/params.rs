@@ -71,16 +71,12 @@ pub(crate) struct FetchParams {
     #[arg(long)]
     pub(super) raw: bool,
     /// Save a PNG, JPEG, GIF or WebP response to this file, byte for byte, and print its path, URL, media type and size instead of a body. Required for an image URL; fails if the file exists or the response is not one of those types.
-    // `String`, not `PathBuf`: clap then rejects a non-UTF-8 path, which
-    // frontmatter and JSON could not report back unchanged.
     #[arg(long, value_name = "PATH")]
     pub(super) output: Option<String>,
 }
 
 #[cfg(test)]
 impl FetchParams {
-    /// Named rather than `Default` so a test that cares about `js` or `raw` has to
-    /// set the flag visibly.
     pub(super) fn for_test(url: &str) -> Self {
         Self {
             url: Some(url.to_owned()),
@@ -217,8 +213,6 @@ mod tests {
         help.to_string()
     }
 
-    /// repo-tree --help states that --pattern matches the whole
-    /// repo-relative path
     #[test]
     fn repo_tree_help_states_pattern_matches_the_repo_relative_path() {
         let help = help_text("repo-tree");
@@ -232,8 +226,6 @@ mod tests {
         );
     }
 
-    /// repo-overview --help states the per-section item caps and the
-    /// absence of pagination
     #[test]
     fn repo_overview_help_states_item_caps_and_no_pagination() {
         let help = help_text("repo-overview");
@@ -250,8 +242,6 @@ mod tests {
         }
     }
 
-    /// Split an example line the way a shell would. Only double quotes appear in
-    /// these examples, so nothing else is handled.
     fn shell_split(s: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut current = String::new();
@@ -273,9 +263,6 @@ mod tests {
         out
     }
 
-    /// The argv of every line in the help's `Examples:` block, taken from the
-    /// last `scout ` on the line so a piped example contributes the command and
-    /// not the `echo` in front of it.
     fn example_argvs(help: &str) -> Vec<Vec<String>> {
         help.lines()
             .skip_while(|line| !line.trim_start().starts_with("Examples:"))
@@ -288,10 +275,8 @@ mod tests {
             .collect()
     }
 
-    /// Each subcommand documents its
-    /// environment and piped usage. Every printed example parses with the real CLI.
     #[test]
-    fn help_examples_parse() {
+    fn every_subcommand_help_documents_env_and_stdin_and_its_examples_parse() {
         let mut checked = 0;
         for (name, env_key) in [
             ("search", "BRAVE_SEARCH_API_KEY"),
@@ -324,15 +309,12 @@ mod tests {
                 checked += 1;
             }
         }
-        // Guards the extraction itself: a change to the help layout that stopped
-        // matching would otherwise leave this test passing on zero examples.
         assert!(
             checked >= 25,
             "expected every subcommand's examples to be checked, got {checked}"
         );
     }
 
-    /// research --depth accepts valid range 1..=10 and rejects out-of-range
     #[test]
     fn research_depth_valid_range() {
         for val in ["1", "3", "10"] {

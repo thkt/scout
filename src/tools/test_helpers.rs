@@ -10,7 +10,6 @@ use super::*;
 use crate::fetch::StaticDnsResolver;
 use crate::test_support::test_client_builder;
 
-/// Answers `GET /repos/owner/repo` with the metadata repo commands read.
 pub(super) async fn mount_repo_info(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/repos/owner/repo"))
@@ -37,9 +36,6 @@ pub(super) fn scout_with_github(brave_uri: &str, github_uri: &str) -> Scout {
         .build()
 }
 
-/// Builds a `Scout` whose outer GitHub-command timeout is `timeout`, so a test
-/// can trip the `run()`-level guard against a delayed wiremock response without
-/// waiting the production default.
 pub(super) fn scout_with_github_timeout(
     brave_uri: &str,
     github_uri: &str,
@@ -56,14 +52,6 @@ pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
     scout_with_github(brave_uri, "http://localhost:0")
 }
 
-/// A `Scout` that can reach a loopback wiremock at `addr` without the SSRF
-/// contract being switched off.
-///
-/// `.resolve()` points the test host at the wiremock socket, and the client is
-/// built without `SsrfResolver` so the loopback connect is allowed to proceed —
-/// the pre-flight still runs, against a resolver that answers with a public
-/// address. Installing the guard instead would block loopback, and dropping the
-/// pre-flight would stop testing the path under test.
 pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
     let fetch_http = test_client_builder()
         .redirect(Policy::none())
