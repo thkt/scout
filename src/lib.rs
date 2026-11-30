@@ -101,7 +101,7 @@ where
         res = &mut cmd_fut => Outcome::Completed(res),
         sig = signal_fut => {
             tracing::info!(signal = %sig, "interrupted, draining for graceful close");
-            let _ = cancel.send(true);
+            cancel.send_replace(true);
             if timeout(SHUTDOWN_DRAIN_TIMEOUT, &mut cmd_fut).await.is_err() {
                 tracing::warn!(
                     timeout_secs = SHUTDOWN_DRAIN_TIMEOUT.as_secs(),
@@ -235,7 +235,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn drive_returns_the_received_signal() {
-        let (cancel, _rx) = watch::channel(false);
+        let cancel = watch::channel(false).0;
         let outcome = drive(
             pending::<Result<CommandOutput, ScoutError>>(),
             ready(InterruptSignal::Sigint),
@@ -243,6 +243,10 @@ mod tests {
         )
         .await;
         assert_matches!(outcome, Outcome::Interrupted(InterruptSignal::Sigint));
+        assert!(
+            *cancel.subscribe().borrow(),
+            "late subscribers must see SIGINT"
+        );
     }
 
     #[tokio::test(start_paused = true)]

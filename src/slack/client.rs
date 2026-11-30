@@ -324,27 +324,6 @@ struct MessagesBody {
     response_metadata: Option<ResponseMetadata>,
 }
 
-enum ReplyPage {
-    Last,
-    Next(String),
-    MoreWithoutCursor,
-}
-
-impl MessagesBody {
-    fn reply_page(&self) -> ReplyPage {
-        if !self.has_more {
-            return ReplyPage::Last;
-        }
-        self.response_metadata
-            .as_ref()
-            .and_then(|m| m.next_cursor.as_deref())
-            .filter(|c| !c.is_empty())
-            .map_or(ReplyPage::MoreWithoutCursor, |c| {
-                ReplyPage::Next(c.to_owned())
-            })
-    }
-}
-
 #[derive(Deserialize)]
 struct ResponseMetadata {
     next_cursor: Option<String>,
@@ -360,35 +339,35 @@ impl SlackClient {
         let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
         for _ in 0..SLACK_MAX_REPLY_PAGES {
-            let body: MessagesBody = {
-                let mut params = vec![
-                    ("channel", channel),
-                    ("ts", ts),
-                    ("limit", SLACK_REPLIES_LIMIT),
-                ];
-                if let Some(c) = cursor.as_deref() {
-                    params.push(("cursor", c));
-                }
-                self.api_get("conversations.replies", &params).await?
-            };
-            let page = body.reply_page();
+            let mut params = vec![
+                ("channel", channel),
+                ("ts", ts),
+                ("limit", SLACK_REPLIES_LIMIT),
+            ];
+            if let Some(c) = cursor.as_deref() {
+                params.push(("cursor", c));
+            }
+            let body: MessagesBody = self.api_get("conversations.replies", &params).await?;
             for msg in body.messages {
                 match &msg.ts {
                     Some(t) if !seen_ts.insert(t.clone()) => continue,
                     _ => messages.push(msg),
                 }
             }
-            match page {
-                ReplyPage::Next(c) => cursor = Some(c),
-                ReplyPage::Last => return Ok((messages, None)),
-                ReplyPage::MoreWithoutCursor => {
-                    warn!(
-                        channel = %channel,
-                        ts = %ts,
-                        "conversations.replies advertised more replies without a cursor, thread truncated"
-                    );
-                    return Ok((messages, Some(Truncation::MissingCursor)));
-                }
+            if !body.has_more {
+                return Ok((messages, None));
+            }
+            cursor = body
+                .response_metadata
+                .and_then(|m| m.next_cursor)
+                .filter(|c| !c.is_empty());
+            if cursor.is_none() {
+                warn!(
+                    channel = %channel,
+                    ts = %ts,
+                    "conversations.replies advertised more replies without a cursor, thread truncated"
+                );
+                return Ok((messages, Some(Truncation::MissingCursor)));
             }
         }
         warn!(

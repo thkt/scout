@@ -208,11 +208,11 @@ impl GitHubClient {
     pub(crate) async fn file_body(
         &self,
         repo: RepoRef<'_>,
-        contents: &ContentsResponse,
+        contents: ContentsResponse,
     ) -> Result<String, GitHubError> {
         // source: https://docs.github.com/en/rest/repos/contents#get-repository-content
-        match contents.content.as_ref().filter(|c| !c.is_empty()) {
-            Some(encoded) => Ok(encoded.clone()),
+        match contents.content.filter(|c| !c.is_empty()) {
+            Some(encoded) => Ok(encoded),
             None => Ok(self.get_blob(repo, &contents.sha).await?.content),
         }
     }

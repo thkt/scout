@@ -33,7 +33,7 @@ impl Degradation {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.reasons.is_empty()
+        self.notes.is_empty()
     }
 
     pub(crate) fn notes(&self) -> &[String] {

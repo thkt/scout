@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::iter::repeat_n;
@@ -8,7 +7,9 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use super::{SlackUrl, resolved_display_name, substitute_mentions};
-use crate::markdown::{observe_report_fences, truncation_note};
+use crate::markdown::{
+    line_bounded_prefix, normalize_lone_cr, observe_report_fences, truncation_note,
+};
 use crate::yaml::{neutralize_yaml_markers, write_yaml_str};
 
 #[derive(Deserialize)]
@@ -95,7 +96,7 @@ pub(in crate::slack) fn format_slack_output(
 }
 
 fn finish_message(text: &str) -> String {
-    let text = slack_line_endings(text);
+    let text = normalize_lone_cr(text);
     let mut out = neutralize_yaml_markers(&text);
     let fences = observe_slack_fences(&out);
     out = normalize_closing_tabs(out, &fences.closes);
@@ -106,23 +107,6 @@ fn finish_message(text: &str) -> String {
         out.extend(repeat_n(marker, width));
     }
     out
-}
-
-fn slack_line_endings(text: &str) -> Cow<'_, str> {
-    let has_lone_cr = text
-        .bytes()
-        .enumerate()
-        .any(|(i, b)| b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n'));
-    if !has_lone_cr {
-        return Cow::Borrowed(text);
-    }
-    let mut bytes = text.as_bytes().to_vec();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
-            bytes[i] = b'\n';
-        }
-    }
-    Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
 }
 
 struct SlackFences {
@@ -170,11 +154,11 @@ fn reply_label(text: &str) -> String {
     out
 }
 
-pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Cow<'_, str> {
+pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<String> {
     if source.len() <= max_bytes {
-        return Cow::Borrowed(source);
+        return None;
     }
-    let mut end = slack_cut_boundary(source, max_bytes);
+    let mut end = line_bounded_prefix(source, max_bytes).len();
     let fences = loop {
         let fences = observe_slack_fences(&source[..end]);
         let Some((start, _, width)) = fences.dangling else {
@@ -184,11 +168,11 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Cow<'_, s
         if overhead <= max_bytes.saturating_sub(end) {
             break fences;
         }
-        let reduced = slack_cut_boundary(source, max_bytes.saturating_sub(overhead));
-        end = if reduced <= start { start } else { reduced };
+        let reduced = line_bounded_prefix(source, max_bytes.saturating_sub(overhead)).len();
+        end = start.max(reduced);
     };
     let mut out = normalize_closing_tabs(
-        slack_line_endings(&source[..end]).into_owned(),
+        normalize_lone_cr(&source[..end]).into_owned(),
         &fences.closes,
     );
     if let Some((_, marker, width)) = fences.dangling {
@@ -197,12 +181,7 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Cow<'_, s
         out.push('\n');
     }
     out.push_str(&truncation_note(end, source.len()));
-    Cow::Owned(out)
-}
-
-fn slack_cut_boundary(source: &str, budget: usize) -> usize {
-    let boundary = source.floor_char_boundary(budget);
-    source[..boundary].rfind('\n').map_or(boundary, |p| p + 1)
+    Some(out)
 }
 
 #[cfg(test)]

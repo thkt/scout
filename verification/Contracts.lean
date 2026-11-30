@@ -1,0 +1,220 @@
+import Std
+
+/- Run with lean +leanprover/lean4:v4.36.0 verification/Contracts.lean.
+   These are models of local decisions. Contracts.md states their correspondence
+   to the Rust code and the assumptions about external operations. -/
+namespace Scout
+
+-- markdown::line_bounded_prefix: the UTF-8 prefix ends at floor; lfEnd is
+-- one past the last LF in that prefix, or floor when there is none.
+def cut (length budget lfEnd : Nat) := if length ≤ budget then length else lfEnd
+
+theorem slack_cut_agrees (n budget lfEnd : Nat) (h : budget < n) :
+    cut n budget lfEnd = lfEnd := by simp [cut, Nat.not_le_of_lt h]
+
+theorem cut_bound (n budget floor lfEnd : Nat)
+    (hf : floor ≤ budget) (hl : lfEnd ≤ floor) : cut n budget lfEnd ≤ budget := by
+  unfold cut
+  split <;> omega
+
+-- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
+-- before endPos. Nat subtraction models saturating_sub.
+theorem slack_cut_decreases (budget endPos start width reduced : Nat)
+    (he : endPos ≤ budget) (hs : start < endPos)
+    (noRoom : budget - endPos < width + 2)
+    (hr : reduced ≤ budget - (width + 2)) :
+    max start reduced < endPos := by omega
+
+theorem slack_closed_body_fits (budget endPos width : Nat)
+    (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
+    endPos + 1 + width + 1 ≤ budget := by omega
+
+-- retry_with_rate_limit. The last attempt returns its own result.
+def attempts (again : Nat → Bool) : Nat → Nat
+  | 0 => 1
+  | n + 1 => if again n then 1 + attempts again n else 1
+
+theorem retry_budget (again : Nat → Bool) (n : Nat) :
+    1 ≤ attempts again n ∧ attempts again n ≤ n + 1 := by
+  induction n with
+  | zero => simp [attempts]
+  | succ n ih => simp only [attempts]; split <;> omega
+
+-- Fetcher::page: the second rendering site is enabled only when the first was skipped.
+def browserSites (early raw thin : Bool) :=
+  early.toNat + (!early && !raw && thin).toNat
+
+theorem at_most_one_render (early raw thin : Bool) : browserSites early raw thin ≤ 1 := by
+  cases early <;> cases raw <;> cases thin <;> decide
+
+-- SearchResults::fetch_pages partitions the ranked results after sorting.
+theorem research_accounts_for_each (outcomes : List Bool) :
+    (outcomes.filter id).length + (outcomes.filter (! ·)).length = outcomes.length := by
+  induction outcomes with
+  | nil => rfl
+  | cons b rest ih => cases b <;> simp_all <;> omega
+
+-- Degradation starts with empty vectors. Each successful push grows both once.
+inductive Counts : Nat → Nat → Prop
+  | empty : Counts 0 0
+  | push {a b} : Counts a b → Counts (a + 1) (b + 1)
+
+theorem notes_and_reasons {a b} (h : Counts a b) : a = b := by
+  induction h with
+  | empty => rfl
+  | push _ ih => omega
+
+-- repo-read: convert a valid inclusive 1-based range to a half-open slice.
+theorem repo_slice (start stop total : Nat) (hs : 1 ≤ start)
+    (hin : start ≤ total) (ordered : start ≤ stop) :
+    start - 1 < min stop total ∧ min stop total ≤ total := by omega
+
+-- A tree entry survives only when it satisfies every selected filter.
+def treeKeep (blob path glob : Bool) := blob && path && glob
+theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔
+    b = true ∧ p = true ∧ g = true := by cases b <;> cases p <;> cases g <;> decide
+
+-- repo-overview: a list section records one note/reason for a failed query.
+theorem failed_sections (flags : List Bool) :
+    (flags.filter id).length ≤ flags.length := List.length_filter_le ..
+
+-- read_rest_capped: successful loop boundary, including EOF.
+def acceptChunk (cap used chunk : Nat) : Option Nat :=
+  if used + chunk > cap then none else some (used + chunk)
+theorem accepted_chunk_bounded {cap used chunk next : Nat}
+    (h : acceptChunk cap used chunk = some next) : next ≤ cap := by
+  unfold acceptChunk at h
+  split at h <;> simp_all
+
+-- Bounded page iteration: MoreWithoutCursor terminates even on the last page.
+inductive PageAction | done | missing | cap | next deriving DecidableEq
+def replyPage (more cursor last : Bool) :=
+  if !more then PageAction.done else if !cursor then .missing else if last then .cap else .next
+theorem page_continues_iff (m c l : Bool) :
+    replyPage m c l = .next ↔ m = true ∧ c = true ∧ l = false := by
+  cases m <;> cases c <;> cases l <;> decide
+
+-- A single stdin buffer can be consumed at most once across any number of args.
+def stdinUses (available : Bool) : List Bool → Nat
+  | [] => 0
+  | wants :: rest => if wants then (if available then 1 + stdinUses false rest else 0) else stdinUses available rest
+theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
+  induction xs generalizing a with
+  | nil => simp [stdinUses]
+  | cons w rest ih =>
+    have h := ih false
+    have k := ih true
+    cases w <;> cases a <;> simp_all [stdinUses]
+
+-- Old watch::Sender::send stores nothing at zero receivers. send_replace stores
+-- the new value for any receiver count. No transition resets it during a run.
+def signalState (replace : Bool) (receivers : Nat) (old : Bool) :=
+  if replace || receivers != 0 then true else old
+
+example : signalState false 0 false = false := rfl
+theorem sticky_interrupt (receivers : Nat) (old : Bool) :
+    signalState true receivers old = true := by simp [signalState]
+
+-- A fence of width max(2,longest)+1 exceeds every backtick run of the body.
+theorem fence_wider (longest run : Nat) (h : run ≤ longest) :
+    run < max 2 longest + 1 ∧ 3 ≤ max 2 longest + 1 := by omega
+
+-- GitHub inline content is present exactly when the field is nonempty.
+def needsBlob (inlineSize : Option Nat) := inlineSize.getD 0 == 0
+theorem blob_request_iff (size : Option Nat) :
+    needsBlob size = true ↔ size = none ∨ size = some 0 := by
+  cases size <;> simp [needsBlob]
+
+-- search returns the Brave list as-is, including its order and duplicates.
+def searchResults (web : Option (List α)) : List α := web.getD []
+theorem search_order (rows : List α) : searchResults (some rows) = rows := rfl
+example : searchResults (α := Nat) none = searchResults (some []) := rfl
+
+-- normalization is one input character to one output character. The byte
+-- widths also agree, so every following source offset remains usable.
+def normalizeCR (c : Char) (next : Option Char) : Char :=
+  if c = '\r' ∧ next ≠ some '\n' then '\n' else c
+
+theorem cr_width (c : Char) (next : Option Char) :
+    (normalizeCR c next).utf8Size = c.utf8Size := by
+  unfold normalizeCR
+  split
+  · rename_i h
+    rw [h.1]
+    decide
+  · rfl
+
+theorem remaining_cr (c : Char) (next : Option Char) :
+    normalizeCR c next = '\r' ↔ c = '\r' ∧ next = some '\n' := by
+  by_cases hc : c = '\r' <;> by_cases hn : next = some '\n' <;> simp [normalizeCR, hc, hn]
+
+def normalizedChars : List Char → List Char
+  | [] => []
+  | c :: cs => normalizeCR c cs.head? :: normalizedChars cs
+
+theorem prefix_offsets_preserved (chars : List Char) (k : Nat) :
+    ((normalizedChars chars).take k).map Char.utf8Size =
+    (chars.take k).map Char.utf8Size := by
+  induction chars generalizing k with
+  | nil => simp [normalizedChars]
+  | cons c cs ih =>
+    cases k <;> simp [normalizedChars, cr_width, ih]
+
+-- A slice that already fits can end with a partial line. This witness explains
+-- why reusing the Slack cut rule elsewhere needs the truncation precondition.
+example : cut 3 3 2 ≠ 2 := by decide
+
+-- tools::typo: each admitted DP computation spends its full rectangular
+-- interior. A rejected computation exits before touching the matrix.
+def remainingCells : Nat → List Nat → Option Nat
+  | left, [] => some left
+  | left, cost :: rest =>
+    if cost ≤ left then remainingCells (left - cost) rest else none
+
+theorem dp_budget {left after : Nat} (costs : List Nat)
+    (ok : remainingCells left costs = some after) : costs.sum + after = left := by
+  induction costs generalizing left with
+  | nil => simp_all [remainingCells]
+  | cons c cs ih =>
+    simp only [remainingCells] at ok
+    split at ok
+    · have tail := ih ok
+      simp only [List.sum_cons]
+      omega
+    · contradiction
+
+-- Connection::navigate requires the matching frame AND loader before DOM read.
+def loaded (events : List (Nat × Nat)) (frame loader : Nat) :=
+  events.contains (frame, loader)
+theorem loader_matches (events : List (Nat × Nat)) (frame loader : Nat) :
+    loaded events frame loader = true ↔ (frame, loader) ∈ events := by simp [loaded]
+
+-- Proxy dial allocation never divides by zero and never schedules more than
+-- the remaining duration. Units here are ticks of the same duration.
+theorem dial_budget (count i remaining minimum : Nat) (hi : i < count) :
+    0 < count - i ∧ min (max (remaining / (count - i)) minimum) remaining ≤ remaining := by
+  constructor
+  · omega
+  · exact Nat.min_le_right ..
+
+-- write_all then sync_all: success requires both. Cleanup is a separate
+-- fallible OS operation; a write failure plus failed unlink can leave a file.
+def saveOK (created written synced : Bool) := created && written && synced
+theorem save_success (c w s : Bool) : saveOK c w s = true ↔
+    c = true ∧ w = true ∧ s = true := by cases c <;> cases w <;> cases s <;> decide
+
+-- Numeric proof uses the disjoint first octets of the four raster signatures.
+-- GIF's two versions share the same format tag.
+def imageFirst (fmt : Fin 4) : Nat := [0x89, 0xff, 0x47, 0x52][fmt.val]!
+theorem unique_image_prefix : ∀ a b : Fin 4, imageFirst a = imageFirst b → a = b := by decide
+
+-- A paused request arriving at capacity waits for one pending check before
+-- inserting its own. No other branch can push a pending check.
+theorem pending_checks (n cap : Nat) (positive : 0 < cap) (bounded : n ≤ cap) :
+    (if n = cap then n - 1 else n) + 1 ≤ cap ∧ (n = cap → 0 < n) := by
+  split <;> omega
+
+-- GitHub reset and HTTP-date Retry-After use the same saturating difference.
+theorem expired_hint (target now : Nat) : target - now = 0 ↔ target ≤ now := by omega
+
+end Scout

@@ -311,13 +311,16 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
         .and(query_param("cursor", "PAGE2"))
-        .respond_with(replies_page(
-            &json!([
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
                 {"user": "U3", "text": "second reply", "ts": "1000.000003"}
-            ]),
-            "",
-        ))
+            ],
+            "has_more": false,
+            "response_metadata": {"next_cursor": "stale"}
+        })))
+        .expect(1)
         .mount(&server)
         .await;
     mount_users_info_resolving(&server).await;
@@ -331,7 +334,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),
-        "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in mentions_beyond_fifty_users_are_flagged_capped_and_exactly_fifty_are_not)"
+        "has_more=false ends paging even when a stale cursor remains"
     );
     let out = outcome.markdown;
     assert!(
@@ -351,15 +354,15 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
         return;
     };
     let parent_ts = "1000.000001";
-    mount_get(
-        &server,
-        "/conversations.replies",
-        replies_page(
+    Mock::given(method("GET"))
+        .and(path("/conversations.replies"))
+        .respond_with(replies_page(
             &json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
             "MORE",
-        ),
-    )
-    .await;
+        ))
+        .expect(SLACK_MAX_REPLY_PAGES as u64)
+        .mount(&server)
+        .await;
     mount_users_info_resolving(&server).await;
 
     let client = SlackClient::with_base_url(test_client(), &server.uri());

@@ -92,7 +92,7 @@ impl Scout {
         };
 
         let hint = params.encoding.as_deref();
-        let encoded = github.file_body(repo, &contents).await?;
+        let encoded = github.file_body(repo, contents).await?;
         let decode_result = github::decode_content(&encoded, hint)?;
         let encoding_label = match decode_result.source {
             github::encoding::DetectionSource::Detected if decode_result.encoding == "utf-8" => {
@@ -229,7 +229,7 @@ async fn fetch_readme(
             return failed("Could not fetch README", DegradedReason::ReadmeFetchFailed);
         }
     };
-    let encoded = match github.file_body(repo, &entry).await {
+    let encoded = match github.file_body(repo, entry).await {
         Ok(body) if body.is_empty() => return None,
         Ok(body) => body,
         Err(e) => {
