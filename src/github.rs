@@ -234,7 +234,6 @@ impl GitHubClient {
         repo: RepoRef<'_>,
         per_page: PerPage,
     ) -> Result<Vec<IssueInfo>, GitHubError> {
-        // source: https://docs.github.com/en/rest/issues/issues#list-repository-issues
         let issues: Vec<IssueInfo> = self
             .get_json(&format!(
                 "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page={per_page}"
