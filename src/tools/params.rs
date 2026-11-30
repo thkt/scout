@@ -2,6 +2,11 @@ use clap::{Args, Subcommand};
 
 use crate::search::Lang;
 
+pub(super) const QUERY: &str = "QUERY";
+pub(super) const URL: &str = "URL";
+pub(super) const OWNER_REPO: &str = "OWNER/REPO";
+pub(super) const FILE_PATH: &str = "FILE_PATH";
+
 #[derive(Subcommand)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) enum Command {
@@ -33,6 +38,7 @@ Environment:
                         macOS reads the Keychain item of this service name.")]
 pub(crate) struct SearchParams {
     /// Search query
+    #[arg(value_name = QUERY)]
     pub(super) query: Option<String>,
     /// Search language
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
@@ -56,6 +62,7 @@ Environment:
                When unset, macOS reads the Keychain item of this service name.")]
 pub(crate) struct FetchParams {
     /// URL to fetch (must be HTTP or HTTPS)
+    #[arg(value_name = URL)]
     pub(super) url: Option<String>,
     /// Force JavaScript rendering via headless Chrome / CDP (requires the `js-rendering` build feature and Chrome/Chromium). Usually unnecessary — auto-detected for SPA pages and pages with too little extracted content.
     #[arg(long)]
@@ -99,6 +106,7 @@ Environment:
                         macOS reads the Keychain item of this service name.")]
 pub(crate) struct ResearchParams {
     /// Research query
+    #[arg(value_name = QUERY)]
     pub(super) query: Option<String>,
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
@@ -123,6 +131,7 @@ Environment:
   GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
 pub(crate) struct RepoTreeParams {
     /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
+    #[arg(value_name = OWNER_REPO)]
     pub(super) repository: Option<String>,
     /// Git ref: branch name, tag, or commit SHA
     #[arg(long, name = "ref")]
@@ -151,8 +160,10 @@ Environment:
   GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
 pub(crate) struct RepoReadParams {
     /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
+    #[arg(value_name = OWNER_REPO)]
     pub(super) repository: Option<String>,
     /// File path within the repository (e.g., "src/index.ts")
+    #[arg(value_name = FILE_PATH)]
     pub(super) path: Option<String>,
     /// Git ref: branch name, tag, or commit SHA
     #[arg(long, name = "ref")]
@@ -186,6 +197,7 @@ Environment:
   GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
 pub(crate) struct RepoOverviewParams {
     /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
+    #[arg(value_name = OWNER_REPO)]
     pub(super) repository: Option<String>,
 }
 

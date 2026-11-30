@@ -451,3 +451,43 @@ async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
         "TIMEOUT"
     );
 }
+
+/// Each positional's missing-argument error names it with the same value name
+/// that `--help` shows, and that value name is the agreed one.
+#[test]
+fn missing_positional_error_names_the_argument_as_help_does() {
+    use std::process::Stdio;
+
+    for (command, args, value_name) in [
+        ("search", vec![], "QUERY"),
+        ("research", vec![], "QUERY"),
+        ("fetch", vec![], "URL"),
+        ("repo-tree", vec![], "OWNER/REPO"),
+        ("repo-overview", vec![], "OWNER/REPO"),
+        ("repo-read", vec![], "OWNER/REPO"),
+        ("repo-read", vec!["owner/repo"], "FILE_PATH"),
+    ] {
+        let help = scout().args([command, "--help"]).output().unwrap();
+        let help = String::from_utf8_lossy(&help.stdout);
+        let usage = help
+            .lines()
+            .find(|line| line.starts_with("Usage:"))
+            .unwrap_or_else(|| panic!("{command} help has no Usage line:\n{help}"));
+        assert!(
+            usage.contains(&format!("[{value_name}]")),
+            "{command} usage must show [{value_name}]: {usage}"
+        );
+
+        let output = scout()
+            .arg(command)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("Pass <{value_name}>")),
+            "{command} {args:?} error must name <{value_name}>:\n{stderr}"
+        );
+    }
+}
