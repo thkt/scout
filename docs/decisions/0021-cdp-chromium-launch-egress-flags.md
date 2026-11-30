@@ -10,14 +10,14 @@ decision-makers: thkt (project owner)
 
 scout の `js-rendering` 経路は chromium を CDP 経由で起動し JS を実行してページを描画する。chromium は単なる HTTP client と違い、ページ JS が `fetch` / WebRTC / DNS prefetch などで scout の意図しない egress を発生させうる。SSRF 防御 (ADR-0001, ADR-0012) は scout 自身の HTTP 経路を connect-time IP guard で守るが、chromium は別プロセスで自前のネットワークスタックを持つため、その egress は起動フラグでしか制御できない。さらに chromium の既定起動には telemetry・更新確認・background networking など、headless 自動化に不要かつ egress を増やす機能が含まれる。
 
-scout は `src/fetch/cdp/launch.rs` の `build_launch_args` で固定フラグ集合を渡す。フラグは (1) background egress を止める hardening 群と (2) chromium の全 TCP egress を scout の loopback SOCKS5 proxy へ強制し connect-time IP を再検証する proxy 群 (issue #201) の二本柱である。このフラグ集合と選定方針が ADR として記録されておらず、コードは存在しない `spec.md` の "Chrome Launch Flags table" を参照したままになっている。
+scout は `src/fetch/cdp/launch.rs` の `build_launch_args` で固定フラグ集合を渡す。フラグは (1) background egress を止める hardening 群と (2) chromium の全 TCP egress を scout の loopback SOCKS5 proxy へ強制し connect-time IP を再検証する proxy 群 (issue #201) の二本柱である。このフラグ集合と選定方針が ADR として記録されていない。
 
 ## Decision Drivers
 
 - ページ JS が起こす egress を scout の制御下に置き、SSRF 境界 (ADR-0001/0012) の趣旨を chromium プロセスにも及ぼす
 - headless 自動化に不要な background 通信 (telemetry, 更新確認, prefetch, WebRTC) を止め egress を減らす
 - DNS rebinding を塞ぐため、target host の名前解決を chromium ではなく proxy 側で行う
-- 起動フラグを単一箇所に集約し、各フラグの根拠を追える (存在しない spec への dangling 参照を解消)
+- 起動フラグを単一箇所に集約し、各フラグの根拠を追える
 
 ## Considered Options
 
@@ -27,7 +27,7 @@ scout は `src/fetch/cdp/launch.rs` の `build_launch_args` で固定フラグ�
 
 ## Decision Outcome
 
-Chosen option: Option A。`build_launch_args(proxy_port)` (`src/fetch/cdp/launch.rs`) が固定フラグ集合を組み立てる。hardening 群は `--headless=new` で headless 化し、`--disable-webrtc` / `--disable-background-networking` / `--disable-features=DnsOverHttps` / `--disable-domain-reliability` / `--no-pings` / `--disable-extensions` / `--no-first-run` / `--disable-default-apps` で background egress と副作用を止める。proxy 群は `--proxy-server=socks5://127.0.0.1:{proxy_port}` で全 TCP egress を scout の loopback SOCKS5 proxy へ流し (SOCKS5 なので host 解決を proxy 側が行い DNS rebinding を塞ぐ)、`--proxy-bypass-list=<-loopback>` で chromium の暗黙の loopback / link-local (169.254/16 = IMDS) DIRECT bypass を打ち消してそれらも proxy 経由にし、`--disable-quic` で TCP SOCKS5 が傍受できない QUIC/UDP egress を止める。proxy を通った egress は connect-time に再検証され (ADR-0012)、scout HTTP 経路と同じ SSRF 境界が chromium にも及ぶ。各フラグの根拠は本 ADR とコード近傍コメントに置き、`spec.md` への dangling 参照を本 ADR で置き換える。
+Chosen option: Option A。`build_launch_args(proxy_port)` (`src/fetch/cdp/launch.rs`) が固定フラグ集合を組み立てる。hardening 群は `--headless=new` で headless 化し、`--disable-webrtc` / `--disable-background-networking` / `--disable-features=DnsOverHttps` / `--disable-domain-reliability` / `--no-pings` / `--disable-extensions` / `--no-first-run` / `--disable-default-apps` で background egress と副作用を止める。proxy 群は `--proxy-server=socks5://127.0.0.1:{proxy_port}` で全 TCP egress を scout の loopback SOCKS5 proxy へ流し (SOCKS5 なので host 解決を proxy 側が行い DNS rebinding を塞ぐ)、`--proxy-bypass-list=<-loopback>` で chromium の暗黙の loopback / link-local (169.254/16 = IMDS) DIRECT bypass を打ち消してそれらも proxy 経由にし、`--disable-quic` で TCP SOCKS5 が傍受できない QUIC/UDP egress を止める。proxy を通った egress は connect-time に再検証され (ADR-0012)、scout HTTP 経路と同じ SSRF 境界が chromium にも及ぶ。各フラグの根拠は本 ADR とコード近傍コメントに置く。
 
 Option B は telemetry / prefetch / WebRTC を放置し scout の egress 制御方針に反するため却下。Option C は chromium の egress が scout の SSRF guard を迂回し、ページ JS が内部サービスへ到達しうるため却下。
 
@@ -89,10 +89,6 @@ background egress は止めるが proxy 強制をしない。
 ### SSRF 境界との関係
 
 ADR-0001 / ADR-0012 は scout HTTP 経路の SSRF を connect-time IP guard で守る。chromium は別プロセスのため、proxy フラグで全 egress を scout の loopback SOCKS5 proxy へ寄せ、proxy が connect-time に同じ guard を適用する (`src/fetch/cdp/launch.rs` の `check_browser_request` の subrequest scheme 判定も併用)。本 ADR はこの launch フラグ層を扱う。
-
-### 参照切れの解消
-
-`src/fetch/cdp/launch.rs` の `build_launch_args` の doc comment は、存在しない `spec.md` の "Chrome Launch Flags table" を参照していた。その表はリポジトリに無く、launch フラグの決定根拠は本 ADR が単一の真実源として置き換える。source コメントの参照差し替えは横流しタスクで追跡する。(2026-11-10 確認: `spec.md` への参照は `src/` に残っていない。)
 
 ### 参照
 

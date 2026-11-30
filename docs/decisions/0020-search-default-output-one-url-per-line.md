@@ -77,8 +77,6 @@ markdown 自体を構造化配列にする。
 | markdown   | `sources` の url を `\n` 連結 (1 行 1 URL、装飾なし) | 次の fetch 入力、shell パイプ  |
 | data       | `{ "query", "sources" }` (sources は構造化全体)      | メタが要る consumer (`--json`) |
 
-`search` の冒頭コメント: "Default output: one URL per line, no markdown decoration. OUTCOME.md: AI agents receive raw source URLs without intermediate summary."
-
 ### 参照
 
 - `src/tools/query.rs` の `search` ハンドラ
@@ -86,8 +84,3 @@ markdown 自体を構造化配列にする。
 - `src/lib.rs` の `write_output` (空出力の保持)
 - ADR-0010 (JSON envelope。markdown / data の二面性契約)
 - [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 keep #8 / #15)
-
-## Addendum (2026-11-10): 消えた参照
-
-- `search_does_not_traverse_engine_path` は存在しない。`search` が research の engine 経路を通らないことを単独で確かめるテストは無い
-- 参照に引用した `search` の冒頭コメント ("Default output: one URL per line, …") は source から消えている。出力契約の一次ソースは `src/tools/query_tests.rs` の `search_returns_plain_url_list` である
