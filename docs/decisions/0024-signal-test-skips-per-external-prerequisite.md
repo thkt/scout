@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "deprecated"
 date: 2026-08-06
 decision-makers: thkt (project owner)
 ---
 
 # Signal Test Skips per External Prerequisite
+
+> **Deprecated (2026-11-30)**: この規約は `src/test_support.rs` の crate doc へ移した。以降はそちらを正とする。本文の「本 DR 時点で他に 0 件」は古く、2026-11-30 時点の `#[ignore` は src/ に 7 件 (`src/fetch/js_fallback_tests.rs` に 6 件、`src/fetch/cdp/cdp_integration_tests.rs` に 1 件)、tests/ に 0 件で、7 件とも `requires chromium` である。
 
 ## Context and Problem Statement
 

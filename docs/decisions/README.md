@@ -29,11 +29,11 @@ This directory contains important decisions about the project.
 | [0021](0021-cdp-chromium-launch-egress-flags.md) | CDP Chromium Launch Egress Flags | accepted | 2026-06-24 |
 | [0022](0022-slack-user-token-prefix-enforced-at-construction.md) | Slack User-Token Prefix Enforced at Construction | accepted | 2026-06-24 |
 | [0023](0023-proxy-egress-delegation-for-fetch.md) | Proxy Egress Delegation for Fetch | accepted | 2026-07-21 |
-| [0024](0024-signal-test-skips-per-external-prerequisite.md) | Signal Test Skips per External Prerequisite | accepted | 2026-08-06 |
+| [0024](0024-signal-test-skips-per-external-prerequisite.md) | Signal Test Skips per External Prerequisite | deprecated | 2026-08-06 |
 | [0025](0025-span-newline-preserved-inside-pre.md) | Span Newline Preserved Inside `<pre>` | superseded by DR-0036 | 2026-08-14 |
 | [0026](0026-pre-body-rebuilt-from-dom.md) | Pre Body Rebuilt from DOM, Not Reverse-Escaped from htmd's Walked Text | superseded by DR-0036 | 2026-08-14 |
 | [0027](0027-fetch-body-line-break-handling.md) | Fetch Body Line-Break Handling: Paragraph Folding as Contract, `<br>`/`<pre>` as the Named Exceptions | accepted | 2026-08-14 |
-| [0028](0028-dr-code-refs-by-symbol-name.md) | DR のコード参照はシンボル名で指す | accepted | 2026-08-18 |
+| [0028](0028-dr-code-refs-by-symbol-name.md) | DR のコード参照はシンボル名で指す | deprecated | 2026-08-18 |
 | [0029](0029-explicit-plain-text-fetch.md) | 明示的な text/plain を HTML として解釈しない | superseded by DR-0034 | 2026-10-08 |
 | [0030](0030-research-search-failure-markdown-warning.md) | Show research search failures in default Markdown | accepted | 2026-10-08 |
 | [0031](0031-close-report-body-code-fences.md) | Close code fences at report body boundaries | accepted | 2026-10-08 |
@@ -56,6 +56,10 @@ This project uses [MADR (Markdown Any Decision Records)](https://adr.github.io/m
 ```bash
 /dr "Decision Title"
 ```
+
+### Writing a DR
+
+When a DR cites code, write the file path and a symbol name, such as `get_json_once` in `src/github.rs` or a test id such as `[T-FC038]`, never a line number. Line numbers rot silently: once the code moves, the number points at a different declaration and the reader cannot tell. A removed symbol instead makes a search return nothing, so the broken reference shows. A sentence that records, with a date, where something stood at that time may keep its line numbers.
 
 ### Status Meanings
 
