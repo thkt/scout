@@ -1,8 +1,5 @@
 use super::test_helpers::{article, assert_bodies, convert};
 
-/// Fence width and language.
-/// Literal backticks and backslashes.
-/// Child and sibling whitespace.
 #[test]
 fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
     assert_bodies(&[
@@ -63,7 +60,6 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
     ]);
 }
 
-/// A nested pre must stay inside its list item.
 #[test]
 fn li_pre_stays_in_the_same_item_as_the_list_marker() {
     let article = article("<ul><li>intro<pre><code>line1\nline2</code></pre></li></ul>");
@@ -101,8 +97,6 @@ fn li_pre_stays_in_the_same_item_as_the_list_marker() {
     }
 }
 
-/// A backtick-led text node after an element child survives
-/// unescaped when its pre is nested inside another pre.
 #[test]
 fn backtick_led_text_in_a_nested_pre_survives_unescaped() {
     let article = article("<pre><pre>abc<span>X</span>`def</pre></pre>");
@@ -120,7 +114,6 @@ fn backtick_led_text_in_a_nested_pre_survives_unescaped() {
     );
 }
 
-/// Adjacent block children must not accumulate extra blank lines.
 #[test]
 fn adjacent_block_children_boundary_keeps_newlines_capped_at_two() {
     let article = article("<pre><div>ALPHA</div><div>BETA</div></pre>");

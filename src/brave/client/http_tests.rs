@@ -16,11 +16,9 @@ fn ok_body() -> serde_json::Value {
     })
 }
 
-/// Observe the language, endpoint, header
-/// and completion metadata on the request that returns the results.
 #[tracing_test::traced_test]
 #[tokio::test]
-async fn search_request_for_each_language() {
+async fn search_sends_each_language_filter_with_the_key_and_logs_completion() {
     let Some(server) = try_spawn_mock_server("brave::http").await else {
         return;
     };
@@ -65,7 +63,6 @@ async fn search_request_for_each_language() {
     assert_eq!(languages, [None, Some("ja".into()), Some("en".into())]);
 }
 
-/// The first retryable status is followed by actual success.
 #[tokio::test]
 async fn search_retries_then_reads_the_successful_response() {
     let Some(server) = try_spawn_mock_server("brave::retry_success").await else {
@@ -91,8 +88,6 @@ async fn search_retries_then_reads_the_successful_response() {
     }
 }
 
-/// Error payloads and
-/// diagnostics survive retries; caller errors stop at the first request.
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn persistent_status_returns_the_expected_error_and_request_count() {
@@ -144,14 +139,11 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
     assert!(logs_contain("delay_ms=1000"));
 }
 
-/// An oversized successful payload returns ResponseTooLarge
-/// after one request; retry cannot shrink a contract-violating response.
 #[tokio::test]
-async fn search_oversized_body_returns_too_large() {
+async fn oversized_success_payload_is_rejected_after_one_request() {
     let Some(server) = try_spawn_mock_server("brave::http").await else {
         return;
     };
-    // 1 MiB + 1 byte trips the cap regardless of pre-check vs chunk path.
     let body = vec![b'x'; MAX_API_RESPONSE_BYTES + 1];
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
@@ -168,8 +160,6 @@ async fn search_oversized_body_returns_too_large() {
     );
 }
 
-/// A malformed response preserves the parse
-/// diagnostic and logs the query length.
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn malformed_json_returns_and_logs_the_parse_error() {
@@ -209,11 +199,8 @@ async fn malformed_json_returns_and_logs_the_parse_error() {
     );
 }
 
-/// `build_url` on the production base appends `q` and then
-/// `search_lang` as form-encoded query pairs, and an empty query still sends
-/// `q=`.
 #[test]
-fn build_url_appends_form_encoded_pairs_to_the_production_base() {
+fn request_url_carries_the_form_encoded_query_and_language_on_the_production_base() {
     let base = api_base();
     assert_eq!(
         build_url(&base, "a b&c/d=é+?#", Lang::Ja).as_str(),

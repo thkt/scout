@@ -59,9 +59,8 @@ fn overview_with_readme(readme: &str) -> String {
     .markdown()
 }
 
-/// Absent metadata omits rows and optional sections.
 #[test]
-fn overview_metadata_and_empty_sections() {
+fn overview_omits_rows_and_sections_for_absent_metadata() {
     let minimal = RepoInfo {
         full_name: "o/r".into(),
         description: None,
@@ -97,9 +96,8 @@ fn overview_metadata_and_empty_sections() {
     );
 }
 
-/// Each populated section prints its own row.
 #[test]
-fn overview_list_rows_show_optional_details() {
+fn overview_list_rows_show_draft_author_labels_and_prerelease() {
     let mut report = overview();
     report.pulls.push(PullInfo {
         draft: Some(true),
@@ -131,9 +129,8 @@ fn overview_list_rows_show_optional_details() {
     assert!(report.markdown().ends_with("\n\n## Recent Issues\n\n- [#5](https://github.com/o/r/issues/5) Bug \\(bug, urgent\\) — @reporter\n\n"));
 }
 
-/// Escape each field independently.
 #[test]
-fn overview_escapes_metadata_and_description() {
+fn overview_escapes_pipes_in_description_language_and_branch() {
     for (field, input, expected) in [
         ("description", "col1 | col2", r"col1 \| col2"),
         ("language", "Rust | Go", r"Rust \| Go"),
@@ -153,9 +150,8 @@ fn overview_escapes_metadata_and_description() {
     }
 }
 
-/// Link syntax in an issue or pull title remains text.
 #[test]
-fn overview_escapes_titles_under_their_list_headings() {
+fn link_syntax_in_issue_and_pull_titles_stays_text() {
     let mut report = overview();
     report.issues.push(issue(
         1,
@@ -192,9 +188,8 @@ fn parse_shown_bytes(output: &str) -> usize {
         .expect("shown bytes should be a number")
 }
 
-/// The README limit counts original bytes and prefers a complete source line.
 #[test]
-fn readme_byte_and_line_boundaries() {
+fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
     let cap = MAX_README_BYTES;
     let prefix = "short\n".repeat((cap - 200) / 6);
     let no_newline = format!("{prefix}{}", "X".repeat(cap + 500 - prefix.len()));
@@ -229,9 +224,8 @@ fn readme_byte_and_line_boundaries() {
     }
 }
 
-/// Only the README's own headings shift.
 #[test]
-fn readme_headings_and_truncation_note() {
+fn only_readme_headings_shift_and_the_truncation_note_is_no_heading() {
     let body = "# Getting Started\n## Install\nRun `cargo install`\n### Config";
     assert!(
         overview_with_readme(body)
@@ -249,9 +243,8 @@ fn readme_headings_and_truncation_note() {
     }
 }
 
-/// A closed code fence preserves YAML markers.
 #[test]
-fn readme_markers_in_prose_and_fences() {
+fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
     let padding = make_readme_bytes(MAX_README_BYTES + 1_000);
     for (body, kept, truncated) in [
         (
@@ -322,7 +315,6 @@ fn assert_overview_lists(output: &str, prefix: &str) {
     );
 }
 
-/// Container syntax adds no closing fence in either size regime.
 #[test]
 fn container_fences_keep_the_readme_separate_from_lists() {
     let line = "ordinary text\n";
@@ -362,14 +354,12 @@ fn container_fences_keep_the_readme_separate_from_lists() {
     }
 }
 
-/// Literal boundaries after cut fences. Keep the conservative
-/// whole-body YAML fallback.
 #[test]
 fn truncated_fences_keep_overview_sections_independent() {
     let mut report = overview_with_lists();
-    // Invalid Markdown fence syntax still triggers conservative YAML defense.
-    let readme = "```\n---\n```\n\n```` ``` ```` before marker\n... tail";
-    report.readme = Some(readme.into());
+    let invalid_fence_syntax_still_gets_the_whole_body_yaml_defense =
+        "```\n---\n```\n\n```` ``` ```` before marker\n... tail";
+    report.readme = Some(invalid_fence_syntax_still_gets_the_whole_body_yaml_defense.into());
     let output = report.markdown();
     assert!(output.contains("```\n***\n```"));
     assert!(output.contains("*** tail\n\n## Recent Issues\n"));

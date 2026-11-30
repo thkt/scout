@@ -24,9 +24,8 @@ async fn assert_github_timeout(test_name: &str, command: Command) {
     assert_eq!(err.exit_code(), 124);
 }
 
-/// Slow repo-tree requests return the command's timeout error.
 #[tokio::test]
-async fn run_repo_tree_times_out_on_slow_github() {
+async fn repo_tree_exits_124_when_github_answers_after_the_timeout() {
     let cmd = Command::RepoTree(RepoTreeParams {
         repository: Some("owner/repo".into()),
         ref_: None,
@@ -34,12 +33,11 @@ async fn run_repo_tree_times_out_on_slow_github() {
         pattern: None,
     });
 
-    assert_github_timeout("tools::t_185", cmd).await;
+    assert_github_timeout("tools::repo_tree_timeout", cmd).await;
 }
 
-/// Slow repo-read requests return the command's timeout error.
 #[tokio::test]
-async fn run_repo_read_times_out_on_slow_github() {
+async fn repo_read_exits_124_when_github_answers_after_the_timeout() {
     let cmd = Command::RepoRead(RepoReadParams {
         repository: Some("owner/repo".into()),
         path: Some("README.md".into()),
@@ -48,22 +46,21 @@ async fn run_repo_read_times_out_on_slow_github() {
         encoding: None,
     });
 
-    assert_github_timeout("tools::t_185_read", cmd).await;
+    assert_github_timeout("tools::repo_read_timeout", cmd).await;
 }
 
-/// Slow repo-overview requests return the command's timeout error.
 #[tokio::test]
-async fn run_repo_overview_times_out_on_slow_github() {
+async fn repo_overview_exits_124_when_github_answers_after_the_timeout() {
     let cmd = Command::RepoOverview(RepoOverviewParams {
         repository: Some("owner/repo".into()),
     });
 
-    assert_github_timeout("tools::t_185_overview", cmd).await;
+    assert_github_timeout("tools::repo_overview_timeout", cmd).await;
 }
 
 #[tokio::test]
-async fn repo_overview_404_skips_remaining_apis() {
-    let Some(server) = try_spawn_mock_server("tools::t_001").await else {
+async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
+    let Some(server) = try_spawn_mock_server("tools::repo_overview_missing_repo").await else {
         return;
     };
 
@@ -84,11 +81,8 @@ async fn repo_overview_404_skips_remaining_apis() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-/// All optional requests must be in flight together.
-/// If README needs a blob, the lists wait for its request and the blob waits
-/// for theirs: either sequential scheduling mistake stalls this fixture.
 #[tokio::test]
-async fn repo_overview_parallel_after_get_repo() {
+async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
     use crate::test_support::http_fixture::HttpFixture;
     use serde_json::json;
 

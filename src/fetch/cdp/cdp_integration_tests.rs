@@ -12,9 +12,8 @@ use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 use tokio::time::{Instant, advance, pause, sleep};
 
-/// Injected reap command completes signal drain and cleans its group/profile.
 #[tokio::test]
-async fn signal_drain_completion_cleans_browser_group_and_profile() {
+async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
     for signal in [InterruptSignal::Sigint, InterruptSignal::Sigterm] {
         let browser = FakeBrowser::new(false);
         let (cancel, mut rx) = watch::channel(false);
@@ -51,9 +50,8 @@ async fn signal_drain_completion_cleans_browser_group_and_profile() {
     }
 }
 
-/// DevTools URL timeout cleans the owned group and profile.
 #[tokio::test]
-async fn internal_devtools_timeout_cleans_browser_group_and_profile() {
+async fn devtools_url_timeout_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::new(false);
     let (cancel, _rx) = watch::channel(false);
     let url = ValidatedUrl::for_test("https://example.com");
@@ -70,16 +68,14 @@ async fn internal_devtools_timeout_cleans_browser_group_and_profile() {
         } => {}
     }
     browser.wait_ready();
-    // Only virtualize time after OS resources are demonstrably ready.
     pause();
     advance(CDP_TIMEOUT).await;
     assert_matches!(fetch.await, Err(BrowserError::TimedOut));
     browser.assert_clean();
 }
 
-/// Stderr EOF cleans the owned group and profile.
 #[tokio::test]
-async fn devtools_eof_cleans_browser_group_and_profile() {
+async fn stderr_eof_without_a_devtools_url_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::new(true);
     let (cancel, _rx) = watch::channel(false);
     let error = fetch_with_cdp_with(
@@ -94,7 +90,6 @@ async fn devtools_eof_cleans_browser_group_and_profile() {
     browser.assert_clean();
 }
 
-/// A nonexistent injected browser path reports a chromium spawn failure.
 #[tokio::test]
 async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     let (cancel, _) = watch::channel(false);
@@ -107,7 +102,6 @@ async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     )
     .await
     .expect_err("spawning a nonexistent browser binary must fail");
-    // Distinguish spawn failure from proxy/profile setup errors.
     let BrowserError::ProcessFailed(msg) = &err else {
         panic!("expected ProcessFailed for a nonexistent binary, got {err:?}");
     };
@@ -117,10 +111,8 @@ async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     );
 }
 
-/// Rendered content; deletion of this launch's recorded profile.
-/// Requires real chromium; recording only this profile avoids concurrent fixtures.
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires chromium and access to example.com"]
 async fn chromium_renders_the_page_and_removes_its_profile_dir() {
     let recording = tempdir().expect("profile recorder");
     let profile_record = recording.path().join("profile");
@@ -152,11 +144,9 @@ exec '{browser}' "$@"
     )
     .await
     .expect("fetch_with_cdp should succeed for public URL");
-    // Chrome's own error page can include the requested hostname. The hostname
-    // alone therefore cannot prove the document actually rendered.
     assert!(
         html.contains("Example Domain"),
-        "rendered HTML should contain page content, got {} bytes",
+        "rendered HTML should contain page content, not only the hostname that Chrome's error page also shows; got {} bytes",
         html.len()
     );
     let profile =
@@ -167,10 +157,8 @@ exec '{browser}' "$@"
     );
 }
 
-/// A DevTools endpoint that cannot connect still requires group
-/// cleanup; discovery success alone must not release ownership.
 #[tokio::test]
-async fn devtools_connect_failure_cleans_browser_group_and_profile() {
+async fn unconnectable_devtools_endpoint_leaves_no_browser_group_or_profile() {
     let browser =
         FakeBrowser::with_devtools(false, Some("ws://127.0.0.1:0/devtools/browser/fixture"));
     let (cancel, _rx) = watch::channel(false);

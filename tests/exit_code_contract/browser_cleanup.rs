@@ -1,4 +1,3 @@
-//! Offline CLI acceptance checks for browser cleanup after Future destruction.
 #[path = "../../src/test_support/browser_fixture.rs"]
 mod browser_fixture;
 use super::common;
@@ -12,14 +11,14 @@ use browser_fixture::{FakeBrowser, OwnedScout, wait_scout};
 use rustix::process::{Pid, Signal, kill_process};
 
 fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
-    // Explicit --js must launch the browser even for source-preserving media.
-    let body = b"<catalog><item id=\"42\">fixture</item></catalog>";
+    let source_media_that_only_explicit_js_renders =
+        b"<catalog><item id=\"42\">fixture</item></catalog>";
     let mut response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n",
-        body.len()
+        source_media_that_only_explicit_js_renders.len()
     )
     .into_bytes();
-    response.extend_from_slice(body);
+    response.extend_from_slice(source_media_that_only_explicit_js_renders);
     let Some((proxy, connections, _handle)) = common::spawn_mock_proxy_raw_response(&response)
     else {
         return;
@@ -66,24 +65,19 @@ fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
         "explicit --js must not return the XML source as a successful fetch"
     );
     if signal.is_some() {
-        // No DevTools URL means signal drain must reach its 7s cutoff.
         assert!(
             started.elapsed() >= Duration::from_secs(7),
-            "signal skipped bounded drain"
+            "without a DevTools URL, the signal drain must wait out its 7s cutoff"
         );
     }
     browser.assert_clean();
 }
 
-/// Explicit --js on XML launches the browser; outer timeout returns
-/// 124 and cleans owned PIDs/profile.
 #[test]
 fn outer_fetch_timeout_reaps_browser_descendant_and_profile() {
     run_cleanup(None, 124);
 }
 
-/// Explicit --js on XML launches the browser; both OS signals clean
-/// owned PIDs/profile after the 7s drain cutoff.
 #[test]
 fn signal_drain_cutoff_reaps_browser_descendant_and_profile() {
     for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {

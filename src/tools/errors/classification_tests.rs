@@ -1,9 +1,7 @@
 use super::*;
 
-/// ApiKeyNotSet sets next_step pointing to the BRAVE_SEARCH_API_KEY
-/// env var and to the macOS Keychain item of the same service name
 #[test]
-fn brave_api_key_not_set_has_next_step() {
+fn missing_brave_key_points_to_the_env_var_and_keychain_item() {
     let err = ScoutError::from(BraveError::ApiKeyNotSet);
     let next_step = err.next_step().expect("ApiKeyNotSet carries a next_step");
     assert!(
@@ -16,9 +14,8 @@ fn brave_api_key_not_set_has_next_step() {
     );
 }
 
-/// GitHubError::Forbidden separates GITHUB_TOKEN hint into next_step (not message)
 #[test]
-fn github_forbidden_separates_hint_into_next_step() {
+fn github_forbidden_puts_the_token_scope_hint_in_next_step() {
     let err = ScoutError::from(github::GitHubError::Forbidden("denied".into()));
     assert_eq!(
         err.next_step(),
@@ -57,7 +54,6 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
     );
 }
 
-/// GitHubError::RateLimited without retry_after still suggests setting GITHUB_TOKEN
 #[test]
 fn github_rate_limited_without_retry_after_suggests_token() {
     let err = ScoutError::from(github::GitHubError::RateLimited { retry_after: None });
@@ -83,8 +79,6 @@ fn display_omits_next_step_when_absent() {
     assert_eq!(display, "io failure");
 }
 
-/// HTTP status through each adapter, including 4xx exceptions and range endpoints.
-/// Pin the caller's exit and retry contracts through From.
 #[test]
 fn http_status_table_is_answered_identically_across_backends() {
     for (statuses, kind, exit, retryable) in [
@@ -132,9 +126,8 @@ fn http_status_table_is_answered_identically_across_backends() {
     }
 }
 
-/// GitHub 401 adds an authentication hint to the HTTP status contract.
 #[test]
-fn github_401_classifies_as_usage_error_with_auth_hint() {
+fn github_401_carries_an_authentication_hint() {
     let err = ScoutError::from(github::GitHubError::Api {
         code: 401,
         message: "Bad credentials".into(),
@@ -145,10 +138,8 @@ fn github_401_classifies_as_usage_error_with_auth_hint() {
     );
 }
 
-/// GitHub's not-found hint reaches the JSON field intact.
-/// Render actual errors with and without optional fields, including escaped message bytes.
 #[test]
-fn render_json_error_preserves_fields_and_escapes_message() {
+fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
     let usage = ScoutError::from_classification(
         Classification::new(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
         "did you mean",

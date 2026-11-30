@@ -3,14 +3,14 @@ use std::assert_matches;
 use super::*;
 
 #[tokio::test]
-async fn ssrf_blocks_dns_resolving_to_private_ip() {
+async fn domain_resolving_to_a_private_ip_is_blocked() {
     let resolver = StaticDnsResolver::single("127.0.0.1");
     let result = ssrf_check("https://evil.com/secret", &resolver, &EgressMode::Direct).await;
     assert_matches!(result, Err(FetchError::InternalHost));
 }
 
 #[tokio::test]
-async fn ssrf_allows_dns_resolving_to_public_ip() {
+async fn domain_resolving_to_a_public_ip_passes() {
     let resolver = StaticDnsResolver::single("8.8.8.8");
     let result = ssrf_check("https://example.com/page", &resolver, &EgressMode::Direct).await;
     let validated = result.expect("a domain resolving to a public IP must pass the SSRF check");
@@ -18,25 +18,21 @@ async fn ssrf_allows_dns_resolving_to_public_ip() {
 }
 
 #[tokio::test]
-async fn ssrf_returns_error_on_dns_failure() {
+async fn dns_lookup_failure_returns_a_dns_resolution_error() {
     let resolver = FailingDnsResolver("lookup failed".into());
     let result = ssrf_check("https://example.com/page", &resolver, &EgressMode::Direct).await;
     assert_matches!(result, Err(FetchError::DnsResolution(_)));
 }
 
 #[tokio::test]
-async fn ssrf_skips_dns_for_ip_literals() {
+async fn public_ip_literal_passes_with_an_empty_resolver() {
     let resolver = StaticDnsResolver(vec![]);
     let result = ssrf_check("https://8.8.8.8/page", &resolver, &EgressMode::Direct).await;
     assert!(result.is_ok());
 }
 
-/// A domain resolving to zero addresses (NOERROR + empty A/AAAA) must fail
-/// closed: the `ValidatedUrl` "DNS-checked" invariant is unmet, so an
-/// empty address set must not yield `Ok`. `ssrf_skips_dns_for_ip_literals` above shows the IP
-/// literal path stays `Ok` with the same empty resolver.
 #[tokio::test]
-async fn ssrf_rejects_empty_dns_response() {
+async fn domain_resolving_to_no_addresses_fails_closed() {
     let resolver = StaticDnsResolver(vec![]);
     let result = ssrf_check("https://evil.com/secret", &resolver, &EgressMode::Direct).await;
     assert_matches!(
@@ -46,12 +42,9 @@ async fn ssrf_rejects_empty_dns_response() {
     );
 }
 
-/// The connect-time resolver must reject a host that resolves to a
-/// private IP and emit the `"blocked connect to private IP"` warn, which
-/// distinguishes a working guard from a connect failure that would also error.
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn ssrf_resolver_blocks_connect_to_private_ip() {
+async fn connect_time_resolution_to_a_private_ip_is_blocked_with_a_warning() {
     let resolver = SsrfResolver::new(StaticDnsResolver::single("10.0.0.1"));
     let name = "evil.com".parse::<Name>().unwrap();
     let result = resolver.resolve(name).await;
@@ -62,10 +55,8 @@ async fn ssrf_resolver_blocks_connect_to_private_ip() {
     assert!(logs_contain("blocked connect to private IP"));
 }
 
-/// A host resolving to a public IP passes through, and the resolved address is
-/// returned for reqwest to dial.
 #[tokio::test]
-async fn ssrf_resolver_allows_connect_to_public_ip() {
+async fn connect_time_resolution_to_a_public_ip_returns_that_address() {
     let resolver = SsrfResolver::new(StaticDnsResolver::single("8.8.8.8"));
     let name = "example.com".parse::<Name>().unwrap();
     let addrs: Vec<_> = resolver
@@ -82,7 +73,7 @@ async fn ssrf_resolver_allows_connect_to_public_ip() {
 }
 
 #[test]
-fn redact_strips_userinfo() {
+fn redaction_strips_username_and_password() {
     let url = "https://user:password@example.com/path";
     let safe = redact_url_credentials(url);
     assert!(!safe.contains("user"));
@@ -90,24 +81,20 @@ fn redact_strips_userinfo() {
     assert!(safe.contains("example.com/path"));
 }
 
-/// A URL without userinfo is returned verbatim.
 #[test]
-fn redact_preserves_clean_url() {
+fn redaction_returns_a_url_without_userinfo_verbatim() {
     let url = "https://example.com/path";
     assert_eq!(redact_url_credentials(url), url);
 }
 
-/// Userinfo with a username and no password is still stripped
 #[test]
-fn redact_handles_username_only() {
+fn redaction_strips_a_username_without_password() {
     let url = "https://admin@example.com/";
     let safe = redact_url_credentials(url);
     assert!(!safe.contains("admin"));
     assert!(safe.contains("example.com"));
 }
 
-/// Guards the `Display` impl directly so a future divergence between
-/// `RedactedLogUrl::fmt` and `redact_url_credentials` would be caught.
 #[test]
 fn redacted_log_url_display_strips_userinfo() {
     let formatted = format!("{}", RedactedLogUrl("https://user:secret@example.com/path"));
@@ -116,25 +103,17 @@ fn redacted_log_url_display_strips_userinfo() {
     assert!(formatted.contains("example.com/path"));
 }
 
-/// `url::Url::parse` rejects `file://user:pass@host/path` with `IdnaError`
-/// (file scheme has no userinfo grammar, so `user:pass@host` parses as an
-/// invalid host). The browser-subrequest log path
-/// (`check_browser_request` unrecognized-scheme branch) hands such raw URLs
-/// to redaction; returning the input unchanged on parse failure leaks the
-/// credentials into the log. Redaction must fail closed to `[redacted-url]`.
 #[test]
-fn redact_falls_back_when_unparseable() {
-    let safe = redact_url_credentials("file://user:pass@host/path");
+fn unparseable_url_with_credentials_redacts_to_the_placeholder() {
+    let unparseable_file_url_with_credentials = "file://user:pass@host/path";
+    let safe = redact_url_credentials(unparseable_file_url_with_credentials);
     assert!(!safe.contains("user"), "username leaked: {safe}");
     assert!(!safe.contains("pass"), "password leaked: {safe}");
     assert_eq!(safe, "[redacted-url]");
 }
 
-/// Fail-closed parse handling (`redact_falls_back_when_unparseable`) must not over-redact: a `@` in the
-/// path parses cleanly with an empty username, so the URL is returned
-/// verbatim instead of collapsing to `[redacted-url]`.
 #[test]
-fn redact_preserves_at_sign_outside_userinfo() {
+fn url_with_an_at_sign_in_the_path_is_returned_verbatim() {
     let url = "https://example.com/feed@v2";
     assert_matches!(
         redact_url_credentials(url),

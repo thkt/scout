@@ -2,7 +2,6 @@ use super::common::{assert_proxy_was_dialed, scout_with_env, set_coverage_profil
 use std::ffi::OsStr;
 use std::sync::atomic::AtomicUsize;
 
-/// Child coverage follows the caller's profile setting, including absence.
 #[test]
 fn child_coverage_profile_matches_the_caller() {
     for profile in [None, Some("/tmp/scout-123.profraw")] {

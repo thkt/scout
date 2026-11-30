@@ -1,18 +1,3 @@
-//! SOCKS5 SSRF proxy tests. All offline: rejection cases close before any dial,
-//! and the one validation-pass case
-//! (`t201_3_public_resolution_passes_validation`) exercises `first_blocked_ip`
-//! directly so no real upstream connection is attempted.
-//!
-//! The full-tunnel (SOCKS5 -> real upstream) success path is reached only by
-//! `cdp_integration_tests::chromium_renders_the_page_and_removes_its_profile_dir`,
-//! which fetches example.com through a real chromium and therefore through
-//! this proxy. That coverage is incidental — the test pins rendering and
-//! profile-dir cleanup, not the tunnel — and it runs only under
-//! `--features js-rendering` on a host where `resolve_browser_binary()`
-//! succeeds. A plain `cargo test` reports it as ignored rather than passed, and
-//! CI runs it via `--run-ignored all` (.github/workflows/ci.yml), so a missing
-//! chromium fails CI instead of leaving the tunnel unexercised.
-
 use std::future::pending;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -30,10 +15,8 @@ use super::transport::{dial_and_tunnel, dial_first_reachable};
 use super::{dial_candidates, first_blocked_ip, handle_conn, spawn_ssrf_proxy};
 use crate::fetch::ssrf::{DnsResolver, StaticDnsResolver};
 
-/// SOCKS5 no-auth greeting: VER=5, one method (no-auth).
 const GREETING: [u8; 3] = [0x05, 0x01, 0x00];
 
-/// Build a SOCKS5 CONNECT request for a domain target.
 fn connect_domain(domain: &str, port: u16) -> Vec<u8> {
     let mut req = vec![
         0x05,
@@ -50,9 +33,21 @@ fn connect_domain(domain: &str, port: u16) -> Vec<u8> {
 const CMD_CONNECT: u8 = 0x01;
 const CMD_BIND: u8 = 0x02;
 
-/// Run `handle_conn` against a loopback client that writes `client_bytes`, then
-/// return everything the proxy wrote back (it closes after a rejection reply, so
-/// `read_to_end` terminates).
+const ATYP_IPV4: u8 = 0x01;
+const ATYP_IPV6: u8 = 0x04;
+const ATYP_UNKNOWN: u8 = 0x05;
+
+const REP_GENERAL_FAILURE: u8 = 0x01;
+const REP_NOT_ALLOWED: u8 = 0x02;
+const REP_HOST_UNREACHABLE: u8 = 0x04;
+const REP_COMMAND_NOT_SUPPORTED: u8 = 0x07;
+const REP_ADDRESS_TYPE_NOT_SUPPORTED: u8 = 0x08;
+
+// why-not: bytes the server never reads make macOS reset the socket, which corrupts the client's read_to_end
+fn request_header_without_address(version: u8, command: u8, address_type: u8) -> [u8; 4] {
+    [version, command, 0x00, address_type]
+}
+
 async fn run_proxy(resolver: Arc<dyn DnsResolver>, client_bytes: Vec<u8>) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -69,19 +64,14 @@ async fn run_proxy(resolver: Arc<dyn DnsResolver>, client_bytes: Vec<u8>) -> Vec
     reply
 }
 
-/// REP byte sits at offset 3: [method-reply(2)] then [VER, REP, ..].
 fn rep_code(reply: &[u8]) -> u8 {
     assert!(reply.len() >= 4, "reply too short: {reply:?}");
     reply[3]
 }
 
-/// Pins the DNS-rebind regression (acceptance criterion 1) — a public
-/// pre-flight cannot save a connect-time private resolution because the proxy
-/// validates the dial IP. The fixture is the IMDS link-local address, which
-/// `is_private_ip` catches on a branch separate from RFC1918.
 #[tokio::test]
 #[traced_test]
-async fn t201_1_rebind_to_imds_replies_not_allowed_and_logs() {
+async fn domain_resolving_to_the_metadata_address_is_refused_not_allowed_and_logged() {
     let resolver = Arc::new(StaticDnsResolver::single("169.254.169.254"));
     let mut bytes = GREETING.to_vec();
     bytes.extend(connect_domain("evil.test", 443));
@@ -90,7 +80,7 @@ async fn t201_1_rebind_to_imds_replies_not_allowed_and_logs() {
 
     assert_eq!(
         rep_code(&reply),
-        0x02,
+        REP_NOT_ALLOWED,
         "private resolution must reply NOT_ALLOWED"
     );
     assert!(
@@ -99,28 +89,20 @@ async fn t201_1_rebind_to_imds_replies_not_allowed_and_logs() {
     );
 }
 
-/// A literal loopback IPv4 target (ATYP 0x01) is validated too, not just
-/// domains. REP 0x02.
 #[tokio::test]
-async fn t201_2_ipv4_literal_loopback_replies_not_allowed() {
-    // Resolver is unused for IP literals; supply a public IP to prove the
-    // literal itself (127.0.0.1) is what gets rejected.
+async fn ipv4_loopback_literal_is_refused_not_allowed() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let mut bytes = GREETING.to_vec();
-    // CONNECT 127.0.0.1:80, ATYP=IPv4.
-    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, 0x01, 127, 0, 0, 1, 0, 80]);
+    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, ATYP_IPV4, 127, 0, 0, 1, 0, 80]);
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x02);
+    assert_eq!(rep_code(&reply), REP_NOT_ALLOWED);
 }
 
-/// A domain resolving to a single public IP passes validation: no block
-/// reply, no block log. Exercises `first_blocked_ip` directly so no real dial is
-/// attempted (the equivalence class "all public" maps to "allowed").
 #[tokio::test]
 #[traced_test]
-async fn t201_3_public_resolution_passes_validation() {
+async fn domain_resolving_to_a_public_ip_passes_validation_without_a_block_log() {
     let public: IpAddr = "93.184.216.34".parse().unwrap();
 
     assert!(first_blocked_ip("proxy", "example.test", &[public]).is_none());
@@ -130,10 +112,8 @@ async fn t201_3_public_resolution_passes_validation() {
     );
 }
 
-/// When resolution returns a mix of public and private IPs, the whole
-/// connection is rejected (fail-closed). REP 0x02, no dial.
 #[tokio::test]
-async fn t201_4_mixed_public_and_private_fails_closed() {
+async fn resolution_mixing_public_and_private_ips_is_refused_not_allowed() {
     let resolver = Arc::new(StaticDnsResolver(vec![
         "93.184.216.34".parse().unwrap(),
         "169.254.169.254".parse().unwrap(),
@@ -143,36 +123,30 @@ async fn t201_4_mixed_public_and_private_fails_closed() {
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x02, "one private IP must reject the set");
+    assert_eq!(
+        rep_code(&reply),
+        REP_NOT_ALLOWED,
+        "one private IP must reject the set"
+    );
 }
 
-/// A non-CONNECT command (BIND) is refused with REP 0x07.
 #[tokio::test]
-async fn t201_5_bind_command_replies_cmd_not_supported() {
+async fn bind_command_is_refused_command_not_supported() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let mut bytes = GREETING.to_vec();
-    // BIND request header only. The server rejects on CMD before parsing the
-    // address, so DST.ADDR/DST.PORT are omitted: sending trailing bytes the
-    // server never reads would make it close with unread data, which macOS
-    // signals as a RST that would corrupt the client's `read_to_end`. Real
-    // chromium only ever sends CONNECT, where the full request is consumed
-    // before any reply.
-    bytes.extend_from_slice(&[0x05, CMD_BIND, 0x00, 0x01]);
+    bytes.extend_from_slice(&request_header_without_address(0x05, CMD_BIND, ATYP_IPV4));
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x07);
+    assert_eq!(rep_code(&reply), REP_COMMAND_NOT_SUPPORTED);
 }
 
 #[tokio::test]
-async fn t201_6_non_socks5_greeting_closes_silently() {
+async fn non_socks5_greeting_closes_without_a_reply() {
     let resolver = Arc::new(StaticDnsResolver::public());
-    // Exactly the 2-byte greeting head: VER=0x04 (SOCKS4) plus NMETHODS. The
-    // server rejects on the version byte and reads nothing further, so no
-    // trailing bytes are sent (an unread tail would trigger a macOS RST).
-    let bytes = vec![0x04, 0x01];
+    let socks4_greeting_head_without_methods = vec![0x04, 0x01];
 
-    let reply = run_proxy(resolver, bytes).await;
+    let reply = run_proxy(resolver, socks4_greeting_head_without_methods).await;
 
     assert!(
         reply.is_empty(),
@@ -181,13 +155,14 @@ async fn t201_6_non_socks5_greeting_closes_silently() {
 }
 
 #[tokio::test]
-async fn t201_9_request_stage_version_mismatch_closes_after_method_reply() {
+async fn request_with_a_wrong_version_closes_after_the_method_reply() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let mut bytes = GREETING.to_vec();
-    // Request header with VER=0x04. The server consumes the 4-byte header, sees
-    // the bad version, and returns without reading an address, so no trailing
-    // bytes are sent (an unread tail would trigger a macOS RST).
-    bytes.extend_from_slice(&[0x04, CMD_CONNECT, 0x00, 0x01]);
+    bytes.extend_from_slice(&request_header_without_address(
+        0x04,
+        CMD_CONNECT,
+        ATYP_IPV4,
+    ));
 
     let reply = run_proxy(resolver, bytes).await;
 
@@ -198,60 +173,50 @@ async fn t201_9_request_stage_version_mismatch_closes_after_method_reply() {
     );
 }
 
-/// An IPv6 literal target (ATYP 0x04) is validated like IPv4. The
-/// loopback address ::1 is private, so REP 0x02.
 #[tokio::test]
-async fn t201_10_ipv6_literal_loopback_replies_not_allowed() {
+async fn ipv6_loopback_literal_is_refused_not_allowed() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let mut bytes = GREETING.to_vec();
-    // CONNECT [::1]:80, ATYP=IPv6 (16-byte address + 2-byte port).
-    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, 0x04]);
+    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, ATYP_IPV6]);
     bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     bytes.extend_from_slice(&80u16.to_be_bytes());
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x02);
+    assert_eq!(rep_code(&reply), REP_NOT_ALLOWED);
 }
 
-/// An unsupported address type (ATYP 0x05) is refused with REP 0x08.
 #[tokio::test]
-async fn t201_11_unknown_atyp_replies_addr_not_supported() {
+async fn unknown_address_type_is_refused_address_type_not_supported() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let mut bytes = GREETING.to_vec();
-    // Request header only: the server rejects on the unknown ATYP before reading
-    // any address, so trailing bytes are omitted (unread tail = macOS RST).
-    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, 0x05]);
+    bytes.extend_from_slice(&request_header_without_address(
+        0x05,
+        CMD_CONNECT,
+        ATYP_UNKNOWN,
+    ));
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x08);
+    assert_eq!(rep_code(&reply), REP_ADDRESS_TYPE_NOT_SUPPORTED);
 }
 
-/// A domain that resolves to zero IPs is refused with REP 0x04
-/// (host unreachable), never dialed.
 #[tokio::test]
-async fn t201_12_empty_resolution_replies_host_unreachable() {
+async fn domain_resolving_to_no_address_is_refused_host_unreachable() {
     let resolver = Arc::new(StaticDnsResolver(vec![]));
     let mut bytes = GREETING.to_vec();
     bytes.extend(connect_domain("empty.test", 443));
 
     let reply = run_proxy(resolver, bytes).await;
 
-    assert_eq!(rep_code(&reply), 0x04);
+    assert_eq!(rep_code(&reply), REP_HOST_UNREACHABLE);
 }
 
-/// When the validated upstream refuses the connection, the client gets
-/// REP 0x01 (general failure). Calls `dial_and_tunnel` directly with a closed
-/// loopback port — the validation gate is bypassed deliberately so a refused dial
-/// can be forced without a reachable public host.
 #[tokio::test]
-async fn t201_13_upstream_dial_refused_replies_general_failure() {
-    // Reserve then drop a loopback listener: the port is now closed, so a connect
-    // to it is refused immediately (ECONNREFUSED), deterministically and fast.
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dial_addr = closed.local_addr().unwrap();
-    drop(closed);
+async fn refused_upstream_dial_replies_general_failure() {
+    let closed_port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dial_addr = closed_port.local_addr().unwrap();
+    drop(closed_port);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -266,15 +231,11 @@ async fn t201_13_upstream_dial_refused_replies_general_failure() {
     server.await.unwrap();
 
     assert_eq!(
-        reply[1], 0x01,
+        reply[1], REP_GENERAL_FAILURE,
         "refused dial must reply REP_GENERAL_FAILURE"
     );
 }
 
-/// When the first validated address refuses the connection and a later
-/// one accepts, the client gets REP_SUCCESS and a tunnel to the accepting address.
-/// Loopback addresses stand in for validated ones, as in
-/// `t201_13_upstream_dial_refused_replies_general_failure`.
 #[tokio::test]
 async fn refused_first_address_falls_back_to_the_next_validated_address() {
     const UPSTREAM_BYTES: &[u8] = b"upstream";
@@ -290,11 +251,9 @@ async fn refused_first_address_falls_back_to_the_next_validated_address() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
-    // Freed after every other bind in this test, so none of them can be handed
-    // the refused port.
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refused_addr = closed.local_addr().unwrap();
-    drop(closed);
+    let freed_after_every_other_bind = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused_addr = freed_after_every_other_bind.local_addr().unwrap();
+    drop(freed_after_every_other_bind);
 
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -307,13 +266,11 @@ async fn refused_first_address_falls_back_to_the_next_validated_address() {
         .await
         .expect("client read must finish once the upstream closes")
         .unwrap();
-    // The client half of the tunnel stays open until the client closes.
     drop(client);
     timeout(Duration::from_secs(5), server)
         .await
         .expect("tunnel must end after both sides close")
         .unwrap();
-    // An upstream that is never dialed would otherwise wait in `accept` forever.
     timeout(Duration::from_secs(5), upstream_task)
         .await
         .expect("the reachable upstream must be dialed")
@@ -335,21 +292,16 @@ async fn refused_first_address_falls_back_to_the_next_validated_address() {
     );
 }
 
-/// A client that connects and drops before sending the greeting makes
-/// `handle_conn` return an error, which the accept loop logs without killing the
-/// proxy. Exercises the full `spawn_ssrf_proxy` accept path.
 #[tokio::test]
 #[traced_test]
-async fn t201_14_abrupt_client_disconnect_is_logged_not_fatal() {
+async fn client_disconnecting_before_the_greeting_is_logged_as_a_connection_error() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let (_tx, rx) = watch::channel(false);
     let (port, task) = spawn_ssrf_proxy(resolver, rx).await.unwrap();
 
-    // Connect then drop immediately: the server's first `read_exact` hits EOF.
     let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     drop(client);
 
-    // Poll the log instead of a fixed sleep so the spawned handler has run.
     for _ in 0..100 {
         if logs_contain("SOCKS5 proxy connection ended with error") {
             break;
@@ -364,18 +316,12 @@ async fn t201_14_abrupt_client_disconnect_is_logged_not_fatal() {
     );
 }
 
-/// A client that connects but sends no SOCKS5 bytes is closed after
-/// `HANDSHAKE_TIMEOUT` with no reply, rather than pinning its handler on the
-/// first `read_exact` forever. Driven over an in-memory `duplex` under a paused
-/// clock so the timeout fires in virtual time with no real wait and no socket
-/// reactor I/O (the module is generic over the stream precisely for this).
 #[tokio::test(start_paused = true)]
 #[traced_test]
-async fn t201_15_no_handshake_bytes_times_out_and_closes() {
+async fn client_sending_nothing_is_closed_without_a_reply_at_the_handshake_timeout() {
     let resolver = Arc::new(StaticDnsResolver::public());
     let (mut client, server) = duplex(64);
 
-    // Send nothing: handle_conn hangs on the greeting read until the deadline.
     let result = handle_conn(server, resolver.as_ref()).await;
 
     assert!(
@@ -391,17 +337,13 @@ async fn t201_15_no_handshake_bytes_times_out_and_closes() {
     assert!(reply.is_empty(), "no reply on handshake timeout");
 }
 
-/// A client that sends only the greeting and then stalls before the
-/// request is closed after `HANDSHAKE_TIMEOUT`. The deadline spans both read
-/// stages, so the stall on the request `read_exact` (a different hang point than
-/// `t201_15_no_handshake_bytes_times_out_and_closes`) is bounded too; only the greeting's method reply was written back.
 #[tokio::test(start_paused = true)]
 #[traced_test]
-async fn t201_16_partial_handshake_times_out_after_method_reply() {
+async fn client_stalling_after_the_greeting_is_closed_after_the_method_reply_at_the_handshake_timeout()
+ {
     let resolver = Arc::new(StaticDnsResolver::public());
     let (mut client, server) = duplex(64);
 
-    // Greeting only: handle_conn replies no-auth, then hangs on the request read.
     client.write_all(&GREETING).await.unwrap();
     let result = handle_conn(server, resolver.as_ref()).await;
 
@@ -423,8 +365,6 @@ fn candidate(last_octet: u8) -> SocketAddr {
     SocketAddr::from(([203, 0, 113, last_octet], 443))
 }
 
-/// Stand-in dialer: `silent` addresses never answer, `refusing` ones fail at
-/// once, and any other address connects, yielding itself.
 async fn dial_stub(
     addr: SocketAddr,
     silent: &[SocketAddr],
@@ -439,8 +379,6 @@ async fn dial_stub(
     Ok(addr)
 }
 
-/// A silent first address gives way to the next after half of the 10s
-/// budget when two addresses share it.
 #[tokio::test(start_paused = true)]
 async fn silent_first_address_gives_way_after_its_share_of_the_budget() {
     let (first, second) = (candidate(1), candidate(2));
@@ -453,7 +391,6 @@ async fn silent_first_address_gives_way_after_its_share_of_the_budget() {
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
-/// Time that refused addresses did not use passes to the remaining ones.
 #[tokio::test(start_paused = true)]
 async fn refused_addresses_leave_their_time_to_the_remaining_ones() {
     let addrs = [candidate(1), candidate(2), candidate(3), candidate(4)];
@@ -470,8 +407,6 @@ async fn refused_addresses_leave_their_time_to_the_remaining_ones() {
     );
 }
 
-/// With many records each attempt still waits 2s, and the whole list
-/// gives up at the 10s budget.
 #[tokio::test(start_paused = true)]
 async fn many_silent_addresses_keep_a_two_second_wait_and_stop_at_the_budget() {
     let addrs: Vec<SocketAddr> = (1..=16).map(candidate).collect();
@@ -487,7 +422,6 @@ async fn many_silent_addresses_keep_a_two_second_wait_and_stop_at_the_budget() {
     assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 
-/// Every validated IP becomes a dial candidate once, in resolver order.
 #[test]
 fn every_validated_ip_is_a_dial_candidate_once() {
     let (a, b): (IpAddr, IpAddr) = ([203, 0, 113, 1].into(), [203, 0, 113, 2].into());

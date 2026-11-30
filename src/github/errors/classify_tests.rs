@@ -1,15 +1,10 @@
 use super::*;
 use crate::test_support::connection_refused_error;
 
-/// A transport failure delegates to the shared reqwest classifier.
-/// Complements `reqwest_timeout_error_classifies_as_timeout`,
-/// `reqwest_connection_refused_classifies_as_temp_failure_with_network_hint`,
-/// `unclassifiable_reqwest_error_is_unknown_across_backends`, and the fetch/Brave
-/// classification suites.
 #[tokio::test]
-async fn network_delegates_to_shared_reqwest_classification() {
+async fn refused_connection_is_a_temp_failure_with_the_network_hint() {
     let Some(err) = connection_refused_error("github::classify").await else {
-        return; // loopback bind unavailable — skip
+        return;
     };
 
     let c = GitHubError::from(err).classify();
@@ -28,12 +23,10 @@ async fn network_delegates_to_shared_reqwest_classification() {
     );
 }
 
-/// The reqwest conversion strips the request URL so Display
-/// cannot expose query-string credentials.
 #[tokio::test]
-async fn reqwest_conversion_drops_the_url() {
+async fn converted_transport_error_does_not_reveal_the_request_url() {
     let Some(err) = connection_refused_error("github::url_strip").await else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     let with_url = err.to_string();
 

@@ -8,13 +8,10 @@ use crate::test_support::{
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
-/// Oversize is detected in the header or while reading chunks.
 #[tokio::test]
 async fn declared_and_streamed_sizes_enforce_the_same_cap() {
     const CAP: usize = 16;
     for declared in [None, Some(17)] {
-        // The declared-length server sends no body. Reading it would return
-        // a transport error, so this case proves rejection before the read.
         let server = match declared {
             Some(_) => spawn_declared_length_no_body_server(CAP + 1),
             None => spawn_close_delimited_body_server(CAP + 1),
@@ -24,16 +21,19 @@ async fn declared_and_streamed_sizes_enforce_the_same_cap() {
         assert_eq!(response.content_length(), declared);
         let result = read_body_capped(response, CAP, || "too_large", |_| "network").await;
         join_server_thread(handle);
-        assert_eq!(result, Err("too_large"), "{declared:?}");
+        assert_eq!(
+            result,
+            Err("too_large"),
+            "{declared:?}: the declared-length server sends no body, so reading it would fail as network"
+        );
     }
 }
 
-/// A body of exactly cap bytes returns in full
 #[tokio::test]
 async fn body_of_exactly_cap_bytes_returns_in_full() {
     const CAP: usize = 16;
     let Some(server) = try_spawn_mock_server("body_limit::exact_cap").await else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; CAP]))
@@ -52,14 +52,11 @@ async fn body_of_exactly_cap_bytes_returns_in_full() {
     );
 }
 
-/// A close-delimited response returns only the diagnostic prefix.
-/// This checks returned length, not bytes consumed; the uncapped-read lint
-/// separately prevents replacing the bounded reader with Response::text().
 #[tokio::test]
-async fn read_body_snippet_stops_at_the_limit() {
+async fn diagnostic_snippet_of_a_close_delimited_body_stops_at_the_limit() {
     const LIMIT: usize = 32;
     let Some((url, handle)) = spawn_close_delimited_body_server(LIMIT * 100) else {
-        return; // loopback bind unavailable — skip
+        return;
     };
 
     let response = no_redirect_client()
@@ -79,9 +76,8 @@ async fn read_body_snippet_stops_at_the_limit() {
     join_server_thread(handle);
 }
 
-/// A body shorter than the limit comes back whole
 #[tokio::test]
-async fn read_body_snippet_returns_a_short_body_intact() {
+async fn diagnostic_snippet_of_a_body_shorter_than_the_limit_is_whole() {
     let Some(server) = try_spawn_mock_server("body_limit::snippet_short").await else {
         return;
     };
@@ -102,14 +98,11 @@ async fn read_body_snippet_returns_a_short_body_intact() {
     assert_eq!(body, b"nope");
 }
 
-/// The leading bytes the caller already read come first in the
-/// result, and the cap counts them: head plus rest at cap returns whole, one
-/// byte more is rejected.
 #[tokio::test]
 async fn bytes_already_read_count_toward_the_download_limit() {
     const CAP: usize = 16;
     let Some(server) = try_spawn_mock_server("body_limit::rest_after_head").await else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; CAP - 4]))
@@ -130,13 +123,11 @@ async fn bytes_already_read_count_toward_the_download_limit() {
     }
 }
 
-/// A head already longer than the cap is rejected without reading
-/// the rest.
 #[tokio::test]
 async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
     const CAP: usize = 4;
     let Some((url, handle)) = spawn_declared_length_no_body_server(1) else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     let resp = test_client().get(&url).send().await.expect("send");
 

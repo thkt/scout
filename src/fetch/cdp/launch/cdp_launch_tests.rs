@@ -7,13 +7,11 @@ use std::io;
 use tokio::time::Instant;
 use tokio::time::pause;
 
-/// Drop during TERM grace must stop resistant descendants.
 #[tokio::test]
-async fn browser_owner_cleans_interrupted_reap() {
+async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendants() {
     let browser = FakeBrowser::new(false);
     let (mut process, _reader) = spawn_chromium_pgroup(&browser.binary, 0).expect("fake launch");
     browser.wait_ready();
-    // Keep TERM grace pending so owner destruction exercises the fallback.
     pause();
     {
         let reap = process.reap();
@@ -24,9 +22,8 @@ async fn browser_owner_cleans_interrupted_reap() {
     browser.assert_clean();
 }
 
-/// Non-proxy flags retain their order; proxy options include the supplied port.
 #[test]
-fn launch_arguments() {
+fn launch_arguments_keep_hardening_flag_order_and_carry_the_proxy_port() {
     for port in [0, 54321] {
         let args = build_launch_args(port);
         let (proxy, hardening): (Vec<_>, Vec<_>) = args
@@ -58,10 +55,9 @@ fn launch_arguments() {
     }
 }
 
-/// Injected OS failures preserve KILL/wait, retry state and bounded wait.
 #[tokio::test(start_paused = true)]
 #[tracing_test::traced_test]
-async fn reap_preserves_fallback_on_os_errors() {
+async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
     use rustix::io::Errno;
     use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt;

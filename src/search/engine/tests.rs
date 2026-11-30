@@ -33,9 +33,8 @@ fn report(query: &str, fetched_pages: Vec<FetchResult>) -> ResearchReport<'_> {
     }
 }
 
-/// Failed URLs precede sources.
 #[test]
-fn format_report_includes_sections() {
+fn report_lists_failed_urls_before_sources() {
     let mut report = report("test query", vec![]);
     report.failed_urls.push(FailedUrl {
         url: "https://fail.com".into(),
@@ -51,9 +50,8 @@ fn format_report_includes_sections() {
     );
 }
 
-/// Empty reports retain the sanitized heading and zero-result marker.
 #[test]
-fn format_report_marks_zero_results_in_sources() {
+fn empty_report_keeps_the_sanitized_heading_and_marks_no_results() {
     for (query, heading) in [
         ("nothing matches this", "nothing matches this"),
         ("line1\nline2", "line1 line2"),
@@ -65,9 +63,8 @@ fn format_report_marks_zero_results_in_sources() {
     }
 }
 
-/// A source URL with a non-http scheme stays inert.
 #[test]
-fn format_report_neutralizes_javascript_source_url() {
+fn non_http_source_url_is_rendered_as_inert_text() {
     let mut report = report("q", vec![]);
     report
         .search
@@ -78,9 +75,8 @@ fn format_report_neutralizes_javascript_source_url() {
     assert!(text.contains("Evil (javascript:"), "{text}");
 }
 
-/// Fetched pages nest both heading levels.
 #[test]
-fn format_report_includes_fetched_pages() {
+fn fetched_page_headings_nest_under_the_page_url() {
     let body = "# Example Page\n\n## Section\n\nSome content here.";
     let text = report("test", vec![page("https://example.com", body)])
         .render()
@@ -88,9 +84,8 @@ fn format_report_includes_fetched_pages() {
     assert!(text.contains("## Fetched Pages\n\n### https://example.com\n\n#### Example Page\n\n##### Section\n\nSome content here."), "{text}");
 }
 
-/// A flagged page contributes one inline note and one envelope reason.
 #[test]
-fn format_report_prepends_decode_uncertain_note() {
+fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
     let note = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
     for (query, clean, uncertain) in [
         ("test", "Readable content.", "Best-effort body."),
@@ -119,9 +114,8 @@ fn format_report_prepends_decode_uncertain_note() {
     }
 }
 
-/// The truncation note reports both byte counts.
 #[test]
-fn format_report_truncates_long_pages() {
+fn long_page_truncation_note_reports_shown_and_total_bytes() {
     let total = MAX_PAGE_BYTES + 2_000;
     let pages = vec![page("https://long.com", "x".repeat(total))];
     let text = report("test", pages).render().0;
@@ -133,9 +127,6 @@ fn format_report_truncates_long_pages() {
     );
 }
 
-/// Research timeouts must not repeat the error prefix.
-/// A public pre-flight resolver and loopback HTTP client bypass only the mock
-/// connection guard; otherwise SSRF rejection would mask the timeout.
 #[tokio::test]
 async fn source_fetch_timeout_states_the_timeout_once() {
     let Some(server) = try_spawn_mock_server("engine::source_timeout").await else {
@@ -178,14 +169,11 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     assert!(report.fetched_pages.is_empty());
     assert_eq!(report.failed_urls.len(), 1);
     assert_eq!(
-        report.failed_urls[0].reason,
-        "fetch timed out: no response within 1s"
+        report.failed_urls[0].reason, "fetch timed out: no response within 1s",
+        "the public pre-flight resolver keeps an SSRF rejection from masking the timeout"
     );
 }
 
-/// Two hand-built pages keep their four fenced blocks as four code
-/// blocks with their own text, and the second page's URL heading parses as a
-/// heading rather than as text inside the first page's fence.
 #[test]
 fn combined_research_output_keeps_each_pages_code_fences_independent() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -241,7 +229,6 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
     );
 }
 
-/// Preserve a heading inside a wider fence and shift the one after it.
 #[test]
 fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
     let page = page(
@@ -262,9 +249,6 @@ fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
     );
 }
 
-/// A hand-built unclosed four-backtick fence with a shorter decoy
-/// is truncated and contains no bare YAML marker afterward.
-/// The fixture bypasses initial neutralization and has no matching close.
 #[test]
 fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_longer_fence() {
     let filler = "y".repeat(80) + "\n";
@@ -285,8 +269,6 @@ fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_l
     );
 }
 
-/// Failed URL and reason both require inline escaping; neither is
-/// a link target where `|` could safely remain unescaped.
 #[test]
 fn failed_url_line_escapes_url_and_reason_alike() {
     let mut report = report("q", vec![]);
@@ -307,8 +289,6 @@ fn failed_url_line_escapes_url_and_reason_alike() {
     );
 }
 
-/// Literal close/next-page/Failed URLs/Sources boundaries after a cut;
-/// both fence characters, widths, decoy closes and YAML markers.
 #[test]
 fn truncated_fences_keep_research_sections_independent() {
     for (opening, decoy, closing) in [
@@ -343,9 +323,8 @@ fn truncated_fences_keep_research_sections_independent() {
     }
 }
 
-/// Research must not reinterpret plain-text headings or consume blank lines.
 #[test]
-fn format_report_preserves_plain_text_literals() {
+fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
     let text = report(
         "test",
         vec![plain_text_result(

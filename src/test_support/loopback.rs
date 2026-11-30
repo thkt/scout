@@ -1,6 +1,5 @@
 use std::{env, io, net::TcpListener};
 
-/// Bind failure skips locally but panics when SCOUT_NETWORK_TESTS is set.
 pub(crate) fn guard_loopback_bind(
     test_name: &str,
     bind_result: io::Result<TcpListener>,

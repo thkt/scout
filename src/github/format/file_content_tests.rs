@@ -1,8 +1,7 @@
 use super::*;
 
-/// format_file_content wraps a Rust file in a ```rust fenced block
 #[test]
-fn format_file_content_wraps_rust_file_in_fenced_code_block() {
+fn rust_file_content_is_wrapped_in_a_rust_fenced_block() {
     let output = format_file_content("src/main.rs", 3, "    1\tfn main() {}\n", None);
     assert!(
         output.starts_with("src/main.rs (3 lines)\n\n```rust\n"),
@@ -56,11 +55,8 @@ fn lang_for_path_returns_empty_for_no_extension_and_unknown() {
     assert_eq!(lang_for_path("file.xyz"), "", "unknown extension");
 }
 
-/// format_file_content picks a fence longer than any inner backtick run
 #[test]
-fn format_file_content_fence_does_not_collide_with_inner_backticks() {
-    // The longest inner backtick run is 3. The `"    N\t"` gutter keeps every
-    // content line from equaling a bare fence, so compare fence lengths.
+fn file_content_fence_is_longer_than_any_inner_backtick_run() {
     let inner = "    1\t```\n    2\tsome code\n    3\t```\n";
     let output = format_file_content("doc.md", 3, inner, None);
 
@@ -77,9 +73,8 @@ fn format_file_content_fence_does_not_collide_with_inner_backticks() {
     );
 }
 
-/// format_file_content emits a bare triple-backtick fence for paths without extensions
 #[test]
-fn format_file_content_uses_empty_lang_for_extensionless_path() {
+fn extensionless_file_content_gets_a_bare_fence() {
     let output = format_file_content("config", 1, "    1\tkey=val", None);
     let lines: Vec<&str> = output.lines().collect();
     assert_eq!(
@@ -88,9 +83,8 @@ fn format_file_content_uses_empty_lang_for_extensionless_path() {
     );
 }
 
-/// format_file_content appends the encoding label to the header when provided
 #[test]
-fn format_file_content_includes_encoding_label_in_header() {
+fn file_content_header_shows_the_encoding_label_when_given() {
     let output = format_file_content("file.txt", 2, "    1\thello\n", Some("shift_jis"));
     assert!(
         output.starts_with("file.txt (2 lines) [encoding: shift_jis]\n\n"),
@@ -98,9 +92,8 @@ fn format_file_content_includes_encoding_label_in_header() {
     );
 }
 
-/// format_file_content omits the encoding label when none is given
 #[test]
-fn format_file_content_omits_encoding_when_none() {
+fn file_content_header_has_no_encoding_label_when_none_is_given() {
     let output = format_file_content("file.txt", 1, "    1\thello\n", None);
     assert!(
         output.starts_with("file.txt (1 lines)\n\n"),

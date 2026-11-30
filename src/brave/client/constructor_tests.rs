@@ -5,10 +5,8 @@ use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, ResponseTemplate};
 
-/// A key neither the env var nor the Keychain held surfaces as
-/// `BraveError::ApiKeyNotSet`.
 #[test]
-fn from_secret_returns_api_key_not_set_without_a_key() {
+fn missing_brave_key_is_api_key_not_set() {
     let result = BraveClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None);
     assert_matches!(
         result,
@@ -17,8 +15,6 @@ fn from_secret_returns_api_key_not_set_without_a_key() {
     );
 }
 
-/// A client built from a resolved key sends that key as
-/// `X-Subscription-Token`, and its production base is the Brave web search API.
 #[tokio::test]
 async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
     let Some(server) = try_spawn_mock_server("brave::constructor").await else {
@@ -55,10 +51,8 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
     assert_eq!(results.len(), 1);
 }
 
-/// The HTTPS-enforcing test constructor refuses a plain-HTTP base
-/// URL at construction and accepts an `https` one.
 #[test]
-fn client_from_resolved_key_rejects_http_base_url() {
+fn client_refuses_a_plain_http_base_url_and_accepts_https() {
     let client = || {
         BraveClient::from_secret(test_client(), 0, Redacted::new("k"))
             .expect("expected Ok(client) from valid key")
@@ -72,8 +66,6 @@ fn client_from_resolved_key_rejects_http_base_url() {
     assert!(https.is_some(), "expected Some for an https base");
 }
 
-/// `API_BASE` parses to an `https` URL that serializes back to the
-/// literal.
 #[test]
 fn production_base_url_is_https() {
     let url = api_base();

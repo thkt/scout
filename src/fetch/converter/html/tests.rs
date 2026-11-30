@@ -1,6 +1,5 @@
 use super::convert;
 
-/// Nested emphasis, links and images remain ordinary Markdown.
 #[test]
 fn renders_inline_formatting_and_link_destinations() {
     let html = r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#;
@@ -10,7 +9,6 @@ fn renders_inline_formatting_and_link_destinations() {
     );
 }
 
-/// A nested list remains inside the parent item; ordered starts survive.
 #[test]
 fn renders_nested_lists_and_ordered_start() {
     let markdown =
@@ -20,7 +18,6 @@ fn renders_nested_lists_and_ordered_start() {
     assert!(markdown.contains("\n4.  second"), "{markdown}");
 }
 
-/// Quotes retain inline markup and nested paragraph boundaries.
 #[test]
 fn renders_blockquotes() {
     assert_eq!(
@@ -29,7 +26,6 @@ fn renders_blockquotes() {
     );
 }
 
-/// Math spans preserve the prior syntax, except inside code blocks.
 #[test]
 fn preserves_math_spans_outside_preformatted_content() {
     assert_eq!(
@@ -40,7 +36,6 @@ fn preserves_math_spans_outside_preformatted_content() {
     );
 }
 
-/// Templates and comments never contribute text, including within code.
 #[test]
 fn suppresses_inert_content() {
     assert_eq!(
@@ -51,9 +46,8 @@ fn suppresses_inert_content() {
     );
 }
 
-/// Representative tags retain byte-for-byte output from htmd 0.5.6.
 #[test]
-fn matches_the_previous_converter_corpus() {
+fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
     let check = |html: &str, expected: &str| assert_eq!(convert(html), expected, "HTML: {html}");
     for (tags, marker) in [
         (&["strong", "b"][..], "**"),
@@ -108,7 +102,6 @@ fn matches_the_previous_converter_corpus() {
     }
 }
 
-/// A block marker behind leading whitespace stays literal text.
 #[test]
 fn escapes_block_markers_after_leading_whitespace() {
     for (html, expected) in [
@@ -122,8 +115,6 @@ fn escapes_block_markers_after_leading_whitespace() {
     }
 }
 
-/// Text beside a `code` child inside `pre` becomes its own escaped
-/// paragraph; the code keeps its closed fence and language.
 #[test]
 fn fences_pre_once_when_code_has_sibling_text() {
     assert_eq!(
@@ -138,8 +129,6 @@ fn fences_pre_once_when_code_has_sibling_text() {
     );
 }
 
-/// Only http/https and scheme-less hrefs become links; any other
-/// scheme, including case and whitespace obfuscation, renders as inert text.
 #[test]
 fn renders_non_http_scheme_links_as_inert_text() {
     for (html, expected) in [
@@ -175,8 +164,6 @@ fn renders_non_http_scheme_links_as_inert_text() {
     }
 }
 
-/// A math span whose text could open a block, a link or HTML is
-/// rendered as ordinary escaped text.
 #[test]
 fn math_span_with_markdown_structure_is_escaped() {
     assert_eq!(

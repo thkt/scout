@@ -1,5 +1,3 @@
-//! Real HTTP responses with declarative request dependencies, without timing assertions.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -17,8 +15,6 @@ pub(crate) struct HttpFixture {
 }
 
 impl HttpFixture {
-    /// A response waits until every path in its third tuple field has arrived.
-    /// Dropping the fixture stops the listener and every unfinished connection.
     pub(crate) async fn start(routes: &[Route]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri = format!("http://{}", listener.local_addr().unwrap());

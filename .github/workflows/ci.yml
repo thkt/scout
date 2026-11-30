@@ -124,7 +124,7 @@ jobs:
           .venv/bin/pip install diff-cover
           # Exclude only the proxy's OS-dependent transport layer
           # (proxy/transport.rs): the accept loop, upstream dial, and byte tunnel.
-          # t201_13_upstream_dial_refused_replies_general_failure checks a refused
+          # refused_upstream_dial_replies_general_failure checks a refused
           # loopback dial's failure reply. Accept faults,
           # black-hole dial timeouts, and tunnel resets need other socket faults.
           # The SOCKS5 protocol layer (proxy.rs) stays on the global gate.

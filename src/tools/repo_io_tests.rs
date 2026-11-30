@@ -4,16 +4,12 @@ use crate::test_support::try_spawn_mock_server;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
-/// repo_read: the --encoding hint reaches the decoder. Auto-detection
-/// rejects these windows-1252 bytes (`github::encoding::tests::rejection_and_retry_guidance`),
-/// so only the hint can decode them.
 #[tokio::test]
-async fn repo_read_decodes_with_encoding_hint() {
-    let Some(server) = try_spawn_mock_server("tools::t_008").await else {
+async fn repo_read_decodes_windows_1252_content_with_an_encoding_hint() {
+    let Some(server) = try_spawn_mock_server("tools::repo_read_encoding_hint").await else {
         return;
     };
 
-    // "café crème brûlée à la française, déjà vu" in windows-1252, base64-encoded.
     let windows_1252_b64 = "Y2Fm6SBjcuhtZSBicvts6WUg4CBsYSBmcmFu52Fpc2UsIGTpauAgdnU=";
 
     Mock::given(method("GET"))
@@ -45,11 +41,9 @@ async fn repo_read_decodes_with_encoding_hint() {
     );
 }
 
-/// repo_tree: --path filter is wired through RepoTreeParams to
-/// filter_tree_entries; files outside the prefix are excluded from output.
 #[tokio::test]
 async fn repo_tree_path_filter_excludes_non_matching_files() {
-    let Some(server) = try_spawn_mock_server("tools::t_009").await else {
+    let Some(server) = try_spawn_mock_server("tools::repo_tree_path_filter").await else {
         return;
     };
 
@@ -92,22 +86,12 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
     );
 }
 
-/// A malformed --lines is rejected before any GitHub request
-///
-/// `parse_line_range` only ever inspects the string's shape — empty, a bad
-/// number, a zero start, an end below the start — so none of it needs the file.
-/// Running it after `get_contents`, and after the blob fetch and the decode
-/// that can follow, spends one or two rate-limited calls to report a typo the
-/// caller made. Every other caller-supplied value (`repository`, `path`,
-/// `ref`) is already checked on this side of the network.
 #[tokio::test]
 async fn repo_read_invalid_line_range_fails_before_any_request() {
-    let Some(server) = try_spawn_mock_server("tools::t_033").await else {
+    let Some(server) = try_spawn_mock_server("tools::repo_read_invalid_line_range").await else {
         return;
     };
 
-    // Deliberately no mock: reaching the network at all would 404 here, which
-    // would surface as NotFound rather than the range error asserted below.
     let s = scout_with_github("http://localhost:0", &server.uri());
     let params = RepoReadParams {
         repository: Some("owner/repo".into()),

@@ -15,7 +15,6 @@ use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// Every Auto fixture checks the verbatim query and absence of a language filter.
 async fn expect_auto_search(
     server: &MockServer,
     query: &str,
@@ -32,7 +31,6 @@ async fn expect_auto_search(
         .await;
 }
 
-/// Both views of ranked, single and empty results.
 #[tokio::test]
 async fn search_returns_plain_url_list_and_exact_source_data() {
     for (query, sources, markdown) in [
@@ -85,8 +83,6 @@ fn emitted(result: CommandOutput, json_mode: bool) -> String {
     String::from_utf8(stdout).unwrap()
 }
 
-/// Research exits successfully for 503 or no hits;
-/// only 503 warns, and an unauthorized response exits 64.
 #[tokio::test]
 async fn research_search_failure_is_distinct_from_successful_zero_results() {
     const WARNING: &str = "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n";
@@ -161,7 +157,6 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     assert_eq!(err.exit_code(), 75);
 }
 
-/// All four fallback/decoding states.
 #[test]
 fn fetch_output_places_notes_before_shifted_headings() {
     const RAW: &str = "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
@@ -222,8 +217,6 @@ fn fetch_output_truncates_long_content() {
     );
 }
 
-/// A prebuilt Markdown fixture has a YAML marker inside a closed
-/// fence. Truncation removes the close; output must have no bare --- line.
 #[test]
 fn fetch_output_truncated_inside_a_closed_fence_leaves_no_live_marker() {
     let filler = "x".repeat(80) + "\n";
@@ -248,7 +241,6 @@ fn fetch_output_truncated_inside_a_closed_fence_leaves_no_live_marker() {
     );
 }
 
-/// Force a serialization error that ordinary scout payloads do not produce.
 struct FailingSerialize;
 
 impl serde::Serialize for FailingSerialize {
@@ -260,9 +252,8 @@ impl serde::Serialize for FailingSerialize {
     }
 }
 
-/// Serialization failure must return Internal (exit 70), not panic.
 #[test]
-fn to_data_value_maps_serialize_failure_to_internal_bug() {
+fn serialization_failure_is_an_internal_error_with_exit_70() {
     let err = to_data_value(&FailingSerialize, "fetch result").unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::Internal);
     assert_eq!(err.exit_code(), 70, "expected EX_SOFTWARE (70)");
@@ -273,10 +264,8 @@ fn to_data_value_maps_serialize_failure_to_internal_bug() {
     );
 }
 
-/// Only fetch surfaces the site search template. The redirect determines its
-/// origin, and even a template longer than a metadata field stays verbatim.
 #[tokio::test]
-async fn fetch_and_research_handle_the_same_announced_search_endpoint() {
+async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research_omits_it() {
     let Some(server) = try_spawn_mock_server("query::announced_search").await else {
         return;
     };
@@ -368,10 +357,8 @@ async fn fetch_and_research_handle_the_same_announced_search_endpoint() {
     );
 }
 
-/// Mock HTML with smart-quote bytes mislabeled utf-8 returns Ok
-/// with DecodeUncertain through the loopback client/public resolver seam.
 #[tokio::test]
-async fn fetch_flags_decode_uncertain_for_undecodable_body() {
+async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
     let Some(server) = try_spawn_mock_server("query::fetch_decode_uncertain").await else {
         return;
     };
@@ -407,9 +394,8 @@ async fn fetch_flags_decode_uncertain_for_undecodable_body() {
     );
 }
 
-/// Plain-text headings and trailing blank lines survive the output boundary.
 #[test]
-fn fetch_output_preserves_plain_text_literals() {
+fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
     let result = plain_text_result(
         "Title\n=====\n# comment\nbody\n\n",
         "https://example.com".into(),
@@ -421,10 +407,8 @@ fn fetch_output_preserves_plain_text_literals() {
     );
 }
 
-/// run() caps `search` with the outer search_timeout: a Brave response
-/// that never arrives within the budget exits 124 instead of waiting it out.
 #[tokio::test]
-async fn run_search_times_out_on_slow_brave() {
+async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout() {
     let Some(server) = try_spawn_mock_server("tools::search_timeout").await else {
         return;
     };

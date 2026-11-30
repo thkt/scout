@@ -1,6 +1,5 @@
 use super::*;
 
-/// GitHubError::Decode and NonUtf8 variants produce distinct Display output
 #[test]
 fn decode_error_is_distinct_from_non_utf8() {
     let decode_err = GitHubError::Decode("bad base64".into());

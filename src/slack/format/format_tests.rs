@@ -17,7 +17,7 @@ fn permalink() -> SlackUrl {
 }
 
 #[test]
-fn format_output_uses_reply_as_primary_when_targeted() {
+fn reply_permalink_renders_the_reply_first_and_the_parent_as_context() {
     let slack_url = parse_slack_url(
         "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456",
     )
@@ -45,9 +45,6 @@ parent body
     assert_eq!(output, expected);
 }
 
-/// An untrusted message body starting with `---` cannot inject a YAML
-/// document boundary into scout's frontmatter output (a naive multi-document YAML
-/// reader splits on bare `---`/`...` lines; the body must contribute none).
 #[test]
 fn body_cannot_inject_yaml_document_marker() {
     let slack_url = permalink();
@@ -72,8 +69,6 @@ fn body_cannot_inject_yaml_document_marker() {
     );
 }
 
-/// A reply author's untrusted display name (user-settable) cannot inject
-/// a YAML document marker into the body either
 #[test]
 fn reply_author_cannot_inject_yaml_document_marker() {
     let slack_url = permalink();
@@ -81,8 +76,6 @@ fn reply_author_cannot_inject_yaml_document_marker() {
     let reply = message("evil\n---\ninjected: pwned", "reply", "1234567890.123456");
     let output = format_slack_output(&slack_url, "#general", &first, &[reply]);
 
-    // The only bare `---` lines scout emits are structural: the frontmatter open and
-    // close, plus one separator per reply. Untrusted content must add none.
     let bare_markers = output
         .lines()
         .filter(|l| *l == "---" || *l == "...")
@@ -93,13 +86,6 @@ fn reply_author_cannot_inject_yaml_document_marker() {
     );
 }
 
-/// Fenced body marker is rewritten to `***` even inside a closed fence
-///
-/// `format_slack_output` neutralizes the body through
-/// [`crate::yaml::neutralize_yaml_markers`], not the fence-aware
-/// `neutralize_yaml_markers_outside_fences` (see that function's doc comment):
-/// a `---` line stays a rewrite target even when it sits inside a closed
-/// ```` ``` ```` fence in the message text.
 #[test]
 fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
     let slack_url = permalink();
@@ -117,9 +103,8 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
     assert_eq!(body, "before\n```\n***\n```\nafter\n");
 }
 
-/// Message fences cannot absorb reply labels or subsequent bodies.
 #[test]
-fn message_fences_preserve_reply_boundaries() {
+fn message_fences_never_absorb_reply_labels_or_later_bodies() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     #[derive(Default)]
@@ -287,9 +272,8 @@ fn message_fences_preserve_reply_boundaries() {
     }
 }
 
-/// Truncation closes code before the note within the source byte cap.
 #[test]
-fn truncated_slack_fences_keep_note_outside_code_and_bound_closure() {
+fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     let closed = "```rust\nlet x = 1;\n```\n";

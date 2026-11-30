@@ -18,10 +18,6 @@ fn public_resolver() -> ssrf::StaticDnsResolver {
     ssrf::StaticDnsResolver::single("8.8.8.8")
 }
 
-/// `download` against a wiremock path with every argument at its default: no
-/// redirects, the standard hop cap, a resolver that answers public, direct
-/// egress. A test that varies one of those calls `download` directly, so the
-/// variation stays visible at the call site.
 async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, FetchError> {
     let client = no_redirect_client();
     download(
@@ -35,7 +31,7 @@ async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, Fetch
 }
 
 #[tokio::test]
-async fn download_success_returns_html() {
+async fn a_successful_html_response_returns_its_url_and_text() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -53,12 +49,8 @@ async fn download_success_returns_html() {
     assert!(page.text.contains("hello"));
 }
 
-/// download flags `decode_uncertain` for a body that cannot be decoded
-/// cleanly under its label and that detection refuses. Windows-1252
-/// smart quotes mislabeled as utf-8 are the realistic single-byte case: the body
-/// still comes back (best-effort lossy, exit 0), but the uncertain flag is set.
 #[tokio::test]
-async fn download_flags_decode_uncertain_for_undecodable_body() {
+async fn windows_1252_body_labeled_utf8_returns_lossy_text_flagged_decode_uncertain() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -88,11 +80,8 @@ async fn download_flags_decode_uncertain_for_undecodable_body() {
     );
 }
 
-/// download recovers a mislabeled multi-byte body via detection and does
-/// NOT flag `decode_uncertain`. Shift_JIS content mislabeled as utf-8
-/// is the recoverable case the reliability gate trusts.
 #[tokio::test]
-async fn download_recovers_mislabeled_multibyte_without_uncertain() {
+async fn shift_jis_body_labeled_utf8_is_recovered_without_flagging_decode_uncertain() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -123,7 +112,7 @@ async fn download_recovers_mislabeled_multibyte_without_uncertain() {
 }
 
 #[tokio::test]
-async fn download_non_success_returns_status_error() {
+async fn non_success_status_returns_a_status_error() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -149,7 +138,7 @@ async fn download_non_success_returns_status_error() {
 }
 
 #[tokio::test]
-async fn download_too_large_body_rejected() {
+async fn body_over_the_response_cap_is_rejected_as_too_large() {
     let oversized = "x".repeat(MAX_RESPONSE_BYTES + 1);
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
@@ -164,10 +153,8 @@ async fn download_too_large_body_rejected() {
     assert_matches!(result, Err(FetchError::TooLarge));
 }
 
-/// The text download rejects binary types, images included, with the
-/// message research records as a failed URL's reason.
 #[tokio::test]
-async fn download_rejects_non_html_content_type() {
+async fn binary_content_types_are_rejected_with_the_unsupported_content_type_message() {
     for content_type in ["application/pdf", "image/png"] {
         let Some(server) = try_spawn_mock_server("fetch::download").await else {
             return;
@@ -193,7 +180,7 @@ async fn download_rejects_non_html_content_type() {
 }
 
 #[tokio::test]
-async fn redirect_to_private_ip_blocked() {
+async fn redirect_to_a_literal_private_ip_is_blocked() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -213,11 +200,8 @@ async fn redirect_to_private_ip_blocked() {
     );
 }
 
-/// A redirect to a public-looking host is blocked when DNS resolves it
-/// to a private IP — the case `redirect_to_private_ip_blocked` (literal IP in Location) cannot reach, which
-/// is why this test injects a resolver and calls `download` directly.
 #[tokio::test]
-async fn redirect_to_dns_private_ip_blocked() {
+async fn redirect_to_a_domain_resolving_to_a_private_ip_is_blocked() {
     let private_resolver = ssrf::StaticDnsResolver::single("10.0.0.1");
 
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -247,11 +231,9 @@ async fn redirect_to_dns_private_ip_blocked() {
     );
 }
 
-/// Redirect-cap warnings carry chain length, hop cap and final URL
-/// for diagnosing terminal redirect failures.
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn redirect_cap_exceeded_emits_calibration_warn() {
+async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -264,10 +246,11 @@ async fn redirect_cap_exceeded_emits_calibration_warn() {
         .await;
 
     let client = no_redirect_client();
+    let max_redirects = 0;
     let result = download(
         &client,
         &validated(&format!("{}/redir", server.uri())),
-        0, // max_redirects = 0
+        max_redirects,
         &public_resolver(),
         &ssrf::EgressMode::Direct,
     )
@@ -280,7 +263,7 @@ async fn redirect_cap_exceeded_emits_calibration_warn() {
 }
 
 #[tokio::test]
-async fn redirect_missing_location_header_returns_error() {
+async fn redirect_without_a_location_header_returns_an_error() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
@@ -298,16 +281,14 @@ async fn redirect_missing_location_header_returns_error() {
     );
 }
 
-/// Both HTTP codings are decompressed before charset decoding.
 #[tokio::test]
-async fn download_transparently_decodes_compressed_responses() {
+async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
     let html = "<html><body><p>hello</p></body></html>";
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(html.as_bytes()).unwrap();
-    // HTTP deflate uses the zlib wrapper.
     let mut deflate = ZlibEncoder::new(Vec::new(), Compression::default());
     deflate.write_all(html.as_bytes()).unwrap();
     for (route, coding, bytes) in [
@@ -369,9 +350,8 @@ async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage
     .await
 }
 
-/// An image body over the response cap is rejected as too large.
 #[tokio::test]
-async fn download_image_too_large_body_rejected() {
+async fn image_body_over_the_response_cap_is_rejected_as_too_large() {
     let mut oversized = b"\x89PNG\r\n\x1a\n".to_vec();
     oversized.resize(MAX_RESPONSE_BYTES + 1, 0);
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -391,9 +371,8 @@ async fn download_image_too_large_body_rejected() {
     assert_matches!(result, Err(FetchError::TooLarge));
 }
 
-/// The image path blocks a redirect to a literal private IP.
 #[tokio::test]
-async fn download_image_redirect_to_private_ip_blocked() {
+async fn image_redirect_to_a_literal_private_ip_is_blocked() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };

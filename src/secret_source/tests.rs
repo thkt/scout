@@ -138,7 +138,6 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
     }
 }
 
-/// The log's level and message distinguish a missing item.
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn failed_children_withhold_output_and_report_the_exit() {
@@ -200,9 +199,8 @@ async fn failed_children_withhold_output_and_report_the_exit() {
     }
 }
 
-/// Both fallback paths give up after five seconds.
 #[tokio::test(start_paused = true)]
-async fn unavailable_or_timed_out_child_returns_no_credential() {
+async fn unavailable_fallback_command_or_one_running_past_five_seconds_yields_no_credential() {
     for provider in [Brave, GitHub] {
         let answer = resolve(
             provider,
