@@ -33,33 +33,14 @@ pub(crate) use errors::GitHubError;
 
 const API_BASE: &str = "https://api.github.com";
 
-/// Upper bound on JSON response body bytes accepted from the GitHub backend.
-///
-/// GitHub's payloads are an order of magnitude larger than Brave/Slack:
-/// `git/trees?recursive=1` is served up to GitHub's own ~7 MB
-/// truncation ceiling, and `git/blobs` returns base64-inflated file content.
-/// 10 MB matches `fetch.rs`'s `MAX_RESPONSE_BYTES` (the largest content scout
-/// already returns) so legitimate large-repo trees and files are not rejected,
-/// while still bounding the memory a hostile or runaway response can consume.
-/// The match with `fetch.rs` is not enforced in code (no `github` → `fetch`
-/// dependency edge is worth adding for a single shared constant); this
-/// comment is the only record of the two values moving together.
 const MAX_GITHUB_RESPONSE_BYTES: usize = 10_000_000;
+const ERROR_BODY_PREVIEW_CHARS: usize = 200;
 
-/// HTTP client for the GitHub REST API v3.
-///
-/// Auth resolution order: `GITHUB_TOKEN` env → `GH_TOKEN` env → `gh auth token` CLI → unauthenticated.
-/// Every `get_*` takes a [`RepoRef`], whose `owner/repo` is safe for direct URL
-/// interpolation because `parse_repo` restricts both halves to `[a-zA-Z0-9._-]`.
 pub(crate) struct GitHubClient {
     http: Client,
     token: Option<Redacted>,
-    /// Parsed once when the client is built; every request starts from a
-    /// clone of it.
     base_url: Url,
     max_retries: u32,
-    /// Wall-clock source for `secs_until_ratelimit_reset`. Set at construction
-    /// and read on every retry; defaults to `SystemClock`.
     clock: Arc<dyn Clock>,
 }
 
@@ -92,8 +73,6 @@ impl GitHubClient {
         }
     }
 
-    /// Point a client built by `from_secret` at a test server and keep
-    /// its token, so a test can see what the request carries.
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
         self.base_url = Url::parse(base_url).expect("test base URL must parse");
@@ -148,11 +127,8 @@ impl GitHubClient {
         if status == 403 || status == 429 {
             let headers = response.headers();
             let retry_after = parse_retry_after(headers, self.clock.as_ref());
-            // A 403 with quota left and no Retry-After is a permission failure.
-            if status == 429
-                || retry_after.is_some()
-                || header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0
-            {
+            let quota_exhausted = header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0;
+            if status == 429 || retry_after.is_some() || quota_exhausted {
                 let retry_after = retry_after
                     .or_else(|| secs_until_ratelimit_reset(headers, self.clock.as_ref()));
                 if status == 429 {
@@ -189,8 +165,6 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}")).await
     }
 
-    /// The ref a command reads: `ref_` when the caller gave one, otherwise the
-    /// repository's default branch from `get_repo`.
     pub(crate) async fn resolve_ref(
         &self,
         repo: RepoRef<'_>,
@@ -212,12 +186,6 @@ impl GitHubClient {
             .await
     }
 
-    /// The contents endpoint answers with an object for a file and an array for
-    /// a directory, so the response shape carries the answer to "was this path a
-    /// file?". Deserializing into the file struct alone turns a directory into a
-    /// `Decode` error, which classifies as a scout-side bug (70) — wrong for what
-    /// is ordinary caller input, `repo-tree` being the step that hands directory
-    /// paths to the user in the first place.
     pub(crate) async fn get_contents(
         &self,
         repo: RepoRef<'_>,
@@ -237,14 +205,12 @@ impl GitHubClient {
         }
     }
 
-    /// The still-encoded body of a file. The contents endpoint leaves `content`
-    /// empty or absent for large files, so the body then comes from the blob
-    /// endpoint by `sha`; an error can only come from that blob request.
     pub(crate) async fn file_body(
         &self,
         repo: RepoRef<'_>,
         contents: &ContentsResponse,
     ) -> Result<String, GitHubError> {
+        // source: https://docs.github.com/en/rest/repos/contents#get-repository-content
         match contents.content.as_ref().filter(|c| !c.is_empty()) {
             Some(encoded) => Ok(encoded.clone()),
             None => Ok(self.get_blob(repo, &contents.sha).await?.content),
@@ -263,9 +229,6 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}/readme")).await
     }
 
-    /// Open issues, most recently updated first. GitHub's issues endpoint also
-    /// returns pull requests; they are dropped here, so the result may hold
-    /// fewer than `per_page` entries.
     pub(crate) async fn get_issues(
         &self,
         repo: RepoRef<'_>,
@@ -303,17 +266,10 @@ impl GitHubClient {
     }
 }
 
-/// per_page is constrained to 1..=100 at the type level rather
-/// than silently clamped. 0 — which the GitHub
-/// API treats as implementation-defined — is rejected for the same reason as
-/// values over 100.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PerPage(u8);
 
 impl PerPage {
-    /// Compile-time validated constructor. The `assert!` panics at compile
-    /// time when called from a `const` context with an out-of-range literal,
-    /// and at runtime for non-`const` callers.
     pub(crate) const fn new(value: u8) -> Self {
         assert!(
             value >= 1 && value <= 100,
@@ -329,15 +285,10 @@ impl fmt::Display for PerPage {
     }
 }
 
-/// `API_BASE` parsed. The literal is an `https` URL, which
-/// `http_tests::production_base_url_is_https` pins.
 fn api_base() -> Url {
     Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
-/// Appends `path_and_query` to the path of `base_url`, splitting at the first
-/// `?`. [`encode_path`] escapes `?` and `#` inside segments, so the first `?`
-/// is always the one the `get_*` format string wrote.
 fn request_url(base_url: &Url, path_and_query: &str) -> Url {
     let (path, query) = path_and_query
         .split_once('?')
@@ -355,7 +306,7 @@ fn extract_error_message(body: &str) -> String {
         )
         .ok()
         .and_then(|v| v["message"].as_str().map(String::from))
-        .unwrap_or_else(|| body.chars().take(200).collect())
+        .unwrap_or_else(|| body.chars().take(ERROR_BODY_PREVIEW_CHARS).collect())
 }
 
 fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {

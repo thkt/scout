@@ -14,11 +14,9 @@ use crate::markdown::{escape_md_inline, md_link, sanitize_heading, truncate_with
 use crate::search::Lang;
 use crate::yaml::{ReportBody, finish_report_body};
 
-/// `pub(crate)` because `yaml::MAX_FIELD_BYTES` derives the per-field
-/// frontmatter cap from this same page budget.
 pub(crate) const MAX_PAGE_BYTES: usize = 4_500;
-/// Per-source timeout; exposed for the config invariant test.
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONCURRENT_PAGE_FETCHES: usize = 5;
 
 #[derive(Debug, Default, serde::Serialize)]
 pub(crate) struct SearchResults<'q> {
@@ -70,8 +68,7 @@ impl<'q> SearchResults<'q> {
                     };
                     (idx, url, result)
                 })
-                // Bound concurrency because several results may share an origin.
-                .buffer_unordered(5)
+                .buffer_unordered(MAX_CONCURRENT_PAGE_FETCHES)
                 .collect()
                 .await;
 

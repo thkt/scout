@@ -1,15 +1,8 @@
-//! Slack `<@UID>` mention parsing and display-name substitution.
-
 use std::collections::HashMap;
 
-/// A `<@UID>` or `<@UID|label>` mention span within a text.
 struct MentionSpan<'a> {
     user_id: &'a str,
-    /// Human-readable label Slack embedded as `<@UID|label>`, `None` when absent
-    /// or empty. Used as a best-effort render fallback when the user id is
-    /// unresolved; it is the send-time display name and may be stale.
     label: Option<&'a str>,
-    /// Byte range covering the entire `<@…>` token.
     start: usize,
     end: usize,
 }
@@ -29,8 +22,6 @@ fn parse_mentions(text: &str) -> Vec<MentionSpan<'_>> {
             Some((id, label)) => (id, Some(label).filter(|l| !l.is_empty())),
             None => (inner, None),
         };
-        // Reject impossible IDs without imposing a fixed Slack ID alphabet.
-        // Malformed tokens must not rewrite prose or consume lookup slots.
         if user_id.is_empty() || user_id.chars().any(|c| c.is_whitespace() || c == '<') {
             search_from = abs_end;
             continue;
@@ -46,16 +37,10 @@ fn parse_mentions(text: &str) -> Vec<MentionSpan<'_>> {
     spans
 }
 
-/// User IDs in the order their mention tokens appear in this message.
 pub(in crate::slack) fn mention_ids(text: &str) -> impl Iterator<Item = &str> {
     parse_mentions(text).into_iter().map(|span| span.user_id)
 }
 
-/// Look up a display name for `user_id`, treating an empty value as a failed
-/// resolution rather than a name. The Slack users map carries that convention
-/// in its values and `HashMap<String, String>` cannot express it, so the
-/// substitution below and the author resolution in `format` both read the map
-/// through here rather than each re-deriving the rule.
 pub(in crate::slack) fn resolved_display_name<'a>(
     users: &'a HashMap<String, String>,
     user_id: &str,

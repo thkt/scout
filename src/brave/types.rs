@@ -1,10 +1,6 @@
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-/// Canonical search result type returned by `BraveClient::search`.
-///
-/// `description` is the search engine snippet (not an LLM-generated summary)
-/// and is included to help AI agents pre-filter results before fetching.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct SearchResult {
@@ -14,12 +10,6 @@ pub(crate) struct SearchResult {
     pub(crate) description: String,
 }
 
-/// Top-level Brave Web Search API response.
-///
-/// The Brave API returns many top-level fields; scout consumes only `web.results[]`.
-/// Unknown fields are silently dropped by serde. A missing or null `web` becomes
-/// `None` because the field is `Option`, and [`Self::into_results`] maps that to
-/// an empty result list — with a warn, for the reason given there.
 #[derive(Debug, Deserialize)]
 pub(super) struct WebSearchResponse {
     pub(super) web: Option<WebSearch>,
@@ -32,13 +22,6 @@ pub(super) struct WebSearch {
 }
 
 impl WebSearchResponse {
-    /// Both a genuine zero-result search and a response shaped differently than
-    /// scout expects arrive here as an empty list, and `scout search` reports
-    /// either as exit 0 with no output. The two are indistinguishable from the
-    /// result alone, so the second one warns: `classify_response` has already
-    /// ruled out an error status, which leaves "Brave answered 200 without a
-    /// `web` object" meaning its response shape moved. A real empty search still
-    /// carries `web`, so this stays quiet for it.
     pub(super) fn into_results(self) -> Vec<SearchResult> {
         match self.web {
             Some(web) => web.results,
@@ -54,7 +37,6 @@ impl WebSearchResponse {
 mod tests {
     use super::*;
 
-    /// WebSearchResponse parses results from minimal payload
     #[test]
     fn parses_minimal_results() {
         let body = r#"{
@@ -87,7 +69,6 @@ mod tests {
         assert_eq!(results[0].description, "");
     }
 
-    /// WebSearchResponse tolerates unknown extra fields
     #[test]
     fn tolerates_unknown_fields() {
         let body = r#"{
@@ -106,11 +87,6 @@ mod tests {
         assert_eq!(results[0].url, "https://a.com");
     }
 
-    /// A 200 without `web` warns before reporting zero results
-    ///
-    /// `classify_response` has already rejected error statuses, so this shape
-    /// means Brave's response moved. Without the warn it is indistinguishable
-    /// from a search that genuinely matched nothing: both exit 0 with no output.
     #[tracing_test::traced_test]
     #[test]
     fn missing_web_object_warns() {
@@ -123,10 +99,6 @@ mod tests {
         );
     }
 
-    /// A genuine empty result set stays quiet
-    ///
-    /// The companion to `missing_web_object_warns`: warning on every zero-result search would make
-    /// the signal worthless.
     #[tracing_test::traced_test]
     #[test]
     fn genuinely_empty_results_do_not_warn() {
@@ -140,12 +112,6 @@ mod tests {
         );
     }
 
-    /// A result missing `url` or `title` fails the whole parse
-    ///
-    /// Only `description` carries `#[serde(default)]`, so one malformed entry
-    /// costs the entire response rather than itself. Pinned because it is a
-    /// choice, not an accident: the alternative — dropping bad entries — would
-    /// report a partial result set as if it were complete.
     #[test]
     fn result_missing_required_field_fails_the_parse() {
         for body in [

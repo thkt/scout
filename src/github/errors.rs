@@ -49,8 +49,6 @@ pub(crate) enum GitHubError {
     NonUtf8(String),
 }
 
-/// Hand-written (not `#[from]`) so the conversion strips the request URL:
-/// reqwest's `Display` appends `for url (…)` including the query string.
 impl From<reqwest::Error> for GitHubError {
     fn from(e: reqwest::Error) -> Self {
         Self::Network(e.without_url())
@@ -58,20 +56,12 @@ impl From<reqwest::Error> for GitHubError {
 }
 
 impl GitHubError {
-    /// Map each variant to its priority-table [`Classification`].
-    ///
-    /// The dedicated `Api { code: 401 }` arm precedes shared HTTP status
-    /// mapping to preserve the GitHub authentication hint. Both paths
-    /// classify 401 as UsageError.
     pub(crate) fn classify(&self) -> Classification {
         match self {
-            // Priority 1: USAGE_ERROR
             Self::Forbidden(_) => Classification::new(ErrorCode::UsageError)
                 .with_hint("Check that your GITHUB_TOKEN has the required scopes"),
-            // Preserve the authentication hint before shared HTTP status mapping.
             Self::Api { code: 401, .. } => Classification::new(ErrorCode::UsageError)
                 .with_hint("Set GITHUB_TOKEN or run `gh auth login` to authenticate"),
-            // Priority 2: DATA_ERROR
             Self::InvalidRepo(_) => Classification::new(ErrorCode::DataError)
                 .with_hint("Use 'owner/repo' format, e.g., 'facebook/react'"),
             Self::InvalidRef(_) => Classification::new(ErrorCode::DataError)
@@ -86,10 +76,8 @@ impl GitHubError {
                 .with_hint("Use a glob pattern like '*.rs' or '*.{ts,tsx}'"),
             Self::NonUtf8(_) => Classification::new(ErrorCode::DataError)
                 .with_hint("Pass --encoding to decode non-UTF-8 files (e.g., shift_jis)"),
-            // Priority 3: NOT_FOUND
             Self::NotFound(_) => Classification::new(ErrorCode::NotFound)
                 .with_hint("Check that the repository or path exists, and that you have access"),
-            // Priority 4: TEMP_FAILURE
             Self::RateLimited { retry_after } => Classification::new(ErrorCode::TempFailure)
                 .with_retry_after(*retry_after)
                 .with_hint(match retry_after {
@@ -98,9 +86,7 @@ impl GitHubError {
                     ),
                     None => "Set GITHUB_TOKEN to increase rate limit".to_owned(),
                 }),
-            // Priority 4 (TIMEOUT or TEMP_FAILURE) or the retreat slot, by error kind
             Self::Network(re) => Classification::from_reqwest(re),
-            // Priority 5: INTERNAL — schema drift and oversized payloads cannot recover by retry.
             Self::Decode(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
             Self::Api { code, .. } => Classification::from_http_status(*code),
         }

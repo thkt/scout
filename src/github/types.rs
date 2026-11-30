@@ -1,7 +1,6 @@
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-/// Repository metadata from `GET /repos/{owner}/{repo}`.
 #[derive(Deserialize, Serialize, Debug)]
 pub(crate) struct RepoInfo {
     pub(super) full_name: String,
@@ -12,16 +11,11 @@ pub(crate) struct RepoInfo {
     pub(super) stargazers_count: u64,
     pub(super) forks_count: u64,
     pub(super) open_issues_count: u64,
-    /// Not `Option<Vec<String>>`: this struct is embedded as the envelope's
-    /// `data.repository`, and the envelope never carries a `null` array.
     #[serde(default, deserialize_with = "null_as_empty_vec")]
     pub(super) topics: Vec<String>,
     pub(super) license: Option<LicenseInfo>,
 }
 
-/// `#[serde(default)]` alone is not enough: it covers an omitted key, and GitHub
-/// also sends an explicit `null`, which serde rejects for a `Vec` before the
-/// default applies.
 fn null_as_empty_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -35,15 +29,12 @@ pub(super) struct LicenseInfo {
     pub(super) name: String,
 }
 
-/// Response from `GET /repos/{owner}/{repo}/git/trees/{ref}?recursive=1`.
 #[derive(Deserialize, Debug)]
 pub(crate) struct TreeResponse {
     pub(crate) tree: Vec<TreeEntry>,
     pub(crate) truncated: bool,
 }
 
-/// Git object type. Only files are listed, so every other type, such as a
-/// `tree` directory or a `commit` submodule, reads as `Other`.
 #[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum EntryType {
@@ -52,7 +43,6 @@ pub(crate) enum EntryType {
     Other,
 }
 
-/// A single entry in a git tree (file, directory, or submodule).
 #[derive(Deserialize, Serialize, Debug)]
 pub(crate) struct TreeEntry {
     pub(crate) path: String,
@@ -61,21 +51,12 @@ pub(crate) struct TreeEntry {
     pub(super) size: Option<u64>,
 }
 
-/// Response from `GET /repos/{owner}/{repo}/contents/{path}`.
 #[derive(Deserialize, Debug)]
 pub(crate) struct ContentsResponse {
     pub(crate) sha: String,
     pub(crate) content: Option<String>,
 }
 
-/// Either shape the contents endpoint can answer with. A file yields an object,
-/// a directory a listing array; `untagged` picks by shape, so a body matching
-/// neither still surfaces as a decode failure rather than being misread as one
-/// of the two. The listing's entries are not modeled — `repo-tree` is what
-/// reads directories, and here the shape alone answers "was this a file?".
-///
-/// `Vec<IgnoredAny>` restricts this arm to arrays. Bare `IgnoredAny` would also
-/// accept error objects, strings and null, falsely reporting them as directories.
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]
 pub(super) enum ContentsPayload {
@@ -89,7 +70,6 @@ pub(super) enum ContentsPayload {
     ),
 }
 
-/// Response from `GET /repos/{owner}/{repo}/git/blobs/{sha}`.
 #[derive(Deserialize, Debug)]
 pub(crate) struct BlobResponse {
     pub(crate) content: String,
@@ -102,8 +82,6 @@ pub(crate) struct IssueInfo {
     pub(super) html_url: String,
     pub(super) labels: Vec<LabelInfo>,
     pub(super) user: Option<UserInfo>,
-    /// Internal: present when GitHub's issues endpoint returns a PR.
-    /// Not part of scout's public JSON output.
     #[serde(skip_serializing)]
     pub(super) pull_request: Option<serde_json::Value>,
 }
@@ -142,11 +120,6 @@ mod tests {
 
     use super::*;
 
-    /// A null `topics` from GitHub reaches the envelope as `[]`
-    ///
-    /// Both input shapes are asserted because `#[serde(default)]` handles only
-    /// the absent one. A parser that trusts arrays to be non-null indexes
-    /// `data.repository.topics.length` with no null guard.
     #[test]
     fn a_null_topics_field_serializes_as_an_empty_array() {
         let absent = r#"{"full_name":"o/r","description":null,"html_url":"https://github.com/o/r","default_branch":"main","language":null,"stargazers_count":0,"forks_count":0,"open_issues_count":0,"license":null}"#;
@@ -165,11 +138,6 @@ mod tests {
         }
     }
 
-    /// Only a listing array reads as a directory
-    ///
-    /// The `Vec` in [`ContentsPayload::Directory`] is load-bearing for the
-    /// reason given there. Narrowing it back to a bare `IgnoredAny` passes every
-    /// other test in this suite, which is what this one exists to stop.
     #[test]
     fn only_an_array_reads_as_a_directory() {
         let listing = r#"[{"name":"a.rs"},{"name":"b.rs"}]"#;
@@ -193,13 +161,8 @@ mod tests {
         }
     }
 
-    /// A file object still reads as a file
-    ///
-    /// The companion to `only_an_array_reads_as_a_directory`: tightening the other arm must not narrow this
-    /// one. `content` is absent for blobs over GitHub's inline size limit, which
-    /// is why it is `Option` — that case must stay a file.
     #[test]
-    fn file_shape_survives_the_narrowing() {
+    fn a_file_object_reads_as_a_file_with_or_without_content() {
         for body in [r#"{"sha":"abc","content":"aGk="}"#, r#"{"sha":"abc"}"#] {
             assert_matches!(
                 serde_json::from_str::<ContentsPayload>(body),

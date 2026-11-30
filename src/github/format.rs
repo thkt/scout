@@ -10,8 +10,8 @@ use crate::markdown::{
 use crate::yaml::{ReportBody, finish_report_body};
 
 const MAX_README_BYTES: usize = 24_000;
+const ISO_DATE_LEN: usize = "YYYY-MM-DD".len();
 
-/// The f64 cast is exact below 8 PB; GitHub blobs are capped at 100 MB.
 #[expect(
     clippy::cast_precision_loss,
     reason = "sizes come from the GitHub API and stay far below 2^53 bytes"
@@ -52,10 +52,6 @@ fn lang_for_path(path: &str) -> &'static str {
     }
 }
 
-/// Format file content as a fenced Markdown code block with a path header.
-///
-/// `encoding` is shown in the header when the file uses a non-default encoding
-/// (e.g. `Some("shift_jis")`). Pass `None` for plain UTF-8 files.
 pub(crate) fn format_file_content(
     path: &str,
     total: usize,
@@ -71,8 +67,6 @@ pub(crate) fn format_file_content(
     format!("{header}\n\n{fence}{lang}\n{content}\n{fence}")
 }
 
-/// Fence API-provided paths without escaping: escaped paths would break repo-read.
-/// `parse_repo` and `GitRef::parse` reject link syntax in header inputs.
 pub(crate) fn format_tree(
     repo: RepoRef<'_>,
     ref_: &str,
@@ -160,13 +154,11 @@ fn format_metadata_table(repo: &RepoInfo, out: &mut String) {
 fn format_readme_section(readme: Option<&str>, out: &mut String) {
     let Some(content) = readme else { return };
     out.push_str("## README\n\n");
-    // Cut before heading shifts; count retained source bytes in the note.
     let shown = line_bounded_prefix(content, MAX_README_BYTES);
     let mut body = shift_headings(shown, 2);
     if shown.len() < content.len() {
         body.push_str(&truncation_note(shown.len(), content.len()));
     }
-    // Close only after neutralization, preserving the unclosed-fence defense.
     out.push_str(&finish_report_body(&body, ReportBody::Readme));
     out.push_str("\n\n");
 }
@@ -242,7 +234,7 @@ fn write_release(out: &mut String, release: &ReleaseInfo) {
     let date = release
         .published_at
         .as_deref()
-        .and_then(|d| d.get(..10))
+        .and_then(|d| d.get(..ISO_DATE_LEN))
         .unwrap_or("—");
     let pre = if release.prerelease {
         " (pre-release)"

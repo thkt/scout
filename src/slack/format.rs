@@ -1,6 +1,3 @@
-//! Slack message resolution (mention substitution, author/ts lookup) and the
-//! YAML-frontmatter + body rendering of a resolved permalink.
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -57,17 +54,6 @@ pub(in crate::slack) fn resolve_messages(
     resolved
 }
 
-/// Render a resolved Slack permalink as YAML frontmatter and body.
-///
-/// Frontmatter keys are emitted in a fixed order: `workspace`, `channel`,
-/// `author`, `ts`, `context_messages` (a numeric count only for non-empty
-/// `replies`, so key presence identifies threads), then `url`. String values
-/// use `write_yaml_str` for truncation, quoting, and YAML escaping.
-/// Reply blocks use `---` separators and author labels with optional ts.
-/// `reply_label` neutralizes YAML markers, folds line breaks, and escapes
-/// backslashes and fence characters;
-/// `finish_message` normalizes lone CR, neutralizes YAML markers, normalizes
-/// closing fence tabs, and closes dangling fences before the next reply.
 pub(in crate::slack) fn format_slack_output(
     slack_url: &SlackUrl,
     channel_name: &str,
@@ -109,7 +95,6 @@ pub(in crate::slack) fn format_slack_output(
 }
 
 fn finish_message(text: &str) -> String {
-    // Normalize line boundaries before YAML defense so CR cannot expose a marker.
     let text = slack_line_endings(text);
     let mut out = neutralize_yaml_markers(&text);
     let fences = observe_slack_fences(&out);
@@ -145,8 +130,6 @@ struct SlackFences {
     dangling: Option<(usize, char, usize)>,
 }
 
-/// Observe closes and the dangling opener together on the normalized input.
-/// Offsets remain valid when lone CR and closing tabs are emitted as spaces/LF.
 fn observe_slack_fences(body: &str) -> SlackFences {
     let mut closes = Vec::new();
     let dangling = observe_report_fences(body, |close| {
@@ -157,7 +140,6 @@ fn observe_slack_fences(body: &str) -> SlackFences {
     SlackFences { closes, dangling }
 }
 
-/// Rewrite observed closing delimiters only, preserving code and prose tabs.
 fn normalize_closing_tabs(body: String, closes: &[Range<usize>]) -> String {
     if closes.is_empty() {
         return body;
@@ -173,7 +155,6 @@ fn normalize_closing_tabs(body: String, closes: &[Range<usize>]) -> String {
     String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8")
 }
 
-/// Keep reply labels on one line and prevent delimiter runs from opening code.
 fn reply_label(text: &str) -> String {
     let mut out = String::new();
     for c in neutralize_yaml_markers(text).chars() {
@@ -189,9 +170,6 @@ fn reply_label(text: &str) -> String {
     out
 }
 
-/// Complete a cut Slack body before its note. Synthetic delimiters consume the
-/// source budget; if an opener and its close cannot fit, omit that block.
-/// Notes and degradation preambles retain their existing overhead allowance.
 pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Cow<'_, str> {
     if source.len() <= max_bytes {
         return Cow::Borrowed(source);
@@ -231,3 +209,34 @@ fn slack_cut_boundary(source: &str, budget: usize) -> usize {
 mod format_tests;
 #[cfg(test)]
 mod resolve_messages_tests;
+#[cfg(test)]
+mod frontmatter_tests {
+    use super::{ResolvedMessage, format_slack_output};
+    use crate::slack::parse_slack_url;
+
+    #[test]
+    fn a_message_without_replies_omits_context_messages_so_its_absence_marks_a_non_thread() {
+        let slack_url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
+            .expect("URL fixture should parse");
+        let only = ResolvedMessage {
+            author: "author".into(),
+            text: "body".into(),
+            ts: "1111111111.222222".into(),
+        };
+
+        let output = format_slack_output(&slack_url, "#general", &only, &[]);
+
+        let expected = "\
+---
+workspace: \"team\"
+channel: \"#general\"
+author: \"author\"
+ts: \"1111111111.222222\"
+url: \"https://team.slack.com/archives/C123/p1111111111222222\"
+---
+
+body
+";
+        assert_eq!(output, expected);
+    }
+}
