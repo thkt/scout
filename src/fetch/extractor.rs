@@ -12,21 +12,14 @@ pub(super) struct ExtractedArticle {
     pub(super) extraction: Extraction,
 }
 
-/// How `content_html` was produced from the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extraction {
-    /// Readability isolated the article body.
     Readability,
-    /// The caller asked for the whole page with `--raw`.
     RawRequested,
-    /// Readability failed, so the whole page stands in for the article body.
     RawFallback,
 }
 
 pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
-    // The converter reads `language-*` for the fence info string and the
-    // `math` classes for `$` delimiters. `classes_to_preserve` matches whole
-    // class names only, so it cannot name the open-ended `language-*` set.
     let config = Config {
         keep_classes: true,
         ..Config::default()
@@ -72,18 +65,11 @@ fn make_raw(html: &str, extraction: Extraction) -> ExtractedArticle {
     }
 }
 
-/// Scans the bytes case-insensitively in place rather than parsing or lowercasing
-/// the whole document, which would copy up to the full (multi-MB) input.
 fn extract_title_from_html(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
     let tag_start = find_ascii_ci(bytes, b"<title")?;
-    // `>` is ASCII, so a byte search is exact even inside multi-byte UTF-8 content.
     let content_start = tag_start + bytes[tag_start..].iter().position(|&b| b == b'>')? + 1;
     let content_end = content_start + find_ascii_ci(&bytes[content_start..], b"</title>")?;
-    // dom_smoothie returns a title the HTML parser already decoded. Parsing only
-    // the title text decodes references the same way, so the frontmatter reads
-    // alike whether or not Readability succeeded. The trim follows decoding
-    // because `&nbsp;` becomes U+00A0, which `str::trim` treats as whitespace.
     let raw = &html[content_start..content_end];
     let decoded = Document::from(format!("<title>{raw}</title>"))
         .select("title")
@@ -122,7 +108,6 @@ mod tests {
 </body>
 </html>"#;
 
-    /// Readability keeps article text and metadata and drops the surrounding chrome.
     #[test]
     fn extracts_article_content() {
         let result = extract_article(BLOG_HTML, "https://example.com");
@@ -201,11 +186,6 @@ mod tests {
         }
     }
 
-    /// Raw title references follow the HTML parser, including bare ampersands.
-    ///
-    /// dom_smoothie decodes the title it returns, and the converter decodes the
-    /// body on the way to Markdown — so without this the frontmatter is the one
-    /// place a page reads differently depending on whether Readability succeeded.
     #[test]
     fn raw_title_decodes_character_references() {
         let cases = [
@@ -233,13 +213,14 @@ mod tests {
         }
     }
 
-    /// Readability fallback emits a WARN event whose `url`
-    /// field has credentials redacted, so the raw userinfo never reaches the log.
     #[tracing_test::traced_test]
     #[test]
     fn fallback_logs_warn_with_redacted_url() {
-        // Empty HTML drives readability into the fallback path.
-        let result = extract_article("", "https://user:s3cret@example.com/page");
+        let html_readability_cannot_parse = "";
+        let result = extract_article(
+            html_readability_cannot_parse,
+            "https://user:s3cret@example.com/page",
+        );
 
         assert_eq!(result.extraction, Extraction::RawFallback);
         assert!(
@@ -257,9 +238,6 @@ mod tests {
         );
     }
 
-    /// dom_smoothie returns `GrabFailed` when it finds no article to grab, and
-    /// a document holding only a `<script>` is such a case. From here the
-    /// default path carries what `--raw` carries.
     #[test]
     fn parse_failure_on_non_empty_html_falls_back_with_the_content_intact() {
         let html = "<script>SCRIPTMARKER</script>";
@@ -277,10 +255,6 @@ mod tests {
         );
     }
 
-    /// The other of the two fallback entries in `extract_article`:
-    /// `Readability::new` rejects a relative `document_url` with
-    /// `BadDocumentURL`. Production passes the final absolute URL, so only a
-    /// test reaches this one.
     #[test]
     fn relative_document_url_falls_back_at_init() {
         let html = "<article><p>body</p></article>";

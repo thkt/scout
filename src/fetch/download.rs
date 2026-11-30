@@ -1,4 +1,4 @@
-//! HTTP download with per-hop SSRF re-validation and charset-aware decoding.
+use std::ops::Range;
 
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
@@ -9,8 +9,6 @@ use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, MAX_RESPONSE_BYTES};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{Detection, detect};
 
-/// Decoded final response. Every redirect hop passed `ssrf_check`; `url` is
-/// the base for relative links. Decoding uncertainty travels with the body.
 #[derive(Debug)]
 pub(super) struct DownloadedPage {
     pub(super) url: ValidatedUrl,
@@ -19,7 +17,6 @@ pub(super) struct DownloadedPage {
     pub(super) format: PageFormat,
 }
 
-/// Missing or unreadable media types use the same extraction path as HTML.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageFormat {
     Html,
@@ -42,8 +39,6 @@ impl PageFormat {
     }
 }
 
-/// Raster formats `fetch --output` saves. SVG is markup that an image reader
-/// does not rasterize, so `image/svg+xml` is not one of them.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) enum ImageFormat {
@@ -64,8 +59,6 @@ impl ImageFormat {
         }
     }
 
-    /// Canonical media type. Output uses this rather than the server's header
-    /// text, so no response bytes reach the frontmatter through it.
     pub(crate) fn mime(self) -> &'static str {
         match self {
             Self::Png => "image/png",
@@ -75,29 +68,22 @@ impl ImageFormat {
         }
     }
 
-    /// The format whose signature `head` starts with. No two signatures share
-    /// a first byte, so at most one format matches.
     fn from_signature(head: &[u8]) -> Option<Self> {
         [Self::Png, Self::Jpeg, Self::Gif, Self::Webp]
             .into_iter()
             .find(|format| format.matches_signature(head))
     }
 
-    /// Whether `body` starts with this format's file signature.
     fn matches_signature(self, body: &[u8]) -> bool {
         match self {
             Self::Png => body.starts_with(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => body.starts_with(b"\xff\xd8\xff"),
             Self::Gif => body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a"),
-            // RIFF container: bytes 4..8 hold the chunk size.
-            Self::Webp => body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP"),
+            Self::Webp => body.starts_with(b"RIFF") && body.get(RIFF_FORM_TYPE) == Some(b"WEBP"),
         }
     }
 }
 
-/// Image bytes exactly as the final response sent them, with the URL they
-/// came from. Every redirect hop passed `ssrf_check`, and the body starts with
-/// `format`'s signature.
 #[derive(Debug)]
 pub(crate) struct DownloadedImage {
     pub(crate) url: String,
@@ -105,9 +91,6 @@ pub(crate) struct DownloadedImage {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// Requires a client with [`reqwest::redirect::Policy::none()`]: automatic
-/// redirects would bypass per-hop SSRF validation. The starting URL
-/// must also be validated. Production clients supply scout's User-Agent.
 pub(super) async fn download(
     client: &Client,
     url: &ValidatedUrl,
@@ -151,12 +134,9 @@ pub(super) async fn download(
     })
 }
 
-/// Longest of the four signatures: WebP's `RIFF`, a 4-byte size, then `WEBP`.
-const SIGNATURE_PREFIX_BYTES: usize = 12;
+const RIFF_FORM_TYPE: Range<usize> = 8..12;
+const LONGEST_SIGNATURE_BYTES: usize = RIFF_FORM_TYPE.end;
 
-/// A declared image needs no body read before rejecting `--js`. With a missing
-/// or octet-stream media type, read through the chunk containing the longest
-/// signature first. Keep the entire chunk for the body's size check and output.
 pub(super) async fn download_image(
     client: &Client,
     url: &ValidatedUrl,
@@ -186,7 +166,7 @@ pub(super) async fn download_image(
         if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
             return Err(FetchError::NotAnImage(declared));
         }
-        while head.len() < SIGNATURE_PREFIX_BYTES {
+        while head.len() < LONGEST_SIGNATURE_BYTES {
             match response.chunk().await? {
                 Some(chunk) => head.extend_from_slice(&chunk),
                 None => break,
@@ -217,8 +197,6 @@ pub(super) async fn download_image(
     })
 }
 
-/// Follow redirects to the first non-redirect response, re-running
-/// `ssrf_check` on every hop, and require a success status.
 async fn final_response(
     client: &Client,
     url: &ValidatedUrl,
@@ -258,8 +236,6 @@ async fn final_response(
         return Ok((current_url, response));
     }
 
-    // Redirect cap breaches are terminal DataError: retrying a loop or incorrect
-    // URL does not fix it. Log the chain length for diagnosis.
     let chain_length = max_redirects + 1;
     warn!(
         redirect_chain_length = chain_length,
@@ -284,19 +260,11 @@ fn extract_charset(content_type: &str) -> Option<String> {
     })
 }
 
-/// Outcome of decoding a response body. `uncertain` is true when neither the
-/// server-labeled encoding nor reliability-gated detection produced a clean
-/// decode, so `text` is a best-effort lossy rendering the caller surfaces via
-/// `DegradedReason::DecodeUncertain`. The body is still returned at
-/// exit 0; the AI caller decides whether to trust it.
 struct DecodedBody {
     text: String,
     uncertain: bool,
 }
 
-/// Decode a response body label-first, recovering mislabeled multi-byte content
-/// via chardetng before giving up. Detection-recovered text is
-/// returned as trusted, not uncertain.
 fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
     let label = charset.unwrap_or("utf-8");
     match encoding_rs::Encoding::for_label(label.as_bytes()) {
@@ -336,7 +304,6 @@ fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
     }
 }
 
-/// Media type without parameters, in the header's own spelling.
 fn essence(content_type: &str) -> &str {
     content_type
         .split_once(';')
@@ -350,3 +317,5 @@ mod charset_tests;
 mod content_type_tests;
 #[cfg(test)]
 mod download_tests;
+#[cfg(test)]
+mod image_format_tests;

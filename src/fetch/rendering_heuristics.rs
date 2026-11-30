@@ -1,14 +1,8 @@
-//! When a downloaded page may need JavaScript rendering.
-
 use super::extractor::{ExtractedArticle, Extraction};
 use super::find_ascii_ci;
 
-/// Count characters, not bytes, so CJK and Latin text use the same threshold.
 const BODY_TEXT_THRESHOLD: usize = 100;
 
-/// Double-quoted app-root markers provide evidence for thin, script-free shells
-/// (`all_spa_frameworks_detected`). Attribute values remain case-sensitive.
-/// Single/unquoted forms are not detected here; a `<script` tag provides an independent heuristic.
 const SPA_ROOT_IDS: &[&str] = &[
     r#"id="root""#,
     r#"id="app""#,
@@ -16,9 +10,6 @@ const SPA_ROOT_IDS: &[&str] = &[
     r#"id="__nuxt""#,
 ];
 
-/// A thin body with a `<script` tag or an app-root marker needs JS rendering.
-/// The tag is matched case-insensitively over raw bytes because HTML tag names
-/// are case-insensitive, unlike the attribute values in [`SPA_ROOT_IDS`].
 pub(super) fn is_js_dependent(html: &str) -> bool {
     if !has_thin_body(html) {
         return false;
@@ -77,11 +68,8 @@ fn has_thin_body(html: &str) -> bool {
     true
 }
 
-/// Visible-text threshold for trying JS fallback on a thin extract.
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
-/// Raw fallback is always thin because shell text (nav, footer) inflates
-/// the count but the article body is missing.
 pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
     article.extraction == Extraction::RawFallback
         || visible_text_len(&article.content_html, EXTRACT_TEXT_THRESHOLD) < EXTRACT_TEXT_THRESHOLD
@@ -110,7 +98,6 @@ fn visible_text_len(html: &str, limit: usize) -> usize {
 mod tests {
     use super::*;
 
-    /// Any of the supported app roots can trigger rendering without a script.
     #[test]
     fn all_spa_frameworks_detected() {
         for id in [
@@ -124,7 +111,6 @@ mod tests {
         }
     }
 
-    /// Both a thin body and a script or root are required.
     #[test]
     fn thin_pages_with_script_evidence_request_rendering() {
         let rich = "x".repeat(200);
@@ -163,7 +149,6 @@ mod tests {
         }
     }
 
-    /// The threshold counts Unicode characters.
     #[test]
     fn visible_text_needs_the_same_number_of_latin_and_cjk_characters() {
         for letter in ["x", "a", "あ"] {
@@ -178,7 +163,6 @@ mod tests {
         }
     }
 
-    /// Only visible body text can reach the threshold.
     #[test]
     fn visible_body_text_skips_markup_and_collapses_whitespace() {
         let long = "x".repeat(200);
@@ -211,8 +195,6 @@ mod tests {
         }
     }
 
-    /// A fallback cannot establish that an article was found, even on a long page.
-    /// Extracted content counts only visible non-whitespace characters.
     #[test]
     fn thin_extract_depends_on_the_source_and_visible_characters() {
         let rich = format!("<p>{}</p>", "x".repeat(100));

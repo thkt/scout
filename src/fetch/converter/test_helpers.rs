@@ -1,7 +1,6 @@
 use super::{FetchResult, to_fetch_result};
 use crate::fetch::extractor::{ExtractedArticle, Extraction};
 
-/// Hand-authored HTML fixture bypasses Readability.
 pub(super) fn article(html: &str) -> ExtractedArticle {
     ExtractedArticle {
         title: None,

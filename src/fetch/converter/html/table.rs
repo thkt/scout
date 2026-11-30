@@ -1,5 +1,3 @@
-//! Positional table rendering, including mixed header/data cells and code spans.
-
 use super::{block, children, render as render_node, tag, trim};
 use dom_query::NodeRef;
 use std::iter::repeat;
@@ -52,7 +50,6 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
             _ => {}
         }
     }
-    // Only the chosen row leaves the body. A late thead keeps earlier rows in order.
     let header = first_thead
         .or(first_row_all_th.then_some(0))
         .map_or_default(|index| rows.remove(index));

@@ -1,25 +1,3 @@
-//! Loopback SOCKS5 proxy that re-validates connect addresses for the CDP
-//! (chromium) fetch path, closing the DNS-rebind SSRF gap that
-//! `check_browser_request`'s resolve-time pre-flight cannot reach.
-//!
-//! chromium resolves DNS itself when it dials, so scout cannot inject a
-//! `Resolve` the way it does for the reqwest path.
-//! Instead scout launches chromium with the proxy flags (`--proxy-server`,
-//! `--proxy-bypass-list=<-loopback>`, `--disable-quic`), forcing every TCP
-//! egress through this proxy. The proxy resolves each CONNECT target once and
-//! dials only IPs that pass `is_private_ip`, fail-closed: one private IP rejects
-//! the whole connection (mirrors `SsrfResolver`). This relocates the
-//! connect-time check to the proxy layer without a shared host-to-IP pin map.
-//!
-//! This file is the SOCKS5 protocol layer: greeting/request parsing, fail-closed
-//! IP validation, and reply encoding. Generic client streams allow offline
-//! parse/reject tests (`proxy_tests`). A tunnel through this layer to a real upstream
-//! is exercised only by the Chromium integration test, which requires a browser
-//! and real upstream access;
-//! `refused_first_address_falls_back_to_the_next_validated_address` covers the
-//! transport's tunnel over loopback.
-//! The listener accept loop, upstream dial, and byte tunnel live in `transport`.
-
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -37,14 +15,9 @@ mod transport;
 #[cfg_attr(not(feature = "js-rendering"), allow(unused_imports))]
 pub(in crate::fetch::cdp) use transport::spawn_ssrf_proxy;
 
-/// Cap the SOCKS5 handshake/request read so a client that connects but stalls
-/// mid-greeting (sends nothing, or only part of the request) cannot pin its
-/// handler task on `read_exact` indefinitely. chromium completes the handshake
-/// in microseconds; this only bounds a misbehaving same-host peer (the proxy
-/// listens on `127.0.0.1`). Mirrors `UPSTREAM_DIAL_TIMEOUT`'s 10s.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-// SOCKS5 wire constants (RFC 1928).
+// source: https://www.rfc-editor.org/rfc/rfc1928#section-4
 const SOCKS5_VERSION: u8 = 0x05;
 const METHOD_NO_AUTH: u8 = 0x00;
 const CMD_CONNECT: u8 = 0x01;
@@ -52,7 +25,7 @@ const ATYP_IPV4: u8 = 0x01;
 const ATYP_DOMAIN: u8 = 0x03;
 const ATYP_IPV6: u8 = 0x04;
 
-// SOCKS5 reply codes (RFC 1928 § 6).
+// source: https://www.rfc-editor.org/rfc/rfc1928#section-6
 const REP_SUCCESS: u8 = 0x00;
 const REP_GENERAL_FAILURE: u8 = 0x01;
 const REP_NOT_ALLOWED: u8 = 0x02;
@@ -60,26 +33,18 @@ const REP_HOST_UNREACHABLE: u8 = 0x04;
 const REP_CMD_NOT_SUPPORTED: u8 = 0x07;
 const REP_ADDR_NOT_SUPPORTED: u8 = 0x08;
 
-/// CONNECT target before resolution.
 enum Target {
     Ip(IpAddr),
     Domain(String),
 }
 
-/// Serve one SOCKS5 client (CONNECT only). Returns `Ok(())` for both successful
-/// tunnels and handled policy rejections (a reply was sent, then the connection
-/// closed); returns `Err` only on a transport/protocol read-write failure.
-///
-/// Generic over the client stream for offline parse/reject tests; the accept
-/// loop instantiates it with a `TcpStream`.
 async fn handle_conn<S>(mut stream: S, resolver: &dyn DnsResolver) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    // Bound stalled client reads together; dialing and tunneling stay outside this deadline.
     let (target, port) = match timeout(HANDSHAKE_TIMEOUT, read_request(&mut stream)).await {
         Ok(Ok(Some(parsed))) => parsed,
-        Ok(Ok(None)) => return Ok(()), // dropped or replied mid-parse
+        Ok(Ok(None)) => return Ok(()),
         Ok(Err(e)) => return Err(e),
         Err(_elapsed) => {
             debug!("SOCKS5 handshake timed out");
@@ -102,9 +67,6 @@ where
     transport::dial_and_tunnel(&mut stream, &dial_candidates(&ips, port)).await
 }
 
-/// Every validated IP in resolver order, each once. All of them may be dialed;
-/// nothing outside this list may. A repeated record would take a second share
-/// of the dial budget for an address that just failed.
 fn dial_candidates(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
     let mut candidates: Vec<SocketAddr> = Vec::with_capacity(ips.len());
     for &ip in ips {
@@ -116,26 +78,19 @@ fn dial_candidates(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
     candidates
 }
 
-/// Read the SOCKS5 greeting and CONNECT request, returning the parsed target and
-/// port. `Ok(None)` means the handshake was terminated in-band (a non-SOCKS5
-/// version dropped without reply, or a mid-parse rejection reply was sent), so
-/// the caller has nothing further to do. Split out of `handle_conn` so the whole
-/// client-read span sits behind one `HANDSHAKE_TIMEOUT`.
 async fn read_request<S>(stream: &mut S) -> io::Result<Option<(Target, u16)>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    // Greeting: [VER, NMETHODS, METHODS..]. Reply no-auth.
     let mut head = [0u8; 2];
     stream.read_exact(&mut head).await?;
     if head[0] != SOCKS5_VERSION {
-        return Ok(None); // not SOCKS5: drop without reply
+        return Ok(None);
     }
     let mut methods = vec![0u8; usize::from(head[1])];
     stream.read_exact(&mut methods).await?;
     stream.write_all(&[SOCKS5_VERSION, METHOD_NO_AUTH]).await?;
 
-    // Request: [VER, CMD, RSV, ATYP, DST.ADDR, DST.PORT(2 BE)].
     let mut req = [0u8; 4];
     stream.read_exact(&mut req).await?;
     if req[0] != SOCKS5_VERSION {
@@ -174,9 +129,6 @@ where
     Ok(Some((target, port)))
 }
 
-/// Send a SOCKS5 reply with `BND.ADDR = 0.0.0.0:0` (RFC 1928 § 6). The bound
-/// address is irrelevant for a CONNECT proxy on loopback, so a fixed all-zero
-/// IPv4 address is returned for every reply code.
 async fn send_reply<S>(stream: &mut S, rep: u8) -> io::Result<()>
 where
     S: AsyncWrite + Unpin,
