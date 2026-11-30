@@ -6,137 +6,156 @@ decision-makers: thkt (project owner)
 
 # Test seam architecture via `Arc<dyn Trait>` fields and `ScoutBuilder`
 
-> 2026-11-29追記：#577 で、2 つのグラフが共有するヘルパーは `build_default_clients()` から `build_clients_from` へ移った。`from_env` は `build_default_clients` を経由して `build_clients_from` に reqwest の `Client::builder` を渡す。`for_test` は `build_clients_from` を直接呼んで、プロキシ変数を読まない `test_client_builder` を渡す。base の builder 以外の設定は、両者が `build_clients_from` を通して共有する。以下の本文にある「`build_default_clients()` を共有する」という記述は、#577 より前の実装を記録したものである。`test_client_builder` は `src/test_support.rs` に、`build_default_clients`、`build_clients_from`、`from_env`、`for_test` は `src/tools/builder.rs` にある。
-
 ## Context and Problem Statement
 
 Issue #103 surfaced four overlapping gaps in the dependency graph of `Scout`:
 
 - `github.rs::secs_until_ratelimit_reset` read `SystemTime::now()` directly; tests could not pin the wall clock so `retry_after` arithmetic flaked under load.
-- `retry.rs::jittered_backoff` called `fastrand::u64` as a global; deterministic replay (same seed → same backoff) was not possible without an env-only `FASTRAND_SEED` knob.
+- `retry.rs::jittered_backoff` called `fastrand::u64` as a global; deterministic replay was not possible without an env-only `FASTRAND_SEED` knob.
 - `github.rs::resolve_token` hard-coded the `GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token` chain; any test that exercised an authenticated path either had to mutate `std::env` (forbidden by `unsafe_code = "forbid"`) or spawn the real `gh` binary.
 - `tools.rs::Scout::new` constructed `BraveClient`, `RuntimeConfig`, and the GitHub client eagerly from env vars. The `scout_with_github` test helper reached into private `Scout` fields with a struct literal to point clients at wiremock, coupling test code to the struct layout.
 
-The acceptance criteria asked for: `ScoutBuilder` + the four trait abstractions, with at least one existing test migrated through the new seam, while keeping `Scout::new()` callable from `lib::run` (production entry point).
+Issue #134 added a fifth gap. `DnsResolver` in `src/fetch/ssrf.rs` was generic-style with a `Clone` bound and an `impl Future` return, so it was not object-safe, and `Scout::fetch` / `Scout::research` passed `&TokioDnsResolver` literals. Every SSRF-path test had to talk to a real resolver and could not script private-IP, NXDOMAIN, or mixed results.
 
 ## Decision Drivers
 
-- `unsafe_code = "forbid"` blocks `std::env::set_var` in unit tests, so any env-dependent seam must accept an injectable source rather than monkey-patch the global env.
-- `Scout::new()` is the single production entry point and is called by `lib::run` (and indirectly by integration tests). Its signature (`pub async fn new() -> Result<Self, ScoutError>`) must stay stable to avoid a ripple-edit across the CLI surface.
+- `unsafe_code = "forbid"` blocks `std::env::set_var` in unit tests, and nothing can shim `/etc/hosts`, so any env- or DNS-dependent seam must accept an injectable source at the type level.
+- `Scout::new` is the single production entry point and is called by `lib::run`. Injection must not change what `lib::run` passes.
 - Production paths must stay zero-extra-allocation per request. Injection cost should be paid at construction time, not per `get_json` call.
-- The `scout` binary is single-runtime (tokio) and single-backend (Brave + GitHub REST). Type-parameter explosion across these is not justified.
-- MSRV is `rust-version = "1.95"`; `Pin<Box<dyn Future>>` is the only practical way today to put an `async` method behind `dyn Trait` while preserving `Send`, because native `async fn in trait` returns `impl Future` and is not object-safe.
+- The `scout` binary is single-runtime (tokio). Type-parameter explosion across its dependencies is not justified.
+- `Pin<Box<dyn Future>>` is the only practical way today to put an `async` method behind `dyn Trait` while preserving `Send`, because native `async fn in trait` returns `impl Future` and is not object-safe.
+- SSRF defense is a hard project constraint (`.claude/OUTCOME.md` Constraints). Injecting a resolver must not let any fetch path reach a private IP in production.
 
 ## Considered Options
 
-- (Chosen) `Arc<dyn Trait>` field on `Scout` and `GitHubClient` + a `ScoutBuilder` with `from_env` / `for_test` constructors and chainable `with_*` setters.
-- Generic `Scout<C: Clock, R: Rng, T: TokenSource>` type parameters for compile-time DI (zero-cost monomorphization).
+- (Chosen) `Arc<dyn Trait>` fields + a `ScoutBuilder` with `from_env` / `for_test` constructors and chainable `with_*` setters.
+- Generic `Scout<C: Clock, S: SecretSource, D: DnsResolver>` type parameters for compile-time DI (zero-cost monomorphization).
 - Test-only `for_test()` constructor on `Scout` with no `ScoutBuilder`, mutating the resulting `Scout` in place via `with_*` methods on `Scout` itself.
+- For DNS only: skip injection, and test SSRF paths against `TokioDnsResolver` with loopback or `example.com` fixtures.
 
 ## Decision Outcome
 
 Chosen: `Arc<dyn Trait>` fields with a `ScoutBuilder` test seam.
 
-Three of the four proposed traits live in dedicated modules: `clock::Clock` (`SystemClock` / `FixedClock(u64)`), `rng::Rng` (`FastrandRng` / `SeededRng(Mutex<fastrand::Rng>)`), and `token_source::TokenSource` (`GhCliSource` / `StaticTokenSource(Option<Redacted>)`). The fourth, `DnsResolver`, is deferred (see _Deferred concerns_ below).
+### Injected dependencies
 
-`Scout` holds `clock: Arc<dyn Clock>`, `rng: Arc<dyn Rng>`, and `token_source: Arc<dyn TokenSource>`. `token_source` is forwarded into `GitHubClient` on first `Scout::github()` call (`OnceCell` lazy init), so non-GitHub commands (`search`, `fetch`, `research`) never pay the `gh auth token` cost. `clock` and `rng` are Scout-wide rather than GitHub-specific, and reach their three destinations on different schedules: `GitHubClient` and `SlackClient` lazily through their own `OnceCell`s, `BraveClient` eagerly inside `ScoutBuilder::build`. All three client types carry `with_clock` / `with_rng` setters.
+| Dependency  | Trait and production impl                               | Test double                                          | Where it lives on `Scout`                                     |
+| ----------- | ------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------- |
+| Wall clock  | `Clock` / `SystemClock` (`src/clock.rs`)                | `FixedClock(u64)`                                    | `clock`, forwarded to the GitHub, Slack, and Brave clients    |
+| Credentials | `SecretSource` / `SystemSecrets` (`src/secret_source.rs`) | `StaticSecretSource(Option<Redacted>)`             | `secret_source`, read when a client's `OnceCell` initializes  |
+| DNS         | `DnsResolver` / `TokioDnsResolver` (`src/fetch/ssrf.rs`) | `StaticDnsResolver(Vec<IpAddr>)`, `FailingDnsResolver(String)` | `dns` field of `Fetcher` (`src/fetch.rs`), held as `fetcher` |
 
-`ScoutBuilder::from_env()` is the production entry point; `Scout::new()` is now a thin `Ok(ScoutBuilder::from_env()?.build())` wrapper that preserves the async signature. `ScoutBuilder::for_test()` is the env-isolated test entry point; `with_clock` / `with_rng` / `with_token_source` / `with_brave_endpoint` / `with_github_endpoint` chain setters compose freely.
+Credential resolution order and the Keychain fallback are decided in DR-0018 and DR-0039. This DR only decides that the source is injected.
 
-`TokenSource::fetch` returns `Pin<Box<dyn Future<Output = Option<Redacted>> + Send + '_>>` (aliased as `TokenFuture<'_>`) because object-safety of the trait is the load-bearing constraint — `Arc<dyn TokenSource>` would not compile with a native `async fn in trait` (returns `impl Future`, not object-safe). No `async_trait` crate is added.
+Randomness is not a `Scout` field. `jittered_backoff` (`src/retry.rs`) takes the sampling function as an argument; production passes `fastrand::u64` and `[T-R007]` (`src/retry/tests.rs`) passes a fixed closure. A trait object would add a field and a setter for one call site.
+
+The Brave, GitHub, and Slack clients are built lazily through their own `OnceCell`s, so a command never resolves a credential it does not use. `ScoutBuilder::build` (`src/tools/builder.rs`) is the only place that writes a `Scout` struct literal.
+
+### Construction paths
+
+`Scout::new(not_found_candidates: bool)` (`src/tools.rs`) is a sync wrapper over `ScoutBuilder::from_env()?.with_not_found_candidates(..).build()`. `ScoutBuilder::for_test()` reads no `SCOUT_*` env and defaults to `StaticSecretSource(None)`, so unit tests never read the real environment, Keychain, or `gh`.
+
+Both paths build their two `reqwest::Client`s through `build_clients_from` (`src/tools/builder.rs`). `from_env` reaches it via `build_default_clients` with reqwest's `Client::builder`; `for_test` passes `test_client_builder` (`src/test_support.rs`), which ignores the proxy variables. Every other client setting is shared, so the two graphs cannot drift.
+
+The test-only setters are `#[cfg(test)] pub(super)` so the injection surface never reaches the production crate API. They are `with_secret_source`, `with_clock`, `with_dns`, `with_egress`, `with_fetch_http`, `with_github_timeout`, `with_search_timeout`, `with_slack_timeout`, `with_brave_endpoint`, `with_github_endpoint`, and `with_slack_endpoint`.
+
+Async trait methods return a boxed future behind an alias (`SecretFuture<'_>`, `DnsLookupFuture<'_>`) because object safety is the load-bearing constraint. No `async_trait` crate is added.
+
+### `Arc` at spawn sites, `&dyn` at read-only sites
+
+A site that stores the resolver or hands it to a spawned task takes `Arc<dyn DnsResolver>`, because the holder needs an owned `Send + 'static` handle and `Arc::clone` is cheap. A site that only reads the resolver takes `&dyn DnsResolver`, which costs one indirection and no reference-count traffic. New sites follow the same rule.
+
+| Takes `Arc<dyn DnsResolver>`                                           | Takes `&dyn DnsResolver`                                     |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `fetch_with_cdp` / `fetch_with_cdp_with` (`src/fetch/cdp.rs`)          | `ssrf_check` (`src/fetch/ssrf.rs`)                           |
+| `Connection::connect` (`src/fetch/cdp/connection.rs`)                  | `download` (`src/fetch/download.rs`)                         |
+| `spawn_ssrf_proxy` (`src/fetch/cdp/proxy/transport.rs`)                | `check_browser_request` (`src/fetch/cdp/launch.rs`)          |
+| `Fetcher::new` (`src/fetch.rs`)                                        | `handle_conn` (`src/fetch/cdp/proxy.rs`)                     |
+
+### Two DNS seams that stay separate
+
+The resolver from `with_dns` reaches only the pre-flight SSRF check: `Fetcher::page` and `Fetcher::image` pass it to `ssrf_check` and `download`, and hand an `Arc` clone to `fetch_with_cdp`. The connect-time guard from DR-0012 is a different resolver. In `EgressMode::Direct`, `build_clients_from` builds `SsrfResolver::new(TokioDnsResolver)` into the fetch client through `ClientBuilder::dns_resolver`, before any `with_dns` value exists.
+
+A test that needs to control connect-time resolution therefore uses the other entry point. At the `ScoutBuilder` level it is `with_fetch_http`. At the `Fetcher` level, `[T-F072]` (`src/fetch/fetch_page_tests.rs`) passes a client built with its own `SsrfResolver` and a separate pre-flight resolver to `Fetcher::new`, and asserts that the connect-time guard blocks the rebind.
+
+Keeping the two resolvers separate is deliberate. Merging them would require `build_clients_from` to wait for the `with_dns` value, and would let a test double weaken the connect-time guard of a client it did not mean to change.
 
 ### Consequences
 
-- Good, because tests are isolated from wall clock, global RNG, and the `gh auth token` subprocess. `FixedClock(1000)` + `SeededRng::new(7)` + `StaticTokenSource(Some(Redacted::new("token")))` produces fully deterministic behavior.
-- Good, because `Scout::new()` is signature-stable; `lib::run` and integration tests compiled unchanged across all six PRs.
-- Good, because `ScoutBuilder::for_test()` reads no `SCOUT_*` env, so a stray `SCOUT_MAX_RETRIES=abc` in the developer environment cannot panic unrelated tests (problem first reported by Codex P2 during PR 5 review).
-- Good, because the `with_*` setters compose: `T-SB004` injects `FixedClock` and a wiremock GitHub endpoint in a single chain, exercising the full `Scout::github()` plumbing through to `secs_until_ratelimit_reset`.
-- Bad, because `Scout` gains three new fields, growing API surface even though the fields are private. Field doc comments now carry their own WHY (lazy-init plumbing) load.
-- Bad, because `Pin<Box<dyn Future>>` adds visual noise at every `TokenSource::fetch` implementation. The alias mitigates but does not erase the cost.
-- Bad, because issue #103 produced six PRs (#127–#132) all merged in a single afternoon (2026-05-18), each kept reviewable in isolation; the cumulative diff is the documentation lookup cost.
+- Good, because tests are isolated from wall clock, random jitter, credentials, and DNS. `FixedClock`, a fixed sample closure, `StaticSecretSource`, and `StaticDnsResolver` produce fully deterministic behavior.
+- Good, because `ScoutBuilder::for_test()` reads no `SCOUT_*` env, so a stray `SCOUT_MAX_RETRIES=abc` in the developer environment cannot panic unrelated tests.
+- Good, because the `with_*` setters compose: `[T-SB004]` injects `FixedClock` and a wiremock GitHub endpoint in one chain and reaches `secs_until_ratelimit_reset` through `Scout::run`.
+- Good, because resolution-strategy scripting is a one-liner: `ScoutBuilder::for_test().with_dns(Arc::new(StaticDnsResolver::single("10.0.0.1"))).build()` plugs the double into the pre-flight check of every fetch path.
+- Bad, because `Pin<Box<dyn Future>>` adds visual noise at every `SecretSource::fetch` and `DnsResolver::lookup` implementation. The aliases mitigate but do not erase the cost.
+- Bad, because `dyn` dispatch adds one indirection per `Clock::now_secs` and `DnsResolver::lookup` call. Neither is in the request hot path in a way that matters: DNS is I/O-dominant and the clock is read only for retry and rate-limit arithmetic.
+- Bad, because the `Arc` versus `&dyn` split and the two DNS seams are judgment calls that new contributors may not recognize. The rule is written here and in the `Fetcher` field docs.
 
 ### Confirmation
 
-- PRs #127 (tracing `try_init`), #128 (`Clock` trait), #129 (`Rng` trait), #130 (`TokenSource` trait), #131 (`ScoutBuilder`), #132 (test helper migration) are all merged.
-- `cargo test --offline` reports 392 lib + 11 integration tests passing.
-- `SCOUT_MAX_RETRIES=abc cargo test --lib --offline github_lazy_init_from_empty_cell` passes, confirming `for_test()` env isolation.
-- `grep -n 'Scout {' src/tools/builder.rs | grep -v 'pub struct\|impl Scout\|-> Scout'` returns the single private struct literal inside `ScoutBuilder::build` (`src/tools/builder.rs`); no reach-in literal remains elsewhere.
-- `T-SB001`/`T-SB002`/`T-SB003` assert `Arc::ptr_eq` between the injected `Arc<dyn Trait>` and `Scout.{clock,rng,token_source}`. `T-SB004` exercises the full seam end-to-end (`ScoutBuilder::for_test().with_clock(FixedClock(1000)).with_github_endpoint(wiremock_uri).build()` → `Scout::github().get_repo("owner","repo")` → asserts `RateLimited { retry_after: Some(600) }` derived from `x-ratelimit-reset=1600 − clock=1000`).
+- `[T-SB004]` (`src/tools/builder_tests.rs`) runs `ScoutBuilder::for_test().with_clock(Arc::new(FixedClock(1000))).with_github_endpoint(..)` against a 403 with `x-ratelimit-reset=1600` and asserts a single request and `TempFailure`.
+- `[T-SB007]` (same file) asserts that the injected `SecretSource` is resolved once by the lazy `Scout::github()` initialization and that only the resolved bearer reaches the wire.
+- `[T-DNS001]` (same file) injects `StaticDnsResolver::single("10.0.0.1")` and asserts that `Command::Fetch` fails with `DataError` from the SSRF check. `[T-DNS002]` injects `FailingDnsResolver` and asserts the `FetchError::DnsResolution` path.
+- `[T-F072]` (`src/fetch/fetch_page_tests.rs`) asserts the connect-time guard blocks a rebind that the pre-flight resolver allowed.
+- `cargo test --features js-rendering` and `cargo clippy --all-targets --features js-rendering` must also pass, because the `Arc<dyn DnsResolver>` flow through `fetch_with_cdp` is compiled only with that feature.
 
 ## Pros and Cons of the Options
 
 ### `Arc<dyn Trait>` + `ScoutBuilder` (chosen)
 
-`Scout` holds `Arc<dyn Trait>` fields; `ScoutBuilder` constructs both the production graph (`from_env`) and the test graph (`for_test`) with shared `build_default_clients()` helper to prevent drift.
+- Good, because `Scout::new` keeps the same caller in `lib::run` across every seam added later.
+- Good, because each trait can grow new implementations without touching `Scout`'s type.
+- Good, because tests inject through the same path production uses, so a seam test also exercises production wiring.
+- Bad, because the boxed-future shape will look outdated once `async fn in dyn Trait` ships in stable Rust. Documented as a reassessment trigger.
 
-- Good, because `Scout::new()` stays signature-stable so the CLI entry point never recompiles its callers across the rollout.
-- Good, because each trait can grow new implementations (e.g. a future `RecordingRng` for fuzz seeds) without touching `Scout`'s public type.
-- Good, because `Arc::ptr_eq`-based seam assertions become trivially writable (`T-SB001`/`002`/`003`), separating "did the slot wire" from "does the wired thing behave" (`T-SB004`).
-- Bad, because the `Pin<Box<dyn Future>>` for `TokenSource` will look outdated once `async fn in dyn Trait` ships, requiring a follow-up rewrite. Documented as a reassessment trigger.
-- Bad, because `dyn` dispatch adds one indirection per `Clock::now_secs` and `Rng::u64_below` call. These are not in the request hot path (retry construction and rate-limit arithmetic only), so the cost is acceptable.
-
-### Generic `Scout<C: Clock, R: Rng, T: TokenSource>`
-
-Type parameters propagate through `Scout`'s methods; production is `Scout<SystemClock, FastrandRng, GhCliSource>`, tests pick test doubles at the type level.
+### Generic `Scout<C: Clock, S: SecretSource, D: DnsResolver>`
 
 - Good, because dispatch is fully static (zero-cost monomorphization) and `async fn in trait` works directly without `Pin<Box>` boilerplate.
-- Good, because the compiler enforces seam wiring at the type level (cannot construct a `Scout` with a missing dependency).
-- Bad, because every caller of `Scout` (`lib::run`, integration tests, future subcommand modules) has to either name the concrete type or be generic itself. The CLI surface bloats with `impl Clock` / `impl Rng` parameters that have no business being there.
-- Bad, because monomorphization compiles `Scout::run` once per `(Clock, Rng, TokenSource)` tuple. With three traits and two implementations each, that is up to 8 specializations — measurable compile-time hit on a CLI binary that ships a single concrete production combination.
-- Bad, because `Scout::new()` cannot return a single named type without `impl Trait` in return position, which is a breaking-change lock for the public API.
+- Good, because the compiler enforces seam wiring at the type level.
+- Bad, because every caller of `Scout` (`lib::run`, integration tests, future subcommand modules) has to either name the concrete type or be generic itself.
+- Bad, because monomorphization compiles `Scout::run` once per type tuple, a measurable compile-time hit on a CLI binary that ships a single production combination.
+- Bad, because mixing one generic parameter with `Arc<dyn Trait>` fields for the rest would give `Scout` two injection styles.
 
 ### Test-only `for_test()` on `Scout` with `with_*` setters on `Scout` itself
 
-Skip `ScoutBuilder` entirely; add `#[cfg(test)] fn for_test()` and `#[cfg(test)] fn with_clock(self, ...)` directly on `Scout`.
-
 - Good, because the type surface stays at one struct.
-- Good, because the test-time API looks identical to what `ScoutBuilder` would offer.
-- Bad, because production and test construction paths diverge inside the same struct. Future production-side seams (e.g. config-file overrides per ADR-0007) would either need a separate path or end up sharing logic with the test-only branch, inviting drift.
-- Bad, because `with_*` on `Scout` consumes-and-returns `self` chains. Combined with `OnceCell<GitHubClient>` initialization, the ordering of `with_clock` (changes `Scout.clock`) versus pre-setting the github cell (needs the final `clock`) becomes implicit. A separate `Builder` makes the staging explicit: configure, then `build()` finalizes.
-- Bad, because env-isolation requires a parallel `for_test()` that mirrors `from_env`'s `Client::builder()` chain. The shared `build_default_clients()` helper (chosen design) still applies, but the lack of a `Builder` means the test code path looks asymmetric — a private constructor for one purpose, a public chain API for another.
+- Bad, because production and test construction paths diverge inside the same struct, inviting drift.
+- Bad, because with `OnceCell` client initialization, the ordering of `with_clock` versus pre-setting a client cell becomes implicit. A separate builder makes the staging explicit: configure, then `build()` finalizes.
+
+### Skip DNS injection
+
+- Good, because the diff is zero.
+- Bad, because NXDOMAIN, partial failure, or mixed public/private results cannot be scripted, so coverage of `ssrf_check`'s "any private IP in the address set" branch stays accidental.
 
 ## More Information
 
 ### Deferred concerns
 
-- **`DnsResolver` `Arc<dyn ...>`-ification**: Resolved by ADR-0009 (issue #134). The trait now returns `Pin<Box<dyn Future + Send + '_>>`, the `Clone` bound is dropped, and `Scout.dns: Arc<dyn DnsResolver>` is injected via `ScoutBuilder::with_dns`. See `docs/decisions/0009-object-safe-dns-resolver-and-arc-injection.md` for the full rationale.
-- **`with_brave` / `with_github`** that inject pre-built `BraveClient` / `GitHubClient` instances: not added. The `with_*_endpoint(&str)` setters cover every existing test case by re-using the builder's `http` client to construct the test double. If a future test needs a fully custom client (e.g. a recording proxy), the precedent is to add the setter then, not now.
+- `with_brave` / `with_github` that inject pre-built `BraveClient` / `GitHubClient` instances are not added. The `with_*_endpoint(&str)` setters cover every existing test by reusing the builder's `http` client. If a test needs a fully custom client (e.g. a recording proxy), add the setter then.
 
 ### Reassessment Triggers
 
-- `async fn in dyn Trait` becomes idiomatic in stable Rust without the `Send` auto-bound dance (currently requires `trait_alias` or returning `Pin<Box<...>>` to make the future `Send`). At that point, simplify `TokenSource::fetch` from `TokenFuture<'_>` to a native `async fn`.
-- The `DnsResolver` follow-up issue lands. Re-evaluate whether to keep generic-style traits for "always single-implementation in production" cases or push everything to `Arc<dyn ...>` for uniformity.
-- A second async runtime besides tokio is added (currently unforeseen). The `Send + Sync` bounds on `Clock` / `Rng` / `TokenSource` were chosen for tokio compatibility; another runtime may require revisiting `Send` strategy.
-- `Scout` accumulates a fifth `Arc<dyn Trait>` field beyond `clock` / `rng` / `token_source` / future `dns`. At that point, default-derived `ScoutBuilder` (e.g. via a private `Default` impl on the trait collection) may pay for itself.
+- `async fn in dyn Trait` becomes idiomatic in stable Rust without the `Send` auto-bound workaround. At that point, replace `SecretFuture<'_>` and `DnsLookupFuture<'_>` with native `async fn`.
+- A second async runtime besides tokio is added. The `Send + Sync` bounds on the traits were chosen for tokio.
+- A second SSRF strategy is added (e.g. a per-request resolver for proxy-aware fetches). Re-evaluate whether one `Fetcher.dns` slot is enough, and whether the pre-flight and connect-time resolvers should merge.
+- `Scout` accumulates more `Arc<dyn Trait>` fields beyond `clock` and `secret_source` plus `Fetcher.dns`. At that point a default-derived collection of dependencies may pay for itself.
 
-## Addendum (2026-06-24): arg-vs-stdin 解決順と stdin の単一消費
+### References
 
-引数の値と標準入力の優先順は、`src/tools/input.rs` の `resolve` が全コマンドで管理する。
+- DR-0009 (superseded by this DR; the original `DnsResolver` decision)
+- DR-0012 (connect-time IP guard)
+- DR-0018 and DR-0039 (credential resolution behind `SecretSource`)
 
-| 引数の状態 | 採用する値 |
-| --- | --- |
-| 明示した値が `-` 以外 | 引数をそのまま使う。空白も残す |
-| `-` を指定、またはパイプで引数を省略 | 標準入力の前後の空白を除いて使う |
-| 端末で引数を省略 | 必要な引数名と入力方法を表示し、64で終了する |
-| 読み取った内容が空 | 必要な引数名と入力方法を表示し、64で終了する |
+## Positional arguments from stdin
 
-どれかの引数が標準入力を必要とするときだけ、値を割り当てる前に一度読む。その後、左から順に値を決める。`repo-read - README.md` は repository を読み、path に `README.md` を使う。`repo-read - -` は repository に内容を渡した時点で使い切るため、path の解決で終了コード64を返す。
+This section records a separate decision that shares no design with the test seam above. No other DR covers it.
 
-## Addendum (2026-11-10): 現行の入口と setter
+`resolve` in `src/tools/input.rs` decides, for every command, whether a positional argument comes from the command line or from standard input.
 
-本文の Decision Outcome と Confirmation は、次の 4 点で現行コードと食い違う。決定そのもの (`Arc<dyn Trait>` の field と `ScoutBuilder`) は変わらない。
+| Argument state                                 | Value used                                                        |
+| ---------------------------------------------- | ----------------------------------------------------------------- |
+| An explicit value other than `-`               | The argument as given, whitespace included                        |
+| `-`, or omitted while stdin is a pipe          | Standard input with leading and trailing whitespace trimmed       |
+| Omitted while stdin is a terminal              | Print the required argument name and how to supply it; exit 64    |
+| The value read is empty                        | Print the required argument name and how to supply it; exit 64    |
 
-| 本文の記述 | 現行 |
-| --- | --- |
-| `Scout::new()` は `pub async fn new()` で、signature を保つ | `src/tools.rs` の `Scout::new(not_found_candidates: bool)` は sync で引数を取る |
-| setter は `with_clock` / `with_rng` / `with_token_source` / `with_brave_endpoint` / `with_github_endpoint` | `with_rng` は無い。`with_token_source` は 2026-11-10 の時点で無く、同日に追加した。ほかに `with_dns`、`with_egress`、`with_fetch_http`、`with_github_timeout`、`with_slack_timeout`、`with_slack_endpoint` がある (`src/tools/builder.rs`) |
-| `T-SB001`〜`T-SB003` が `Arc::ptr_eq` を assert する。`github_lazy_init_from_empty_cell` が env 分離を確かめる | どちらも存在しない。注入した `TokenSource` が `Scout::github()` の遅延初期化で 1 回だけ解決されることは `[T-SB007]` が、clock の注入は `[T-SB004]` が確かめる |
-| MSRV は `rust-version = "1.95"` | `Cargo.toml` の `rust-version` が一次ソースで、Renovate が更新する |
-
-## Addendum (2026-11-28): `SeededRng` の削除
-
-本文が `rng::Rng` の test double に挙げる `SeededRng(Mutex<fastrand::Rng>)` は削除した。使っていたのは `[T-R007]` だけで、同じ seed を 2 回引いて結果を比べる assert は、`jittered_backoff` が Rng を使わなくても通っていた。`[T-R007]` は `src/retry/tests.rs` の固定値の `FixedRng` で、backoff が基数の半分と Rng の値の和になることを確かめる。`rng::Rng` の trait と `FastrandRng` は変わらない。
-
-### Amended 2026-11-30
-
-The ADR-0009 bullet above says `Scout.dns` holds the injected resolver. `Scout` no longer has that field. `ScoutBuilder::build` (`src/tools/builder.rs`) moves the resolver that `ScoutBuilder::with_dns` set into the `dns` field of `Fetcher` (`src/fetch.rs`), which `Scout` holds as `fetcher`. The seam itself is unchanged.
+Standard input is read once, before any value is assigned, and only when some argument needs it. Values are then assigned left to right. `repo-read - README.md` reads the repository from stdin and uses `README.md` as the path. `repo-read - -` consumes stdin for the repository, so resolving the path exits 64.

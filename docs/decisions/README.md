@@ -14,7 +14,7 @@ This directory contains important decisions about the project.
 | [0006](0006-centralize-retry-after-delay-in-retry-helper.md) | Centralize retry-after delay in retry helper | accepted | 2026-05-16 |
 | [0007](0007-unify-brave-client-init-via-factory-and-result-based-https-check.md) | Unify Brave client init via factory and Result-based https check | accepted | 2026-05-17 |
 | [0008](0008-trait-injection-and-scoutbuilder-for-test-seam.md) | Test seam architecture via `Arc<dyn Trait>` fields and `ScoutBuilder` | accepted | 2026-05-19 |
-| [0009](0009-object-safe-dns-resolver-and-arc-injection.md) | Object-safe `DnsResolver` and `Arc<dyn DnsResolver>` injection via `ScoutBuilder` | accepted | 2026-05-19 |
+| [0009](0009-object-safe-dns-resolver-and-arc-injection.md) | Object-safe `DnsResolver` and `Arc<dyn DnsResolver>` injection via `ScoutBuilder` | superseded by DR-0008 | 2026-05-19 |
 | [0010](0010-scout-local-json-envelope-contract.md) | Scout-local JSON envelope contract | accepted | 2026-05-19 |
 | [0011](0011-scout-local-classification-priority-policy.md) | Scout-local Classification Priority Policy | accepted | 2026-05-19 |
 | [0012](0012-connect-time-ip-guard-for-ssrf-dns-rebinding.md) | Connect-time IP Guard for SSRF DNS Rebinding, with CDP Path Asymmetry | accepted | 2026-05-30 |
