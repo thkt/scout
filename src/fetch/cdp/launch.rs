@@ -1,5 +1,3 @@
-//! Browser binary discovery and Chrome process lifecycle for CDP rendering.
-
 use std::borrow::Cow;
 #[cfg(feature = "js-rendering")]
 use std::future::Future;
@@ -29,11 +27,8 @@ use tracing::warn;
 use super::BrowserError;
 use crate::fetch::ssrf::{self, RedactedLogUrl};
 
-/// Probes PATH and known install locations per fetch; caching would pin the
-/// first PATH result across injected browser fixtures.
 #[cfg(feature = "js-rendering")]
 pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
-    // Compile only the host platform's discovery table.
     #[cfg(target_os = "macos")]
     let path_commands: &[&str] = &["chromium"];
     #[cfg(not(target_os = "macos"))]
@@ -55,15 +50,18 @@ pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
     resolve_browser_binary_from(path_commands, known_paths)
 }
 
-/// The proxy flags route every chromium TCP egress through scout's loopback
-/// SOCKS5 proxy so connect-time IPs are re-validated:
-/// - `--proxy-server=socks5://127.0.0.1:{proxy_port}`: SOCKS5 (not v4) so the
-///   target host is resolved by the proxy, not chromium, closing DNS rebinding.
-/// - `--proxy-bypass-list=<-loopback>`: subtracts chromium's implicit DIRECT
-///   bypass for loopback AND link-local (169.254/16, the IMDS range), forcing
-///   even those through the proxy.
-/// - `--disable-quic`: QUIC/HTTP3 egresses over UDP, which a TCP SOCKS5 proxy
-///   cannot intercept; disabling it keeps all egress on the proxied TCP path.
+// source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
+#[cfg(feature = "js-rendering")]
+const PROXY_LOOPBACK_AND_LINK_LOCAL_TOO: &str = "--proxy-bypass-list=<-loopback>";
+
+#[cfg(feature = "js-rendering")]
+const KEEP_ALL_EGRESS_ON_PROXIED_TCP: &str = "--disable-quic";
+
+#[cfg(feature = "js-rendering")]
+fn proxy_server_resolving_hosts_at_the_proxy(proxy_port: u16) -> String {
+    format!("--proxy-server=socks5://127.0.0.1:{proxy_port}")
+}
+
 #[cfg(feature = "js-rendering")]
 fn build_launch_args(proxy_port: u16) -> Vec<String> {
     vec![
@@ -76,15 +74,12 @@ fn build_launch_args(proxy_port: u16) -> Vec<String> {
         "--disable-extensions".to_owned(),
         "--no-first-run".to_owned(),
         "--disable-default-apps".to_owned(),
-        format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"),
-        "--proxy-bypass-list=<-loopback>".to_owned(),
-        "--disable-quic".to_owned(),
+        proxy_server_resolving_hosts_at_the_proxy(proxy_port),
+        PROXY_LOOPBACK_AND_LINK_LOCAL_TOO.to_owned(),
+        KEEP_ALL_EGRESS_ON_PROXIED_TCP.to_owned(),
     ]
 }
 
-/// Validates browser subrequests. WebSocket URLs use the HTTP(S)
-/// allowlist; synthetic browser schemes pass without external egress, and
-/// unrecognized schemes are blocked.
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 pub(super) async fn check_browser_request(url: &str, resolver: &dyn ssrf::DnsResolver) -> bool {
     let check_url = if url.starts_with("http://") || url.starts_with("https://") {
@@ -103,19 +98,17 @@ pub(super) async fn check_browser_request(url: &str, resolver: &dyn ssrf::DnsRes
         warn!(url = %RedactedLogUrl(url), "SSRF: blocked browser subrequest with unrecognized scheme");
         return false;
     };
-    // This allowlist check resolves in scout, independently of proxy routing.
     ssrf::ssrf_check(&check_url, resolver, &ssrf::EgressMode::Direct)
         .await
         .is_ok()
 }
 
-/// TERM grace after CDP close, before forced group termination.
 #[cfg(feature = "js-rendering")]
 const PGROUP_SIGTERM_GRACE: Duration = Duration::from_millis(50);
 
-/// Holds the group and profile across awaits. Drop sends SIGKILL synchronously
-/// before profile deletion, even during runtime shutdown.
-/// Child kill-on-drop alone cannot stop descendants.
+#[cfg(feature = "js-rendering")]
+const CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[cfg(feature = "js-rendering")]
 pub(super) struct ChromiumProcess {
     child: TokioChild,
@@ -126,7 +119,6 @@ pub(super) struct ChromiumProcess {
 
 #[cfg(feature = "js-rendering")]
 impl ChromiumProcess {
-    /// Completed paths retain bounded reap; cancellation invokes the Drop fallback.
     pub(super) async fn reap(&mut self) {
         reap_group(
             self.pgid,
@@ -159,13 +151,11 @@ async fn reap_group(
             kill_group_with(pgid, armed, signal);
         }
     }
-    // Successful KILL or ESRCH disarms before wait can release the numeric PID.
-    // Failed KILL leaves the Drop retry armed.
-    match timeout(Duration::from_secs(2), wait).await {
+    match timeout(CHILD_EXIT_TIMEOUT, wait).await {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => warn!(error = %e, pgid = %pgid, "chromium child.wait() failed during reap"),
         Err(_) => {
-            warn!(timeout_secs = 2, pgid = %pgid, "chromium child did not exit within timeout after SIGKILL")
+            warn!(timeout_secs = CHILD_EXIT_TIMEOUT.as_secs(), pgid = %pgid, "chromium child did not exit within timeout after SIGKILL")
         }
     }
 }
@@ -191,9 +181,6 @@ impl Drop for ChromiumProcess {
     }
 }
 
-/// Spawns a new group and captures ownership without an intervening await.
-/// The caller connects to the announced DevTools URL; the process guard owns
-/// group termination independently of the CDP connection.
 #[cfg(feature = "js-rendering")]
 pub(super) fn spawn_chromium_pgroup(
     browser_path: &Path,
@@ -201,8 +188,6 @@ pub(super) fn spawn_chromium_pgroup(
 ) -> Result<(ChromiumProcess, BufReader<ChildStderr>), BrowserError> {
     use std::process::Stdio;
 
-    // A unique profile avoids SingletonLock collisions between concurrent fetches.
-    // Its owner must survive group termination because chromium writes on shutdown.
     let user_data_dir = Builder::new()
         .prefix("scout-chromium-")
         .tempdir()
@@ -230,7 +215,6 @@ pub(super) fn spawn_chromium_pgroup(
         .and_then(Pid::from_raw)
         .ok_or_else(|| BrowserError::ProcessFailed("chromium pid is not a positive i32".into()))?;
 
-    // Capture the group before fallible stderr extraction, without an await.
     let mut process = ChromiumProcess {
         child,
         pgid,
@@ -245,7 +229,6 @@ pub(super) fn spawn_chromium_pgroup(
     Ok((process, BufReader::new(stderr)))
 }
 
-/// Reads stderr until chromium announces its DevTools WebSocket URL.
 #[cfg(feature = "js-rendering")]
 pub(super) async fn parse_ws_url_from_lines<R>(reader: R) -> Result<String, BrowserError>
 where

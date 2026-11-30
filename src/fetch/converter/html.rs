@@ -1,6 +1,3 @@
-//! dom_query's built-in Markdown output is not used: it changed the output of
-//! 31 of the 77 converter tests at the time.
-
 mod table;
 #[cfg(test)]
 mod tests;
@@ -13,8 +10,6 @@ use html5ever::{ParseOpts, parse_document};
 
 use crate::markdown::{backtick_runs, escape_md_inline, fence_delimiter};
 
-/// Convert the extracted article HTML to the Markdown body. Self-closed
-/// raw-text tags are closed first, so XHTML input converts like HTML.
 pub(super) fn convert(source: &str) -> String {
     let source = xhtml::close_self_closed_raw_text_tags(source);
     let document = parse_document(
@@ -129,6 +124,8 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
     }
 }
 
+const MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH: [char; 6] = ['\n', '\r', '[', ']', '<', '`'];
+
 fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
     if node
         .ancestors(None)
@@ -149,11 +146,9 @@ fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
             "math math-display" => Some("$$"),
             _ => None,
         };
-        // Math is emitted unescaped so TeX survives. Text that could open a
-        // block, a link, a code span or HTML takes the escaped path below.
         let text = parts[0].text();
         if let Some(delimiter) = delimiter
-            && !text.contains(['\n', '\r', '[', ']', '<', '`'])
+            && !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH)
         {
             return format!("{delimiter}{text}{delimiter}");
         }
@@ -205,7 +200,6 @@ fn render_pre(node: NodeRef<'_>) -> String {
     if !node.children_it(false).any(|child| tag(child) == "code") {
         return block(&fenced(children(node, true).trim_matches('\n'), ""));
     }
-    // Keep sibling text outside each code fence, including filename labels and copy buttons.
     let parts: Vec<String> = node
         .children_it(false)
         .map(|child| {
@@ -271,8 +265,6 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
         return if empty {
             String::new()
         } else {
-            // `<…>` is a CommonMark autolink for any scheme and a backtick
-            // opens a code span, so neither may reach the body from an href.
             let inert = escape_md_inline(&href)
                 .replace('<', "%3C")
                 .replace('>', "%3E")
@@ -288,10 +280,6 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
     format!("[{label}]({}{title}){trailing}", destination(&href))
 }
 
-/// Returns the href with ASCII whitespace and control characters removed when
-/// it names a scheme other than http/https. Browsers ignore those
-/// characters when reading the scheme, so they are removed before the check.
-/// A scheme-less href (relative path, fragment) returns `None`.
 fn non_http_scheme_href(href: &str) -> Option<String> {
     let cleaned: String = href
         .chars()
@@ -306,13 +294,6 @@ fn non_http_scheme_href(href: &str) -> Option<String> {
     (named && !http).then_some(cleaned)
 }
 
-/// A line break in the title would let its next line open a CommonMark block,
-/// so both CommonMark line endings, LF and CR, fold into spaces. Escaping
-/// line-start markers was rejected: it must list every construct that can
-/// interrupt a paragraph, and one omission reopens the injection.
-///
-/// `\` is escaped before `"` so a trailing backslash cannot escape the closing
-/// quote.
 fn normalize_title(node: NodeRef<'_>) -> String {
     let Some(title) = node.attr("title") else {
         return String::new();
@@ -417,8 +398,6 @@ fn collapse(text: &str) -> String {
 
 fn escape_text(text: &str) -> String {
     let mut out = String::new();
-    // `children` drops a text node's leading spaces at a line start, so block
-    // markers are looked for behind them.
     let indent = text.len() - text.trim_start_matches(' ').len();
     let body = &text[indent..];
     let leading = match body.chars().next() {

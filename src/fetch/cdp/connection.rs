@@ -1,6 +1,3 @@
-//! A single CDP session; paused requests are serviced while awaiting command
-//! replies. `close` is the exception: it answers none.
-
 #[cfg(test)]
 mod tests;
 
@@ -202,7 +199,6 @@ impl Connection {
             true,
         )
         .await?;
-        // Install the existing request gate before the first untrusted navigation.
         self.command::<Value>(
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
@@ -222,10 +218,8 @@ impl Connection {
         let loader = navigation
             .loader_id
             .ok_or_else(|| failed("CDP navigation reply missing loaderId"))?;
-        let loaded = (navigation.frame_id, loader);
-        // Reply/event order varies. Only this navigation's frame and loader can
-        // finish the wait; iframe and initial about:blank events do not qualify.
-        while !self.loads.contains(&loaded) {
+        let this_navigation_loaded = (navigation.frame_id, loader);
+        while !self.loads.contains(&this_navigation_loaded) {
             let message = self.receive().await?;
             self.process(&message).await?;
         }
@@ -242,15 +236,6 @@ impl Connection {
         Ok(html.outer_html)
     }
 
-    /// Returns on the reply to `Browser.close`, or when the browser drops the
-    /// connection, which is the outcome the command asks for.
-    ///
-    /// `command` is not used here: it waits for every interception to be
-    /// answered, and a navigation abandoned by a cancel or timeout can leave
-    /// some that the closing browser never answers. Validations still running
-    /// are dropped and frames other than the reply are ignored, so no paused
-    /// request is answered on a socket that is closing; such requests stay
-    /// paused, never allowed.
     pub(super) async fn close(&mut self) -> Result<(), BrowserError> {
         self.checks.clear();
         self.interceptions.clear();
@@ -259,15 +244,12 @@ impl Connection {
             let text = match self.socket.next().await {
                 Some(Ok(Message::Text(text))) => text,
                 Some(Ok(Message::Ping(payload))) => {
-                    // A failed pong means the connection is going away; the
-                    // next read reports it.
                     let _ = self.socket.send(Message::Pong(payload)).await;
                     continue;
                 }
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
                 Some(Ok(_)) => continue,
             };
-            // Events carry no `id` and fail to parse as a reply.
             let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
                 continue;
             };
@@ -378,8 +360,6 @@ impl Connection {
         }
         match &message.event {
             Event::Paused(event) => {
-                // Bound active DNS work without spawning tasks. Dropping the
-                // connection also drops every pending validation future.
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
                     let checked = self.checks.next().await.expect("checks are non-empty");
                     self.complete_check(checked).await?;

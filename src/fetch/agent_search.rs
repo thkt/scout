@@ -1,5 +1,3 @@
-//! Search templates that an HTML page announces for its own origin.
-
 use dom_query::Document;
 use url::Url;
 
@@ -69,7 +67,6 @@ mod tests {
         endpoint(&format!("<html><head>{head}</head></html>"), &page)
     }
 
-    /// Keep the trimmed, HTML-decoded spelling.
     #[test]
     fn accepted_templates_preserve_the_announced_text() {
         let default_port = "https://developers.example.com:443/search?q={query}";
@@ -89,7 +86,6 @@ mod tests {
         }
     }
 
-    /// Only the first tag of each name can supply its value.
     #[test]
     fn both_first_meta_tags_must_announce_a_get_search() {
         let valid = meta(TEMPLATE, "GET");
@@ -111,7 +107,6 @@ mod tests {
         }
     }
 
-    /// Reject invalid or ambiguous URLs, different origins, and missing placeholders.
     #[test]
     fn only_unambiguous_same_origin_query_templates_are_accepted() {
         for template in [
@@ -138,7 +133,6 @@ mod tests {
         }
     }
 
-    /// The 2,048-byte limit also applies to multibyte text.
     #[test]
     fn template_size_is_measured_in_bytes() {
         for suffix in ["x", "é"] {
