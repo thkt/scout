@@ -203,8 +203,9 @@ fn readability_failure_path_still_drops_script_content() {
     // substring assertion could then miss leaked script text.
     let html = "<script>SCRIPTMARKER</script>";
     let article = extract_article(html, "https://example.com");
-    assert!(
-        article.used_raw_fallback,
+    assert_eq!(
+        article.extraction,
+        Extraction::RawFallback,
         "fixture must take the fallback for this test to cover that path"
     );
 

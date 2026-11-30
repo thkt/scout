@@ -12,7 +12,7 @@ fn always_includes_frontmatter() {
         byline: Some("Jane Doe".into()),
         published_time: Some("2026-01-15".into()),
         content_html: "<p>Body text</p>".into(),
-        used_raw_fallback: false,
+        extraction: Extraction::Readability,
         agent_search_endpoint: None,
     };
 
@@ -64,7 +64,7 @@ fn frontmatter_body_cannot_inject_document_marker() {
 #[test]
 fn to_fetch_result_carries_both_flags() {
     let raw_fallback_only = ExtractedArticle {
-        used_raw_fallback: true,
+        extraction: Extraction::RawFallback,
         ..article("<p>x</p>")
     };
     let result = to_fetch_result(&raw_fallback_only, "https://example.com".into(), false);
@@ -98,7 +98,7 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
         byline: None,
         published_time: None,
         content_html: "<p>body text</p>".to_owned(),
-        used_raw_fallback: false,
+        extraction: Extraction::Readability,
         agent_search_endpoint: None,
     };
 

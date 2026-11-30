@@ -3,7 +3,7 @@ use std::borrow::Cow;
 mod html;
 use serde::Serialize;
 
-use super::extractor::ExtractedArticle;
+use super::extractor::{ExtractedArticle, Extraction};
 use crate::markdown::shift_headings;
 use crate::yaml::{neutralize_yaml_markers_outside_fences, write_yaml_str, write_yaml_str_whole};
 
@@ -89,7 +89,7 @@ pub(super) fn to_fetch_result(
         url,
         markdown: output,
         is_plain_text: false,
-        used_raw_fallback: article.used_raw_fallback,
+        used_raw_fallback: article.extraction == Extraction::RawFallback,
         decode_uncertain,
     }
 }
