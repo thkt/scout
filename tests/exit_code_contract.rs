@@ -1,4 +1,4 @@
-//! CLI exit-code and JSON error.code contracts for proxy responses (DR-0003).
+//! CLI exit-code and JSON error.code contracts for proxy responses.
 //! HTTP-status cases and T-C024/025 require a proxy connection to rule out
 //! coincidental SSRF or DNS failures. T-C026 fails during client construction.
 //!

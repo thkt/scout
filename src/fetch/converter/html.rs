@@ -1,5 +1,5 @@
 //! dom_query's built-in Markdown output is not used: it changed the output of
-//! 31 of the 77 converter tests at the time (DR-0036).
+//! 31 of the 77 converter tests at the time.
 
 mod table;
 #[cfg(test)]
@@ -289,7 +289,7 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
 }
 
 /// Returns the href with ASCII whitespace and control characters removed when
-/// it names a scheme other than http/https (DR-0014). Browsers ignore those
+/// it names a scheme other than http/https. Browsers ignore those
 /// characters when reading the scheme, so they are removed before the check.
 /// A scheme-less href (relative path, fragment) returns `None`.
 fn non_http_scheme_href(href: &str) -> Option<String> {

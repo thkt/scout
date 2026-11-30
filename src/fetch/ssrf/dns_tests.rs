@@ -54,7 +54,7 @@ async fn ssrf_rejects_empty_dns_response() {
 
 /// [T-FS016]
 ///
-/// The connect-time resolver (ADR-0012) must reject a host that resolves to a
+/// The connect-time resolver must reject a host that resolves to a
 /// private IP and emit the `"blocked connect to private IP"` warn, which
 /// distinguishes a working guard from a connect failure that would also error.
 #[tokio::test]

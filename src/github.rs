@@ -160,7 +160,7 @@ impl GitHubClient {
                 } else {
                     warn!(
                         retry_after_secs = retry_after,
-                        "GitHub 403 with Retry-After or without remaining quota, treating as RateLimited (ADR-0004)"
+                        "GitHub 403 with Retry-After or without remaining quota, treating as RateLimited"
                     );
                 }
                 return Err(GitHubError::RateLimited { retry_after });
@@ -303,7 +303,7 @@ impl GitHubClient {
     }
 }
 
-/// ADR-0004 Rule 2: per_page is constrained to 1..=100 at the type level rather
+/// per_page is constrained to 1..=100 at the type level rather
 /// than silently clamped. 0 — which the GitHub
 /// API treats as implementation-defined — is rejected for the same reason as
 /// values over 100.

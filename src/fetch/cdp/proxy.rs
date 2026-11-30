@@ -3,14 +3,13 @@
 //! `check_browser_request`'s resolve-time pre-flight cannot reach.
 //!
 //! chromium resolves DNS itself when it dials, so scout cannot inject a
-//! `Resolve` the way it does for the reqwest path (ADR-0012 method Y').
+//! `Resolve` the way it does for the reqwest path.
 //! Instead scout launches chromium with the proxy flags (`--proxy-server`,
 //! `--proxy-bypass-list=<-loopback>`, `--disable-quic`), forcing every TCP
 //! egress through this proxy. The proxy resolves each CONNECT target once and
 //! dials only IPs that pass `is_private_ip`, fail-closed: one private IP rejects
-//! the whole connection (mirrors `SsrfResolver`). This relocates method Y' to
-//! the proxy layer without a shared host-to-IP pin map (which ADR-0012 rejected
-//! as method X).
+//! the whole connection (mirrors `SsrfResolver`). This relocates the
+//! connect-time check to the proxy layer without a shared host-to-IP pin map.
 //!
 //! This file is the SOCKS5 protocol layer: greeting/request parsing, fail-closed
 //! IP validation, and reply encoding. Generic client streams allow offline

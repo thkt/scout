@@ -1,4 +1,4 @@
-//! Output envelopes governed by ADR-0010 and typed degradation reasons by ADR-0003.
+//! Output envelopes and typed degradation reasons.
 
 use serde::Serialize;
 
@@ -105,8 +105,8 @@ impl CommandOutput {
     }
 }
 
-/// JSON error classification (ADR-0010). `Internal` denotes scout invariants;
-/// `Unknown` denotes unclassified failures (ADR-0011). `Timeout` is separate
+/// JSON error classification. `Internal` denotes scout invariants;
+/// `Unknown` denotes unclassified failures. `Timeout` is separate
 /// from temporary failures so callers can choose a longer backoff.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -136,8 +136,8 @@ impl ErrorCode {
     }
 }
 
-/// Success envelope wrapping command output per ADR-0010. `degraded_reasons`
-/// (ADR-0003) is additive, so it is omitted from JSON when empty.
+/// Success envelope wrapping command output. `degraded_reasons`
+/// is additive, so it is omitted from JSON when empty.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct SuccessEnvelope {
@@ -148,7 +148,7 @@ pub(crate) struct SuccessEnvelope {
     degraded_reasons: Vec<DegradedReason>,
 }
 
-/// Error envelope per ADR-0010.
+/// Error envelope.
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorEnvelope<'a> {
     pub(crate) error: ErrorPayload<'a>,
@@ -160,7 +160,7 @@ pub(crate) fn to_json_line<T: Serialize>(envelope: &T) -> String {
     serde_json::to_string(envelope).expect("envelope is Serialize")
 }
 
-/// Error payload nested under `ErrorEnvelope::error` per ADR-0010.
+/// Error payload nested under `ErrorEnvelope::error`.
 #[derive(Debug, Serialize)]
 pub(crate) struct ErrorPayload<'a> {
     pub(crate) code: ErrorCode,

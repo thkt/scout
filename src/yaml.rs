@@ -262,7 +262,7 @@ mod tests {
         assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
     }
 
-    /// [T-FC013] C0 characters outside `\0\n\r\t` pass through under ADR-0014.
+    /// [T-FC013] C0 characters outside `\0\n\r\t` pass through unescaped.
     /// ESC remains borrowed even though strict YAML rejects it as non-printable.
     #[test]
     fn escape_yaml_passes_control_characters_through() {

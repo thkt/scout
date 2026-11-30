@@ -39,7 +39,7 @@ pub(super) fn decode_base64(encoded: &str) -> Result<Vec<u8>, GitHubError> {
         .map_err(|e| GitHubError::Decode(e.to_string()))
 }
 
-/// An explicit label or BOM is authoritative. Only undeclared text is guessed (ADR-0013).
+/// An explicit label or BOM is authoritative. Only undeclared text is guessed.
 pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
     let (encoding, text, source) = if let Some(label) = hint {
         let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {

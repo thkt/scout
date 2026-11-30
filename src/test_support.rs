@@ -1,7 +1,7 @@
 //! Shared test scaffolding and test-id conventions.
 //!
 //! Each test doc starts with `[T-<PREFIX><NNN>]`. Prefixes identify subjects;
-//! numbers are unique within each prefix across files. DRs cite these IDs.
+//! numbers are unique within each prefix across files.
 //! Cite other tests without brackets: brackets define an ID.
 //!
 //! Test docs name actual detection conditions and necessary fixture premises,
@@ -238,7 +238,7 @@ struct ScannedToken {
     token: String,
 }
 
-/// Preserve cited legacy T-201 IDs (DR-0021/DR-0012). This closed allowlist
+/// Preserve cited legacy T-201 IDs. This closed allowlist
 /// does not admit new digit-leading IDs.
 const DIGIT_LEADING_ALLOWLIST: &[&str] = &[
     "201-1", "201-2", "201-3", "201-4", "201-5", "201-6", "201-8", "201-9", "201-10", "201-11",
@@ -258,7 +258,7 @@ fn scan_test_id_violations() -> Vec<String> {
     find_test_id_violations(&occurrences)
 }
 
-/// Scans src/tests only; requirement citations remain allowed in docs (DR-0013).
+/// Scans src/tests only; requirement citations remain allowed outside them.
 fn scan_requirement_code_violations() -> Vec<String> {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut occurrences = Vec::new();
@@ -307,7 +307,7 @@ fn find_requirement_code_violations(occurrences: &[ScannedToken]) -> Vec<String>
         .iter()
         .map(|occurrence| {
             format!(
-                "{}: requirement code `{}` should not appear in src/tests; cite it from docs/ instead (see ADR-0013)",
+                "{}: requirement code `{}` should not appear in src/tests; cite it outside src/tests instead",
                 occurrence.file.display(),
                 occurrence.token
             )

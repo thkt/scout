@@ -106,7 +106,7 @@ pub(crate) struct DownloadedImage {
 }
 
 /// Requires a client with [`reqwest::redirect::Policy::none()`]: automatic
-/// redirects would bypass per-hop SSRF validation (ADR-0001). The starting URL
+/// redirects would bypass per-hop SSRF validation. The starting URL
 /// must also be validated. Production clients supply scout's User-Agent.
 pub(super) async fn download(
     client: &Client,

@@ -13,7 +13,7 @@ const HINT_CHECK_NETWORK: &str = "Check your network connection";
 /// variant's `Display` message into a `ScoutError`.
 ///
 /// Centralising classification on the variant (instead of inside `From`) keeps
-/// the ADR-0011 priority decision next to the variant definition and lets
+/// the priority decision next to the variant definition and lets
 /// `classify()` be unit-tested directly.
 pub(crate) struct Classification {
     pub(crate) kind: ErrorCode,
@@ -50,13 +50,13 @@ impl Classification {
         Self::new(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK)
     }
 
-    /// Split from `TempFailure` per ADR-0002 so caller scripts can apply a
+    /// Split from `TempFailure` so caller scripts can apply a
     /// longer backoff than for rate-limit / 5xx failures.
     pub(crate) fn timeout_retry() -> Self {
         Self::new(ErrorCode::Timeout).with_hint(HINT_RETRY_DELAY)
     }
 
-    /// The shared ADR-0003 HTTP-status table prevents backend drift.
+    /// The shared HTTP-status table prevents backend drift.
     /// Backends may override hints; a different code needs an earlier arm with
     /// a doc comment explaining the deviation. Hints stay at the call site.
     pub(crate) fn from_http_status(status: u16) -> Self {
@@ -71,17 +71,17 @@ impl Classification {
         }
     }
 
-    /// Where a `reqwest::Error` lands in the ADR-0011 priority table.
+    /// Where a `reqwest::Error` lands in the classification priority table.
     ///
     /// One rule about one foreign type, so it lives once: every backend that
     /// wraps a `reqwest::Error` asks the same two questions in the same order.
     /// The order is load-bearing — `is_transient_network` also answers true for
-    /// timeouts, and ADR-0002 splits those into their own code, so the timeout
+    /// timeouts, and timeouts have their own code, so the timeout
     /// check has to come first.
     ///
     /// Anything neither timeout nor transient is `Unknown`, not `TempFailure`:
-    /// a rising `Unknown` rate is the signal ADR-0011 wants when the
-    /// classification misses a case, and calling an unrecognized transport
+    /// a rising `Unknown` rate is the signal that the classification misses a
+    /// case, and calling an unrecognized transport
     /// failure retryable buries it instead.
     pub(crate) fn from_reqwest(e: &reqwest::Error) -> Self {
         // Priority 4: TIMEOUT

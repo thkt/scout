@@ -13,7 +13,7 @@ pub(crate) struct RepoInfo {
     pub(super) forks_count: u64,
     pub(super) open_issues_count: u64,
     /// Not `Option<Vec<String>>`: this struct is embedded as the envelope's
-    /// `data.repository`, and ADR-0010 Rule 4 forbids a `null` array there.
+    /// `data.repository`, and the envelope never carries a `null` array.
     #[serde(default, deserialize_with = "null_as_empty_vec")]
     pub(super) topics: Vec<String>,
     pub(super) license: Option<LicenseInfo>,
@@ -103,7 +103,7 @@ pub(crate) struct IssueInfo {
     pub(super) labels: Vec<LabelInfo>,
     pub(super) user: Option<UserInfo>,
     /// Internal: present when GitHub's issues endpoint returns a PR.
-    /// Not part of scout's public JSON output (ADR-0010).
+    /// Not part of scout's public JSON output.
     #[serde(skip_serializing)]
     pub(super) pull_request: Option<serde_json::Value>,
 }
@@ -145,7 +145,7 @@ mod tests {
     /// [T-GHT004] a null `topics` from GitHub reaches the envelope as `[]`
     ///
     /// Both input shapes are asserted because `#[serde(default)]` handles only
-    /// the absent one. A parser written against ADR-0010 Rule 4 indexes
+    /// the absent one. A parser that trusts arrays to be non-null indexes
     /// `data.repository.topics.length` with no null guard.
     #[test]
     fn a_null_topics_field_serializes_as_an_empty_array() {
@@ -159,7 +159,7 @@ mod tests {
             assert_eq!(
                 json["topics"],
                 serde_json::json!([]),
-                "topics must serialize as [] per ADR-0010 Rule 4, got {} for {body}",
+                "topics must serialize as [], got {} for {body}",
                 json["topics"]
             );
         }

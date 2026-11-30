@@ -55,8 +55,6 @@ pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
     resolve_browser_binary_from(path_commands, known_paths)
 }
 
-/// See ADR-0021 (CDP Chromium Launch Egress Flags) for rationale.
-///
 /// The proxy flags route every chromium TCP egress through scout's loopback
 /// SOCKS5 proxy so connect-time IPs are re-validated:
 /// - `--proxy-server=socks5://127.0.0.1:{proxy_port}`: SOCKS5 (not v4) so the
@@ -84,7 +82,7 @@ fn build_launch_args(proxy_port: u16) -> Vec<String> {
     ]
 }
 
-/// Validates browser subrequests (DR-0001). WebSocket URLs use the HTTP(S)
+/// Validates browser subrequests. WebSocket URLs use the HTTP(S)
 /// allowlist; synthetic browser schemes pass without external egress, and
 /// unrecognized schemes are blocked.
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
@@ -116,7 +114,7 @@ pub(super) async fn check_browser_request(url: &str, resolver: &dyn ssrf::DnsRes
 const PGROUP_SIGTERM_GRACE: Duration = Duration::from_millis(50);
 
 /// Holds the group and profile across awaits. Drop sends SIGKILL synchronously
-/// before profile deletion, even during runtime shutdown (DR-0032).
+/// before profile deletion, even during runtime shutdown.
 /// Child kill-on-drop alone cannot stop descendants.
 #[cfg(feature = "js-rendering")]
 pub(super) struct ChromiumProcess {

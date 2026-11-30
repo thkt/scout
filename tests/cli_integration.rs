@@ -162,7 +162,7 @@ fn fetch_invalid_url_exits_65() {
     assert_eq!(
         output.status.code(),
         Some(65),
-        "invalid URL should be exit 65 (EX_DATAERR per ADR-0002)"
+        "invalid URL should be exit 65 (EX_DATAERR)"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -181,7 +181,7 @@ fn repo_tree_bad_format_exits_65() {
     assert_eq!(
         output.status.code(),
         Some(65),
-        "malformed owner/repo should be exit 65 (EX_DATAERR per ADR-0002)"
+        "malformed owner/repo should be exit 65 (EX_DATAERR)"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -211,7 +211,7 @@ fn json_emits_envelope_on_error() {
     let value = parse_envelope(&output, "malformed owner/repo");
     assert_eq!(
         value["error"]["code"], "DATA_ERROR",
-        "code should be DATA_ERROR per ADR-0010, got: {value}"
+        "code should be DATA_ERROR, got: {value}"
     );
     assert_eq!(
         value["error"]["retryable"], false,
@@ -252,7 +252,7 @@ fn json_missing_api_key_emits_usage_error_with_next_step() {
     let value = parse_envelope(&output, "missing API key");
     assert_eq!(
         value["error"]["code"], "USAGE_ERROR",
-        "missing API key is a usage problem per ADR-0011 priority 1, got: {value}"
+        "missing API key is a usage problem, got: {value}"
     );
     assert!(
         value["error"]["next_step"]

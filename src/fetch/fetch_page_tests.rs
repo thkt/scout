@@ -63,7 +63,7 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
 }
 
 /// [T-F072] A public pre-flight address followed by a private connect-time
-/// address must trigger the DNS-rebind guard (ADR-0012). A domain forces
+/// address must trigger the DNS-rebind guard. A domain forces
 /// resolver use; the warning distinguishes rejection from connection failure.
 #[tokio::test]
 #[tracing_test::traced_test]

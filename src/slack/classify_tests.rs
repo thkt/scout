@@ -182,7 +182,7 @@ async fn reqwest_connection_refused_classifies_as_temp_failure_with_network_hint
 /// [T-SLC016] every non-2xx status is transient, including ones the shared
 /// table would read as terminal
 ///
-/// This is the one arm that departs from ADR-0003's HTTP-status table, and the
+/// This is the one arm that departs from the shared HTTP-status table, and the
 /// variant's doc says why: Slack reports its own failures as `ok: false` inside
 /// a 200, so a non-2xx came from something between scout and Slack. Reading 404
 /// through the shared table would report a gateway's error as a missing message,

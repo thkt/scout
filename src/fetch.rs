@@ -58,7 +58,7 @@ pub(crate) struct Fetcher {
     /// manually with a per-hop SSRF check.
     client: Client,
     /// Consulted by the SSRF pre-check only. The connect-time guard is part of
-    /// `client` and resolves separately (DR-0008, ADR-0012).
+    /// `client` and resolves separately.
     dns: Arc<dyn DnsResolver>,
     /// `Direct` runs scout's DNS pre-check and dials the host directly;
     /// `Proxied` skips the pre-check and routes via the HTTP proxy that
@@ -161,7 +161,7 @@ impl fmt::Display for DeclaredType {
 }
 
 impl FetchError {
-    /// Map variants to the ADR-0011 classification table.
+    /// Map variants to the classification priority table.
     /// Specific status hints must precede the generic `Status` delegation.
     pub(crate) fn classify(&self) -> Classification {
         match self {
@@ -207,7 +207,7 @@ impl FetchError {
             // Redirect loops and caller URL mistakes are terminal DataError.
             Self::TooManyRedirects(_) => Classification::new(ErrorCode::DataError)
                 .with_hint("URL has too many redirects; check for a redirect loop"),
-            // Specific status arms add fetch hints; classification stays in ADR-0003.
+            // Specific status arms add fetch hints; classification stays in the shared HTTP-status table.
             Self::Status(code @ (401 | 403)) => Classification::from_http_status(*code)
                 .with_hint("URL requires authentication that scout does not support"),
             Self::Status(code @ 404) => Classification::from_http_status(*code)
@@ -272,7 +272,7 @@ impl Fetcher {
             ));
         }
 
-        // SECURITY: Defense in depth (ADR-0012). `ssrf_check` is a pre-flight that
+        // SECURITY: Defense in depth. `ssrf_check` is a pre-flight that
         // resolves the host and blocks private IPs, but reqwest re-resolves at
         // connect time, leaving a DNS-rebind TOCTOU gap. The `client` is
         // built with `SsrfResolver` (ClientBuilder::dns_resolver), which re-applies
