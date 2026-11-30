@@ -64,11 +64,11 @@ fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
     after_help = "\
 Exit codes (sysexits.h + GNU coreutils + POSIX signal convention):
   0    Success
-  64   Usage error (clap parse, missing API key)
-  65   Data error (invalid input, malformed format, encoding error, 4xx body)
+  64   Usage error (clap parse, missing API key, HTTP 401/403, browser not found)
+  65   Data error (invalid input, malformed format, encoding error, other 4xx)
   66   Not found (repo/file not found, 404)
   70   Internal (scout-side invariant violation, unexpected response schema)
-  74   IO error (headless browser failure, --output file not writable)
+  74   IO error (browser rendering failure, --output file not writable)
   75   Temporary failure (rate limit, 5xx, retryable — short backoff)
   104  Unknown (unclassifiable failure; rising rate signals classification gap)
   124  Timeout (request/transport timeout, retryable — longer backoff advised)
@@ -689,5 +689,42 @@ mod tests {
             help.contains("SLACK_TOKEN"),
             "root help should list SLACK_TOKEN alongside other auth env vars"
         );
+    }
+
+    /// [T-H014] Each exit code in the root help carries the same meaning as its
+    /// row in the README.md exit-code table, so editing one side alone fails.
+    #[test]
+    fn root_help_exit_code_meanings_match_the_readme_table() {
+        let help = super::Cli::command().render_long_help().to_string();
+        let help_section = help
+            .split_once("Exit codes")
+            .expect("root help has an Exit codes section")
+            .1;
+        let help_section = help_section
+            .split_once("\n\n")
+            .map_or(help_section, |(body, _)| body);
+        let help_rows: Vec<(u8, String)> = help_section
+            .lines()
+            .filter_map(|line| {
+                let (code, meaning) = line.trim().split_once(' ')?;
+                Some((code.parse().ok()?, meaning.trim().to_owned()))
+            })
+            .collect();
+
+        let readme = include_str!("../README.md")
+            .split_once("## Exit codes")
+            .expect("README.md has an Exit codes section")
+            .1;
+        let readme = readme.split_once("\n## ").map_or(readme, |(body, _)| body);
+        let readme_rows: Vec<(u8, String)> = readme
+            .lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix('|')?.split('|');
+                let code = cells.next()?.trim().parse().ok()?;
+                Some((code, cells.next()?.trim().replace('`', "")))
+            })
+            .collect();
+
+        assert_eq!(help_rows, readme_rows);
     }
 }
