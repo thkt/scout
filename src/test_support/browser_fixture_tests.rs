@@ -2,10 +2,10 @@ use super::browser_fixture::*;
 use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::mem::DropGuard;
 use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
@@ -18,13 +18,9 @@ use tempfile::tempdir;
 fn fixture_cleanup_preserves_scope_and_collects_failures() {
     let browser = FakeBrowser::new(false);
     // Remove synthetic records before FakeBrowser drops, including on panic.
-    struct ClearGroup(PathBuf);
-    impl Drop for ClearGroup {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let _records = ClearGroup(browser.path().join("group"));
+    let _records = DropGuard::new(browser.path().join("group"), |records| {
+        let _ = fs::remove_file(records);
+    });
     for record in [None, Some("0"), Some("1"), Some("-1"), Some("not-a-pid")] {
         if let Some(record) = record {
             fs::write(browser.path().join("group"), record).unwrap();
@@ -104,17 +100,13 @@ fn fixture_backstop_cleans_on_unwind() {
     );
     // The fixture is under test: retain a separate group backstop derived
     // from spawn, so even a broken fixture Drop cannot leak descendants.
-    struct KillOwnedGroup(Pid);
-    impl Drop for KillOwnedGroup {
-        fn drop(&mut self) {
-            if let Err(error) = kill_process_group(self.0, Signal::KILL)
-                && error != Errno::SRCH
-            {
-                eprintln!("independent fixture group backstop failed: {error}");
-            }
+    let backstop = DropGuard::new(Pid::from_child(&parent.0), |group| {
+        if let Err(error) = kill_process_group(group, Signal::KILL)
+            && error != Errno::SRCH
+        {
+            eprintln!("independent fixture group backstop failed: {error}");
         }
-    }
-    let backstop = KillOwnedGroup(Pid::from_child(&parent.0));
+    });
     let (group, descendant) = browser.wait_ready();
     let failure = catch_unwind(AssertUnwindSafe(move || {
         let _browser = browser;
@@ -181,14 +173,10 @@ fn fixture_wait_and_diagnostics_are_bounded() {
     }));
     let failure = catch_unwind(|| cleanup_failed("injected backstop failure"));
     assert!(failure.is_err());
-    struct FailedCleanup;
-    impl Drop for FailedCleanup {
-        fn drop(&mut self) {
-            cleanup_failed("injected backstop failure during unwind");
-        }
-    }
     let failure = catch_unwind(|| {
-        let _cleanup = FailedCleanup;
+        let _cleanup = DropGuard::new((), |()| {
+            cleanup_failed("injected backstop failure during unwind");
+        });
         panic!("original failure");
     });
     assert_eq!(

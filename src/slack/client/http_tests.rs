@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::time::Duration;
 
 use super::*;
@@ -77,9 +78,9 @@ async fn api_get_preserves_rate_limit_and_retry_after() {
             .api_get::<DummyBody>("test.method", &[])
             .await
             .unwrap_err();
-        assert!(
-            matches!(err, SlackError::RateLimited { retry_after } if retry_after == expected_delay),
-            "{err:?}"
+        assert_matches!(
+            err,
+            SlackError::RateLimited { retry_after } if retry_after == expected_delay
         );
         assert_eq!(
             server.received_requests().await.unwrap().len(),
@@ -297,10 +298,7 @@ async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
     let parent_ts = "1000.000001";
     // Far more mentions than the cap, so an arbitrary slice would almost
     // certainly evict at least one of the three authors.
-    let mentions = (0..3000)
-        .map(|i| format!("<@U{i}>"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mentions = Vec::from_fn(3000, |i| format!("<@U{i}>")).join(" ");
     // Replies carry three distinct authors; the mass mention lives in one reply.
     let out = render_complete_thread(
         &server,
@@ -596,15 +594,13 @@ async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
     let total = SLACK_MAX_USER_LOOKUPS + 10; // 60 distinct authors
     // Author i authors message i, in a fixed order. Zero-padded IDs (U000..U059)
     // avoid the substring trap where contains("U5") would match "U50".
-    let messages = (0..total)
-        .map(|i| {
-            serde_json::json!({
-                "user": format!("U{i:03}"),
-                "text": "reply",
-                "ts": format!("1000.{i:06}"),
-            })
+    let messages = Vec::from_fn(total, |i| {
+        serde_json::json!({
+            "user": format!("U{i:03}"),
+            "text": "reply",
+            "ts": format!("1000.{i:06}"),
         })
-        .collect::<Vec<_>>();
+    });
     let out = render_complete_thread(
         &server,
         slack_url(parent_ts, Some(parent_ts)),
@@ -792,8 +788,9 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     let client = SlackClient::with_base_url(redirect_limit_1, &server.uri());
     let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
     let err = result.expect_err("a redirect loop must not resolve to a body");
-    assert!(
-        matches!(err, SlackError::Network(ref e) if e.is_redirect()),
+    assert_matches!(
+        err,
+        SlackError::Network(ref e) if e.is_redirect(),
         "expected a redirect-loop Network error, got: {err:?}"
     );
     assert_eq!(
@@ -825,8 +822,9 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
     let client = SlackClient::with_base_url(test_client(), &url);
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a mid-stream drop must not resolve to a body");
-    assert!(
-        matches!(err, SlackError::Network(_)),
+    assert_matches!(
+        err,
+        SlackError::Network(_),
         "expected SlackError::Network for mid-stream drop, got: {err:?}"
     );
     assert_eq!(
@@ -862,8 +860,9 @@ async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
     let client = SlackClient::with_base_url(http, &server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a response slower than the client timeout must fail");
-    assert!(
-        matches!(err, SlackError::Network(ref e) if e.is_timeout()),
+    assert_matches!(
+        err,
+        SlackError::Network(ref e) if e.is_timeout(),
         "expected a timeout Network error, got: {err:?}"
     );
 

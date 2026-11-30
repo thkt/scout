@@ -38,7 +38,7 @@ async fn read_body_snippet(
 /// Both diagnostic formats start from the same bounded, lossy UTF-8 prefix.
 pub(crate) async fn read_error_text(response: reqwest::Response) -> Result<String, reqwest::Error> {
     let bytes = read_body_snippet(response, MAX_ERROR_BODY_BYTES).await?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8_lossy_owned(bytes))
 }
 
 /// Drain `response` into a `Vec<u8>` while enforcing `cap` bytes. Content-Length

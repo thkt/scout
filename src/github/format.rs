@@ -27,7 +27,7 @@ fn format_size(bytes: u64) -> String {
 }
 
 fn lang_for_path(path: &str) -> &'static str {
-    let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
+    let ext = path.rsplit_once('.').map_or_default(|(_, e)| e);
     match ext {
         "rs" => "rust",
         "ts" => "typescript",

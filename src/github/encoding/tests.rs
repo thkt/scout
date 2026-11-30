@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use DetectionSource::{Bom, Detected, Explicit};
 
@@ -113,8 +115,8 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
 /// [T-GE014]
 #[test]
 fn invalid_base64_returns_decode_error() {
-    assert!(matches!(
+    assert_matches!(
         decode_base64("!!!not-base64!!!"),
         Err(GitHubError::Decode(_))
-    ));
+    );
 }

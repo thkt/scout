@@ -9,6 +9,7 @@ use crate::test_support::{
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
+use std::assert_matches;
 use std::io;
 use std::thread::JoinHandle;
 
@@ -90,8 +91,9 @@ async fn js_flag_with_a_failed_render_returns_browser_failed() {
         return;
     };
     let error = result.expect_err("--js must not fall back to the downloaded HTML");
-    assert!(
-        matches!(error, FetchError::BrowserFailed(_)),
+    assert_matches!(
+        error,
+        FetchError::BrowserFailed(_),
         "expected BrowserFailed, got {error:?}"
     );
     join_server_thread(handle);

@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use crate::fetch::DeclaredType;
 use crate::github::GitHubError;
@@ -235,8 +237,9 @@ async fn slack_persistent_internal_error_reaches_exit_code_75_via_scout_error() 
         Err(e) => e,
         Ok(_) => panic!("internal_error persisting past every retry attempt must still fail"),
     };
-    assert!(
-        matches!(err, SlackError::Api { ref error } if error == "internal_error"),
+    assert_matches!(
+        err,
+        SlackError::Api { ref error } if error == "internal_error",
         "expected the persistent internal_error to propagate, got: {err:?}"
     );
     let requests = server

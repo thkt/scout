@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 /// [T-F007] Each accepted media type selects the extraction path.
@@ -45,8 +47,9 @@ fn rejects_non_textual_content_types() {
         "Application/Pdf",
         "APPLICATION/JSON",
     ] {
-        assert!(
-            matches!(PageFormat::from_content_type(header), Err(FetchError::UnsupportedContentType(mime)) if mime == header),
+        assert_matches!(
+            PageFormat::from_content_type(header),
+            Err(FetchError::UnsupportedContentType(mime)) if mime == header,
             "expected rejection of {header} with its original spelling"
         );
     }

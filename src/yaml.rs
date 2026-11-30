@@ -223,6 +223,8 @@ fn escape_yaml(s: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     /// [T-FC105] An unchanged, already-neutralized dangling fence needs no copy.
@@ -230,7 +232,7 @@ mod tests {
     fn truncation_borrows_uncut_neutralized_body() {
         let body = "---\n---\n\n```yaml\n***\nbody\n\n";
         let output = truncate_and_reneutralize(body, body.len());
-        assert!(matches!(output, Cow::Borrowed(_)));
+        assert_matches!(output, Cow::Borrowed(_));
         assert_eq!(output, body);
     }
 
@@ -257,7 +259,7 @@ mod tests {
     /// [T-FC012] escape_yaml borrows input that needs no escaping (no allocation)
     #[test]
     fn escape_yaml_borrows_when_no_escape_needed() {
-        assert!(matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_)));
+        assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
     }
 
     /// [T-FC013] C0 characters outside `\0\n\r\t` pass through under ADR-0014.
@@ -265,8 +267,9 @@ mod tests {
     #[test]
     fn escape_yaml_passes_control_characters_through() {
         let with_esc = "title\u{1b}[31m";
-        assert!(
-            matches!(escape_yaml(with_esc), Cow::Borrowed(_)),
+        assert_matches!(
+            escape_yaml(with_esc),
+            Cow::Borrowed(_),
             "ESC is outside the escape scan, so the value is not copied"
         );
         assert_eq!(escape_yaml(with_esc), with_esc);

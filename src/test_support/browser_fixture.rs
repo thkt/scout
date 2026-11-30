@@ -29,9 +29,8 @@ impl FakeBrowser {
         let binary = dir.path().join("chromium");
         let record = dir.path().to_string_lossy().replace('\'', "'\\''");
         let stderr = if close_stderr { "exec 2>/dev/null" } else { "" };
-        let devtools = devtools.map_or(String::new(), |url| {
-            format!("printf '%s\\n' 'DevTools listening on {url}' >&2\n")
-        });
+        let devtools = devtools
+            .map_or_default(|url| format!("printf '%s\\n' 'DevTools listening on {url}' >&2\n"));
         // Record the group before spawning descendants, so even failure before
         // the ready marker gives Drop enough information to clean up.
         fs::write(

@@ -225,9 +225,7 @@ impl GitHubClient {
         ref_: Option<&GitRef>,
     ) -> Result<ContentsResponse, GitHubError> {
         let encoded = encode_path(path.as_str());
-        let query = ref_
-            .map(|r| format!("?ref={}", encode_path(r.as_str())))
-            .unwrap_or_default();
+        let query = ref_.map_or_default(|r| format!("?ref={}", encode_path(r.as_str())));
         match self
             .get_json(&format!("/repos/{repo}/contents/{encoded}{query}"))
             .await?

@@ -278,6 +278,8 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::yaml::{ReportBody, finish_report_body};
 
@@ -342,10 +344,7 @@ mod tests {
     /// [T-MD011] sanitize_heading borrows input without newlines (no allocation)
     #[test]
     fn sanitize_heading_borrows_when_no_newline() {
-        assert!(matches!(
-            sanitize_heading("plain heading"),
-            Cow::Borrowed(_)
-        ));
+        assert_matches!(sanitize_heading("plain heading"), Cow::Borrowed(_));
     }
 
     /// ATX and setext headings share the h6 limit; frontmatter and code keep their text.

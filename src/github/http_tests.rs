@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::atomic::Ordering;
 
 use super::*;
@@ -41,8 +42,9 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
         .await
         .expect_err("a directory path cannot yield file contents");
 
-    assert!(
-        matches!(err, GitHubError::PathIsDirectory(ref p) if p == "src"),
+    assert_matches!(
+        err,
+        GitHubError::PathIsDirectory(ref p) if p == "src",
         "expected PathIsDirectory carrying the path, got: {err:?}"
     );
     assert_eq!(
@@ -111,8 +113,9 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             .get_json::<RepoInfo>("/repos/owner/repo")
             .await
             .unwrap_err();
-        assert!(
-            matches!(err, GitHubError::RateLimited {retry_after} if retry_after == delay),
+        assert_matches!(
+            err,
+            GitHubError::RateLimited { retry_after } if retry_after == delay,
             "{status} {headers:?}: {err:?}"
         );
         assert_eq!(
@@ -200,8 +203,9 @@ async fn get_json_2xx_malformed_body_returns_decode() {
 
     let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(
-        matches!(result, Err(GitHubError::Decode(_))),
+    assert_matches!(
+        result,
+        Err(GitHubError::Decode(_)),
         "expected GitHubError::Decode for 2xx malformed JSON, got: {result:?}"
     );
 }
@@ -222,8 +226,9 @@ async fn get_json_2xx_mid_stream_drop_exhausts_retries() {
     let client = GitHubClient::with_base_url(test_client(), &url);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
 
-    assert!(
-        matches!(result, Err(GitHubError::Network(_))),
+    assert_matches!(
+        result,
+        Err(GitHubError::Network(_)),
         "expected GitHubError::Network for exhausted mid-stream drop, got: {result:?}"
     );
     assert_eq!(
@@ -255,8 +260,9 @@ async fn get_json_2xx_oversized_body_returns_too_large() {
 
     let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(
-        matches!(result, Err(GitHubError::ResponseTooLarge)),
+    assert_matches!(
+        result,
+        Err(GitHubError::ResponseTooLarge),
         "expected ResponseTooLarge for oversized 2xx body, got: {result:?}"
     );
 }

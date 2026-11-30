@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 /// [T-GHH001] parse_repo accepts slug, HTTPS URL, subpath URL, and .git-suffixed variants
@@ -73,8 +75,9 @@ fn ref_violating_check_ref_format_is_rejected() {
         "branch.",
         "refs/heads/main.lock",
     ] {
-        assert!(
-            matches!(GitRef::parse(input), Err(GitHubError::InvalidRef(ref r)) if r == input),
+        assert_matches!(
+            GitRef::parse(input),
+            Err(GitHubError::InvalidRef(ref r)) if r == input,
             "should reject ref: {input}"
         );
     }
@@ -106,8 +109,9 @@ fn absolute_and_traversal_repo_paths_are_rejected() {
         "src/../../secret",
         "a/..",
     ] {
-        assert!(
-            matches!(RepoPath::parse(input), Err(GitHubError::InvalidPath(ref p)) if p == input),
+        assert_matches!(
+            RepoPath::parse(input),
+            Err(GitHubError::InvalidPath(ref p)) if p == input,
             "should reject path: {input}"
         );
     }
@@ -241,10 +245,10 @@ fn filter_tree_paths_and_types() {
         let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, expected, "{path:?} {glob:?}");
     }
-    assert!(matches!(
+    assert_matches!(
         filter_tree_entries(&entries, None, Some("[")),
         Err(GitHubError::InvalidPattern(_))
-    ));
+    );
 }
 
 /// [T-GHH024] is_valid_github_name accepts alphanumerics, hyphens, underscores, and dots

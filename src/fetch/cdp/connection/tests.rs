@@ -1,5 +1,6 @@
 use super::*;
 use crate::fetch::ssrf::StaticDnsResolver;
+use std::assert_matches;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -56,15 +57,15 @@ async fn exchange(peer: &mut Peer, method: &str, result: Value) {
 #[test]
 fn decodes_replies_and_events() {
     let reply: Envelope = serde_json::from_value(json!({"id": 1, "result": {}})).unwrap();
-    assert!(matches!(reply, Envelope::Reply(Reply { id: 1, .. })));
+    assert_matches!(reply, Envelope::Reply(Reply { id: 1, .. }));
     let event: Envelope = serde_json::from_value(json!({"method": "Fetch.requestPaused", "sessionId": "s", "params": {"requestId": "r", "request": {"url": "https://example.com"}}})).unwrap();
-    assert!(matches!(
+    assert_matches!(
         event,
         Envelope::Event(EventEnvelope {
             event: Event::Paused(_),
             ..
         })
-    ));
+    );
     assert!(serde_json::from_value::<Envelope>(json!({"sessionId": "page", "method": "Page.frameStartedLoading", "params": {"frameId": "frame"}})).is_ok());
     assert!(serde_json::from_value::<Envelope>(json!({"method": "DOM.documentUpdated"})).is_ok());
     assert!(
@@ -190,10 +191,7 @@ async fn ignores_other_sessions_and_handles_ping() {
         .await;
         send(&mut peer, json!({"sessionId": "other", "method": "Fetch.requestPaused", "params": {"requestId": "r", "request": {"url": "https://example.com"}}})).await;
         peer.send(Message::Ping(vec![1, 2].into())).await.unwrap();
-        assert!(matches!(
-            peer.next().await.unwrap().unwrap(),
-            Message::Pong(_)
-        ));
+        assert_matches!(peer.next().await.unwrap().unwrap(), Message::Pong(_));
         reply(&mut peer, &request, json!({"correct": true})).await;
     };
     let (result, ()) = timeout(Duration::from_secs(5), async {

@@ -29,7 +29,7 @@ date: 2026-10-08
 
 `reap_group`と`kill_group_with` (`src/fetch/cdp/launch.rs`) は、killpgとChild::waitを引数として受け取る。所有ガードや清掃責任は移さない。TERMが失敗してもKILLとwaitを試みる。KILLが失敗したらgroupの再送を無効にせず、Dropで再試行する。waitの失敗とtimeoutは報告する。新しい状態、依存、CLI設定、非同期清掃タスクは追加しない。
 
-`src/fetch/cdp.rs`の`AbortOnDrop`はproxyタスクを保持し、Future破棄時のタスク切離しを防ぐ。proxyのabortガードはブラウザ所有ガードより後に破棄される。正常経路では従来のabortとawaitによるタスク結果の確認を続ける。
+`src/fetch/cdp.rs`の`fetch_with_cdp_with`が束縛する`_abort_proxy_on_drop`（`DropGuard`）はproxyタスクを保持し、Future破棄時のタスク切離しを防ぐ。proxyのabortガードはブラウザ所有ガードより後に破棄される。正常経路では従来のabortとawaitによるタスク結果の確認を続ける。
 
 非同期清掃だけでは、CLI終了時にRuntimeが停止するとそのタスクの実行を保証できない。上限延長だけでは任意のFuture破棄を守れず、無制限drainはIssueの制約に反する。
 

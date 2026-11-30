@@ -35,9 +35,7 @@ pub(super) fn convert(source: &str) -> String {
 }
 
 fn tag(node: NodeRef<'_>) -> String {
-    node.node_name()
-        .map(|name| name.to_string())
-        .unwrap_or_default()
+    node.node_name().map_or_default(|name| name.to_string())
 }
 
 fn suppressed(node: NodeRef<'_>) -> bool {
@@ -98,8 +96,7 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
             };
             let alt = node
                 .attr("alt")
-                .map(|alt| escape_text(&collapse(&alt)))
-                .unwrap_or_default();
+                .map_or_default(|alt| escape_text(&collapse(&alt)));
             format!("![{alt}]({}{})", destination(&src), normalize_title(node))
         }
         "ul" | "ol" => render_list(node),

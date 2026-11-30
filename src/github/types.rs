@@ -138,6 +138,8 @@ pub(crate) struct ReleaseInfo {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     /// [T-GHT004] a null `topics` from GitHub reaches the envelope as `[]`
@@ -171,11 +173,9 @@ mod tests {
     #[test]
     fn only_an_array_reads_as_a_directory() {
         let listing = r#"[{"name":"a.rs"},{"name":"b.rs"}]"#;
-        assert!(
-            matches!(
-                serde_json::from_str::<ContentsPayload>(listing),
-                Ok(ContentsPayload::Directory(_))
-            ),
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(listing),
+            Ok(ContentsPayload::Directory(_)),
             "a listing array is the directory shape"
         );
 
@@ -201,11 +201,9 @@ mod tests {
     #[test]
     fn file_shape_survives_the_narrowing() {
         for body in [r#"{"sha":"abc","content":"aGk="}"#, r#"{"sha":"abc"}"#] {
-            assert!(
-                matches!(
-                    serde_json::from_str::<ContentsPayload>(body),
-                    Ok(ContentsPayload::File(_))
-                ),
+            assert_matches!(
+                serde_json::from_str::<ContentsPayload>(body),
+                Ok(ContentsPayload::File(_)),
                 "must read as a file: {body}"
             );
         }

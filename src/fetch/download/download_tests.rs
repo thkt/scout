@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::io::Write;
 
 use flate2::Compression;
@@ -139,14 +140,14 @@ async fn download_non_success_returns_status_error() {
         .mount(&server)
         .await;
 
-    assert!(matches!(
+    assert_matches!(
         download_default(&server.uri(), "/404").await,
         Err(FetchError::Status(404))
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         download_default(&server.uri(), "/500").await,
         Err(FetchError::Status(500))
-    ));
+    );
 }
 
 /// [T-F011]
@@ -163,7 +164,7 @@ async fn download_too_large_body_rejected() {
         .await;
 
     let result = download_default(&server.uri(), "/huge").await;
-    assert!(matches!(result, Err(FetchError::TooLarge)));
+    assert_matches!(result, Err(FetchError::TooLarge));
 }
 
 /// [T-F012] The text download rejects binary types, images included, with the
@@ -209,8 +210,9 @@ async fn redirect_to_private_ip_blocked() {
         .await;
 
     let result = download_default(&server.uri(), "/redir").await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "redirect to 127.0.0.1 should be blocked, got: {result:?}"
     );
 }
@@ -242,8 +244,9 @@ async fn redirect_to_dns_private_ip_blocked() {
         &ssrf::EgressMode::Direct,
     )
     .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "redirect to domain resolving to private IP should be blocked, got: {result:?}"
     );
 }
@@ -273,7 +276,7 @@ async fn redirect_cap_exceeded_emits_calibration_warn() {
         &ssrf::EgressMode::Direct,
     )
     .await;
-    assert!(matches!(result, Err(FetchError::TooManyRedirects(0))));
+    assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
     assert!(logs_contain("redirect_chain_length"));
     assert!(logs_contain("max_redirects"));
@@ -293,8 +296,9 @@ async fn redirect_missing_location_header_returns_error() {
         .await;
 
     let result = download_default(&server.uri(), "/bad-redir").await;
-    assert!(
-        matches!(result, Err(FetchError::RedirectMissingLocation)),
+    assert_matches!(
+        result,
+        Err(FetchError::RedirectMissingLocation),
         "missing Location header should error, got: {result:?}"
     );
 }
@@ -353,8 +357,9 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
         &ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
     )
     .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "proxied mode must block a redirect hop to a literal private IP, got: {result:?}"
     );
 }
@@ -389,7 +394,7 @@ async fn download_image_too_large_body_rejected() {
         .await;
 
     let result = download_image_default(&server.uri(), "/huge.png").await;
-    assert!(matches!(result, Err(FetchError::TooLarge)), "{result:?}");
+    assert_matches!(result, Err(FetchError::TooLarge));
 }
 
 /// [T-F094] The image path blocks a redirect to a literal private IP.
@@ -407,8 +412,9 @@ async fn download_image_redirect_to_private_ip_blocked() {
         .await;
 
     let result = download_image_default(&server.uri(), "/redir").await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "redirect to 127.0.0.1 should be blocked, got: {result:?}"
     );
 }

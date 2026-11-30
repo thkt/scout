@@ -3,6 +3,7 @@ use clap::{Args, Subcommand};
 use crate::search::Lang;
 
 #[derive(Subcommand)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Command {
     /// Search the web using Brave Search API
     Search(SearchParams),
@@ -19,6 +20,7 @@ pub(crate) enum Command {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout search \"Rust async patterns\"
@@ -38,6 +40,7 @@ pub(crate) struct SearchParams {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout fetch https://example.com
@@ -82,6 +85,7 @@ impl FetchParams {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout research \"state management\"
@@ -105,6 +109,7 @@ pub(crate) struct ResearchParams {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout repo-tree facebook/react
@@ -132,6 +137,7 @@ pub(crate) struct RepoTreeParams {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout repo-read facebook/react README.md
@@ -163,6 +169,7 @@ pub(crate) struct RepoReadParams {
 }
 
 #[derive(Args)]
+#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout repo-overview facebook/react
@@ -184,7 +191,7 @@ pub(crate) struct RepoOverviewParams {
 
 #[cfg(test)]
 mod tests {
-    use std::{iter, mem};
+    use std::{assert_matches, iter, mem};
 
     use clap::{Parser, error::ErrorKind};
 
@@ -239,7 +246,7 @@ mod tests {
         let mut quoted = false;
         for ch in s.chars() {
             match ch {
-                '"' => quoted = !quoted,
+                '"' => quoted.toggle(),
                 c if c.is_whitespace() && !quoted => {
                     if !current.is_empty() {
                         out.push(mem::take(&mut current));
@@ -337,8 +344,9 @@ mod tests {
     fn optional_positional_is_none_when_omitted() {
         let cli = Cli::try_parse_from(["scout", "search"])
             .expect("parse should succeed with query omitted");
-        assert!(
-            matches!(cli.command, super::Command::Search(ref p) if p.query.is_none()),
+        assert_matches!(
+            cli.command,
+            super::Command::Search(ref p) if p.query.is_none(),
             "`scout search` must parse as the search command with no query"
         );
     }

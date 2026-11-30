@@ -9,6 +9,8 @@ mod launch;
 mod proxy;
 
 #[cfg(feature = "js-rendering")]
+use std::mem::DropGuard;
+#[cfg(feature = "js-rendering")]
 use std::path::Path;
 #[cfg(feature = "js-rendering")]
 use std::sync::Arc;
@@ -17,8 +19,6 @@ use std::time::Duration;
 
 #[cfg(feature = "js-rendering")]
 use tokio::sync::watch;
-#[cfg(feature = "js-rendering")]
-use tokio::task::JoinHandle;
 #[cfg(feature = "js-rendering")]
 use tokio::time::timeout;
 #[cfg(feature = "js-rendering")]
@@ -62,17 +62,6 @@ impl From<BrowserError> for FetchError {
 #[cfg(feature = "js-rendering")]
 pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Aborts tasks on Future destruction; browser cleanup has a synchronous owner.
-#[cfg(feature = "js-rendering")]
-struct AbortOnDrop(JoinHandle<()>);
-
-#[cfg(feature = "js-rendering")]
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Resolves the binary per fetch so PATH injection remains isolated.
 #[cfg(feature = "js-rendering")]
 pub(super) async fn fetch_with_cdp(
@@ -100,7 +89,7 @@ pub(super) async fn fetch_with_cdp_with(
             .map_err(|e| BrowserError::ProcessFailed(format!("spawn SSRF proxy: {e}")))?;
 
     // Declared before chromium so group termination precedes proxy abort.
-    let _proxy_guard = AbortOnDrop(proxy_task);
+    let _abort_proxy_on_drop = DropGuard::new(proxy_task, |task| task.abort());
 
     let (mut process, reader) = spawn_chromium_pgroup(browser_path, proxy_port)?;
 

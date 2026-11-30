@@ -202,7 +202,7 @@ impl BraveClient {
 
         info!(
             query_len,
-            result_count = parsed.web.as_ref().map_or(0, |w| w.results.len()),
+            result_count = parsed.web.as_ref().map_or_default(|w| w.results.len()),
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "Brave search complete"
         );

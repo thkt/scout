@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method, path};
@@ -10,8 +12,9 @@ fn missing_token_is_rejected_as_token_not_set() {
     // `.map(|_| ())` drops the `SlackClient` (no `Debug`) so the failure
     // message can format the `Result`.
     let result = SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None).map(|_| ());
-    assert!(
-        matches!(result, Err(SlackError::TokenNotSet)),
+    assert_matches!(
+        result,
+        Err(SlackError::TokenNotSet),
         "expected TokenNotSet, got: {result:?}"
     );
 }

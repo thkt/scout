@@ -160,7 +160,7 @@ where
             stream.read_exact(&mut len).await?;
             let mut name = vec![0u8; usize::from(len[0])];
             stream.read_exact(&mut name).await?;
-            Target::Domain(String::from_utf8_lossy(&name).into_owned())
+            Target::Domain(String::from_utf8_lossy_owned(name))
         }
         _ => {
             send_reply(stream, REP_ADDR_NOT_SUPPORTED).await?;
