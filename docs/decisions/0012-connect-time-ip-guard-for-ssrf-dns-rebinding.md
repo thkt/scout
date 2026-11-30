@@ -10,7 +10,7 @@ decision-makers: thkt (project owner)
 
 `ssrf_check` (`src/fetch/ssrf.rs`) は DNS 解決で private IP を弾いてから `ValidatedUrl` を返すが、`ValidatedUrl(url::Url)` はドメイン名を保持し IP を捨てる。reqwest は connect 時に OS resolver で独自に再解決するため、TTL=0 の DNS rebind で `public→169.254.169.254` (cloud metadata) に到達しうる。critic-evidence で verified。
 
-これは ADR-0001 が定めた SSRF contract「全 fetch 経路で private IP 帯への到達を遮断」に対する実証された穴であり、ADR-0001 の Reassessment Trigger「SSRF contract 違反 incident」に該当する。`fetch_page` (`src/fetch.rs`) にあった "Local CLI only. TOCTOU gap ... acceptable" コメントは、scout の主 consumer が AI エージェント (クラウドで検索結果やユーザー指示由来の信頼できない URL を fetch する) である以上、threat model として成立しない。
+これは ADR-0001 が定めた SSRF contract「全 fetch 経路で private IP 帯への到達を遮断」に対する実証された穴であり、ADR-0001 の Reassessment Trigger「SSRF contract 違反 incident」に該当する。制定時の fetch 経路には "Local CLI only. TOCTOU gap ... acceptable" というコメントがあったが、scout の主 consumer が AI エージェント (クラウドで検索結果やユーザー指示由来の信頼できない URL を fetch する) である以上、threat model として成立しない。
 
 ## Decision Drivers
 
@@ -21,38 +21,52 @@ decision-makers: thkt (project owner)
 
 ## Considered Options
 
-- 方式 Y': reqwest `Resolve` を実装する `SsrfResolver` を `fetch_http` に注入し connect 時に検証、`ssrf_check` pre-flight は維持
+- 方式 Y': reqwest `Resolve` を実装する `SsrfResolver` を redirect-free client に注入し connect 時に検証、`ssrf_check` pre-flight は維持
 - 方式 X: 検証済み host→IP をマップ共有する `PinnedResolver`
 - 方式 Z: リクエストごとに `resolve_to_addrs` で client を構築
 - 方式 B: コード変更せず OUTCOME Constraint に "Local CLI の TOCTOU 許容" を明記
 
 ## Decision Outcome
 
-Chosen option: 方式 Y'。`SsrfResolver` (reqwest `Resolve` 実装) を共有 HTTP client 構築箇所の reqwest `ClientBuilder::dns_resolver` で `fetch_http` client に注入し (`build_default_clients`、`src/tools/builder.rs`)、connect 時に解決→`is_private_ip` 検証→private なら reject する。`ssrf_check` pre-flight は維持し `ValidatedUrl` 型契約と `InternalHost` (sysexits 65) UX を保つ。
+Chosen option: 方式 Y'。`SsrfResolver` (reqwest `Resolve` 実装) を、user URL 用の redirect-free client を組む `build_clients_from` (`src/tools/builder.rs`) で reqwest `ClientBuilder::dns_resolver` により注入する。この client は `Fetcher` (`src/fetch.rs`) の `client` field になる。connect 時に解決→`is_private_ip` 検証→private なら reject する。`ssrf_check` pre-flight は維持し `ValidatedUrl` 型契約と `InternalHost` (sysexits 65) UX を保つ。
 
-この方式 Y' の connect 時 guard は、scout 自身が host を解決し dial する Direct 経路の防御である。scout を forward proxy 配下で動かす Proxied 経路 (proxy env 設定時) では、scout が解決も dial もせず guard が dial 先の proxy address を private と判定してしまうため、この guard を外し名前解決由来の防御を proxy の egress control へ委譲する。この reqwest 経路の carve-out は ADR-0023 で決定し、本 ADR には後述の Addendum で記録する。literal private/loopback 検査は両経路とも scout 側で維持する。
+この connect 時 guard は、scout 自身が host を解決し dial する Direct 経路の防御である。scout を forward proxy 配下で動かす Proxied 経路 (proxy env 設定時) では guard を外し、名前解決由来の防御を proxy の egress control へ委譲する。この carve-out は ADR-0023 が決定する。literal private/loopback 検査は両経路とも scout 側で維持する。
 
-方式 Y' は connector が実際に dial するアドレスで private 判定するため rebind を原理的に閉じる。方式 X は「検証済みのその IP に connect する」性質に security value がない (constraint が問うのは private か否かだけで、それは dial するアドレスで検証すれば足りる) 一方、マップの lifecycle・並行競合・host-key 不一致による正当 host の誤ブロックを足すため却下。方式 Z は ADR-0001 が記録した単一 `fetch_http` invariant を破壊し、redirect 先 host が client 構築時に未知のため却下。方式 B は OUTCOME Constraint を緩める方向で、クラウド実行の AI エージェントに metadata 露出を残すため却下。
+方式 Y' は connector が実際に dial するアドレスで private 判定するため rebind を原理的に閉じる。方式 X は「検証済みのその IP に connect する」性質に security value がない (constraint が問うのは private か否かだけで、それは dial するアドレスで検証すれば足りる) 一方、マップの lifecycle・並行競合・host-key 不一致による正当 host の誤ブロックを足すため却下。方式 Z は ADR-0001 が記録した単一の redirect-free client という invariant を破壊し、redirect 先 host が client 構築時に未知のため却下。方式 B は OUTCOME Constraint を緩める方向で、クラウド実行の AI エージェントに metadata 露出を残すため却下。
 
-CDP 経路の非対称: chromium 経路 (js-rendering feature、default 無効の opt-in) は connect 時 guard が効かない。chromium が独自に解決・connect するため、`check_browser_request` (src/fetch/cdp/launch.rs) の resolve 時 `ssrf_check` のみが効き、rebind 穴は残る。今回スコープ外とし別 issue で追跡する。OUTCOME Constraint にこの非対称を carve-out として明記する。
+### CDP 経路 (issue #201)
+
+chromium 経路 (js-rendering feature) は chromium が独自に解決・connect するため、reqwest の connect 時 guard が届かない。この経路は loopback SOCKS5 proxy で塞ぐ (issue #201)。
+
+scout が `127.0.0.1:0` に SOCKS5 proxy (CONNECT 専用) を立て、chromium を `--proxy-server=socks5://127.0.0.1:{port}` + `--proxy-bypass-list="<-loopback>"` + `--disable-quic` で起動する。proxy は各 CONNECT target を `DnsResolver` で 1 回解決し、解決した全 IP を `is_private_ip` で fail-closed 検証 (1 つでも private なら接続全体を拒否) してから検証済み IP のみ dial する。これは方式 Y' (実 dial アドレスで private 判定) を proxy 層へ再配置したもので、方式 X (共有 host→IP pin マップ) ではない。proxy の実装は `src/fetch/cdp/proxy.rs` の `handle_conn`、起動 flag は `src/fetch/cdp/launch.rs` の `build_launch_args` (ADR-0021) が持つ。
+
+選定理由 (一次ソース: chromium net/docs/proxy.md):
+
+- SOCKS5 を選定。HTTP proxy 利用時の name resolution は常に proxy へ deferred され、https は CONNECT に hostname が乗るため、chromium 側は解決せず rebind が proxy の 1 回解決に閉じる。SOCKSv4 は client 側解決のため rebind 穴が再開し不可。
+- `127.0.0.1/8`・`169.254/16` (IMDS)・`localhost`・`[::1]`・`FE80::/10` は chromium の implicit bypass (DIRECT)。`--proxy-bypass-list="<-loopback>"` がこの implicit を subtract し、literal loopback/link-local 直行も proxy 経由を強制する。
+- `--disable-quic`: QUIC/HTTP3 は UDP で TCP proxy を bypass するため無効化する。
+
+resolve 時の `check_browser_request` (`src/fetch/cdp/launch.rs`、scheme policy + pre-flight `ssrf_check`) は維持する。reqwest 経路で pre-flight を維持したのと同じく、proxy が connect 時の検証を足す二重防御とする。
 
 ### Consequences
 
 - Good, because reqwest 経路の DNS rebind を遮断する (connector が検証済みアドレスのみ dial)
+- Good, because CDP 経路の DNS rebind も loopback SOCKS5 proxy の connect 時検証で遮断する
 - Good, because 状態を持たない (方式 X のマップを排除し、並行競合・誤ブロックの懸念が消える)
 - Good, because `ssrf_check` pre-flight を維持するため通常の private host ブロックは sysexits 65 + warn のまま不変
-- Bad, because CDP/chromium 経路には rebind 穴が残る (opt-in だが別 issue #201 で塞ぐまで非対称)
 - Bad, because pre-flight と connect で DNS を 2 回解決する (二重防御の意図的コスト、DNS キャッシュで緩和)
 
 ### Confirmation
 
-rebind 回帰テスト (T-F072, `src/fetch/fetch_page_tests.rs`): pre-flight 用に public を、connect 用に private を別 resolver で注入し、`"blocked connect to private IP"` warn が出ることを assert する。guard が壊れていても connect 失敗で `is_err()` は真になるが warn は出ないため、ログ assert が壊れた guard を検出する (非トートロジー)。reqwest 更新時は `Resolve` が新規接続毎に consult され connector が返却アドレスのみ dial する挙動 (本 ADR の前提) を再検証する。
+reqwest 経路の rebind 回帰テスト (`src/fetch/fetch_page_tests.rs` の `[T-F072]`): pre-flight 用に public を、connect 用に private を別 resolver で注入し、`"blocked connect to private IP"` warn が出ることを assert する。guard が壊れていても connect 失敗で `is_err()` は真になるが warn は出ないため、ログ assert が壊れた guard を検出する (非トートロジー)。reqwest 更新時は `Resolve` が新規接続毎に consult され connector が返却アドレスのみ dial する挙動 (本 ADR の前提) を再検証する。
+
+CDP 経路の rebind 回帰テスト (`src/fetch/cdp/proxy/proxy_tests.rs` の `[T-201-1]` と `[T-201-4]`): proxy へ public-at-preflight/private-at-connect を注入し、IMDS や mixed public+private 宛 CONNECT が REP=`0x02` (not allowed) + `"blocked connect to private IP"` warn で fail-closed することを、chromium 起動・js-rendering feature 無しの unit test で assert する。guard を削ると dial 失敗 (REP=`0x01`) へ変わり log も消えるため非トートロジー。
 
 ## Pros and Cons of the Options
 
 ### 方式 Y' (採用)
 
-reqwest `Resolve` 実装を `fetch_http` に注入 + `ssrf_check` pre-flight 維持。
+reqwest `Resolve` 実装を redirect-free client に注入 + `ssrf_check` pre-flight 維持。
 
 - Good, because connect 時に実 dial アドレスで private 判定し rebind を閉じる
 - Good, because 状態を持たず ValidatedUrl 契約と InternalHost UX を保つ
@@ -71,7 +85,7 @@ reqwest `Resolve` 実装を `fetch_http` に注入 + `ssrf_check` pre-flight 維
 `ValidatedUrl` に IP を埋め `resolve_to_addrs` で client を都度構築。
 
 - Good, because connect アドレスを明示的に固定できる
-- Bad, because ADR-0001 の単一 `fetch_http` invariant を破壊する
+- Bad, because ADR-0001 の単一 redirect-free client という invariant を破壊する
 - Bad, because redirect 先 host が client 構築時に未知で per-hop 再構築が必要
 
 ### 方式 B (OUTCOME に TOCTOU 許容を明記)
@@ -95,52 +109,6 @@ reqwest `Resolve` 実装を `fetch_http` に注入 + `ssrf_check` pre-flight 維
 
 ### 参照
 
-- issue #193 (本 ADR の対象)、#184 (親 issue、sub ①② は解決済み)
-- ADR-0001 (SSRF contract と dual client invariant)、ADR-0009 (`DnsResolver` trait)
-- SOW / Spec: `.claude/workspace/planning/2026-05-30-ssrf-connect-ip-guard/`
-- CDP carve-out: 本 ADR の Addendum (issue #201) で解消済み
-- reqwest Proxied carve-out: 本 ADR の Addendum (ADR-0023) で記録済み
-
-## Addendum: CDP 経路の carve-out 解消 (issue #201, 2026-06-16)
-
-本 ADR が「スコープ外・別 issue #201 で追跡」とした CDP/chromium 経路の rebind 穴を、loopback SOCKS5 proxy 方式で塞いだ。OUTCOME Constraint の carve-out 文言も proxy 方式へ置換済み。
-
-### 決定
-
-scout が `127.0.0.1:0` に SOCKS5 proxy (CONNECT 専用) を立て、chromium を `--proxy-server=socks5://127.0.0.1:{port}` + `--proxy-bypass-list="<-loopback>"` + `--disable-quic` で起動する。proxy は各 CONNECT target を `DnsResolver` で 1 回解決し、解決した全 IP を `is_private_ip` で fail-closed 検証 (1 つでも private なら接続全体を拒否) してから検証済み IP のみ dial する。これは本 ADR 採用の方式 Y' (実 dial アドレスで private 判定) を proxy 層へ再配置したもので、方式 X (共有 host→IP pin マップ) ではない。
-
-### 選定理由 (一次ソース: chromium net/docs/proxy.md)
-
-- SOCKS5 を選定。HTTP proxy 利用時の name resolution は常に proxy へ deferred され、https は CONNECT に hostname が乗るため、chromium 側は解決せず rebind が proxy の 1 回解決に閉じる。SOCKSv4 は client 側解決のため rebind 穴が再開し不可。
-- `127.0.0.1/8`・`169.254/16` (IMDS)・`localhost`・`[::1]`・`FE80::/10` は chromium の implicit bypass (DIRECT)。`--proxy-bypass-list="<-loopback>"` がこの implicit を subtract し、literal loopback/link-local 直行も proxy 経由を強制する。
-- `--disable-quic`: QUIC/HTTP3 は UDP で TCP proxy を bypass するため無効化する。
-
-### check_browser_request との関係
-
-resolve 時の `check_browser_request` (scheme policy + pre-flight `ssrf_check`) は維持する。本 ADR が reqwest 経路で pre-flight を維持したのと同じく、proxy が connect 時 pin を足す二重防御とする。二重 DNS 解決のコストは本 ADR が受容済み。
-
-### Confirmation
-
-rebind 回帰テスト (Spec T-201-1/T-201-4): proxy へ public-at-preflight/private-at-connect を注入し、IMDS や mixed public+private 宛 CONNECT が REP=`0x02` (not allowed) + `"blocked connect to private IP"` warn で fail-closed することを chromium 起動・js-rendering feature 無しの unit test で assert する。guard を削ると dial 失敗 (REP=`0x01`) へ変わり log も消えるため非トートロジー。
-
-### 参照
-
-- issue #201 (本 Addendum の対象)、#193 (本 ADR 本体)、#203 (js-rendering を release で有効化)
-- 一次ソース確認・設計: `.claude/workspace/planning/2026-06-16-201-cdp-socks5-proxy/`
-
-## Addendum: reqwest 経路の Proxied carve-out (ADR-0023, 2026-07-21)
-
-本 ADR 本体の方式 Y' (connect 時 IP guard) は、scout 自身が host を解決し dial する Direct 経路の防御である。scout を forward proxy 配下で動かす運用 (`HTTPS_PROXY` / `HTTP_PROXY` などの proxy env 設定時) の carve-out を ADR-0023 で決定し、ここに記録する。
-
-### 決定
-
-`detect_egress_mode` が proxy env を検出すると `EgressMode::Proxied(url)` となり、`build_default_clients` は `fetch_http` を `Proxy::all(url)` 経由で組み、方式 Y' の `SsrfResolver` connect 時 guard を外す。guard は scout が dial する先である loopback/private な proxy address 自体を private と判定しブロックしてしまうためである。`ssrf_check` も Proxied では DNS 事前チェック (`resolver.lookup`) を skip する (scout が解決も dial もしないため、到達しない address の検証は proxy でしか解決できない正当 host を誤ブロックする)。
-
-### 防御の分担
-
-literal 検査 (`validate_url_sync`: scheme allowlist + literal private/loopback IP / blocked-suffix reject) は両経路とも scout 側で全 hop 維持する。名前解決に基づく防御 (DNS rebind を含む) は、Direct では方式 Y' の connect 時 guard が塞ぎ、Proxied では proxy の egress control へ委譲する。Proxied を選ぶ運用者が proxy 側 egress policy に rebind 防御責務を負う。OUTCOME Constraint の reqwest 経路文言もこの Direct/Proxied 分担へ更新済み。
-
-### 参照
-
-- ADR-0023 (本 carve-out の決定本体)、branch `fix/ssrf-proxy-env`
-- `src/fetch/ssrf.rs` (`EgressMode`, `detect_egress_mode`, `ssrf_check` の mode gate)、`src/tools/builder.rs` (`build_default_clients` の mode 分岐)
+- issue #193 (本 ADR の対象)、#184 (親 issue)、#201 (CDP 経路)、#203 (js-rendering を release で有効化)
+- ADR-0001 (SSRF contract と dual client invariant)、ADR-0009 (`DnsResolver` trait)、ADR-0021 (chromium の起動 flag)、ADR-0023 (reqwest 経路の Proxied carve-out)
+- SOW / Spec: `.claude/workspace/planning/2026-05-30-ssrf-connect-ip-guard/`、`.claude/workspace/planning/2026-06-16-201-cdp-socks5-proxy/`
