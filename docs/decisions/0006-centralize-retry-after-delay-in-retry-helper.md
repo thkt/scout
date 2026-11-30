@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "deprecated"
 date: 2026-05-16
 decision-makers: thkt (project owner)
 ---
 
 # Centralize retry-after delay in retry helper
+
+> Status note (2026-11-30): This record is deprecated without a replacement DR. The current code has no per-backend extractor closure and no per-backend `is_retriable`. `retry_with_rate_limit` (`src/retry.rs`) takes `classify: impl Fn(&E) -> Classification`, and the 3 clients pass `BraveError::classify` (`src/brave/client.rs`), `GitHubError::classify` (`src/github.rs`) and `SlackError::classify` (`src/slack/client.rs`). `Classification` (`src/classify.rs`) carries `kind` and `retry_after`, and `Classification::delay` (`src/retry.rs`) decides whether to retry and how long to wait, including the backoff and the `MAX_RETRY_AFTER_SECS` cap. The retry semantics therefore sit next to each error type, which is what the rejected "Retryable trait" option proposed. The difference is that no trait exists: each backend's `classify` is passed as a function argument. The rest of this record is kept as history.
 
 ## Context and Problem Statement
 

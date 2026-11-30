@@ -1,9 +1,11 @@
 ---
-status: "accepted"
+status: "superseded by DR-0034"
 date: 2026-10-08
 ---
 
 # 明示的な text/plain を HTML として解釈しない
+
+> 状態の注記 (2026-11-30): 本記録は [DR-0034](0034-explicit-non-html-text-xml-fetch.md) で置き換えた。現在のコードは text/plain を他の非 HTML の text/XML と区別せず、`PageFormat::SourceText` (`src/fetch/download.rs`) にまとめて扱う。棄却した `<pre>` 方式と見出し保持の判断は DR-0034 へ移した。以下の本文は制定時の記録として残す。
 
 ## Context and Problem Statement
 
