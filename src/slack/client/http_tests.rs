@@ -442,6 +442,108 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     );
 }
 
+/// [T-SK095] [T-SK096] Slack can answer `has_more: true` with an empty
+/// `next_cursor` or with no `response_metadata` at all. The following page
+/// cannot be requested, so the replies fetched so far are returned and the
+/// thread is flagged truncated with a note naming the missing cursor.
+#[tokio::test]
+#[traced_test]
+async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
+    let Some(server) = try_spawn_mock_server("slack::http").await else {
+        return;
+    };
+    let parent_ts = "1000.000001";
+    let messages = json!([
+        {"user": "U1", "text": "parent", "ts": parent_ts},
+        {"user": "U2", "text": "first reply", "ts": "1000.000002"}
+    ]);
+    let bodies = [
+        (
+            "empty next_cursor",
+            json!({
+                "ok": true,
+                "messages": messages,
+                "has_more": true,
+                "response_metadata": {"next_cursor": ""}
+            }),
+        ),
+        (
+            "no response_metadata",
+            json!({"ok": true, "messages": messages, "has_more": true}),
+        ),
+    ];
+    for (case, body) in bodies {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/conversations.replies",
+            ResponseTemplate::new(200).set_body_json(body),
+        )
+        .await;
+        mount_users_info_resolving(&server).await;
+
+        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let outcome = client
+            .fetch_message(&slack_url(parent_ts, Some(parent_ts)))
+            .await
+            .unwrap_or_else(|e| panic!("{case}: the fetched replies must resolve, got: {e}"));
+        assert!(
+            outcome.markdown.contains("first reply"),
+            "{case}: replies fetched before the missing cursor must be kept: {}",
+            outcome.markdown
+        );
+        let (notes, reasons) = outcome.degradation.into_parts();
+        assert!(
+            reasons.contains(&DegradedReason::SlackThreadTruncated),
+            "{case}: a thread Slack says continues must be flagged truncated, got: {reasons:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n
+                == "Thread truncated: Slack reported more replies without a cursor, some replies are omitted."),
+            "{case}: the note must name the missing cursor, got: {notes:?}"
+        );
+    }
+    assert!(logs_contain(
+        "conversations.replies advertised more replies without a cursor, thread truncated"
+    ));
+}
+
+/// [T-SK097] When the target message is missing and paging stopped on a
+/// missing cursor, the error names the missing cursor rather than the page cap.
+#[tokio::test]
+async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() {
+    let Some(server) = try_spawn_mock_server("slack::http").await else {
+        return;
+    };
+    let parent_ts = "1000.000001";
+    mount_get(
+        &server,
+        "/conversations.replies",
+        ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [{"user": "U1", "text": "parent", "ts": parent_ts}],
+            "has_more": true,
+            "response_metadata": {"next_cursor": ""}
+        })),
+    )
+    .await;
+    mount_users_info_resolving(&server).await;
+
+    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let url = slack_url("9999.999999", Some(parent_ts));
+    let Err(err) = client.fetch_message(&url).await else {
+        panic!("a target absent from the fetched page cannot resolve");
+    };
+    let SlackError::Api { ref error } = err else {
+        panic!("expected an Api error naming the missing message, got: {err}");
+    };
+    assert_eq!(
+        error,
+        "message 9999.999999 not found in thread (paging stopped because Slack reported more replies without a cursor, so later replies were never fetched)"
+    );
+    assert_eq!(err.classify().kind, ErrorCode::NotFound);
+}
+
 /// [T-SK047] A message-permalink URL (no thread_ts) whose target has replies
 /// triggers the conversations.history reply_count probe; when reply_count > 0
 /// fetch_thread re-fetches the full thread via conversations.replies and marks

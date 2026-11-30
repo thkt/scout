@@ -27,9 +27,40 @@ use super::{
 struct FetchedThread {
     messages: Vec<Message>,
     is_thread: bool,
-    /// True when `fetch_replies` stopped at `SLACK_MAX_REPLY_PAGES` with more
-    /// pages still available, so the thread is missing replies past the cap.
-    truncated: bool,
+    /// Set when `fetch_replies` stopped while Slack still advertised more
+    /// replies, so the thread is missing replies past that point.
+    truncated: Option<Truncation>,
+}
+
+/// Why `fetch_replies` stopped before Slack's last page of replies.
+#[derive(Clone, Copy)]
+enum Truncation {
+    /// Paging reached `SLACK_MAX_REPLY_PAGES` with another page advertised.
+    PageCap,
+    /// Slack sent `has_more: true` without a non-empty `next_cursor`.
+    MissingCursor,
+}
+
+impl Truncation {
+    fn note(self) -> &'static str {
+        match self {
+            Self::PageCap => "Thread truncated: reply page cap reached, some replies are omitted.",
+            Self::MissingCursor => {
+                "Thread truncated: Slack reported more replies without a cursor, some replies are omitted."
+            }
+        }
+    }
+
+    fn not_found_error(self, ts: &str) -> String {
+        match self {
+            Self::PageCap => format!(
+                "message {ts} not found in thread (paging stopped at the {SLACK_MAX_REPLY_PAGES}-page cap, so later replies were never fetched)"
+            ),
+            Self::MissingCursor => format!(
+                "message {ts} not found in thread (paging stopped because Slack reported more replies without a cursor, so later replies were never fetched)"
+            ),
+        }
+    }
 }
 
 /// A target verified before enrichment, with its remaining thread context.
@@ -354,17 +385,29 @@ struct MessagesBody {
     response_metadata: Option<ResponseMetadata>,
 }
 
+/// What a page of `conversations.replies` says about the page after it.
+enum ReplyPage {
+    /// `has_more` is false: this is the last page.
+    Last,
+    /// `has_more` is true and `next_cursor` names the following page.
+    Next(String),
+    /// `has_more` is true but `next_cursor` is missing or empty, so the
+    /// following page cannot be requested.
+    MoreWithoutCursor,
+}
+
 impl MessagesBody {
-    /// The non-empty `next_cursor` to fetch the following page, if Slack
-    /// signalled more results.
-    fn next_cursor(&self) -> Option<&str> {
+    fn reply_page(&self) -> ReplyPage {
         if !self.has_more {
-            return None;
+            return ReplyPage::Last;
         }
         self.response_metadata
             .as_ref()
             .and_then(|m| m.next_cursor.as_deref())
             .filter(|c| !c.is_empty())
+            .map_or(ReplyPage::MoreWithoutCursor, |c| {
+                ReplyPage::Next(c.to_owned())
+            })
     }
 }
 
@@ -378,14 +421,13 @@ impl SlackClient {
     /// across pages up to `SLACK_MAX_REPLY_PAGES`. Without this loop a target
     /// message past the first `SLACK_REPLIES_LIMIT` page is silently dropped and
     /// surfaces as "not found".
-    /// Returns the fetched replies paired with a `truncated` flag: `true` when
-    /// the loop stopped at `SLACK_MAX_REPLY_PAGES` with another page still
-    /// advertised, `false` when it ran out of pages naturally.
+    /// Returns the fetched replies paired with the reason paging stopped early,
+    /// or `None` when it ran out of pages naturally.
     async fn fetch_replies(
         &self,
         channel: &str,
         ts: &str,
-    ) -> Result<(Vec<Message>, bool), SlackError> {
+    ) -> Result<(Vec<Message>, Option<Truncation>), SlackError> {
         let mut messages = Vec::new();
         // conversations.replies is observed to repeat the thread parent as
         // messages[0] on each page; the official reference is silent, so dedup
@@ -404,7 +446,7 @@ impl SlackClient {
                 }
                 self.api_get("conversations.replies", &params).await?
             };
-            let next = body.next_cursor().map(str::to_owned);
+            let page = body.reply_page();
             for msg in body.messages {
                 // A message with no ts cannot be deduped; keep it as-is.
                 match &msg.ts {
@@ -412,9 +454,17 @@ impl SlackClient {
                     _ => messages.push(msg),
                 }
             }
-            match next {
-                Some(c) => cursor = Some(c),
-                None => return Ok((messages, false)),
+            match page {
+                ReplyPage::Next(c) => cursor = Some(c),
+                ReplyPage::Last => return Ok((messages, None)),
+                ReplyPage::MoreWithoutCursor => {
+                    warn!(
+                        channel = %channel,
+                        ts = %ts,
+                        "conversations.replies advertised more replies without a cursor, thread truncated"
+                    );
+                    return Ok((messages, Some(Truncation::MissingCursor)));
+                }
             }
         }
         warn!(
@@ -423,7 +473,7 @@ impl SlackClient {
             max_pages = SLACK_MAX_REPLY_PAGES,
             "conversations.replies hit the page cap, thread truncated"
         );
-        Ok((messages, true))
+        Ok((messages, Some(Truncation::PageCap)))
     }
 
     async fn fetch_thread(&self, slack_url: &SlackUrl) -> Result<FetchedThread, SlackError> {
@@ -450,7 +500,7 @@ impl SlackClient {
                 return Ok(FetchedThread {
                     messages: history.messages,
                     is_thread: false,
-                    truncated: false,
+                    truncated: None,
                 });
             }
             &slack_url.ts
@@ -474,17 +524,15 @@ impl SlackClient {
         // History may return the preceding message for a missing timestamp.
         // Validate before any user lookups, preserving NotFound even when those
         // optional requests are slow. Keep source order for author-cap priority.
-        let target_index = fetched.messages.iter()
+        let target_index = fetched
+            .messages
+            .iter()
             .position(|message| message.ts.as_deref() == Some(&slack_url.ts))
             .ok_or_else(|| SlackError::Api {
-                error: if fetched.truncated {
-                    format!(
-                        "message {} not found in thread (paging stopped at the {SLACK_MAX_REPLY_PAGES}-page cap, so later replies were never fetched)",
-                        slack_url.ts
-                    )
-                } else {
-                    format!("message {} not found in thread", slack_url.ts)
-                },
+                error: fetched.truncated.map_or_else(
+                    || format!("message {} not found in thread", slack_url.ts),
+                    |truncation| truncation.not_found_error(&slack_url.ts),
+                ),
             })?;
 
         // Authors appear on every message, so preserve them before mentions when
@@ -500,9 +548,9 @@ impl SlackClient {
             .collect();
 
         let mut degradation = Degradation::default();
-        if fetched.truncated {
+        if let Some(truncation) = fetched.truncated {
             degradation.push(
-                "Thread truncated: reply page cap reached, some replies are omitted.".into(),
+                truncation.note().into(),
                 DegradedReason::SlackThreadTruncated,
             );
         }
