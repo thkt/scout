@@ -35,7 +35,7 @@ Chosen option: Option A (sysexits.h), because POSIX 慣習として浸透して�
 | 65   | EX_DATAERR    | 入力データが invalid (URL invalid 等)                         |
 | 66   | EX_NOINPUT    | 入力ファイルやリソースが見つからない                          |
 | 70   | EX_SOFTWARE   | scout-side invariant violation (deserialize 想定外 schema 等) |
-| 74   | EX_IOERR      | 外部ツールの失敗 (headless browser の CDP、HTTP client 構築)  |
+| 74   | EX_IOERR      | 外部ツールやファイルへの I/O の失敗 (CDP、HTTP client 構築、出力の書き込み) |
 | 75   | EX_TEMPFAIL   | 一時的失敗 (rate limit, transient API error)                  |
 | 104  | PJ extension  | 分類不能 (priority 1-5 のどれにも該当しない退避)              |
 | 124  | GNU coreutils | Timeout (request-level / transport-level)                     |
@@ -65,6 +65,8 @@ flowchart TD
 ```
 
 [引数の解析](../../src/cli.rs)は、コマンドが確定したときだけ [run](../../src/lib.rs) にコマンドを渡す。ヘルプ、バージョン、使用エラーでは `Scout` を初期化しない。引数が空なら使用エラーになり、ルートのヘルプを標準エラーに出す。使用エラーの形式は元の OS 引数全体に `--json` と完全一致する要素があるかで決まり、引数の解析に成功したときは clap が解釈したフラグに従う。
+
+`[T-ER001a]`〜`[T-ER001c]` と `[T-ER003]` (`src/tools/errors/exit_code_tests.rs`) は、各 domain error が表の exit code へ写像されることを確かめる。`[T-ER003]` は connection refused の `reqwest::Error` を組み立て、exit 75 になることを確かめる。
 
 新規 exit code 追加時は本 test を update する。test 削除は本 ADR を supersede してから行う。
 
@@ -98,24 +100,33 @@ scout 独自の意味づけ (例: 10 = network, 20 = parse, 30 = auth)。
 
 ## More Information
 
-### Supersedes (sysexits portion)
+### 他の DR との分担
 
-This ADR supersedes the **sysexits portion** of `~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md` (dotclaude meta ADR). The exit-code mapping table (64/65/66/74/75) was originally defined there as part of the agent-friendly CLI policy (ADR-0060 → ADR-0065 chain). It is now scout-local under this ADR. PR #94 で ADR-0065 9-code policy 採用に伴って追加された `70 EX_SOFTWARE`/`104 PJ extension`/`124 GNU coreutils` も本 ADR の scout-local 管理対象に含まれる (詳細は本 ADR 末尾の Note 2026-05-14 を参照)。
-
-The **JSON output schema portion** of ADR-0065 (`error.code` field, `--json` mode, error envelope structure) is **not** included in this ADR. As of 2026-05-19, the JSON schema portion is captured by **ADR-0010 (scout-local)** which supersedes ADR-0065 for the `error.code` JSON tag, `ErrorEnvelope`/`SuccessEnvelope`/`ErrorPayload` structure, field omit policy, and `data` array `[]`-never-`null` invariant. The **Classification Priority portion** of ADR-0065 (the priority 1–5 + Unknown 退避 ranking for `ScoutError` → `ErrorCode` mapping) is captured by **ADR-0011 (scout-local)** as of 2026-05-19. Code that maps `ErrorCode` → exit code is governed by this ADR; code that maps domain errors → `ErrorCode` JSON tags and the envelope serialization rules are governed by ADR-0010; the `match` arm priority order is governed by ADR-0011. 中断由来の signal exit code (SIGINT→130/SIGTERM→143, POSIX 128+signo) は本 ADR の sysexits 軸とは別軸であり、**ADR-0017 (scout-local)** が統治する。`--help` (T-H000) は両軸 (sysexits codes + 130/143) を併記する。
+ADR-0065 (dotclaude の meta ADR) から 3 つの DR へ分けた経緯は ADR-0011 の「Supersedes」節にある。本 ADR が決めるのは `ErrorCode` から exit code への写像だけである。domain error から `ErrorCode` への写像は ADR-0003 と ADR-0011 が、JSON の `error.code` と envelope の形は ADR-0010 が決める。中断による 130 (SIGINT) と 143 (SIGTERM) は sysexits とは別の軸で、ADR-0017 が決める。`--help` は両方の軸の code を並べて表示する。
 
 ### 採用 code 詳細
 
-| Code | 利用箇所 (例)                                                 |
-| ---- | ------------------------------------------------------------- |
-| 64   | clap parse 失敗、auth misconfig (401/403)                     |
-| 65   | URL parse 失敗、JSON parse 失敗、API 4xx (other)              |
-| 66   | repo not found、page 404                                      |
-| 70   | API schema mismatch (deserialize bug)、scout 内部不変条件違反 |
-| 74   | headless browser の CDP error、HTTP client / proxy の構築失敗 |
-| 75   | rate limit (429)、5xx (500-599)、transient な network error   |
-| 104  | 分類できなかった transport error を含む、priority 1-5 の退避  |
-| 124  | reqwest request timeout、transport-level timeout              |
+network 層の `reqwest::Error` は 74 にならない。`Classification::from_reqwest` (`src/classify.rs`) は、`is_timeout()` なら `Timeout` (124)、`is_transient_network()` なら `TempFailure` (75)、どちらでもなければ `Unknown` (104) を返す。timeout も transient として判定されるので、timeout の判定を先に置く。認識できない transport の失敗を 74 や 75 に丸めると、`Unknown` の増加という分類漏れの signal が消える。
+
+| Code | 利用箇所 (例)                                                                                             |
+| ---- | --------------------------------------------------------------------------------------------------------- |
+| 64   | clap parse 失敗、auth misconfig (401/403)                                                                 |
+| 65   | URL parse 失敗、JSON parse 失敗、API 4xx (other)                                                          |
+| 66   | repo not found、page 404                                                                                  |
+| 70   | API schema mismatch (deserialize bug)、scout 内部不変条件違反 (`ScoutError::internal_bug`)                |
+| 74   | 下の 4 経路                                                                                               |
+| 75   | rate limit (429)、5xx (500-599)、transient な network error                                               |
+| 104  | 分類できなかった transport error を含む、priority 1-5 の退避 (`Classification::new(ErrorCode::Unknown)`)  |
+| 124  | reqwest request timeout、transport-level timeout (`ScoutError::timeout`)                                  |
+
+exit 74 (`ErrorCode::IoError`) を作る経路は次の 4 つである。network の失敗はここに入らない。
+
+| 経路                               | 場所                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| headless browser の CDP の失敗     | `FetchError::BrowserFailed` (`src/fetch.rs` の `classify`)                                                  |
+| HTTP client と proxy の構築失敗    | `build_clients_from` (`src/tools/builder.rs`)                                                               |
+| 標準出力への書き込み失敗           | `write_failure_line` (`src/lib.rs`)。`BrokenPipe` だけは成功として終了する                                  |
+| `--output` のファイル書き込み失敗  | `src/tools/save.rs` (DR-0037)                                                                               |
 
 ### Reassessment Triggers
 
@@ -130,20 +141,3 @@ The **JSON output schema portion** of ADR-0065 (`error.code` field, `--json` mod
 - `<sysexits.h>` man page: https://man.openbsd.org/sysexits
 - [日本語 README の終了コード表](../../README.ja.md#終了コード)
 - [`docs/audit/2026-05-13-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions.md) (本 ADR の根拠 audit)
-- [`docs/audit/2026-05-14-adr-drift.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-14-adr-drift.md) (PR #94 後の追従 audit)
-
-> **Note (2026-05-14, post-implementation update)**: PR #94 で 5 non-zero codes (64/65/66/74/75) → 8 non-zero codes に拡張。`70 EX_SOFTWARE` (scout-side schema bug、`ScoutError::internal_bug`)、`104 PJ extension` (unclassifiable 退避、`ScoutError::unknown`)、`124 GNU coreutils` (timeout 専用 retry path、`ScoutError::timeout`) を追加。`~/.claude/docs/decisions/0065-...` の 9-code policy 採用に合わせ、本 ADR の Decision table と "採用 code 詳細" を同期し、T-H000 ref line range を最新化。実装側 (`src/tools/errors.rs`, `src/lib.rs`, `tests/cli_integration.rs`) は本更新前から ADR-0065 と整合済みで、本更新は ADR-0002 文言のみの追従。
-
-## Addendum (2026-08-17): network error は 74 ではなく 75 / 124 / 104 へ写像する
-
-Decision table の 74 行と「採用 code 詳細」の 74 行が、network error と TLS error を EX_IOERR (74) と書いていた。実装はそう振る舞わない。`Classification::from_reqwest` (`src/classify.rs`) は `reqwest::Error` を、`is_timeout()` なら `Timeout` (124)、`is_transient_network()` なら `TempFailure` (75)、どちらでもなければ `Unknown` (104) へ写像する。`ErrorCode::IoError` を作るのは headless browser の CDP 失敗 (`FetchError::BrowserFailed`) と HTTP client / proxy の構築失敗 (`src/tools/builder.rs`) だけで、network 層の `reqwest::Error` からは作られない。
-
-この食い違いは公開契約の retry 意味を反転させる。DR を文字どおり読んだ script は network 失敗を retry 不可の 74 と扱い、本 ADR の Consequences が約束する `[ $? -eq 75 ] && retry` を飛ばす。`--help` (T-H000 が pin) と README は実装側と一致しており、ずれていたのは本 ADR の 2 つの表だけだった。両方を実装へ揃えた。
-
-`is_transient_network` の判定順は load-bearing で、`src/classify.rs` のコメントが、認識できない transport 失敗を IoError へ丸めてはならない理由を書いている。`[T-ER003]` (`src/tools/errors/exit_code_tests.rs`) が connection refused の `reqwest::Error` を組み立てて exit 75 を assert する。
-
-## Addendum (2026-11-10): exit 74 の 3 つ目の経路と `unknown` constructor
-
-`ErrorCode::IoError` (exit 74) を作る経路は 3 つある。上の表とその後の注記は CDP 失敗と HTTP client / proxy の構築失敗の 2 つだけを挙げていた。3 つ目は stdout への書き込み失敗で、`src/lib.rs` の `write_failure_line` が `IoError` の行を stderr へ出す。`BrokenPipe` だけは成功として終了する。
-
-2026-05-14 の注記にある `ScoutError::unknown` は存在しない。`ErrorCode::Unknown` は `src/classify.rs` の `Classification::new(ErrorCode::Unknown)` から作られる。

@@ -8,22 +8,14 @@ decision-makers: thkt (project owner)
 
 ## Context and Problem Statement
 
-scout の `ScoutError` → `ErrorCode` 分類は `src/tools/errors.rs` の `match` arm 順序で実装されている。複数 priority arm が同一 error に当てはまる場合 (例: `*Error::Api { 4xx }` が "URL data error" にも "auth misconfig" にも該当しうる)、評価順序が contract の一部となる。
+scout の `ScoutError` → `ErrorCode` 分類で、複数の条件が同一 error に当てはまる場合 (例: `*Error::Api { 4xx }` が "URL data error" にも "auth misconfig" にも該当しうる)、評価順序が contract の一部となる。
 
 この order は ADR-0065 (`~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md`, dotclaude meta) §Classification Priority で定義され、code-side では `// per ADR-0065 priority N` の inline comment で各 arm に明記してきた。
 
-2026-05-19 時点で ADR-0065 の portion 切り出しは以下まで進んでいる:
-
-- sysexits portion (8 non-zero exit codes 64/65/66/70/74/75/104/124): ADR-0002 (scout-local, 2026-05-13 supersede)
-- JSON schema portion (envelope structure, `error.code` JSON tag, field omit policy, `[]`-never-`null` invariant): ADR-0010 (scout-local, 2026-05-19 supersede, PR #142)
-
-残るのが **Classification Priority portion** で、code-side ref 11 箇所 (`src/envelope.rs:197`, `src/tools/errors.rs:84, 165, 256, 277, 577, 580, 602, 624, 648, 667, 713`) が依然 `per ADR-0065` を指している。dotclaude meta への external dep が code レベルで残っている状態。
-
-scout repo を clone した contributor は `~/.claude/docs/decisions/0065-...` を読めず、`// per ADR-0065 priority 2` の参照先が解決できない。ADR-0002/ADR-0010 と同パターンで Classification Priority portion を scout-local 化する。
+2026-05-19 時点で、code-side ref 12 箇所 (`src/envelope.rs:197`, `src/tools/errors.rs:84, 165, 256, 277, 577, 580, 602, 624, 648, 667, 713`) が `per ADR-0065` を指していた。scout repo を clone した contributor は `~/.claude/docs/decisions/0065-...` を読めず、この参照先を解決できない。
 
 ## Decision Drivers
 
-- ADR-0002 (sysexits)/ADR-0010 (JSON schema) の supersede と並ぶ「meta ADR の scout-local 化」series の完結。
 - 分類 priority は `match` arm 順序として code-level invariant。order が崩れると 4xx classification が priority 4 (TempFailure) に流れる等の silent regression を起こす。型/lint で機械 enforce できず、ADR + inline comment が source of truth。
 - AI agent contributor が match arm 順序の rationale を問うとき、参照先が scout repo 外 (dotclaude meta) だと clone-only な user に解決できない。
 - `Unknown` rate の上昇は classification 設計 audit の signal として機能する。この設計意図を scout-local ADR で pin する。
@@ -52,7 +44,15 @@ Chosen: Option A — 新規 ADR-0011、ADR-0065 §Classification Priority を su
 | 5    | scout 内部不変条件違反 (schema mismatch, invalid state)                              | `Internal`                     | 70 EX_SOFTWARE          |
 | 退避 | priority 1-5 のどれにも fall through しなかった                                      | `Unknown`                      | 104 (PJ extension)      |
 
-`IoError` (74 EX_IOERR) は priority slot を占めない: external tool/IO failure (例: headless browser CDP error) は priority 5 (scout-side bug) でも priority 4 (retry 見込み) でもない別 axis のため、`io_error()` constructor で直接 `ErrorCode::IoError` に分類する (ADR-0003 §Decision Outcome 参照)。
+検索の 0 件は priority 3 に入らない。`search` と `research` は Brave が 0 件を返しても、空の `sources` を成功 envelope に載せて exit 0 で返す (`[T-TS027]`、`src/tools/query_tests.rs`)。0 件は探した結果であって、不在のエラーではない。
+
+`IoError` (74 EX_IOERR) は priority slot を占めない。external tool や IO の失敗 (例: headless browser の CDP error) は scout の bug (priority 5) でも retry 見込み (priority 4) でもない別の軸なので、直接 `ErrorCode::IoError` に分類する。priority 5 と退避の周辺にある 3 つの code は次のように作り分ける。caller は scout の bug (70)、外部要因 (74)、分類漏れ (104) を exit code で判別できる。
+
+| code          | 作り方                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------- |
+| 70 `Internal` | `ScoutError::internal_bug` (`src/tools/errors.rs`)、または各 backend の `classify` の priority 5 arm |
+| 74 `IoError`  | `ScoutError::io_error` (`src/tools/errors.rs`)、または `FetchError::BrowserFailed` の arm             |
+| 104 `Unknown` | `Classification::new(ErrorCode::Unknown)`。`ScoutError` 側に専用の constructor は無い                |
 
 ### Application Rule
 
@@ -60,9 +60,37 @@ Chosen: Option A — 新規 ADR-0011、ADR-0065 §Classification Priority を su
 
 例 1: GitHub API から 404 と rate limit 余地のあるレスポンスが同時にあった場合、優先 3 で `NotFound` (exit 66) を採用 (rate limit より先に 404 評価)。
 
-例 2: `*Error::Api { code }` で 401/403/404 以外の 4xx (例: 422) は、優先 2 で `DataError` を採用 (`TempFailure` priority 4 より先に DataError priority 2 評価)。
+例 2: `*Error::Api { code }` で 401/403/404/408/429 以外の 4xx (例: 422) は、優先 2 で `DataError` を採用する。408 と 429 は priority 4 の `TempFailure` (75、retryable) になる。
 
 例 3: Slack `internal_error` レスポンスは API endpoint からの transient signal なので priority 4 `TempFailure` を採用 (priority 5 `Internal` ではない、scout-side bug ではないため)。
+
+### 実装の置き場所
+
+各 backend の `classify()` (`src/fetch.rs`, `src/github/errors.rs`, `src/slack.rs`, `src/brave/client.rs`) が本 ADR table の priority 順で `match` arm を並べ、各 arm に `// Priority N:` のコメントを付ける。`src/tools/errors.rs` の `From<*Error> for ScoutError` は各 backend の `classify()` へ委譲するので、priority の判定はバリアント定義の隣で exhaustiveness-checked に保たれる。
+
+HTTP status を持つ arm (`GitHubError::Api`、`BraveError::Api`、`FetchError::Status`) は `Classification::from_http_status` (`src/classify.rs`) の共有表 (ADR-0003) へ委譲する。GitHub の 401 専用 arm は認証 hint を足すために先行し、code は共有表と同じ `UsageError` になる。`reqwest::Error` は `Classification::from_reqwest` (`src/classify.rs`) が priority 4 か退避へ振る。
+
+### Slack の `Api` 文字列経路
+
+`SlackError::Api` は HTTP status ではなく `error` 文字列で分類する。一致しない文字列は `Unknown` へ退避し、HTTP status 経由の 3 backend と同じ設計に揃える。
+
+列挙の出典は `conversations.history`、`conversations.replies`、`users.info` の公式 error 一覧が共有する 30 文字列である。うち 6 文字列は arm を作らない。`invalid_charset`、`invalid_form_data`、`invalid_post_type`、`missing_post_type`、`request_timeout` は Slack の説明が `POST` に限ると明記しており、scout は `api_get_once` (`src/slack/client.rs`) で GET しか発行しない。`invalid_array_arg` は、params の型 `&[(&str, &str)]` が配列値を渡せないので到達しない。
+
+Slack 自身が「予期しない要因で他の error 文字列も返しうる」と明記するので、列挙は閉じた集合ではない。列挙を最新化し続ける仕組みは置かず、`_ => Classification::new(ErrorCode::Unknown)` の退避そのものを Slack 側の文字列追加の検知機構として使う。live docs と列挙を突き合わせる CI テストは意図的に置かない。
+
+transient arm (`internal_error`、`service_unavailable`、`fatal_error`、`team_added_to_org`、`org_login_required`、`invalid_cursor`) を再試行してよい前提は、scout が read-only な GET しか発行しないことである。Slack は `fatal_error` と `internal_error` の説明で、操作の一部が成功済みの可能性を警告している。write method を scout に追加する場合は、この再試行の安全性を再検討する。
+
+### 応答サイズ超過の写像
+
+応答サイズ超過は、表のどの priority にも置いていない。そのため backend ごとに別の類推を選び、同じ意味の失敗が違う exit code になっている。
+
+| 発生元                          | 現行の写像       | 類推                                                              |
+| ------------------------------- | ---------------- | ----------------------------------------------------------------- |
+| `FetchError::TooLarge`          | `DataError` (65) | 呼び出し側が URL を選び直せる。priority 2                         |
+| `GitHubError::ResponseTooLarge` | `Internal` (70)  | 上限つき API が上限を超えた。priority 5 の schema mismatch と同類 |
+| `BraveError::ResponseTooLarge`  | `Internal` (70)  | 同上                                                              |
+
+どちらも retryable は false なので `error.retryable` は割れない。割れるのは exit code (65 と 70) だけである。user 入力の URL を扱う fetch と、上限が既知の API を分けたままにしている。この非対称を変えるときは 3 つの `classify` と `[T-GHC010]` (`src/tools/errors/exit_code_tests.rs`) を同じ変更単位で扱う。
 
 ### Unknown 退避の意味
 
@@ -71,19 +99,15 @@ Chosen: Option A — 新規 ADR-0011、ADR-0065 §Classification Priority を su
 ### Consequences
 
 - Good, because Classification Priority portion が scout-local 化、dotclaude meta への code-level dep が解消される。
-- Good, because ADR-0002 (sysexits)/ADR-0010 (JSON schema)/ADR-0011 (Classification Priority) の 3 つで ADR-0065 (meta) 全 portion を scout-local 化、code から ADR-0065 を ref する必要が無くなる。
 - Good, because `match` arm 順序の rationale が ADR table で確認可能。AI agent contributor が new ErrorCode variant 追加時に priority slot を決定できる。
-- Bad, because supersede 後の code-side ref 移行 PR が follow-up として必要 (本 PR に同梱)。
+- Bad, because 分類の契約が ADR-0002 / ADR-0003 / ADR-0010 / 本 ADR の 4 つに分かれ、読み合わせが要る。
 
 ### Confirmation
 
-- 各 backend の `classify()` (`src/fetch.rs`, `src/github/errors.rs`, `src/slack.rs`, `src/brave/client.rs`) が本 ADR table の priority 順で `match` arm を並べていることを inline comment (`// Priority N:`) で確認可能。`src/tools/errors.rs` の `From<*Error>` 実装は各 backend の `classify()` へ委譲するため、priority 判定はバリアント定義の隣で exhaustiveness-checked に保たれる。
-- 既存 unit test `T-ER023` (priority 2 wins over priority 5 for Api 4xx)/`T-ER024` (priority 4 TempFailure takes precedence for Api 5xx) が priority 評価順を pin。
-- `ugrep "ADR-0065" src/ tests/` で hit 0 (本 PR で移行完了)。
-
-> **訂正注記 (2026-10-08, Application Rule の 4xx 条件と現行の検証範囲)**: 例 2 の除外集合は、Classification Priority Table と同じく 401/403/404/408/429。408 と 429 は priority 2 の `DataError` ではなく、priority 4 の `TempFailure` (75、retryable) に分類する。
->
-> 現行の `GitHubError::classify` (`src/github/errors.rs`) と `BraveError::classify` (`src/brave/client.rs`) の `Api` は、`Classification::from_http_status` (`src/classify.rs`) の共有表へ委譲する。GitHub の 401 専用 arm は認証 hint を保持するために先行し、共有表でも code は `UsageError` になる。Confirmation の arm 順序とテストについての説明は、現在の検証範囲と区別する。`[T-ER023]` (`src/tools/errors/classification_tests.rs`) は GitHub の 400/422 と Brave の 400 が `DataError` (65、非 retryable)、`[T-ER024]` (同ファイル) は GitHub の 502 と Brave の 503 が `TempFailure` (75、retryable) になることを検証する。これらは分類結果・exit code・retryable の保証であり、旧来の競合 arm の評価順を検証するものではない。`[T-ER034]` (同ファイル) は 408/429 を含む共有表と GitHub / Brave の `Api`、Fetch の `Status` の写像を固定期待値で検証する。既存の分類方針と実行動作は変更しない。
+- `[T-ER023]` と `[T-ER024]` (`src/tools/errors/classification_tests.rs`) は、GitHub / Brave の `Api` と Fetch の `Status` の 4xx が `DataError` (65、非 retryable)、5xx が `TempFailure` (75、retryable) になることを検証する。これは分類結果・exit code・retryable の保証で、arm の評価順そのものを検証するものではない
+- `[T-ER034]` (同ファイル) は 408/429 を含む共有表の写像を固定期待値で検証する
+- `[T-SLC012]` (`src/slack/classify_tests.rs`) は Slack の `Api` 文字列の分類と hint を検証する
+- `ugrep "ADR-0065" src/ tests/` が 0 件を返す
 
 ## Pros and Cons of the Options
 
@@ -115,15 +139,13 @@ Chosen: Option A — 新規 ADR-0011、ADR-0065 §Classification Priority を su
 
 ### Supersedes (ADR-0065 Classification Priority portion)
 
-本 ADR は `~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md` (dotclaude meta) の **§Classification Priority** を scout-local 化する。
+ADR-0065 (dotclaude の meta ADR) の 3 つの portion は、次の scout-local DR へ切り出した。本 ADR が 3 つ目で、これで code から ADR-0065 を参照する必要が無くなった。ADR-0065 は historical reference としてだけ残る。
 
-ADR-0065 の他 portion は以下で scout-local 化済:
-
-- sysexits portion: ADR-0002 (scout-local, 2026-05-13 supersede)
-- JSON schema portion: ADR-0010 (scout-local, 2026-05-19 supersede)
-- Classification Priority portion: **本 ADR-0011** (2026-05-19 supersede)
-
-これで ADR-0065 全 portion が scout-local 化、code-side の `per ADR-0065` ref を本 PR で `per ADR-0002`/`per ADR-0010`/`per ADR-0011` に migrate する。
+| ADR-0065 の portion                                                        | scout-local DR | supersede 日 |
+| -------------------------------------------------------------------------- | -------------- | ------------ |
+| sysexits (exit code 64/65/66/70/74/75/104/124)                             | ADR-0002       | 2026-05-13   |
+| JSON schema (envelope、`error.code`、field omit policy、`[]`-never-`null`) | ADR-0010       | 2026-05-19   |
+| Classification Priority (priority 1-5 + `Unknown` 退避)                    | ADR-0011       | 2026-05-19   |
 
 ### Reassessment Triggers
 
@@ -133,37 +155,14 @@ ADR-0065 の他 portion は以下で scout-local 化済:
 | `Unknown` rate が caller logs で持続的に上昇                         | classification design audit、`Unknown` を新規 priority slot に分類できないか検討 (新規 ErrorCode variant 化) |
 | priority 評価順 (上から順、マッチで確定) が用法上不適と判明          | 評価 model 再考 (例: priority weight に変更、本 ADR supersede + 移行 ADR 起票)                               |
 | IoError を priority slot に取り込みたい case が surface              | 本 ADR table の axis 再評価 (`io_error` constructor の存在意義を再検討)                                      |
+| Slack の write method (POST 系) を scout に追加する                  | Slack transient arm の再試行安全性を再検討                                                                   |
 
 ### 参照
 
-- `docs/decisions/0002-adopt-sysexitsh-exit-code-convention-for-cli.md` (本 ADR と並ぶ supersede portion 1)
-- `docs/decisions/0003-error-classification-contract-for-sysexits-and-json-output.md` (HTTP status → ErrorCode mapping、本 ADR と別軸)
-- `docs/decisions/0010-scout-local-json-envelope-contract.md` (本 ADR と並ぶ supersede portion 2、Rule 1 `is_retryable` が本 ADR の Unknown 退避と整合)
+- `docs/decisions/0002-adopt-sysexitsh-exit-code-convention-for-cli.md` (exit code の値)
+- `docs/decisions/0003-error-classification-contract-for-sysexits-and-json-output.md` (HTTP status → ErrorCode の共有表、本 ADR と別軸)
+- `docs/decisions/0010-scout-local-json-envelope-contract.md` (Rule 1 `is_retryable` が本 ADR の Unknown 退避と整合)
 - `~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md` §Classification Priority (本 ADR が supersede する meta ADR section)
 - `src/classify.rs` (`Classification` 型の home)
 - `src/tools/errors.rs` (`From<*Error>` の委譲、`ScoutError` の home)
-- 各 backend の `classify()` (`src/fetch.rs`, `src/github/errors.rs`, `src/slack.rs`, `src/brave/client.rs`) (`// Priority N:` match arm 順序の実装 site)
-
-> **Note (2026-08-06, Slack `Api` 文字列経路の Unknown 退避を他 3 backend に揃える)**: `SlackError::Api` の未一致 arm を、既定 `UsageError` から本 ADR の退避 `Unknown` (`src/slack.rs`) に変更した。HTTP-status 経由の `GitHubError`/`BraveError`/`FetchError` は元々未分類 status を `Unknown` へ逃がしており、文字列 keyed な Slack だけがこの設計から外れていた。
->
-> 列挙の出典は `conversations.history`/`conversations.replies`/`users.info` の 3 公式 error 一覧が共有する 30 文字列の shared block (`.claude/workspace/research/2026-08-06-slack-api-error-classification.md` § Disconfirmation Check)。このうち 6 文字列は arm を作らず除外した: `invalid_charset`/`invalid_form_data`/`invalid_post_type`/`missing_post_type`/`request_timeout` は Slack 公式説明が `POST` scope と明記し、scout は `api_get_once` (`src/slack/client.rs`) で `.get()` しか発行しないため到達しない。`invalid_array_arg` も同様に到達しない: 呼び出しの params 型 `&[(&str, &str)]` が配列値を渡せない。除外理由は `src/slack.rs` の doc コメントに 1 度だけ書き、arm は作らない。
->
-> Slack 自身が「service down 等の予期しない要因で他の error 文字列も返しうる」と明記する通り、列挙は非閉鎖集合。ゆえにこの列挙を最新化し続ける仕組みは置かず、`_ => Classification::new(ErrorCode::Unknown)` という退避そのものを陳腐化 (Slack 側の文字列追加) の検知機構として使う。live docs を fetch して列挙と突き合わせる CI テストは意図的に置かない。
->
-> [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) TE-01 (transient allowlist の spec citation 欠如、`pending_spec_check`) は上記 research がその citation を与えたことで閉じる。TE-02 (`Api` 未認識 string の `UsageError` 既定が HTTP-based `Unknown(104)` 退避と非対称) は本変更で解消する。
->
-> transient arm (`internal_error`/`service_unavailable`/`fatal_error`/`team_added_to_org`/`org_login_required`/`invalid_cursor`) を再試行してよい前提は、scout が 4 メソッドいずれも `api_get_once` の `.get()` (read-only GET) しか発行しないこと。Slack は `fatal_error`/`internal_error` の説明で「操作の一部が成功済みの可能性がある」再実行 hazard を警告しており、write method (POST 系の状態変更 API) を scout に追加する場合はこの transient arm の再試行安全性を再検討する。
-
-## Addendum (2026-08-17): priority 3 の「search 0 件」を外し、応答サイズ超過の写像を記録する
-
-Priority 3 の条件が「リソース不在 (404, search 0 件)」と書いていたが、`search` は Brave が 0 件を返しても成功 envelope に空の `sources` を載せて exit 0 で返す。`[T-TS027]` (`search_zero_results_returns_empty`、`src/tools/query_tests.rs`) がその挙動を pin し、`research` の 0 件も同様。`ScoutError::not_found` は `#[cfg(test)]` で、この経路から呼ばれる本番コードは無い。0 件は「探して無かった」という正常な結果であって不在エラーではないので、表から外して 404 のみを残した。
-
-応答サイズ超過は同じ意味の失敗が backend ごとに違う `ErrorCode` へ落ちている。`FetchError::TooLarge` は `DataError` (65) で、`GitHubError::ResponseTooLarge` と `BraveError::ResponseTooLarge` は `Internal` (70)。本 ADR の表がこの条件をどの priority にも置いていないため、各 backend が別々の類推を選んだ結果になっている。
-
-| 発生元 | 現行の写像 | 類推 |
-| --- | --- | --- |
-| `FetchError::TooLarge` | `DataError` (65) | 呼び出し側が URL を選び直せる。priority 2 |
-| `GitHubError::ResponseTooLarge` | `Internal` (70) | 上限つき API が上限を超えた。priority 5 の schema mismatch と同類 |
-| `BraveError::ResponseTooLarge` | `Internal` (70) | 同上 |
-
-どちらも retryable は false なので `error.retryable` は割れない。割れるのは exit code (65 と 70) だけで、caller から見ると同じ「応答が大きすぎる」に 2 つの code が返る。統一するかどうかは、user 入力の URL を扱う fetch と上限が既知の API を分けたままにするかの判断で、現状は分けたままにしている。この非対称を変えるときは 3 つの `From` 実装と `[T-GHC010]` を同じ変更単位で扱う。
+- [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) (TE-01 と TE-02 は「Slack の `Api` 文字列経路」で閉じた)

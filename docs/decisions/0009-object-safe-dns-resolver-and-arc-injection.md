@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "superseded by DR-0008"
 date: 2026-05-19
 decision-makers: thkt (project owner)
 ---
 
 # Object-safe `DnsResolver` and `Arc<dyn DnsResolver>` injection via `ScoutBuilder`
+
+This DR is superseded by [DR-0008](0008-trait-injection-and-scoutbuilder-for-test-seam.md), which now holds the current decision: the object-safe `DnsResolver` behind `Arc<dyn DnsResolver>`, the rule of `Arc` at spawn sites and `&dyn` at read-only sites, and the two DNS seams (`with_dns` for the pre-flight check, `with_fetch_http` for the connect-time guard) that stay separate. The text below is the record as of 2026-05-19 and its addenda; its symbol names (`Scout.dns`, `fetch_page`, `cdp_navigate`, `with_rng`) no longer exist.
 
 ## Context and Problem Statement
 
