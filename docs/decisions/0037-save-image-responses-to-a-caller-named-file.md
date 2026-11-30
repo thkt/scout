@@ -55,7 +55,7 @@ Chosen option: 「呼び出し側が `--output <path>` で指定したファイ�
 - Good, because 画像のバイト列が変換されずにエージェントへ届く。scout は画素を解釈しない。
 - Good, because 画像の取得は text と同じ SSRF 検証、リダイレクト上限、サイズ上限を通る。
 - Good, because `create_new` が存在確認と作成を 1 回の操作で行うので、確認と書き込みの間に別のファイルが現れても上書きしない。
-- Bad, because scout が初めてファイルを書く。終了 74 を作る経路は、CDP の失敗、HTTP client と proxy の構築失敗、標準出力への書き込み失敗（[DR-0002](0002-adopt-sysexitsh-exit-code-convention-for-cli.md) の 2026-11-10 追記）に `--output` の書き込み失敗が加わり 4 つになる。
+- Bad, because scout が初めてファイルを書く。終了 74 を作る経路は、CDP の失敗、HTTP client と proxy の構築失敗、標準出力への書き込み失敗（[DR-0002](0002-adopt-sysexitsh-exit-code-convention-for-cli.md) の「採用 code 詳細」）に `--output` の書き込み失敗が加わり 4 つになる。
 - Bad, because DR-0034 の `--js` の文言に、媒体による例外が 1 つ入る。
 - Bad, because `--js --output` はどの応答でも成功しない組み合わせだが、どちらのフラグを外すべきかは応答を見るまで決まらないので、拒否までに 1 回のリクエストを使う。
 - Bad, because 1 回の呼び出しで保存するのは 1 枚で、ページの画像を複数見るには画像ごとに呼ぶ。

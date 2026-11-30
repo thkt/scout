@@ -58,7 +58,7 @@ pub(crate) struct Fetcher {
     /// manually with a per-hop SSRF check.
     client: Client,
     /// Consulted by the SSRF pre-check only. The connect-time guard is part of
-    /// `client` and resolves separately (DR-0009, ADR-0012).
+    /// `client` and resolves separately (DR-0008, ADR-0012).
     dns: Arc<dyn DnsResolver>,
     /// `Direct` runs scout's DNS pre-check and dials the host directly;
     /// `Proxied` skips the pre-check and routes via the HTTP proxy that

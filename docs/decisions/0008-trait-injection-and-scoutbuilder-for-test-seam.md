@@ -45,7 +45,7 @@ Chosen: `Arc<dyn Trait>` fields with a `ScoutBuilder` test seam.
 | Credentials | `SecretSource` / `SystemSecrets` (`src/secret_source.rs`) | `StaticSecretSource(Option<Redacted>)`             | `secret_source`, read when a client's `OnceCell` initializes  |
 | DNS         | `DnsResolver` / `TokioDnsResolver` (`src/fetch/ssrf.rs`) | `StaticDnsResolver(Vec<IpAddr>)`, `FailingDnsResolver(String)` | `dns` field of `Fetcher` (`src/fetch.rs`), held as `fetcher` |
 
-Credential resolution order and the Keychain fallback are decided in DR-0018 and DR-0039. This DR only decides that the source is injected.
+Credential resolution order and the Keychain fallback are decided in DR-0039. This DR only decides that the source is injected.
 
 Randomness is not a `Scout` field. `jittered_backoff` (`src/retry.rs`) takes the sampling function as an argument; production passes `fastrand::u64` and `[T-R007]` (`src/retry/tests.rs`) passes a fixed closure. A trait object would add a field and a setter for one call site.
 
@@ -143,7 +143,7 @@ Keeping the two resolvers separate is deliberate. Merging them would require `bu
 
 - DR-0009 (superseded by this DR; the original `DnsResolver` decision)
 - DR-0012 (connect-time IP guard)
-- DR-0018 and DR-0039 (credential resolution behind `SecretSource`)
+- DR-0039 (credential resolution behind `SecretSource`)
 
 ## Positional arguments from stdin
 
