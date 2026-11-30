@@ -24,7 +24,6 @@ async fn blocks_ssrf_to_localhost() {
     assert_matches!(result, Err(FetchError::InternalHost));
 }
 
-/// SSRF refusal must still redact credentials from the warning.
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
@@ -45,11 +44,9 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
         Err(FetchError::InternalHost),
         "should be blocked as InternalHost, got: {result:?}"
     );
-    // Positive anchor: a future refactor that drops the warn! line
-    // entirely would silently make the userinfo asserts vacuous.
     assert!(
         logs_contain("blocked fetch to internal/private host"),
-        "expected the SSRF block warning to fire",
+        "expected the SSRF block warning to fire; without it the userinfo assertions below pass vacuously",
     );
     assert!(
         !logs_contain("supersecret"),
@@ -61,12 +58,9 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
     );
 }
 
-/// A public pre-flight address followed by a private connect-time
-/// address must trigger the DNS-rebind guard. A domain forces
-/// resolver use; the warning distinguishes rejection from connection failure.
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn fetch_blocks_dns_rebind_at_connect_time() {
+async fn a_domain_resolving_public_at_preflight_and_private_at_connect_is_blocked_at_connect() {
     let client = test_client_builder()
         .redirect(Policy::none())
         .dns_resolver(Arc::new(SsrfResolver::new(StaticDnsResolver::single(
@@ -119,31 +113,26 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
 #[tokio::test]
 async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_domain_url_routed_through_a_local_forward_proxy_while_the_dns_resolver_is_never_consulted()
  {
-    // Rich body (no <script>, >100 visible chars) so `is_js_dependent` /
-    // `is_thin_extract` stay false and the CDP fallback never fires.
-    let body = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
+    let rich_body_without_script = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
         enough to clear the thin-body and thin-extract thresholds so the JS \
         rendering fallback path is never taken in this proxied fetch test.</p>\
         </body></html>";
-    let Some((proxy_url, handle)) = spawn_forward_proxy(body) else {
-        return; // loopback bind unavailable — cannot exercise the proxy path
+    let Some((proxy_url, handle)) = spawn_forward_proxy(rich_body_without_script) else {
+        return;
     };
 
-    // Match production proxied egress: the proxy dials destinations, so the
-    // connect-time resolver must not reject the loopback proxy itself.
     let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
         .unwrap();
 
-    // Success with a failing resolver proves Proxied mode skips the DNS pre-check.
-    let resolver: Arc<dyn DnsResolver> = Arc::new(FailingDnsResolver(
+    let resolver_that_fails_if_consulted: Arc<dyn DnsResolver> = Arc::new(FailingDnsResolver(
         "resolver must not be consulted in Proxied mode".to_owned(),
     ));
     let fetcher = Fetcher::new(
         client,
-        resolver,
+        resolver_that_fails_if_consulted,
         EgressMode::Proxied(proxy_url.clone()),
         watch::channel(false).0,
     );
@@ -161,8 +150,6 @@ async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_d
     join_server_thread(handle);
 }
 
-/// Readability-friendly article shell. Filler clears the thin-body/extract
-/// thresholds so payload tests do not launch CDP or take raw fallback.
 fn article_page(title: &str, payload: &str) -> String {
     format!(
         "<html><head><title>{title}</title></head><body>\
@@ -188,8 +175,6 @@ fn article_page(title: &str, payload: &str) -> String {
     )
 }
 
-/// Fetch through a local forward proxy; direct loopback URLs are SSRF-blocked.
-/// `None` preserves the shared unavailable-bind skip policy.
 async fn fetch_article_via_proxy(
     html: &str,
     configure_opts: impl FnOnce(PageOptions) -> PageOptions,
@@ -211,8 +196,6 @@ async fn fetch_article_via_proxy(
     Some((result, handle))
 }
 
-/// Normal extraction keeps the language class for the fence info
-/// string while dropping navigation chrome.
 #[tokio::test]
 async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallback() {
     let Some((result, handle)) = fetch_article_via_proxy(
@@ -224,7 +207,7 @@ async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallbac
     )
     .await
     else {
-        return; // loopback bind unavailable — cannot exercise the proxy path
+        return;
     };
 
     let page = result.expect("a rich article page must fetch successfully");
@@ -247,7 +230,6 @@ async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallbac
     join_server_thread(handle);
 }
 
-/// Raw extraction preserves language classes and fence info strings.
 #[tokio::test]
 async fn raw_path_keeps_pre_class_language_in_the_fence() {
     let Some((result, handle)) = fetch_article_via_proxy(
@@ -259,7 +241,7 @@ async fn raw_path_keeps_pre_class_language_in_the_fence() {
     )
     .await
     else {
-        return; // loopback bind unavailable — cannot exercise the proxy path
+        return;
     };
 
     let page = result.expect("a rich article page must fetch successfully in raw mode");
@@ -273,7 +255,6 @@ async fn raw_path_keeps_pre_class_language_in_the_fence() {
     join_server_thread(handle);
 }
 
-/// Readability cleanup must preserve table structure for conversion.
 #[tokio::test]
 async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
     let html = article_page(
@@ -282,7 +263,7 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
         <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
     );
     let Some((result, handle)) = fetch_article_via_proxy(&html, |opts| opts).await else {
-        return; // loopback bind unavailable — cannot exercise the proxy path
+        return;
     };
 
     let page = result.expect("a rich article page with a table must fetch successfully");
@@ -321,12 +302,11 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
 #[tokio::test]
 async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked_before_any_request_reaches_the_proxy()
  {
-    // A dead proxy distinguishes literal-host rejection from transport failure:
-    // without the SSRF check this would return Http, not InternalHost.
+    let unreachable_proxy = "http://127.0.0.1:9";
     let fetcher = Fetcher::new(
         no_redirect_client(),
         Arc::new(TokioDnsResolver),
-        EgressMode::Proxied("http://127.0.0.1:9".to_owned()),
+        EgressMode::Proxied(unreachable_proxy.to_owned()),
         watch::channel(false).0,
     );
     let result = fetcher
@@ -339,20 +319,17 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
     );
 }
 
-/// Thin-extract detection must hold through real Readability scoring.
-/// Without js-rendering this asserts the warning without launching Chrome;
-/// with the feature, concurrent profile directories would interfere with the
-/// CDP cleanup test. This does not verify browser fallback dynamically.
+// why-not: with js-rendering this test launches chromium, whose profile directory interferes with the concurrent CDP cleanup test
 #[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extraction_was_thin() {
-    // Below EXTRACT_TEXT_THRESHOLD once extracted. No `<script>` tag or SPA
-    // root id, so `is_js_dependent` stays false regardless of body length and
-    // the fetch reaches `is_thin_extract` instead of the JS-dependent branch.
-    let thin = "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
-    let Some((result, handle)) = fetch_article_via_proxy(thin, |opts| opts).await else {
-        return; // loopback bind unavailable
+    let thin_page_without_script_or_spa_root =
+        "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
+    let Some((result, handle)) =
+        fetch_article_via_proxy(thin_page_without_script_or_spa_root, |opts| opts).await
+    else {
+        return;
     };
 
     assert!(

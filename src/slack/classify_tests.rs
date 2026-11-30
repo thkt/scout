@@ -23,8 +23,6 @@ fn token_not_set_is_usage_error_with_token_hint() {
     );
 }
 
-/// Same caller-facing treatment as `TokenNotSet`: both are a
-/// misconfigured credential the user must fix before retrying.
 #[test]
 fn token_wrong_type_is_usage_error_with_token_hint() {
     let c = SlackError::TokenWrongType.classify();
@@ -38,11 +36,8 @@ fn token_wrong_type_is_usage_error_with_token_hint() {
     );
 }
 
-/// Native and scout-generated not-found messages.
-/// Timing and paging hints.
-/// Slack's API error vocabulary.
 #[test]
-fn slack_api_errors_preserve_exit_code_and_hint() {
+fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
     let cases: &[(&[&str], ErrorCode, u8, Option<&str>)] = &[
         (
             &[
@@ -130,15 +125,10 @@ fn slack_api_errors_preserve_exit_code_and_hint() {
     }
 }
 
-/// A reqwest error originating in a connect or read timeout
-/// classifies as Timeout(124).
-///
-/// `classify` delegates `Network` to `Classification::from_reqwest`, which
-/// checks `is_timeout()` before the transient check.
 #[tokio::test]
-async fn reqwest_timeout_error_classifies_as_timeout() {
+async fn network_timeout_classifies_as_timeout() {
     let Some(server) = try_spawn_mock_server("slack::classify::timeout").await else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
@@ -160,12 +150,8 @@ async fn reqwest_timeout_error_classifies_as_timeout() {
     assert_eq!(c.kind, ErrorCode::Timeout);
 }
 
-/// A reqwest error originating in a refused connection classifies as
-/// TempFailure(75) with the network hint.
-///
-/// Companion to `fetch_error_http_connection_refused_is_transient`, which drives the same failure through `FetchError`.
 #[tokio::test]
-async fn reqwest_connection_refused_classifies_as_temp_failure_with_network_hint() {
+async fn refused_connection_is_a_retryable_temp_failure_with_a_network_hint() {
     let Some(err) = connection_refused_error("reqwest_connection_refused_classifies").await else {
         return;
     };
@@ -178,20 +164,8 @@ async fn reqwest_connection_refused_classifies_as_temp_failure_with_network_hint
     assert!(e.to_string().contains("retry may succeed"), "{e}");
 }
 
-/// Every non-2xx status is transient, including ones the shared
-/// table would read as terminal
-///
-/// This is the one arm that departs from the shared HTTP-status table, and the
-/// variant's doc says why: Slack reports its own failures as `ok: false` inside
-/// a 200, so a non-2xx came from something between scout and Slack. Reading 404
-/// through the shared table would report a gateway's error as a missing message,
-/// and 401/403 as the caller's credentials rather than the proxy's.
-///
-/// The declaration existed; nothing held it. "Route Server through
-/// `from_http_status` like the other backends" is a plausible tidy-up that this
-/// now stops.
 #[test]
-fn server_status_is_always_transient_never_the_shared_table() {
+fn non_2xx_status_from_slack_is_always_a_temp_failure() {
     for status in [400, 401, 403, 404, 408, 500, 502, 503] {
         let c = SlackError::Server(status).classify();
         assert_eq!(

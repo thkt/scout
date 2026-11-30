@@ -20,9 +20,8 @@ fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError
     }
 }
 
-/// Backend-specific configuration failures.
 #[test]
-fn usage_errors_have_exit_code_64() {
+fn configuration_failures_are_usage_errors_with_exit_64() {
     check_errors(
         ErrorCode::UsageError,
         64,
@@ -38,9 +37,8 @@ fn usage_errors_have_exit_code_64() {
     );
 }
 
-/// Invalid inputs, including file and media errors.
 #[test]
-fn data_errors_have_exit_code_65() {
+fn invalid_inputs_are_data_errors_with_exit_65() {
     check_errors(
         ErrorCode::DataError,
         65,
@@ -66,8 +64,6 @@ fn data_errors_have_exit_code_65() {
     );
 }
 
-/// External IO and missing resources.
-/// A schema failure is internal.
 #[test]
 fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
     check_errors(
@@ -97,7 +93,6 @@ fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
     );
 }
 
-/// Temporary failures and timeouts both invite a retry, with different exit codes.
 #[test]
 fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
     check_errors(
@@ -124,7 +119,7 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
 }
 
 #[tokio::test]
-async fn fetch_error_http_connection_refused_is_transient() {
+async fn refused_connection_is_a_retryable_fetch_error() {
     use crate::retry::is_transient_network;
     use crate::test_support::connection_refused_error;
 
@@ -152,7 +147,6 @@ async fn fetch_error_http_connection_refused_is_transient() {
     );
 }
 
-/// A non-transport JSON decode error stays Unknown through all four backends.
 #[expect(
     clippy::disallowed_methods,
     reason = "the invalid fixture body creates the reqwest decode error"
@@ -172,8 +166,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         .mount(&server)
         .await;
     let client = test_client();
-    // reqwest errors cannot be cloned; give each adapter the same response.
-    let malformed = || async {
+    let fresh_malformed_json_error = || async {
         let err = client
             .get(server.uri())
             .send()
@@ -190,24 +183,16 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         104,
         false,
         &[
-            FetchError::Http(malformed().await).into(),
-            GitHubError::Network(malformed().await).into(),
-            BraveError::Network(malformed().await).into(),
-            SlackError::Network(malformed().await).into(),
+            FetchError::Http(fresh_malformed_json_error().await).into(),
+            GitHubError::Network(fresh_malformed_json_error().await).into(),
+            BraveError::Network(fresh_malformed_json_error().await).into(),
+            SlackError::Network(fresh_malformed_json_error().await).into(),
         ],
     );
 }
 
-/// An internal_error that persists after retries becomes exit code 75 with a
-/// retry hint through ScoutError
-///
-/// The seam from a persistently-failing real HTTP call through to the
-/// process exit code: a `fetch_message` whose responder always answers
-/// `internal_error` must exhaust the retry loop and reach `ScoutError` as
-/// exit 75 (EX_TEMPFAIL) with the retry hint. The request count proves at
-/// least one retry actually ran.
 #[tokio::test(start_paused = true)]
-async fn slack_persistent_internal_error_reaches_exit_code_75_via_scout_error() {
+async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
 

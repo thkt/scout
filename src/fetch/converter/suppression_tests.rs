@@ -3,7 +3,6 @@ use super::html::xhtml::close_self_closed_raw_text_tags;
 use super::test_helpers::{assert_bodies, convert};
 use crate::fetch::extractor::extract_article;
 
-/// Compare the whole body, including visible siblings, HTML desc and text after XHTML tags.
 #[test]
 fn rendered_body_keeps_visible_siblings_of_suppressed_nodes() {
     assert_bodies(&[
@@ -46,8 +45,6 @@ fn rendered_body_keeps_visible_siblings_of_suppressed_nodes() {
     ]);
 }
 
-/// Raw extraction bypasses Readability cleanup; suppression must
-/// still hold through the real extraction-to-conversion seam.
 #[test]
 fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
     let html = "<html><head><title>Page</title></head><body>\
@@ -62,8 +59,6 @@ fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
     );
 }
 
-/// Tag-name prefixes and quoted `>` must not confuse the byte scan;
-/// ordinary closing tags must not receive another end tag.
 #[test]
 fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
     assert_eq!(
@@ -83,10 +78,8 @@ fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
     );
 }
 
-/// Hidden-source suppression must hold through Readability's raw
-/// fallback, not only hand-built converter fixtures.
 #[test]
-fn readability_failure_path_still_drops_script_content() {
+fn script_content_is_dropped_when_readability_falls_back_to_raw_html() {
     let html = "<script>SCRIPTMARKER</script>";
     let article = extract_article(html, "https://example.com");
     assert_eq!(

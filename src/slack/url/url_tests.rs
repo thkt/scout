@@ -1,8 +1,7 @@
 use super::*;
 
-/// parse_slack_url accepts a standard archive permalink
 #[test]
-fn parse_standard_url() {
+fn standard_archive_permalink_parses_channel_and_ts() {
     let url = "https://myteam.slack.com/archives/C0656BJSFL7/p1773819598273499";
     let parsed = parse_slack_url(url).unwrap();
     assert_eq!(parsed.workspace, "myteam");
@@ -28,7 +27,6 @@ fn parse_reply_permalink_has_different_ts_and_thread_ts() {
     assert_eq!(parsed.thread_ts.as_deref(), Some("1234567890.123456"));
 }
 
-/// parse_slack_url rejects URLs outside *.slack.com
 #[test]
 fn parse_rejects_non_slack_url() {
     assert!(parse_slack_url("https://example.com/page").is_none());
@@ -39,31 +37,18 @@ fn parse_rejects_non_archives_path() {
     assert!(parse_slack_url("https://team.slack.com/messages/C123/p111111222222333").is_none());
 }
 
-/// parse_slack_url rejects timestamps shorter than micro-precision
 #[test]
-fn parse_rejects_short_timestamp() {
+fn timestamp_shorter_than_microsecond_precision_is_rejected() {
     assert!(parse_slack_url("https://team.slack.com/archives/C123/p12345").is_none());
 }
 
-/// An empty channel segment is rejected
-///
-/// Checking `workspace` for emptiness but not `channel` lets `/archives//p…`
-/// split into three segments with an empty middle one and reach the Slack API
-/// only to come back a 400.
 #[test]
 fn parse_rejects_empty_channel() {
     assert!(parse_slack_url("https://team.slack.com/archives//p1234567890123456").is_none());
 }
 
-/// A non-numeric timestamp is rejected
-///
-/// The length check alone lets `pabcdefgh` split into `ab.cdefgh` and travel on
-/// as a timestamp, which is a shape the struct's doc promises it does not carry.
-/// `None` is the right answer rather than an error: a `p` segment that is not a
-/// Slack timestamp means this is not a permalink, so the caller falls back to an
-/// ordinary fetch.
 #[test]
-fn parse_rejects_non_numeric_timestamp() {
+fn non_numeric_timestamp_is_not_a_permalink() {
     for url in [
         "https://team.slack.com/archives/C123/pabcdefgh",
         "https://team.slack.com/archives/C123/p1234567890abcdef",

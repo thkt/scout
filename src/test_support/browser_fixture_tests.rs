@@ -13,14 +13,13 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::tempdir;
 
-/// Invalid group records cannot signal; cleanup aggregates OS failures.
 #[test]
-fn fixture_cleanup_preserves_scope_and_collects_failures() {
+fn cleanup_never_signals_an_invalid_group_record_and_reports_every_os_failure() {
     let browser = FakeBrowser::new(false);
-    // Remove synthetic records before FakeBrowser drops, including on panic.
-    let _records = DropGuard::new(browser.path().join("group"), |records| {
-        let _ = fs::remove_file(records);
-    });
+    let _remove_synthetic_records_before_the_fixture_drops =
+        DropGuard::new(browser.path().join("group"), |records| {
+            let _ = fs::remove_file(records);
+        });
     for record in [None, Some("0"), Some("1"), Some("-1"), Some("not-a-pid")] {
         if let Some(record) = record {
             fs::write(browser.path().join("group"), record).unwrap();
@@ -37,11 +36,10 @@ fn fixture_cleanup_preserves_scope_and_collects_failures() {
     }
     fs::write(browser.path().join("group"), "42").unwrap();
     fs::write(browser.path().join("descendant"), "43").unwrap();
-    // Keep a safe owned path even if injected removal unexpectedly changes.
-    let profile = tempdir().unwrap();
+    let safe_owned_profile = tempdir().unwrap();
     fs::write(
         browser.path().join("profile"),
-        profile.path().to_str().unwrap(),
+        safe_owned_profile.path().to_str().unwrap(),
     )
     .unwrap();
     let operations = RefCell::new(Vec::new());
@@ -58,7 +56,7 @@ fn fixture_cleanup_preserves_scope_and_collects_failures() {
             Err("owned fixture group survived backstop SIGKILL".into())
         },
         |path| {
-            assert_eq!(path, profile.path());
+            assert_eq!(path, safe_owned_profile.path());
             operations.borrow_mut().push("remove");
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -80,13 +78,12 @@ fn fixture_cleanup_preserves_scope_and_collects_failures() {
             )
             .is_empty()
     );
-    // Never let the real destructor send a signal to the synthetic PID.
-    fs::remove_file(browser.path().join("group")).unwrap();
+    fs::remove_file(browser.path().join("group"))
+        .expect("removing the synthetic group keeps the fixture destructor from signalling PID 42");
 }
 
-/// Fixture Drop stops its group, removes its profile and preserves the panic.
 #[test]
-fn fixture_backstop_cleans_on_unwind() {
+fn fixture_dropped_during_a_panic_stops_its_group_removes_its_profile_and_keeps_the_panic() {
     let browser = FakeBrowser::new(false);
     let profile = tempdir().unwrap();
     let profile_path = profile.path().to_path_buf();
@@ -98,15 +95,14 @@ fn fixture_backstop_cleans_on_unwind() {
             .spawn()
             .unwrap(),
     );
-    // The fixture is under test: retain a separate group backstop derived
-    // from spawn, so even a broken fixture Drop cannot leak descendants.
-    let backstop = DropGuard::new(Pid::from_child(&parent.0), |group| {
-        if let Err(error) = kill_process_group(group, Signal::KILL)
-            && error != Errno::SRCH
-        {
-            eprintln!("independent fixture group backstop failed: {error}");
-        }
-    });
+    let backstop_independent_of_the_fixture_drop =
+        DropGuard::new(Pid::from_child(&parent.0), |group| {
+            if let Err(error) = kill_process_group(group, Signal::KILL)
+                && error != Errno::SRCH
+            {
+                eprintln!("independent fixture group backstop failed: {error}");
+            }
+        });
     let (group, descendant) = browser.wait_ready();
     let failure = catch_unwind(AssertUnwindSafe(move || {
         let _browser = browser;
@@ -119,14 +115,13 @@ fn fixture_backstop_cleans_on_unwind() {
     assert!(!pid_running(group));
     assert!(!pid_running(descendant));
     assert!(!profile_path.exists());
-    // Retire the backstop before wait releases the leader's numeric PID.
-    drop(backstop);
+    // why-not: waiting first frees the leader's PID for reuse, so the backstop could kill an unrelated group
+    drop(backstop_independent_of_the_fixture_drop);
     assert!(!wait_scout(&mut parent.0).success());
 }
 
-/// ps failures establish neither readiness nor cleanup; absence/zombies stop waiting.
 #[test]
-fn fixture_liveness_distinguishes_absence_from_observation_failure() {
+fn ps_failure_proves_neither_running_nor_stopped_while_absence_and_zombies_count_as_stopped() {
     let pid = Pid::from_raw(42).unwrap();
     for (status, stdout, stderr, expected) in [
         (0, "", "", PidState::Stopped),
@@ -161,10 +156,8 @@ fn fixture_liveness_distinguishes_absence_from_observation_failure() {
     assert!(catch_unwind(|| assert_pid_running_with(pid, failed_query)).is_err());
 }
 
-/// Polling expires; cleanup failure panics without masking an existing panic.
-/// CLI wait preserves exit 23.
 #[test]
-fn fixture_wait_and_diagnostics_are_bounded() {
+fn polling_expires_cleanup_failure_keeps_an_earlier_panic_and_scout_wait_returns_the_exit_code() {
     assert!(!wait_until(Duration::ZERO, || false));
     let mut attempts = 0;
     assert!(wait_until(Duration::from_secs(1), || {

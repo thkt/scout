@@ -5,7 +5,7 @@ use DetectionSource::{Bom, Detected, Explicit};
 
 #[test]
 fn decoding_priority_and_metadata() {
-    let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67"; // テスト
+    let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67";
     let source = "// Copyright 2026 Example Corp.\n// Licensed under MIT\nfn main() {\n    let msg = \"テスト\";\n}\n";
     let (mixed, _, _) = encoding_rs::SHIFT_JIS.encode(source);
     for (bytes, hint, text, encoding, via) in [
@@ -88,7 +88,6 @@ fn rejection_and_retry_guidance() {
     }
 }
 
-/// A trusted Shift_JIS guess that fails decoding must not be suggested again.
 #[test]
 fn failed_trusted_guess_is_not_a_retry_candidate() {
     use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};

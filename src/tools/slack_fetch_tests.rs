@@ -29,8 +29,6 @@ const OUTPUT: (DegradedReason, &str) = (
     "Output truncated at the size cap; trailing content is omitted.",
 );
 
-/// The same reason is visible in JSON and Markdown. Only the output cap has
-/// its note at the end of the body instead of in the frontmatter preamble.
 #[track_caller]
 fn assert_degradation(output: &CommandOutput, expected: &[(DegradedReason, &str)]) {
     let (reasons, notes): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
@@ -117,11 +115,9 @@ async fn fetch_capped_thread(server: &MockServer, messages: Value) -> CommandOut
     .await
 }
 
-/// The target is on the first page; every page advertises another.
-/// Without a conversations.info mount the channel also falls back to its ID.
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn fetch_slack_thread_page_cap_sets_degraded_reason_and_preamble() {
+async fn thread_reaching_the_page_cap_is_flagged_truncated_with_a_note_before_the_body() {
     let Some(server) = try_spawn_mock_server("tools::slack_thread_cap").await else {
         return;
     };
@@ -155,10 +151,8 @@ async fn request_count(server: &MockServer, path: &str) -> usize {
         .count()
 }
 
-/// Additional mentions exceed the fifty-user lookup budget.
-/// Exactly fifty are all resolved.
 #[tokio::test]
-async fn fetch_slack_user_cap_and_boundary() {
+async fn mentions_beyond_fifty_users_are_flagged_capped_and_exactly_fifty_are_not() {
     for (count, reasons) in [(100, [USERS].as_slice()), (60, &[USERS]), (50, &[])] {
         let Some(server) = try_spawn_mock_server("tools::slack_users_cap").await else {
             return;
@@ -170,10 +164,8 @@ async fn fetch_slack_user_cap_and_boundary() {
     }
 }
 
-/// A failed users.info call retains the raw author and flags lookup failure.
-/// A successful lookup stays undegraded.
 #[tokio::test]
-async fn fetch_slack_users_info_distinguishes_success_and_failure() {
+async fn failed_user_lookup_keeps_the_raw_author_id_and_flags_lookup_failure() {
     for success in [false, true] {
         let Some(server) = try_spawn_mock_server("tools::slack_users_info").await else {
             return;
@@ -198,9 +190,8 @@ async fn fetch_slack_users_info_distinguishes_success_and_failure() {
     }
 }
 
-/// A single line over 100KB produces an inline byte-count note.
 #[tokio::test]
-async fn fetch_slack_output_truncation_sets_degraded_reason() {
+async fn slack_message_over_the_output_cap_is_flagged_truncated() {
     let Some(server) = try_spawn_mock_server("tools::slack_output_trunc").await else {
         return;
     };
@@ -208,9 +199,8 @@ async fn fetch_slack_output_truncation_sets_degraded_reason() {
     assert_degradation(&output, &[OUTPUT]);
 }
 
-/// Both caps survive a cut inside a code fence; the resulting notes are outside code.
 #[tokio::test]
-async fn fetch_slack_thread_cap_note_survives_output_truncation() {
+async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fence() {
     let Some(server) = try_spawn_mock_server("tools::slack_combo_cap").await else {
         return;
     };
@@ -235,7 +225,6 @@ async fn fetch_slack_thread_cap_note_survives_output_truncation() {
     }
 }
 
-/// A short healthy message gets neither a reason nor a Markdown note.
 #[tokio::test]
 async fn fetch_slack_without_caps_stays_undegraded() {
     let Some(server) = try_spawn_mock_server("tools::slack_no_cap").await else {
@@ -249,10 +238,8 @@ async fn fetch_slack_without_caps_stays_undegraded() {
     assert_degradation(&output, &[]);
 }
 
-/// A surviving reply introduces a second delimiter. Both cap notes
-/// belong between frontmatter and the parent, before that reply separator.
 #[tokio::test]
-async fn fetch_slack_thread_and_users_caps_place_joined_preamble_after_frontmatter() {
+async fn thread_and_user_cap_notes_sit_between_frontmatter_and_the_first_reply() {
     let Some(server) = try_spawn_mock_server("tools::slack_thread_users_cap").await else {
         return;
     };
@@ -272,7 +259,6 @@ async fn fetch_slack_thread_and_users_caps_place_joined_preamble_after_frontmatt
     assert!(note < separator);
 }
 
-/// A real delayed response reaches the Slack timeout; the error states it once.
 #[tokio::test]
 async fn fetch_slack_timeout_message_states_the_timeout_once() {
     let Some(server) = try_spawn_mock_server("tools::slack_timeout").await else {
@@ -312,10 +298,8 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     );
 }
 
-/// `--js`, `--raw` and `--output` on a Slack permalink are usage
-/// errors, reported before the Slack token is read.
 #[tokio::test]
-async fn fetch_slack_rejects_page_rendering_flags() {
+async fn page_and_image_flags_on_a_slack_permalink_are_usage_errors() {
     let scout = ScoutBuilder::for_test().build();
     for (js, raw, output, flag) in [
         (true, false, None, "--js"),
@@ -336,10 +320,8 @@ async fn fetch_slack_rejects_page_rendering_flags() {
     }
 }
 
-/// Without a frontmatter terminator, the note opens the output
-/// and the fixture body remains present.
 #[test]
-fn insert_preamble_notes_prepends_when_frontmatter_absent() {
+fn note_opens_output_that_has_no_frontmatter() {
     let out = super::query::insert_preamble_notes(
         "a body with no frontmatter".to_owned(),
         &["a cap note".into()],
@@ -347,7 +329,6 @@ fn insert_preamble_notes_prepends_when_frontmatter_absent() {
     assert_eq!(out, "> Note: a cap note\n\na body with no frontmatter");
 }
 
-/// A reply permalink promotes its target and keeps context in source order.
 #[tokio::test]
 async fn slack_reply_permalink_preserves_target_and_context() {
     let server = HttpFixture::start(&[

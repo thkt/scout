@@ -1,8 +1,6 @@
 use super::*;
 use crate::github::{parse_repo, types::EntryType};
 
-/// Sizes are optional and paths are verbatim. A longer
-/// backtick run in any path lengthens the fence around the whole list.
 #[test]
 fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
     let repo = parse_repo("owner/repo").unwrap();
@@ -32,9 +30,8 @@ fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
     }
 }
 
-/// An empty, truncated tree still reports GitHub's limit.
 #[test]
-fn format_tree_truncated() {
+fn empty_truncated_tree_reports_the_truncation() {
     let output = format_tree(parse_repo("o/r").unwrap(), "main", &[], true);
     assert!(output.contains("truncated"));
 }

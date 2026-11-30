@@ -11,11 +11,8 @@ use crate::test_support::{
     join_server_thread, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
 
-/// A retry with a server hint waits the requested interval.
-/// An excessive hint returns the original error without sleeping.
-/// The 300-second limit is inclusive; a missing hint uses backoff.
 #[tokio::test(start_paused = true)]
-async fn retry_after_cap_includes_exact_boundary() {
+async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_at_once() {
     for (hint, should_retry) in [
         (None, true),
         (Some(0), true),
@@ -63,8 +60,6 @@ async fn retry_after_cap_includes_exact_boundary() {
     }
 }
 
-/// Two retries add two sleeps: 500–1,000 ms and 1,000–2,000 ms.
-/// A zero retry budget runs the operation once without sleeping.
 #[tokio::test(start_paused = true)]
 async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
@@ -89,9 +84,6 @@ async fn retry_budget_limits_attempts_and_backoff() {
     }
 }
 
-/// The backoff is half the exponential base plus a random sample
-/// below that half: attempt 0 gives 500 ms plus the jitter, attempt 1 gives
-/// 1000 ms plus the jitter.
 #[test]
 fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
     for (attempt, upper_bound, sample, expected) in
@@ -105,9 +97,8 @@ fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
     }
 }
 
-/// At attempt 10 even the minimum 512-second backoff exceeds the cap.
 #[test]
-fn backoff_is_capped_at_max_retry_after() {
+fn backoff_from_attempt_10_on_equals_the_retry_after_cap() {
     let cap = Duration::from_secs(MAX_RETRY_AFTER_SECS);
     for attempt in 0..=12 {
         let delay = Classification::transient_retry().delay(attempt).unwrap();
@@ -118,18 +109,14 @@ fn backoff_is_capped_at_max_retry_after() {
     }
 }
 
-/// reqwest 0.13 surfaces a mid-stream body drop as
-/// `is_decode() == true` with an `io::Error` (UnexpectedEof) in the
-/// source chain. This checks that `is_transient_network` recognizes the
-/// transport failure as transient, not how a backend maps error variants.
 #[expect(
     clippy::disallowed_methods,
     reason = "the decode failure is the fixture: the server drops the connection mid-body"
 )]
 #[tokio::test]
-async fn is_transient_network_recognizes_mid_stream_body_drop() {
+async fn body_dropped_mid_stream_is_a_transient_network_failure() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
-        return; // loopback bind unavailable — skip
+        return;
     };
     let client = test_client();
     let resp = client.get(&url).send().await.expect("send");
@@ -148,15 +135,12 @@ async fn is_transient_network_recognizes_mid_stream_body_drop() {
     join_server_thread(handle);
 }
 
-/// Unlike the truncated body in `is_transient_network_recognizes_mid_stream_body_drop`,
-/// malformed JSON has a serde_json source rather than an io::Error and must not be considered transient.
-/// This checks `is_transient_network`, not backend error-variant mapping.
 #[expect(
     clippy::disallowed_methods,
     reason = "the decode failure is the fixture, not a body this test wants; the mock serves 15 bytes"
 )]
 #[tokio::test]
-async fn is_transient_network_rejects_schema_fail() {
+async fn malformed_json_body_is_not_a_transient_network_failure() {
     let Some(server) = try_spawn_mock_server("retry::is_transient_network_schema").await else {
         return;
     };

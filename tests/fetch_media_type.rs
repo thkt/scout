@@ -1,11 +1,7 @@
-//! Media-type handling through the real fetch CLI and a local HTTP proxy.
-
 mod common;
 
 use std::sync::atomic::Ordering;
 
-/// HTML parsing must not consume explicit non-HTML source syntax or whitespace;
-/// neither HTML heuristic may launch Chrome for these short responses.
 #[test]
 fn non_html_source_survives_normal_raw_markdown_and_json() {
     for (content_type, body) in [
@@ -56,10 +52,8 @@ fn non_html_source_survives_normal_raw_markdown_and_json() {
     }
 }
 
-/// HTML, XHTML and responses without a usable media type go through
-/// HTML conversion, which decodes entities and suppresses script text.
 #[test]
-fn html_and_xhtml_still_convert() {
+fn html_xhtml_and_untyped_responses_are_converted_as_html() {
     for content_type in [
         Some(b"text/html".as_slice()),
         Some(b"application/xhtml+xml"),
@@ -80,7 +74,6 @@ fn html_and_xhtml_still_convert() {
     }
 }
 
-/// Non-HTML source output must still neutralize YAML boundaries.
 #[test]
 fn non_html_source_keeps_yaml_output_defense() {
     for content_type in ["text/plain", "text/markdown", "application/xml"] {

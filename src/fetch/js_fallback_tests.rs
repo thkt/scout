@@ -1,8 +1,3 @@
-//! `Fetcher::page` with a real browser. The download goes through a local
-//! forward proxy that serves the fixture body, while the browser renders the
-//! same URL through scout's own SSRF proxy. A resolver that answers with a
-//! private address makes that render fail at navigation without a network.
-
 use super::*;
 use crate::test_support::{
     join_server_thread, real_resolver, spawn_forward_proxy, test_client_builder,
@@ -23,7 +18,7 @@ const RICH_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body 
     enough to clear the thin-body and thin-extract thresholds so that only the explicit \
     rendering request reaches the browser.</p></body></html>";
 
-fn private_resolver() -> Arc<dyn DnsResolver> {
+fn resolver_answering_a_private_address() -> Arc<dyn DnsResolver> {
     Arc::new(StaticDnsResolver::single("10.0.0.1"))
 }
 
@@ -48,11 +43,8 @@ async fn fetch_via_proxy(
     Some((fetcher.page(url, opts).await, handle))
 }
 
-/// A script shell is replaced by the page the browser renders.
-/// Requires chromium and access to example.com, like
-/// `chromium_renders_the_page_and_removes_its_profile_dir`.
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires chromium and access to example.com"]
 async fn script_shell_page_returns_the_browser_rendered_content() {
     let Some((result, handle)) = fetch_via_proxy(
         SCRIPT_SHELL,
@@ -74,14 +66,13 @@ async fn script_shell_page_returns_the_browser_rendered_content() {
     join_server_thread(handle);
 }
 
-/// With `--js`, a failed render is returned as a browser failure.
 #[tokio::test]
 #[ignore = "requires chromium"]
 async fn js_flag_with_a_failed_render_returns_browser_failed() {
     let Some((result, handle)) = fetch_via_proxy(
         RICH_ARTICLE,
         "http://example.com/",
-        private_resolver(),
+        resolver_answering_a_private_address(),
         PageOptions {
             js: true,
             ..Default::default()
@@ -100,8 +91,6 @@ async fn js_flag_with_a_failed_render_returns_browser_failed() {
     join_server_thread(handle);
 }
 
-/// Without `--js`, a script shell whose render fails keeps the
-/// downloaded HTML.
 #[tokio::test]
 #[ignore = "requires chromium"]
 #[tracing_test::traced_test]
@@ -109,7 +98,7 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
     let Some((result, handle)) = fetch_via_proxy(
         SCRIPT_SHELL,
         "http://example.com/",
-        private_resolver(),
+        resolver_answering_a_private_address(),
         PageOptions::default(),
     )
     .await
@@ -126,10 +115,8 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
     join_server_thread(handle);
 }
 
-/// A thin extract is replaced by the browser-rendered page when that
-/// page has enough text. Requires chromium and access to example.com.
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires chromium and access to example.com"]
 async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
     let Some((result, handle)) = fetch_via_proxy(
         THIN_ARTICLE,
@@ -151,11 +138,8 @@ async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
     join_server_thread(handle);
 }
 
-/// A thin extract whose rendered page is also thin returns the
-/// rendered page. Requires chromium and access to captive.apple.com, whose
-/// body is the single word "Success".
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires chromium and access to captive.apple.com"]
 async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
     let Some((result, handle)) = fetch_via_proxy(
         THIN_ARTICLE,
@@ -177,7 +161,6 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
     join_server_thread(handle);
 }
 
-/// A thin extract whose render fails keeps the original extraction.
 #[tokio::test]
 #[ignore = "requires chromium"]
 #[tracing_test::traced_test]
@@ -185,7 +168,7 @@ async fn thin_page_with_a_failed_render_returns_the_original_extraction() {
     let Some((result, handle)) = fetch_via_proxy(
         THIN_ARTICLE,
         "http://example.com/",
-        private_resolver(),
+        resolver_answering_a_private_address(),
         PageOptions::default(),
     )
     .await

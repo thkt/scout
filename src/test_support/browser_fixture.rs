@@ -1,4 +1,3 @@
-//! Owned fake browser resources, shared by library and CLI regressions.
 use std::cell::Cell;
 use std::fs;
 use std::io;
@@ -12,6 +11,8 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::{TempDir, tempdir};
+
+const PID_WHOSE_GROUP_KILL_SIGNALS_EVERY_USER_PROCESS: i32 = 1;
 
 pub(crate) struct FakeBrowser {
     dir: TempDir,
@@ -31,8 +32,6 @@ impl FakeBrowser {
         let stderr = if close_stderr { "exec 2>/dev/null" } else { "" };
         let devtools = devtools
             .map_or_default(|url| format!("printf '%s\\n' 'DevTools listening on {url}' >&2\n"));
-        // Record the group before spawning descendants, so even failure before
-        // the ready marker gives Drop enough information to clean up.
         fs::write(
             &binary,
             format!(
@@ -55,8 +54,9 @@ touch "$record/ready"
         )
         .expect("write fake browser");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("executable");
-        // Cover all Linux PATH discovery candidates.
-        for name in ["google-chrome-stable", "google-chrome", "chromium-browser"] {
+        let linux_path_discovery_names =
+            ["google-chrome-stable", "google-chrome", "chromium-browser"];
+        for name in linux_path_discovery_names {
             symlink(&binary, dir.path().join(name)).expect("browser alias");
         }
         Self {
@@ -120,7 +120,6 @@ touch "$record/ready"
         self.cleaned.set(true);
     }
 
-    // Inject OS cleanup while retaining record validation and failure aggregation.
     pub(crate) fn cleanup_with(
         &self,
         mut kill: impl FnMut(Pid) -> Result<(), Errno>,
@@ -152,9 +151,7 @@ touch "$record/ready"
             .ok()?
             .parse::<i32>()
             .ok()
-            // `kill_process_group` on PID 1 is `kill(-1)`: it signals every
-            // process the user owns. `Pid::from_raw` rejects only 0.
-            .filter(|&pid| pid > 1)
+            .filter(|&pid| pid > PID_WHOSE_GROUP_KILL_SIGNALS_EVERY_USER_PROCESS)
             .and_then(Pid::from_raw)
     }
 }
@@ -164,7 +161,6 @@ impl Drop for FakeBrowser {
         if self.cleaned.get() {
             return;
         }
-        // Independent backstop restricted to the recorded group above PID 1.
         let failures = self.cleanup_with(
             |group| kill_process_group(group, Signal::KILL),
             |group, descendant| {
@@ -196,7 +192,6 @@ pub(crate) fn wait_until(budget: Duration, mut complete: impl FnMut() -> bool) -
 }
 
 pub(crate) fn cleanup_failed(message: &str) {
-    // Report cleanup failure without masking an existing assertion panic.
     if thread::panicking() {
         eprintln!("fixture cleanup failed: {message}");
     } else {
@@ -209,7 +204,6 @@ pub(crate) fn pid_running(pid: Pid) -> bool {
 }
 
 pub(crate) fn pid_running_with(pid: Pid, query: impl FnOnce(Pid) -> io::Result<Output>) -> bool {
-    // Absence must be observed before cleanup can complete.
     pid_state_with(pid, query) != PidState::Stopped
 }
 
@@ -227,7 +221,6 @@ pub(crate) enum PidState {
 }
 
 pub(crate) fn assert_pid_running_with(pid: Pid, query: impl FnOnce(Pid) -> io::Result<Output>) {
-    // The conservative cleanup predicate cannot establish positive readiness.
     assert_eq!(
         pid_state_with(pid, query),
         PidState::Running,
@@ -244,12 +237,8 @@ pub(crate) fn pid_state_with(pid: Pid, query: impl FnOnce(Pid) -> io::Result<Out
         }
     };
     let state = String::from_utf8_lossy(&output.stdout);
-    // ps may exit 1 with no output when the selected PID is absent. A
-    // diagnostic, another exit code, or signal termination is not absence.
-    if !output.stderr.is_empty()
-        || !(output.status.success()
-            || (output.status.code() == Some(1) && state.trim().is_empty()))
-    {
+    let ps_reports_the_pid_absent = output.status.code() == Some(1) && state.trim().is_empty();
+    if !output.stderr.is_empty() || !(output.status.success() || ps_reports_the_pid_absent) {
         eprintln!(
             "cannot observe fixture PID {pid}: ps {}; stderr: {}",
             output.status,
@@ -257,9 +246,8 @@ pub(crate) fn pid_state_with(pid: Pid, query: impl FnOnce(Pid) -> io::Result<Out
         );
         return PidState::Unobserved;
     }
-    // An orphan zombie cannot execute or write profiles; its reaping belongs
-    // to the OS, unlike the directly owned browser parent reaped by scout.
-    if state.trim().is_empty() || state.trim().starts_with('Z') {
+    let zombie_that_can_no_longer_run = state.trim().starts_with('Z');
+    if state.trim().is_empty() || zombie_that_can_no_longer_run {
         PidState::Stopped
     } else {
         PidState::Running

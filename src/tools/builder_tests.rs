@@ -14,17 +14,8 @@ use tokio::task::yield_now;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-/// End-to-end check that the `Arc<dyn DnsResolver>` handed to
-/// `ScoutBuilder::with_dns` reaches the `Fetcher.dns` slot and is consulted on
-/// `Scout::fetch`'s SSRF path.
-///
-/// Once the injected `StaticDnsResolver(10.0.0.1)` overrides the DNS lookup
-/// for `https://example.com`, `ssrf_check`'s private-IP test returns
-/// `FetchError::InternalHost` immediately. The default `TokioDnsResolver`
-/// answers `example.com` with a public IP, so this assert fails whenever the
-/// injection is not wired.
 #[tokio::test]
-async fn scout_builder_with_dns_blocks_fetch_via_injected_private_ip() {
+async fn fetch_of_a_public_name_is_rejected_when_the_injected_resolver_answers_a_private_ip() {
     let injected: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::single("10.0.0.1"));
     let scout = ScoutBuilder::for_test().with_dns(injected.clone()).build();
 
@@ -46,11 +37,8 @@ async fn scout_builder_with_dns_blocks_fetch_via_injected_private_ip() {
     );
 }
 
-/// Injecting a `FailingDnsResolver` makes `Scout::fetch` return a
-/// `ScoutError` originating in `FetchError::DnsResolution`, which pins that the
-/// resolver's failure path propagates through the SSRF route.
 #[tokio::test]
-async fn scout_builder_with_dns_propagates_resolver_failure() {
+async fn fetch_reports_a_dns_failure_when_the_injected_resolver_fails() {
     let injected: Arc<dyn DnsResolver> =
         Arc::new(FailingDnsResolver("simulated DNS failure".into()));
     let scout = ScoutBuilder::for_test().with_dns(injected).build();
@@ -68,9 +56,8 @@ async fn scout_builder_with_dns_propagates_resolver_failure() {
     );
 }
 
-/// A reset beyond the retry budget fails after one HTTP request.
 #[tokio::test]
-async fn github_rate_limit_beyond_budget_fails_without_retries() {
+async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_request() {
     let Some(server) = try_spawn_mock_server("tools::scout_builder_seam").await else {
         return;
     };
@@ -101,15 +88,8 @@ async fn github_rate_limit_beyond_budget_fails_without_retries() {
     assert_eq!(err.exit_code(), 75);
 }
 
-/// End-to-end check that the wiremock endpoint injected via
-/// `with_slack_endpoint` reaches the `SlackClient` built on the production path
-/// `fetch` (slack permalink) → `fetch_slack` → `slack()`. Because `build()`
-/// pre-sets `slack()`'s `OnceCell`, the injected client is used even with
-/// `SLACK_TOKEN` unset, so the call reaches `conversations.history` and returns
-/// the body. When the injection is not wired, `for_test`'s empty secret source
-/// answers `TokenNotSet` and the test fails.
 #[tokio::test]
-async fn scout_builder_slack_endpoint_reaches_fetch_slack_via_seam() {
+async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_token() {
     let Some(server) = try_spawn_mock_server("tools::scout_builder_slack_seam").await else {
         return;
     };
@@ -142,27 +122,16 @@ async fn scout_builder_slack_endpoint_reaches_fetch_slack_via_seam() {
     );
 }
 
-/// `with_egress(Proxied)` drives the `Scout::fetch` → `Fetcher::page`
-/// egress plumbing end-to-end: a public-domain fetch routes through a local
-/// forward proxy and returns the body, while the injected `FailingDnsResolver`
-/// is never consulted (Proxied skips scout's DNS pre-check). This exercises the
-/// `with_egress` seam and proves `ScoutBuilder::build` moves the egress mode
-/// into `Scout`'s `Fetcher`. It complements the `Fetcher::page`-level
-/// `with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_domain_url_routed_through_a_local_forward_proxy_while_the_dns_resolver_is_never_consulted`
-/// and `with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked_before_any_request_reaches_the_proxy`: those
-/// pin the proxied client shape, this pins the builder → query wiring that
-/// produces it. A regression to `Direct` would consult the resolver and surface
-/// as a `DnsResolution` error instead of the body.
 #[tokio::test]
-async fn scout_builder_with_egress_routes_proxied_fetch_through_proxy() {
-    // Rich body (no <script>, >100 visible chars) so `is_js_dependent` /
-    // `is_thin_extract` stay false and the CDP fallback never fires.
-    let body = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
+async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting_dns() {
+    let body_without_scripts_and_long_enough_to_skip_js_fallback = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
         enough to clear the thin-body and thin-extract thresholds so the JS \
         rendering fallback path is never taken in this proxied fetch test.</p>\
         </body></html>";
-    let Some((proxy_url, handle)) = spawn_forward_proxy(body) else {
-        return; // loopback bind unavailable — cannot exercise the proxy path
+    let Some((proxy_url, handle)) =
+        spawn_forward_proxy(body_without_scripts_and_long_enough_to_skip_js_fallback)
+    else {
+        return;
     };
 
     let scout = ScoutBuilder::for_test()
@@ -209,10 +178,9 @@ impl SecretSource for ScriptedSource {
     }
 }
 
-/// The cached GitHub client sends the resolved
-/// token on the wire and also caches an anonymous client when no token exists.
 #[tokio::test]
-async fn github_resolves_once_and_sends_only_the_resolved_bearer() {
+async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_authorization_when_absent()
+ {
     for (value, expected) in [
         (Some("injected-token"), Some("Bearer injected-token")),
         (None, None),
@@ -248,9 +216,8 @@ async fn github_resolves_once_and_sends_only_the_resolved_bearer() {
     }
 }
 
-/// Overlapping first uses share each provider's client.
 #[tokio::test]
-async fn brave_and_slack_resolve_once_on_first_use() {
+async fn overlapping_first_uses_of_brave_and_slack_share_one_client_each() {
     let source = ScriptedSource::new([
         (Credential::Brave, Some("key-from-source")),
         (Credential::Slack, Some("xoxp-from-source")),
@@ -270,7 +237,6 @@ async fn brave_and_slack_resolve_once_on_first_use() {
     assert!(source.0.lock().unwrap().is_empty());
 }
 
-/// Failed Brave and Slack client construction is retried.
 #[tokio::test]
 async fn required_credentials_are_resolved_again_after_an_error() {
     let source = ScriptedSource::new([
@@ -300,8 +266,6 @@ async fn required_credentials_are_resolved_again_after_an_error() {
     assert!(source.0.lock().unwrap().is_empty());
 }
 
-/// `repo-overview` and a non-Slack `fetch` that both succeed never
-/// ask for a secret, so they never run the Keychain lookup.
 #[tokio::test]
 async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     let Some(server) = try_spawn_mock_server("tools::builder_no_secret").await else {
@@ -365,9 +329,6 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");
 }
 
-/// `for_test` resolves no Brave key or Slack token, so a test that
-/// does not inject an endpoint or a source never sees the developer's env var
-/// or Keychain.
 #[tokio::test]
 async fn for_test_resolves_no_secret() {
     let scout = ScoutBuilder::for_test().build();

@@ -12,105 +12,104 @@ fn render_table(html: &str) -> String {
 
 #[test]
 fn table_rows_headers_and_captions() {
+    let explicit_thead_becomes_column_headers_with_separator = (
+        "<table><thead><tr><th>Name</th><th>Age</th></tr></thead>\
+         <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
+        COLUMNS,
+    );
+    let mixed_row_headers_get_an_empty_column_header = (
+        "<table><tbody><tr><th>Name</th><td>Alice</td></tr>\
+         <tr><th>Age</th><td>30</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| Name | Alice |\n| Age | 30 |",
+    );
+    let column_widths_add_no_padding = (
+        "<table><thead><tr><th>Name</th><th>City</th></tr></thead>\
+         <tbody><tr><td>Al</td><td>Springfield</td></tr></tbody></table>",
+        "| Name | City |\n| --- | --- |\n| Al | Springfield |",
+    );
+    let nonbreaking_space_stays_inside_the_cell = (
+        "<table><thead><tr><th>Name</th><th>Value</th></tr></thead>\
+         <tbody><tr><td>A\u{00A0}B</td><td>x</td></tr></tbody></table>",
+        "| Name | Value |\n| --- | --- |\n| A\u{00A0}B | x |",
+    );
+    let first_thead_row_may_hold_a_data_cell = (
+        "<table><thead><tr><th>Name</th><td>Alice</td></tr></thead>\
+         <tbody><tr><td>Bob</td><td>30</td></tr></tbody></table>",
+        "| Name | Alice |\n| --- | --- |\n| Bob | 30 |",
+    );
+    let all_th_row_after_a_data_row_stays_in_the_body = (
+        "<table><tbody><tr><td>Alice</td><td>30</td></tr>\
+         <tr><th>Bob</th><th>40</th></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| Alice | 30 |\n| Bob | 40 |",
+    );
+    let later_thead_rows_precede_tbody_rows = (
+        "<table><thead><tr><th>Name</th><th>Age</th></tr>\
+         <tr><th>Category A</th><th>Category B</th></tr></thead>\
+         <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
+        "| Name | Age |\n| --- | --- |\n| Category A | Category B |\n| Alice | 30 |",
+    );
+    let first_all_th_body_row_supplies_column_headers = (
+        "<table><tbody><tr><th>Name</th><th>Age</th></tr>\
+         <tr><td>Alice</td><td>30</td></tr></tbody></table>",
+        COLUMNS,
+    );
+    let rowless_table_keeps_its_caption = (CAPTION_ONLY, "Empty");
+    let newlines_between_tr_children_do_not_split_rows = (
+        "<table>\n  <tr>\n    <th>Name</th>\n    <th>Age</th>\n  </tr>\n\
+         \n  <tr>\n    <td>Alice</td>\n    <td>30</td>\n  </tr>\n</table>",
+        COLUMNS,
+    );
+    let caption_sits_directly_above_the_header = (
+        "<table><caption>Cap</caption><thead><tr><th>A</th><th>B</th></tr></thead>\
+         <tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+        "Cap\n| A | B |\n| --- | --- |\n| 1 | 2 |",
+    );
     assert_bodies(&[
-        // Explicit column headers and their separator.
-        (
-            "<table><thead><tr><th>Name</th><th>Age</th></tr></thead>\
-             <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
-            COLUMNS,
-        ),
-        // Mixed row headers keep an empty column header.
-        (
-            "<table><tbody><tr><th>Name</th><td>Alice</td></tr>\
-             <tr><th>Age</th><td>30</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| Name | Alice |\n| Age | 30 |",
-        ),
-        // Column widths do not add padding.
-        (
-            "<table><thead><tr><th>Name</th><th>City</th></tr></thead>\
-             <tbody><tr><td>Al</td><td>Springfield</td></tr></tbody></table>",
-            "| Name | City |\n| --- | --- |\n| Al | Springfield |",
-        ),
-        // A nonbreaking space remains inside the cell.
-        (
-            "<table><thead><tr><th>Name</th><th>Value</th></tr></thead>\
-             <tbody><tr><td>A\u{00A0}B</td><td>x</td></tr></tbody></table>",
-            "| Name | Value |\n| --- | --- |\n| A\u{00A0}B | x |",
-        ),
-        // The first thead row can contain a data cell.
-        (
-            "<table><thead><tr><th>Name</th><td>Alice</td></tr></thead>\
-             <tbody><tr><td>Bob</td><td>30</td></tr></tbody></table>",
-            "| Name | Alice |\n| --- | --- |\n| Bob | 30 |",
-        ),
-        // An all-th row after the first data row stays in the body.
-        (
-            "<table><tbody><tr><td>Alice</td><td>30</td></tr>\
-             <tr><th>Bob</th><th>40</th></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| Alice | 30 |\n| Bob | 40 |",
-        ),
-        // Later thead rows precede the tbody rows.
-        (
-            "<table><thead><tr><th>Name</th><th>Age</th></tr>\
-             <tr><th>Category A</th><th>Category B</th></tr></thead>\
-             <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
-            "| Name | Age |\n| --- | --- |\n| Category A | Category B |\n| Alice | 30 |",
-        ),
-        // The first all-th body row supplies column headers.
-        (
-            "<table><tbody><tr><th>Name</th><th>Age</th></tr>\
-             <tr><td>Alice</td><td>30</td></tr></tbody></table>",
-            COLUMNS,
-        ),
-        // A rowless table preserves its caption.
-        (CAPTION_ONLY, "Empty"),
-        // Newlines between tr and its children do not split rows.
-        (
-            "<table>\n  <tr>\n    <th>Name</th>\n    <th>Age</th>\n  </tr>\n\
-             \n  <tr>\n    <td>Alice</td>\n    <td>30</td>\n  </tr>\n</table>",
-            COLUMNS,
-        ),
-        // The caption sits immediately above the header.
-        (
-            "<table><caption>Cap</caption><thead><tr><th>A</th><th>B</th></tr></thead>\
-             <tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
-            "Cap\n| A | B |\n| --- | --- |\n| 1 | 2 |",
-        ),
+        explicit_thead_becomes_column_headers_with_separator,
+        mixed_row_headers_get_an_empty_column_header,
+        column_widths_add_no_padding,
+        nonbreaking_space_stays_inside_the_cell,
+        first_thead_row_may_hold_a_data_cell,
+        all_th_row_after_a_data_row_stays_in_the_body,
+        later_thead_rows_precede_tbody_rows,
+        first_all_th_body_row_supplies_column_headers,
+        rowless_table_keeps_its_caption,
+        newlines_between_tr_children_do_not_split_rows,
+        caption_sits_directly_above_the_header,
     ]);
 }
 
 #[test]
 fn table_row_groups_preserve_headers_body_order_and_column_count() {
+    let late_thead_keeps_earlier_data_and_later_rows = (
+        "<table><tr><td>D</td></tr>\
+         <thead><tr><th>A</th><td>B</td></tr><tr><th>second</th></tr></thead>\
+         <tfoot><tr><th>F</th></tr></tfoot></table>",
+        "| A | B |\n| --- | --- |\n| D |  |\n| second |  |\n| F |  |",
+    );
+    let cell_less_thead_leaves_first_all_th_body_row_promotable = (
+        "<table><thead></thead><tbody><tr><th>C</th></tr></tbody>\
+         <tr><td>D</td></tr></table>",
+        "| C |\n| --- |\n| D |",
+    );
+    let widest_data_row_sets_header_and_final_row_width = (
+        "<table><thead><tr><td>explicit</td></tr></thead>\
+         <tbody><tr><td>a</td><td>b</td><td>c</td></tr></tbody>\
+         <tr><td>D</td></tr></table>",
+        "| explicit |  |  |\n| --- | --- | --- |\n| a | b | c |\n| D |  |  |",
+    );
+    let empty_th_occupies_a_header_cell_and_next_row_is_data = (
+        "<table><thead><tr><th></th></tr><tr><th>Name</th></tr></thead></table>",
+        "|  |\n| --- |\n| Name |",
+    );
     assert_bodies(&[
-        // A late explicit header keeps both the preceding data and the later rows.
-        (
-            "<table><tr><td>D</td></tr>\
-             <thead><tr><th>A</th><td>B</td></tr><tr><th>second</th></tr></thead>\
-             <tfoot><tr><th>F</th></tr></tfoot></table>",
-            "| A | B |\n| --- | --- |\n| D |  |\n| second |  |\n| F |  |",
-        ),
-        // A thead with no tr leaves the first all-th body row eligible for promotion.
-        (
-            "<table><thead></thead><tbody><tr><th>C</th></tr></tbody>\
-             <tr><td>D</td></tr></table>",
-            "| C |\n| --- |\n| D |",
-        ),
-        // The widest data row determines the width of the header and the final row.
-        (
-            "<table><thead><tr><td>explicit</td></tr></thead>\
-             <tbody><tr><td>a</td><td>b</td><td>c</td></tr></tbody>\
-             <tr><td>D</td></tr></table>",
-            "| explicit |  |  |\n| --- | --- | --- |\n| a | b | c |\n| D |  |  |",
-        ),
-        // An empty th still occupies a header cell. The next row is data.
-        (
-            "<table><thead><tr><th></th></tr><tr><th>Name</th></tr></thead></table>",
-            "|  |\n| --- |\n| Name |",
-        ),
+        late_thead_keeps_earlier_data_and_later_rows,
+        cell_less_thead_leaves_first_all_th_body_row_promotable,
+        widest_data_row_sets_header_and_final_row_width,
+        empty_th_occupies_a_header_cell_and_next_row_is_data,
     ]);
 }
 
-/// A late thead promotes its header and preserves the earlier all-th row.
 #[test]
 fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
     assert_bodies(&[(
@@ -121,7 +120,6 @@ fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
     )]);
 }
 
-/// Later thead rows stay in document order among the data rows.
 #[test]
 fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
     assert_bodies(&[(
@@ -133,7 +131,6 @@ fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
     )]);
 }
 
-/// The first thead row with cells supplies the header.
 #[test]
 fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
     assert_bodies(&[(
@@ -145,61 +142,62 @@ fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
 
 #[test]
 fn preformatted_table_cells() {
+    let code_lines_join_in_one_cell = (
+        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
+         <pre><code>line1\nline2</code></pre></td></tr></tbody></table>",
+        "| H |\n| --- |\n| `line1 line2` |",
+    );
+    let pre_code_uses_an_inline_delimiter = (
+        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
+         <pre><code>let x = 1;</code></pre></td></tr></tbody></table>",
+        "| H |\n| --- |\n| `let x = 1;` |",
+    );
+    let delimiter_outruns_backtick_runs_in_content = (
+        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
+         <pre><code>a ``` b</code></pre></td></tr></tbody></table>",
+        "| H |\n| --- |\n| ````a ``` b```` |",
+    );
+    let edge_backticks_get_padding_inside_the_delimiter = (
+        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
+         <pre><code>`code`</code></pre></td></tr></tbody></table>",
+        "| H |\n| --- |\n| `` `code` `` |",
+    );
+    let bare_pre_folds_its_newline_into_a_space = (
+        "<table><tbody><tr><td><pre>x\ny</pre></td><td>b</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| `x y` | b |",
+    );
+    let text_around_the_code_child_survives = (
+        "<table><tbody><tr><td><pre>prefix<code>x</code>suffix</pre></td>\
+         <td>b</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| `prefixxsuffix` | b |",
+    );
+    let script_text_stays_out_of_the_cell = (
+        "<table><tbody><tr><td><pre><code>visible\
+         <script>hidden()</script></code></pre></td><td>b</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| `visible` | b |",
+    );
+    let br_separates_the_words = (
+        "<table><tbody><tr><td><pre><code>a<br>b</code></pre></td>\
+         <td>c</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| `a b` | c |",
+    );
+    let literal_pipe_stays_inside_the_code_span =
+        (PIPE_IN_CODE, "|  |  |\n| --- | --- |\n| `a \\| b` | x |");
+    let trailing_backslash_stays_inside_the_code_span = (
+        "<table><tbody><tr><td><pre><code>a\\</code></pre></td><td>second</td></tr></tbody></table>",
+        "|  |  |\n| --- | --- |\n| `a\\` | second |",
+    );
     assert_bodies(&[
-        // Code lines stay in one cell.
-        (
-            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-             <pre><code>line1\nline2</code></pre></td></tr></tbody></table>",
-            "| H |\n| --- |\n| `line1 line2` |",
-        ),
-        // Preformatted code uses an inline delimiter.
-        (
-            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-             <pre><code>let x = 1;</code></pre></td></tr></tbody></table>",
-            "| H |\n| --- |\n| `let x = 1;` |",
-        ),
-        // The delimiter is longer than the backtick run in the content.
-        (
-            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-             <pre><code>a ``` b</code></pre></td></tr></tbody></table>",
-            "| H |\n| --- |\n| ````a ``` b```` |",
-        ),
-        // Edge backticks need padding inside the delimiter.
-        (
-            "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-             <pre><code>`code`</code></pre></td></tr></tbody></table>",
-            "| H |\n| --- |\n| `` `code` `` |",
-        ),
-        // A bare pre folds its newline into a space.
-        (
-            "<table><tbody><tr><td><pre>x\ny</pre></td><td>b</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| `x y` | b |",
-        ),
-        // Content on both sides of the code child survives.
-        (
-            "<table><tbody><tr><td><pre>prefix<code>x</code>suffix</pre></td>\
-             <td>b</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| `prefixxsuffix` | b |",
-        ),
-        // Script text stays out of the cell.
-        (
-            "<table><tbody><tr><td><pre><code>visible\
-             <script>hidden()</script></code></pre></td><td>b</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| `visible` | b |",
-        ),
-        // A br separates the words.
-        (
-            "<table><tbody><tr><td><pre><code>a<br>b</code></pre></td>\
-             <td>c</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| `a b` | c |",
-        ),
-        // A literal pipe stays inside the code span.
-        (PIPE_IN_CODE, "|  |  |\n| --- | --- |\n| `a \\| b` | x |"),
-        // A trailing literal backslash stays inside the code span.
-        (
-            "<table><tbody><tr><td><pre><code>a\\</code></pre></td><td>second</td></tr></tbody></table>",
-            "|  |  |\n| --- | --- |\n| `a\\` | second |",
-        ),
+        code_lines_join_in_one_cell,
+        pre_code_uses_an_inline_delimiter,
+        delimiter_outruns_backtick_runs_in_content,
+        edge_backticks_get_padding_inside_the_delimiter,
+        bare_pre_folds_its_newline_into_a_space,
+        text_around_the_code_child_survives,
+        script_text_stays_out_of_the_cell,
+        br_separates_the_words,
+        literal_pipe_stays_inside_the_code_span,
+        trailing_backslash_stays_inside_the_code_span,
     ]);
 }
 

@@ -1,8 +1,7 @@
 use crate::common::scout_with_clean_env as scout;
 use std::process::{Command, Output};
 
-// Every parse outcome here must finish before runtime configuration is loaded.
-fn run(command: &mut Command, exit_code: i32) -> Output {
+fn run_with_invalid_runtime_config(command: &mut Command, exit_code: i32) -> Output {
     let output = command
         .env("SCOUT_MAX_RETRIES", "invalid")
         .output()
@@ -18,7 +17,7 @@ fn run(command: &mut Command, exit_code: i32) -> Output {
 
 #[test]
 fn root_help_documents_the_public_contract() {
-    let output = run(scout().arg("--help"), 0);
+    let output = run_with_invalid_runtime_config(scout().arg("--help"), 0);
     assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout).unwrap();
     for required in [
@@ -81,14 +80,14 @@ fn root_help_documents_the_public_contract() {
         assert!(rows.iter().any(|row| row.starts_with(&prefix)), "{prefix}");
     }
 
-    let json_help = run(scout().args(["--json", "--help"]), 0);
+    let json_help = run_with_invalid_runtime_config(scout().args(["--json", "--help"]), 0);
     assert_eq!(json_help.stdout, help.as_bytes());
     assert!(json_help.stderr.is_empty());
-    let missing = run(&mut scout(), 64);
+    let missing = run_with_invalid_runtime_config(&mut scout(), 64);
     assert!(missing.stdout.is_empty());
     assert_eq!(missing.stderr, help.as_bytes());
 
-    let fetch = run(scout().args(["fetch", "--help"]), 0);
+    let fetch = run_with_invalid_runtime_config(scout().args(["fetch", "--help"]), 0);
     assert!(fetch.stderr.is_empty());
     assert!(
         String::from_utf8(fetch.stdout)
@@ -100,7 +99,7 @@ fn root_help_documents_the_public_contract() {
 #[test]
 fn version_prints_the_release_and_separate_hint() {
     let version = concat!("scout ", env!("CARGO_PKG_VERSION"), "\n");
-    let normal = run(scout().arg("--version"), 0);
+    let normal = run_with_invalid_runtime_config(scout().arg("--version"), 0);
     assert_eq!(normal.stdout, version.as_bytes());
     let hint = String::from_utf8(normal.stderr).unwrap();
     assert!(hint.ends_with('\n'));
@@ -108,7 +107,7 @@ fn version_prints_the_release_and_separate_hint() {
     for text in ["coding agent", "scout --help", "scout <command> --help"] {
         assert!(hint.contains(text), "{hint:?}");
     }
-    let quiet = run(
+    let quiet = run_with_invalid_runtime_config(
         scout().env("RUST_LOG", "off").args(["--json", "--version"]),
         0,
     );
@@ -116,23 +115,21 @@ fn version_prints_the_release_and_separate_hint() {
     assert_eq!(quiet.stderr, hint.as_bytes());
 }
 
-/// A parse failure can occur before clap consumes the global JSON flag.
 #[test]
 fn usage_errors_select_plain_or_json_stderr() {
     let unknown = "--definitely-not-a-flag";
-    let plain = run(scout().arg(unknown), 64);
+    let plain = run_with_invalid_runtime_config(scout().arg(unknown), 64);
     assert!(plain.stdout.is_empty());
     let message = String::from_utf8(plain.stderr).unwrap();
     assert!(message.starts_with("error: unexpected argument"));
     assert!(message.contains(unknown));
     let plain_usage = "Usage: scout [OPTIONS] <COMMAND>";
     assert!(message.contains(plain_usage));
-    // Clap includes the flag in its synopsis only if it reached it before the error.
     for (args, usage) in [
         (["--json", unknown], "Usage: scout --json <COMMAND>"),
         ([unknown, "--json"], plain_usage),
     ] {
-        let output = run(scout().args(args), 64);
+        let output = run_with_invalid_runtime_config(scout().args(args), 64);
         assert!(output.stdout.is_empty());
         let envelope: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(

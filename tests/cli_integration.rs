@@ -5,7 +5,6 @@ mod display;
 use common::{parse_envelope, scout};
 use std::process::Output;
 
-/// Non-GitHub commands and invalid repo input never launch GitHub authentication.
 #[cfg(unix)]
 #[test]
 fn commands_do_not_consult_unneeded_github_credentials() {
@@ -70,7 +69,6 @@ fn commands_do_not_consult_unneeded_github_credentials() {
     );
 }
 
-/// Missing Slack credentials produce the public usage-error envelope.
 #[test]
 fn slack_fetch_without_token_reports_usage_error() {
     let output = common::scout_with_clean_env()
@@ -113,7 +111,6 @@ fn non_utf8_argument_is_a_usage_error_not_a_panic() {
     );
 }
 
-/// A non-UTF-8 environment variable unrelated to scout does not abort startup.
 #[cfg(unix)]
 #[test]
 fn non_utf8_environment_variable_does_not_panic() {
@@ -133,7 +130,6 @@ fn non_utf8_environment_variable_does_not_panic() {
     );
 }
 
-/// Missing and whitespace-only Brave keys both yield usage guidance.
 #[test]
 fn missing_brave_key_is_a_usage_error() {
     for key in [None, Some("   ")] {
@@ -187,9 +183,8 @@ fn repo_tree_bad_format_exits_65() {
     );
 }
 
-/// Malformed repositories emit exactly one complete error envelope.
 #[test]
-fn json_emits_envelope_on_error() {
+fn json_malformed_repository_emits_exactly_one_data_error_envelope() {
     let output = scout()
         .args(["--json", "repo-tree", "no-slash-here"])
         .output()
@@ -258,8 +253,6 @@ fn json_missing_api_key_emits_usage_error_with_next_step() {
     );
 }
 
-/// Exit 65 alone cannot distinguish SSRF from other data errors; require
-/// DATA_ERROR and private-IP guidance too.
 fn assert_reject_envelope(output: &Output, form_name: &str) -> serde_json::Value {
     assert_eq!(
         output.status.code(),
@@ -293,15 +286,14 @@ fn localhost_hostname_fetch_exits_65_data_error() {
     assert_reject_envelope(&output, "localhost hostname");
 }
 
+const PROXY_ON_A_CLOSED_PORT_SO_A_MISSED_REJECTION_FAILS_FAST: &str = "http://127.0.0.1:1";
+
 struct LaunchForm {
     name: &'static str,
     args: Vec<&'static str>,
     env: Vec<(&'static str, &'static str)>,
 }
 
-/// Direct/proxied/JS forms reject loopback with identical guidance.
-/// Without js-rendering, BrowserNotFound precedes SSRF checking. With it,
-/// rejection precedes Chromium launch. cfg! avoids default-build unused-mut.
 #[test]
 fn direct_proxied_and_js_launch_forms_return_same_error_code_and_next_step_for_the_same_url() {
     let mut forms = vec![
@@ -313,10 +305,10 @@ fn direct_proxied_and_js_launch_forms_return_same_error_code_and_next_step_for_t
         LaunchForm {
             name: "Proxied",
             args: vec![],
-            // A missed rejection fails fast at port 1 instead of hanging.
-            // Rejection precedes dialing in both modes, so this does not prove
-            // proxy selection; detect_egress_mode's tests cover that contract.
-            env: vec![("HTTP_PROXY", "http://127.0.0.1:1")],
+            env: vec![(
+                "HTTP_PROXY",
+                PROXY_ON_A_CLOSED_PORT_SO_A_MISSED_REJECTION_FAILS_FAST,
+            )],
         },
     ];
     if cfg!(feature = "js-rendering") {
@@ -370,7 +362,6 @@ fn stderr_of_invalid_fetch(extra_env: &[(&str, &str)]) -> String {
     String::from_utf8_lossy_owned(output.stderr)
 }
 
-/// A piped stderr receives log lines without ANSI escapes.
 #[test]
 fn piped_stderr_log_lines_carry_no_ansi_escapes() {
     let stderr = stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3")]);
@@ -381,9 +372,8 @@ fn piped_stderr_log_lines_carry_no_ansi_escapes() {
     assert!(!stderr.contains('\u{1b}'), "got:\n{stderr:?}");
 }
 
-/// Only a matching crate or global directive silences scout.
 #[test]
-fn log_filter_controls_scout_info() {
+fn scout_info_logs_are_hidden_only_by_a_matching_crate_or_global_directive() {
     for (directive, visible) in [
         ("scout=error", false),
         ("off", false),
@@ -408,14 +398,12 @@ fn log_filter_controls_scout_info() {
     }
 }
 
-/// A command that never searches does not report the missing Brave key.
 #[test]
 fn fetch_without_brave_key_logs_nothing_about_brave() {
     let stderr = stderr_of_invalid_fetch(&[]);
     assert!(!stderr.contains("Brave"), "got:\n{stderr}");
 }
 
-/// A command deadline must exit while an upstream writer still holds the pipe.
 #[tokio::test]
 async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
     use std::process::Stdio;
@@ -433,8 +421,7 @@ async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    // wait_with_output closes an attached stdin. Keep the writer in the parent.
-    let _writer = child.stdin.take().unwrap();
+    let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
     let output = timeout(Duration::from_secs(6), child.wait_with_output())
         .await
         .expect("the CLI should exit without EOF")
@@ -464,7 +451,7 @@ async fn stalled_stdin_counts_against_the_research_budget() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let _writer = child.stdin.take().unwrap();
+    let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
     let output = timeout(Duration::from_secs(6), child.wait_with_output())
         .await
         .expect("the CLI should exit without EOF")
@@ -476,8 +463,6 @@ async fn stalled_stdin_counts_against_the_research_budget() {
     assert_eq!(envelope["error"]["message"], "research timed out after 1s");
 }
 
-/// Each positional's missing-argument error names it with the same value name
-/// that `--help` shows, and that value name is the agreed one.
 #[test]
 fn missing_positional_error_names_the_argument_as_help_does() {
     use std::process::Stdio;

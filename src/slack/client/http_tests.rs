@@ -16,8 +16,6 @@ use tracing_test::traced_test;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// A permalink in the fixed test workspace, with `raw_url` derived from `ts` the
-/// way a real permalink is — so the two cannot be typed out of agreement.
 fn slack_url(ts: &str, thread_ts: Option<&str>) -> SlackUrl {
     let p = ts.replace('.', "");
     SlackUrl {
@@ -48,11 +46,9 @@ async fn render_complete_thread(server: &MockServer, url: SlackUrl, messages: &V
         .markdown
 }
 
-/// A 429 or a successful HTTP response
-/// carrying the ratelimited envelope supplies the same retry hint.
 #[traced_test]
 #[tokio::test(start_paused = true)]
-async fn api_get_preserves_rate_limit_and_retry_after() {
+async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint() {
     let Some(server) = try_spawn_mock_server("slack::rate_limit").await else {
         return;
     };
@@ -92,10 +88,8 @@ async fn api_get_preserves_rate_limit_and_retry_after() {
     assert!(logs_contain("delay_ms=4000"));
 }
 
-/// The HTTP status decides whether to read
-/// a Slack envelope. Only a well-formed envelope can carry a Slack API error.
 #[tokio::test(start_paused = true)]
-async fn api_get_distinguishes_error_envelopes_from_gateway_responses() {
+async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope() {
     let Some(server) = try_spawn_mock_server("slack::http_failures").await else {
         return;
     };
@@ -139,15 +133,8 @@ async fn api_get_distinguishes_error_envelopes_from_gateway_responses() {
     }
 }
 
-/// Setup: wiremock returns a 2xx whose body exceeds
-/// `MAX_API_RESPONSE_BYTES` (1 MiB), simulating a runaway Slack
-/// thread/channel response.
-/// Action: `api_get_once::<DummyBody>("test.method", &[])` is invoked.
-/// Expected: returns `SlackError::Decode` (terminal — Slack contract
-/// violation, retry will not recover). Body message contains
-/// "too large" to surface the cap in the user-facing error.
 #[tokio::test]
-async fn api_get_once_oversized_body_returns_decode() {
+async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -170,13 +157,9 @@ async fn api_get_once_oversized_body_returns_decode() {
     }
 }
 
-/// conversations.info 200 with a null channel.name emits a WARN
-/// before falling back to the raw channel ID. Without it the label-resolution
-/// degradation is silent to operators. The Err branch
-/// already warns; this covers the Ok-but-null path.
 #[tokio::test]
 #[traced_test]
-async fn resolve_channel_null_name_warns_then_falls_back() {
+async fn channel_info_without_a_name_warns_and_falls_back_to_the_channel_id() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -202,12 +185,9 @@ async fn resolve_channel_null_name_warns_then_falls_back() {
     assert!(logs_contain("WARN"));
 }
 
-/// users.info 200 with a null user emits a WARN before falling back
-/// to the raw user ID. Mirrors
-/// `resolve_channel_null_name_warns_then_falls_back` for the user path.
 #[tokio::test]
 #[traced_test]
-async fn fetch_user_name_null_user_warns_then_falls_back() {
+async fn user_info_without_a_user_warns_and_falls_back_to_the_user_id() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -232,12 +212,8 @@ async fn fetch_user_name_null_user_warns_then_falls_back() {
     assert!(logs_contain("WARN"));
 }
 
-/// conversations.replies pagination: a thread whose target message
-/// lands on the second page (page 1 returns has_more:true + next_cursor) is
-/// still found. Without the pagination loop only page 1 is fetched, so a
-/// >200-reply thread loses the target and fetch_message reports "not found".
 #[tokio::test]
-async fn fetch_replies_paginates_to_find_target_on_page_two() {
+async fn target_reply_on_the_second_replies_page_is_found() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -282,30 +258,19 @@ async fn fetch_replies_paginates_to_find_target_on_page_two() {
     );
 }
 
-/// When distinct IDs exceed SLACK_MAX_USER_LOOKUPS, message authors
-/// are kept in the lookup set ahead of mentions. Authors render on every
-/// message, so dropping one degrades visible output more than dropping a
-/// mention. Taking an arbitrary HashSet slice would evict authors
-/// nondeterministically. Here three
-/// distinct authors compete with thousands of mentions for a 50-slot cap; with
-/// author-first priority every author resolves to a name, so no raw "UAUTHOR"
-/// ID leaks into the rendered output.
 #[tokio::test]
-async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
+async fn authors_resolve_ahead_of_mentions_when_ids_exceed_the_lookup_cap() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
     let parent_ts = "1000.000001";
-    // Far more mentions than the cap, so an arbitrary slice would almost
-    // certainly evict at least one of the three authors.
-    let mentions = Vec::from_fn(3000, |i| format!("<@U{i}>")).join(" ");
-    // Replies carry three distinct authors; the mass mention lives in one reply.
+    let mentions_far_beyond_the_cap = Vec::from_fn(3000, |i| format!("<@U{i}>")).join(" ");
     let out = render_complete_thread(
         &server,
         slack_url(parent_ts, Some(parent_ts)),
         &json!([
             {"user": "UAUTHOR0", "text": "parent", "ts": parent_ts},
-            {"user": "UAUTHOR1", "text": mentions, "ts": "1000.000002"},
+            {"user": "UAUTHOR1", "text": mentions_far_beyond_the_cap, "ts": "1000.000002"},
             {"user": "UAUTHOR2", "text": "carol reply", "ts": "1000.000003"}
         ]),
     )
@@ -316,14 +281,8 @@ async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
     );
 }
 
-/// conversations.replies repeats the thread parent as messages[0] on
-/// every page. The pagination loop flat-extends pages, so a parent that recurs
-/// across pages arrives once per page: target selection removes only the
-/// first copy, leaving the rest as duplicate replies that inflate
-/// context_messages and re-render the parent body. Dedup by ts so the parent
-/// appears once regardless of page count.
 #[tokio::test]
-async fn fetch_replies_dedups_parent_repeated_across_pages() {
+async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -349,7 +308,6 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
         ))
         .mount(&server)
         .await;
-    // Slack repeats the parent on each page; only one copy should survive.
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
         .and(query_param("cursor", "PAGE2"))
@@ -373,7 +331,7 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),
-        "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in fetch_slack_user_cap_and_boundary)"
+        "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in mentions_beyond_fifty_users_are_flagged_capped_and_exactly_fifty_are_not)"
     );
     let out = outcome.markdown;
     assert!(
@@ -387,23 +345,12 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
     );
 }
 
-/// When the target message is missing *and* paging stopped at
-/// `SLACK_MAX_REPLY_PAGES`, the error says the thread was cut short.
-///
-/// The two causes of a missing target are indistinguishable in the message
-/// otherwise: a permalink to a deleted message and a permalink to reply 10,001
-/// both read "message … not found in thread". Only the second is worth acting
-/// on, and the page cap is the reason. `SlackError::classify` still routes the
-/// longer string to NotFound, since its guard matches the "message … not found"
-/// family rather than an exact string.
 #[tokio::test]
 async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
     let parent_ts = "1000.000001";
-    // Every page advertises another, so paging ends at the cap; the target ts
-    // appears on none of them.
     mount_get(
         &server,
         "/conversations.replies",
@@ -440,10 +387,6 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     );
 }
 
-/// Slack can answer `has_more: true` with an empty
-/// `next_cursor` or with no `response_metadata` at all. The following page
-/// cannot be requested, so the replies fetched so far are returned and the
-/// thread is flagged truncated with a note naming the missing cursor.
 #[tokio::test]
 #[traced_test]
 async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
@@ -506,8 +449,6 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
     ));
 }
 
-/// When the target message is missing and paging stopped on a
-/// missing cursor, the error names the missing cursor rather than the page cap.
 #[tokio::test]
 async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
@@ -542,14 +483,8 @@ async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() 
     assert_eq!(err.classify().kind, ErrorCode::NotFound);
 }
 
-/// A message-permalink URL (no thread_ts) whose target has replies
-/// triggers the conversations.history reply_count probe; when reply_count > 0
-/// fetch_thread re-fetches the full thread via conversations.replies and marks
-/// the result as a thread, so the replies render. Covers the has_replies
-/// branch in fetch_thread. Without it a permalink
-/// to a thread root would show only the root with no replies.
 #[tokio::test]
-async fn fetch_message_link_with_replies_fetches_thread() {
+async fn message_permalink_to_a_thread_root_with_replies_renders_the_replies() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -578,22 +513,13 @@ async fn fetch_message_link_with_replies_fetches_thread() {
     );
 }
 
-/// When distinct authors exceed SLACK_MAX_USER_LOOKUPS, the keep set
-/// is fixed to first-occurrence (thread chronological) order rather than
-/// HashSet iteration order, so which authors resolve to names is reproducible
-/// across runs. A thread carrying SLACK_MAX_USER_LOOKUPS + 10 distinct authors
-/// keeps exactly the first 50 by message order; authors 50..59 are evicted and
-/// render as raw IDs. `fetch_message_prioritizes_authors_over_mentions_when_capping`
-/// has only 3 authors « cap, so it never exercises this path.
 #[tokio::test]
-async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
+async fn authors_beyond_the_lookup_cap_keep_the_first_in_message_order() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
     let parent_ts = "1000.000000";
-    let total = SLACK_MAX_USER_LOOKUPS + 10; // 60 distinct authors
-    // Author i authors message i, in a fixed order. Zero-padded IDs (U000..U059)
-    // avoid the substring trap where contains("U5") would match "U50".
+    let total = SLACK_MAX_USER_LOOKUPS + 10;
     let messages = Vec::from_fn(total, |i| {
         serde_json::json!({
             "user": format!("U{i:03}"),
@@ -623,30 +549,19 @@ async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
     }
 }
 
-/// A user mentioned in an early message who authors a later message is
-/// kept as an author, not demoted to an evictable mention. The keep set is built
-/// in two passes — all authors first, then mentions — sharing one `seen` set, so
-/// the author role wins a dual-role ID's single slot. A single interleaved pass
-/// would record the early mention first and evict the late author, shrinking
-/// effective author coverage.
 #[tokio::test]
-async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
+async fn id_mentioned_early_and_authoring_later_is_kept_as_an_author() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
     let parent_ts = "1000.000000";
-    // The parent mentions UMENT01 then UDUAL (in-text order). UDUAL authors a
-    // later message, so under two-pass author-first priority it keeps a slot;
-    // the pure mention UMENT01 loses the (zero) remaining slots and renders raw.
     let mut messages = vec![serde_json::json!({
         "user": "UA00",
         "text": "<@UMENT01> <@UDUAL>",
         "ts": parent_ts,
     })];
-    // UA00 plus UA01.. give SLACK_MAX_USER_LOOKUPS - 1 distinct pure authors;
-    // UDUAL as a late author makes exactly the cap, leaving no top-up slot for
-    // mentions. Derived from the cap so the boundary holds if the cap changes.
-    for i in 1..(SLACK_MAX_USER_LOOKUPS - 1) {
+    let pure_author_count_leaving_one_slot_for_the_dual_role_id = SLACK_MAX_USER_LOOKUPS - 1;
+    for i in 1..pure_author_count_leaving_one_slot_for_the_dual_role_id {
         messages.push(serde_json::json!({
             "user": format!("UA{i:02}"),
             "text": "reply",
@@ -674,15 +589,8 @@ async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
     );
 }
 
-/// The api error internal_error is retried once and the second, successful
-/// response returns
-///
-/// `internal_error` classifies as TempFailure (per `SlackError::classify`'s
-/// `Api` string table), so retry eligibility must derive from `classify().kind`
-/// rather than a second, independently-maintained table that never listed the
-/// `Api` variant at all.
 #[tokio::test(start_paused = true)]
-async fn api_error_internal_error_retries_once_then_succeeds() {
+async fn slack_internal_error_is_retried_and_the_following_success_is_returned() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
     };
@@ -710,12 +618,6 @@ async fn api_error_internal_error_retries_once_then_succeeds() {
     );
 }
 
-/// When the second page of conversations.replies answers invalid_cursor, the
-/// same cursor is retried and no partial thread returns
-///
-/// `api_get`'s retry closure recaptures the same `params`, so a retry resends
-/// page 2's own cursor and never restarts from page 1, which is the recovery
-/// this error needs.
 #[tokio::test(start_paused = true)]
 async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_partial_thread() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
@@ -752,8 +654,6 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
     let url = slack_url(parent_ts, Some(parent_ts));
     let result = client.fetch_message(&url).await;
 
-    // `SlackFetchOutcome` has no `Debug` impl, so the failure message reports
-    // the error side only rather than interpolating the whole `Result`.
     assert!(
         result.is_err(),
         "an unrecoverable invalid_cursor on page 2 must discard the whole thread \
@@ -762,13 +662,6 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
     );
 }
 
-/// A transport error that is neither timeout nor transient is not retried and
-/// returns after one attempt
-///
-/// A redirect loop is neither `is_timeout()` nor `is_transient_network()`,
-/// so it classifies as Unknown — `Classification::from_reqwest`'s escape
-/// hatch — and must not retry. The request count proves the retry loop
-/// made exactly one attempt.
 #[tokio::test]
 async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
@@ -809,11 +702,6 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     );
 }
 
-/// A mid-stream body drop on a 2xx lands on Network and classifies as TempFailure
-///
-/// A transport-IO drop must land in TempFailure (retriable), not Decode
-/// (schema drift, terminal). `is_transient_network_recognizes_mid_stream_body_drop`
-/// covers the transient check that recognizes reqwest's io::Error source.
 #[tokio::test]
 async fn mid_stream_body_drop_classifies_as_temp_failure() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
@@ -835,14 +723,8 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
     join_server_thread(handle);
 }
 
-/// A SlackClient read timeout becomes exit code 124 through ScoutError
-///
-/// The seam from a real HTTP timeout through to the process exit code:
-/// a `SlackClient::api_get_once` call whose request timeout fires must reach
-/// `ScoutError` as exit 124 (GNU coreutils `timeout` convention),
-/// not TempFailure(75).
 #[tokio::test]
-async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
+async fn slack_request_timeout_maps_to_exit_code_124() {
     let Some(server) = try_spawn_mock_server("slack::http::read_timeout").await else {
         return;
     };
@@ -878,8 +760,6 @@ async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
     );
 }
 
-/// User and channel enrichment each fall back after a
-/// single failed lookup. Required message requests have their own retry policy.
 #[tokio::test(start_paused = true)]
 async fn optional_name_lookups_do_not_retry_a_500() {
     for (endpoint, param, id) in [
@@ -907,9 +787,6 @@ async fn optional_name_lookups_do_not_retry_a_500() {
     }
 }
 
-/// `method_url` appends `/{method}` under the base path and each
-/// param as a form-encoded pair, leaves no `?` without params, and does not
-/// double the `/` on a test base.
 #[test]
 fn method_url_appends_method_and_params_to_the_base() {
     let base = api_base();

@@ -11,12 +11,6 @@ use crate::test_support::{
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-/// get_contents on a directory reports the path shape, not a decode fault
-///
-/// The contents endpoint answers with a JSON array for a directory, which the
-/// file-shaped struct cannot parse. Left as `Decode`, that reaches the caller as
-/// INTERNAL (70) — telling an agent scout has a bug when it passed a directory,
-/// which is the natural next step after `repo-tree`.
 #[tokio::test]
 async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     let Some(server) = try_spawn_mock_server("github::get_contents_dir").await else {
@@ -54,8 +48,6 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     );
 }
 
-/// A rate-limited response carries its original wait.
-/// The retry budget only controls how many requests are sent.
 #[tracing_test::traced_test]
 #[tokio::test(start_paused = true)]
 async fn rate_limit_headers_determine_the_delay_and_request_count() {
@@ -123,14 +115,14 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             "{headers:?}"
         );
     }
-    // Network I/O can also advance paused time; inspect the scheduler's duration.
-    assert!(logs_contain("delay_ms=30000"));
+    assert!(
+        logs_contain("delay_ms=30000"),
+        "the scheduler's own delay is checked because network I/O can also advance paused time"
+    );
 }
 
-/// Terminal failures preserve their payload;
-/// internal server errors consume the retry budget.
 #[tokio::test(start_paused = true)]
-async fn http_failures_keep_their_status_path_or_message() {
+async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
     let Some(server) = try_spawn_mock_server("github::http_failures").await else {
         return;
     };
@@ -163,32 +155,25 @@ async fn http_failures_keep_their_status_path_or_message() {
 }
 
 #[test]
-fn per_page_new_preserves_boundary_values() {
+fn per_page_accepts_1_and_100() {
     assert_eq!(super::PerPage::new(1).to_string(), "1");
     assert_eq!(super::PerPage::new(100).to_string(), "100");
 }
 
-/// PerPage rejects 0; GitHub API's per_page=0 behavior is implementation-defined (empty array or default)
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
-fn per_page_new_panics_on_zero() {
+fn per_page_of_zero_is_rejected() {
     let _ = super::PerPage::new(0);
 }
 
-/// PerPage rejects values over 100
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
-fn per_page_new_panics_on_over_100() {
+fn per_page_over_100_is_rejected() {
     let _ = super::PerPage::new(101);
 }
 
-/// A 2xx response with malformed JSON returns GitHubError::Decode.
-///
-/// `get_json_once` maps serde parse failures explicitly to Decode, so they
-/// surface as Internal(70), non-retryable, rather than an unclassified
-/// reqwest decode error routed through Network (Unknown).
 #[tokio::test]
-async fn get_json_2xx_malformed_body_returns_decode() {
+async fn success_response_with_malformed_json_is_a_decode_error() {
     let Some(server) = try_spawn_mock_server("github::http").await else {
         return;
     };
@@ -208,13 +193,8 @@ async fn get_json_2xx_malformed_body_returns_decode() {
     );
 }
 
-/// A mid-stream body drop exhausts the default retry budget.
-/// Body-read failures map to Network; recognizing the io::Error source in
-/// reqwest's decode error makes classification retryable. Paused tokio time
-/// advances backoff without delaying the std::thread-driven server.
 #[tokio::test(start_paused = true)]
-async fn get_json_2xx_mid_stream_drop_exhausts_retries() {
-    // Total attempts = 1 (initial) + DEFAULT_MAX_RETRIES (retries).
+async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent() {
     let expected_attempts =
         usize::try_from(DEFAULT_MAX_RETRIES + 1).expect("DEFAULT_MAX_RETRIES + 1 fits usize");
     let Some((url, counter, handle)) = spawn_mid_stream_drop_server(expected_attempts) else {
@@ -238,20 +218,19 @@ async fn get_json_2xx_mid_stream_drop_exhausts_retries() {
     join_server_thread(handle);
 }
 
-/// A 2xx response whose body exceeds `MAX_GITHUB_RESPONSE_BYTES`
-/// returns `ResponseTooLarge` instead of buffering the whole body.
-/// The variant is non-retriable, so the mock is hit exactly once.
 #[tokio::test]
-async fn get_json_2xx_oversized_body_returns_too_large() {
+async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
     let Some(server) = try_spawn_mock_server("github::http").await else {
         return;
     };
-    // One byte past the cap. wiremock sets a matching Content-Length, so this
-    // exercises the pre-check arm (the chunk-loop arm guards a lying/absent header).
-    let body = vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1];
+    let one_byte_past_the_cap_with_a_matching_content_length =
+        vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1];
     Mock::given(method("GET"))
         .and(path("/repos/owner/repo"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(one_byte_past_the_cap_with_a_matching_content_length),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -265,14 +244,8 @@ async fn get_json_2xx_oversized_body_returns_too_large() {
     );
 }
 
-/// GitHub retries an API that answers HTTP 408 once and returns the second,
-/// successful response
-///
-/// The retry loop must follow the shared status classification: 408 is
-/// retried only because `Classification::from_http_status` calls it
-/// TempFailure.
 #[tokio::test(start_paused = true)]
-async fn get_json_408_retries_once_then_succeeds() {
+async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     let Some(server) = try_spawn_mock_server("github::http_408_retry").await else {
         return;
     };
@@ -299,9 +272,8 @@ async fn get_json_408_retries_once_then_succeeds() {
     );
 }
 
-/// extract_error_message pulls the message field from GitHub JSON payloads
 #[test]
-fn extract_error_message_from_json() {
+fn error_message_is_the_json_message_field_or_the_plain_body() {
     assert_eq!(
         extract_error_message(r#"{"message": "Not Found"}"#),
         "Not Found"
@@ -309,7 +281,6 @@ fn extract_error_message_from_json() {
     assert_eq!(extract_error_message("plain text"), "plain text");
 }
 
-/// `API_BASE` parses to an `https` URL on `api.github.com`.
 #[test]
 fn production_base_url_is_https() {
     let url = api_base();
@@ -317,9 +288,6 @@ fn production_base_url_is_https() {
     assert_eq!(url.host_str(), Some("api.github.com"));
 }
 
-/// `request_url` keeps percent-encoded segments as written, splits
-/// the query at the first `?`, resolves dot segments, and appends to a test
-/// base without doubling the `/`.
 #[test]
 fn request_url_appends_path_and_query_to_the_base() {
     let base = api_base();

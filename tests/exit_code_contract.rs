@@ -1,12 +1,3 @@
-//! CLI exit-code and JSON error.code contracts for proxy responses.
-//! HTTP-status cases, `proxy_response_slower_than_fetch_timeout_exits_124_timeout`,
-//! and `non_http_proxy_response_exits_104_unknown` require a proxy connection to
-//! rule out coincidental SSRF or DNS failures.
-//! `unparsable_http_proxy_value_exits_74_io_error` fails during client construction.
-//!
-//! Fetch has no retry-helper calls, so SCOUT_MAX_RETRIES is irrelevant here.
-//! Exit 70 has no construction path through this fetch-only harness.
-
 mod common;
 
 #[path = "common/tests.rs"]
@@ -56,7 +47,6 @@ fn assert_proxy_was_dialed_for_exit_code(connection_count: &AtomicUsize, context
     );
 }
 
-/// HTTP status maps to the process exit and JSON code.
 #[test]
 fn proxied_status_selects_exit_and_json_code() {
     for (status, exit, code) in [
@@ -77,8 +67,6 @@ fn proxied_status_selects_exit_and_json_code() {
     }
 }
 
-/// A 2s proxy delay exceeds the minimum 1s outer fetch timeout:
-/// exit 124, TIMEOUT, a proxy connection, and "timed out" exactly once.
 #[test]
 fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
     let Some((proxy_url, connection_count, _handle)) =
@@ -110,8 +98,6 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
     );
 }
 
-/// Malformed proxy bytes yield 104/UNKNOWN. This fixture classification
-/// depends on reqwest; dependency upgrades may change the error category.
 #[test]
 fn non_http_proxy_response_exits_104_unknown() {
     let Some((proxy_url, connection_count, _handle)) = common::spawn_mock_proxy_raw_response(
@@ -126,8 +112,6 @@ fn non_http_proxy_response_exits_104_unknown() {
     assert_proxy_was_dialed_for_exit_code(&connection_count, "non-HTTP proxy response");
 }
 
-/// Invalid proxy configuration yields 74/IO_ERROR before dispatch.
-/// Acceptance of this literal depends on reqwest.
 #[test]
 fn unparsable_http_proxy_value_exits_74_io_error() {
     let output = run_scout_fetch(&[("HTTP_PROXY", "not a url with spaces")]);
@@ -144,8 +128,6 @@ fn unparsable_http_proxy_value_exits_74_io_error() {
 #[path = "exit_code_contract/browser_cleanup.rs"]
 mod browser_cleanup;
 
-/// `ALL_PROXY` alone selects proxied egress: the proxy is dialed and
-/// its 404 maps to exit 66.
 #[test]
 fn all_proxy_alone_routes_fetch_through_the_proxy() {
     let Some((proxy_url, connection_count, _handle)) =

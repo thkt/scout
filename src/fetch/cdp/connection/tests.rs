@@ -53,9 +53,8 @@ async fn exchange(peer: &mut Peer, method: &str, result: Value) {
     reply(peer, &request, result).await;
 }
 
-/// CDP replies need no event; known event payloads are typed at receive.
 #[test]
-fn decodes_replies_and_events() {
+fn replies_and_known_events_decode_and_a_paused_event_without_its_request_is_rejected() {
     let reply: Envelope = serde_json::from_value(json!({"id": 1, "result": {}})).unwrap();
     assert_matches!(reply, Envelope::Reply(Reply { id: 1, .. }));
     let event: Envelope = serde_json::from_value(json!({"method": "Fetch.requestPaused", "sessionId": "s", "params": {"requestId": "r", "request": {"url": "https://example.com"}}})).unwrap();
@@ -76,9 +75,8 @@ fn decodes_replies_and_events() {
     );
 }
 
-/// Request gates and load matching work in both event/reply orders.
 #[tokio::test]
-async fn navigation_services_public_and_private_requests_and_extracts_html() {
+async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
     for load_before_reply in [false, true] {
         let (mut client, mut peer) = pair().await;
         let url = ValidatedUrl::for_test("https://example.com");
@@ -150,7 +148,6 @@ async fn navigation_services_public_and_private_requests_and_extracts_html() {
     }
 }
 
-/// An interceptor error wins even if the command reply arrived first.
 #[tokio::test]
 async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
     let (mut client, mut peer) = pair().await;
@@ -176,9 +173,8 @@ async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
     );
 }
 
-/// Replies from another session cannot satisfy the active command.
 #[tokio::test]
-async fn ignores_other_sessions_and_handles_ping() {
+async fn replies_from_other_sessions_are_ignored_and_pings_are_answered() {
     let (mut client, mut peer) = pair().await;
     client.session = Some("page".into());
     let command = client.command::<Value>("Page.enable", json!({}), true);
@@ -202,9 +198,8 @@ async fn ignores_other_sessions_and_handles_ping() {
     assert_eq!(result.unwrap(), json!({"correct": true}));
 }
 
-/// Missing required result fields surface a protocol error.
 #[tokio::test]
-async fn rejects_malformed_command_results() {
+async fn command_result_missing_a_required_field_is_an_error_naming_it() {
     let (mut client, mut peer) = pair().await;
     let command = client.command::<Target>("Target.createTarget", json!({}), false);
     let server = exchange(&mut peer, "Target.createTarget", json!({}));
@@ -216,7 +211,6 @@ async fn rejects_malformed_command_results() {
     assert!(result.err().unwrap().to_string().contains("targetId"));
 }
 
-/// Independent subrequest DNS checks cannot block one another.
 #[tokio::test]
 async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     use crate::fetch::FetchError;
@@ -286,11 +280,6 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     assert_eq!(html.unwrap(), "<p>Both assets loaded</p>");
 }
 
-/// Close returns on its own reply and answers no paused request:
-/// neither a validation left running by an abandoned navigation nor one that
-/// arrives while closing. An unanswered interception, unparsable, binary and
-/// ping frames, and a page-session reply reusing the close command's id do not
-/// end the wait.
 #[tokio::test]
 async fn close_returns_on_its_reply_and_answers_no_paused_request() {
     let (mut client, mut peer) = pair().await;
@@ -312,7 +301,6 @@ async fn close_returns_on_its_reply_and_answers_no_paused_request() {
         peer.send(Message::Ping(vec![1].into())).await.unwrap();
         send(&mut peer, json!({"sessionId": "page", "id": request["id"], "error": {"message": "not the close reply"}})).await;
         reply(&mut peer, &request, json!({})).await;
-        // The pong is expected; a text frame would be a CDP command.
         let mut commands = Vec::new();
         while let Ok(Some(Ok(frame))) = timeout(Duration::from_millis(200), peer.next()).await {
             if frame.is_text() {
@@ -333,9 +321,8 @@ async fn close_returns_on_its_reply_and_answers_no_paused_request() {
     );
 }
 
-/// An error reply to `Browser.close` surfaces as an error naming the command.
 #[tokio::test]
-async fn close_reports_an_error_reply() {
+async fn close_error_reply_surfaces_as_an_error_naming_browser_close() {
     let (mut client, mut peer) = pair().await;
     let close = client.close();
     let server = async {
@@ -359,7 +346,6 @@ async fn close_reports_an_error_reply() {
     );
 }
 
-/// A connection dropped before the reply counts as a completed close.
 #[tokio::test]
 async fn close_treats_a_dropped_connection_as_closed() {
     let (mut client, mut peer) = pair().await;

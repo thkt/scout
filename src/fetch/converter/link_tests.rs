@@ -1,7 +1,6 @@
 use super::test_helpers::{article, assert_bodies, convert};
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 
-/// Link labels, destinations and optional titles.
 #[test]
 fn anchor_output_depends_on_label_and_destination() {
     assert_bodies(&[
@@ -63,9 +62,7 @@ fn lone_paragraph(element: Tag<'_>) -> Vec<Event<'_>> {
     ]
 }
 
-/// A lone CR reaches the attribute only through `&#13;`; html5ever turns a
-/// literal CR into LF.
-const LINE_BREAK_TITLES: [(&str, &str); 10] = [
+const LINE_BREAK_TITLES_AS_CHARACTER_REFERENCES: [(&str, &str); 10] = [
     ("a&#10;# Heading", "a # Heading"),
     ("a&#10;```rust", "a ```rust"),
     ("a&#10;~~~", "a ~~~"),
@@ -84,10 +81,12 @@ const BACKSLASH_TITLES: [(&str, &str); 3] = [
     (r"a\*b", r"a\*b"),
 ];
 
-/// CommonMark reads the entire title back from one inline element.
 #[test]
 fn image_and_empty_anchor_titles_round_trip() {
-    for (attribute, title) in LINE_BREAK_TITLES.into_iter().chain(BACKSLASH_TITLES) {
+    for (attribute, title) in LINE_BREAK_TITLES_AS_CHARACTER_REFERENCES
+        .into_iter()
+        .chain(BACKSLASH_TITLES)
+    {
         for (html, expected) in [
             (
                 format!("<p><img src=\"https://example.com/x.png\" title=\"{attribute}\"></p>"),

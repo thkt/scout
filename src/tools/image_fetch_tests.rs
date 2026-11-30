@@ -5,9 +5,6 @@ use super::params::FetchParams;
 use super::test_helpers::scout_reaching;
 use crate::test_support::try_spawn_mock_server;
 
-/// An interrupt signalled while the image downloads is stored, and
-/// the fetch then writes no file. `join!` polls the fetch up to its first
-/// network wait before the signal, the order the interrupt handler produces.
 #[tokio::test]
 async fn interrupted_image_fetch_writes_no_file() {
     let Some(server) = try_spawn_mock_server("tools::image_fetch").await else {

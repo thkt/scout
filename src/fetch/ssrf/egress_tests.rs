@@ -26,9 +26,8 @@ fn first_available_proxy_wins_and_stops_further_lookups() {
     }
 }
 
-/// Blank settings fall through to the next nonblank value.
 #[test]
-fn skips_blank_proxy_values() {
+fn blank_proxy_values_fall_through_to_the_next_nonblank_value() {
     for fallback in [None, Some("http://proxy.example:8080")] {
         let mode = detect_egress_mode(|name| match name {
             "HTTPS_PROXY" => Some(String::new()),
