@@ -3,7 +3,7 @@
   "remote": "origin",
   "baseBranch": "main",
   "setup": [],
-  "check": "cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo clippy --all-targets --all-features -- -D warnings && SCOUT_NETWORK_TESTS=1 cargo nextest run --profile ci",
+  "check": "cargo fmt -- --check && bash .github/scripts/clippy-strict.sh --all-targets && bash .github/scripts/clippy-strict.sh --all-targets --all-features && SCOUT_NETWORK_TESTS=1 cargo nextest run --profile ci",
   "capture": null,
   "ciChecks": ["test", "coverage", "security"]
 }
