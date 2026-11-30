@@ -53,7 +53,7 @@ async fn exchange(peer: &mut Peer, method: &str, result: Value) {
     reply(peer, &request, result).await;
 }
 
-/// [T-CDPW001] CDP replies need no event; known event payloads are typed at receive.
+/// CDP replies need no event; known event payloads are typed at receive.
 #[test]
 fn decodes_replies_and_events() {
     let reply: Envelope = serde_json::from_value(json!({"id": 1, "result": {}})).unwrap();
@@ -76,7 +76,7 @@ fn decodes_replies_and_events() {
     );
 }
 
-/// [T-CDPW002] Request gates and load matching work in both event/reply orders.
+/// Request gates and load matching work in both event/reply orders.
 #[tokio::test]
 async fn navigation_services_public_and_private_requests_and_extracts_html() {
     for load_before_reply in [false, true] {
@@ -150,7 +150,7 @@ async fn navigation_services_public_and_private_requests_and_extracts_html() {
     }
 }
 
-/// [T-CDPW003] An interceptor error wins even if the command reply arrived first.
+/// An interceptor error wins even if the command reply arrived first.
 #[tokio::test]
 async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
     let (mut client, mut peer) = pair().await;
@@ -176,7 +176,7 @@ async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
     );
 }
 
-/// [T-CDPW004] Replies from another session cannot satisfy the active command.
+/// Replies from another session cannot satisfy the active command.
 #[tokio::test]
 async fn ignores_other_sessions_and_handles_ping() {
     let (mut client, mut peer) = pair().await;
@@ -202,7 +202,7 @@ async fn ignores_other_sessions_and_handles_ping() {
     assert_eq!(result.unwrap(), json!({"correct": true}));
 }
 
-/// [T-CDPW005] Missing required result fields surface a protocol error.
+/// Missing required result fields surface a protocol error.
 #[tokio::test]
 async fn rejects_malformed_command_results() {
     let (mut client, mut peer) = pair().await;
@@ -216,7 +216,7 @@ async fn rejects_malformed_command_results() {
     assert!(result.err().unwrap().to_string().contains("targetId"));
 }
 
-/// [T-HP004] Independent subrequest DNS checks cannot block one another.
+/// Independent subrequest DNS checks cannot block one another.
 #[tokio::test]
 async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     use crate::fetch::FetchError;
@@ -286,7 +286,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     assert_eq!(html.unwrap(), "<p>Both assets loaded</p>");
 }
 
-/// [T-CDPW006] Close returns on its own reply and answers no paused request:
+/// Close returns on its own reply and answers no paused request:
 /// neither a validation left running by an abandoned navigation nor one that
 /// arrives while closing. An unanswered interception, unparsable, binary and
 /// ping frames, and a page-session reply reusing the close command's id do not
@@ -333,7 +333,7 @@ async fn close_returns_on_its_reply_and_answers_no_paused_request() {
     );
 }
 
-/// [T-CDPW007] An error reply to `Browser.close` surfaces as an error naming the command.
+/// An error reply to `Browser.close` surfaces as an error naming the command.
 #[tokio::test]
 async fn close_reports_an_error_reply() {
     let (mut client, mut peer) = pair().await;
@@ -359,7 +359,7 @@ async fn close_reports_an_error_reply() {
     );
 }
 
-/// [T-CDPW008] A connection dropped before the reply counts as a completed close.
+/// A connection dropped before the reply counts as a completed close.
 #[tokio::test]
 async fn close_treats_a_dropped_connection_as_closed() {
     let (mut client, mut peer) = pair().await;

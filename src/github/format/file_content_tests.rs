@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-GF026] format_file_content wraps a Rust file in a ```rust fenced block
+/// format_file_content wraps a Rust file in a ```rust fenced block
 #[test]
 fn format_file_content_wraps_rust_file_in_fenced_code_block() {
     let output = format_file_content("src/main.rs", 3, "    1\tfn main() {}\n", None);
@@ -14,7 +14,6 @@ fn format_file_content_wraps_rust_file_in_fenced_code_block() {
     );
 }
 
-/// [T-GF027]
 #[test]
 fn lang_for_path_returns_canonical_identifier_for_known_extensions() {
     let cases: &[(&str, &str)] = &[
@@ -51,14 +50,13 @@ fn lang_for_path_returns_canonical_identifier_for_known_extensions() {
     }
 }
 
-/// [T-GF028]
 #[test]
 fn lang_for_path_returns_empty_for_no_extension_and_unknown() {
     assert_eq!(lang_for_path("Makefile"), "", "no dot in path");
     assert_eq!(lang_for_path("file.xyz"), "", "unknown extension");
 }
 
-/// [T-GF032] format_file_content picks a fence longer than any inner backtick run
+/// format_file_content picks a fence longer than any inner backtick run
 #[test]
 fn format_file_content_fence_does_not_collide_with_inner_backticks() {
     // The longest inner backtick run is 3. The `"    N\t"` gutter keeps every
@@ -79,7 +77,7 @@ fn format_file_content_fence_does_not_collide_with_inner_backticks() {
     );
 }
 
-/// [T-GF033] format_file_content emits a bare triple-backtick fence for paths without extensions
+/// format_file_content emits a bare triple-backtick fence for paths without extensions
 #[test]
 fn format_file_content_uses_empty_lang_for_extensionless_path() {
     let output = format_file_content("config", 1, "    1\tkey=val", None);
@@ -90,7 +88,7 @@ fn format_file_content_uses_empty_lang_for_extensionless_path() {
     );
 }
 
-/// [T-GF034] format_file_content appends the encoding label to the header when provided
+/// format_file_content appends the encoding label to the header when provided
 #[test]
 fn format_file_content_includes_encoding_label_in_header() {
     let output = format_file_content("file.txt", 2, "    1\thello\n", Some("shift_jis"));
@@ -100,7 +98,7 @@ fn format_file_content_includes_encoding_label_in_header() {
     );
 }
 
-/// [T-GF035] format_file_content omits the encoding label when none is given
+/// format_file_content omits the encoding label when none is given
 #[test]
 fn format_file_content_omits_encoding_when_none() {
     let output = format_file_content("file.txt", 1, "    1\thello\n", None);

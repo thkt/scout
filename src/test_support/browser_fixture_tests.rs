@@ -13,7 +13,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::tempdir;
 
-/// [T-BGC008] Invalid group records cannot signal; cleanup aggregates OS failures.
+/// Invalid group records cannot signal; cleanup aggregates OS failures.
 #[test]
 fn fixture_cleanup_preserves_scope_and_collects_failures() {
     let browser = FakeBrowser::new(false);
@@ -84,7 +84,7 @@ fn fixture_cleanup_preserves_scope_and_collects_failures() {
     fs::remove_file(browser.path().join("group")).unwrap();
 }
 
-/// [T-BGC009] Fixture Drop stops its group, removes its profile and preserves the panic.
+/// Fixture Drop stops its group, removes its profile and preserves the panic.
 #[test]
 fn fixture_backstop_cleans_on_unwind() {
     let browser = FakeBrowser::new(false);
@@ -124,7 +124,7 @@ fn fixture_backstop_cleans_on_unwind() {
     assert!(!wait_scout(&mut parent.0).success());
 }
 
-/// [T-BGC012] ps failures establish neither readiness nor cleanup; absence/zombies stop waiting.
+/// ps failures establish neither readiness nor cleanup; absence/zombies stop waiting.
 #[test]
 fn fixture_liveness_distinguishes_absence_from_observation_failure() {
     let pid = Pid::from_raw(42).unwrap();
@@ -161,7 +161,7 @@ fn fixture_liveness_distinguishes_absence_from_observation_failure() {
     assert!(catch_unwind(|| assert_pid_running_with(pid, failed_query)).is_err());
 }
 
-/// [T-BGC010] Polling expires; cleanup failure panics without masking an existing panic.
+/// Polling expires; cleanup failure panics without masking an existing panic.
 /// CLI wait preserves exit 23.
 #[test]
 fn fixture_wait_and_diagnostics_are_bounded() {

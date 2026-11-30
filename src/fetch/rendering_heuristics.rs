@@ -7,8 +7,8 @@ use super::find_ascii_ci;
 const BODY_TEXT_THRESHOLD: usize = 100;
 
 /// Double-quoted app-root markers provide evidence for thin, script-free shells
-/// (T-F023). Attribute values remain case-sensitive. Single/unquoted forms are
-/// not detected here; a `<script` tag provides an independent heuristic.
+/// (`all_spa_frameworks_detected`). Attribute values remain case-sensitive.
+/// Single/unquoted forms are not detected here; a `<script` tag provides an independent heuristic.
 const SPA_ROOT_IDS: &[&str] = &[
     r#"id="root""#,
     r#"id="app""#,
@@ -110,7 +110,7 @@ fn visible_text_len(html: &str, limit: usize) -> usize {
 mod tests {
     use super::*;
 
-    /// [T-F020] [T-F023] Any of the supported app roots can trigger rendering without a script.
+    /// Any of the supported app roots can trigger rendering without a script.
     #[test]
     fn all_spa_frameworks_detected() {
         for id in [
@@ -124,7 +124,7 @@ mod tests {
         }
     }
 
-    /// [T-F021] [T-F022] [T-F024] [T-F025] [T-F026] [T-F075] Both a thin body and a script or root are required.
+    /// Both a thin body and a script or root are required.
     #[test]
     fn thin_pages_with_script_evidence_request_rendering() {
         let rich = "x".repeat(200);
@@ -163,7 +163,7 @@ mod tests {
         }
     }
 
-    /// [T-F030] [T-F031] [T-F078] The threshold counts Unicode characters.
+    /// The threshold counts Unicode characters.
     #[test]
     fn visible_text_needs_the_same_number_of_latin_and_cjk_characters() {
         for letter in ["x", "a", "あ"] {
@@ -178,7 +178,7 @@ mod tests {
         }
     }
 
-    /// [T-F027] [T-F028] [T-F029] [T-F032] Only visible body text can reach the threshold.
+    /// Only visible body text can reach the threshold.
     #[test]
     fn visible_body_text_skips_markup_and_collapses_whitespace() {
         let long = "x".repeat(200);
@@ -211,8 +211,8 @@ mod tests {
         }
     }
 
-    /// [T-F033] [T-F034] A fallback cannot establish that an article was found, even on a long page.
-    /// [T-F035] [T-F036] [T-F037] [T-F038] [T-F039] [T-F040] Extracted content counts only visible non-whitespace characters.
+    /// A fallback cannot establish that an article was found, even on a long page.
+    /// Extracted content counts only visible non-whitespace characters.
     #[test]
     fn thin_extract_depends_on_the_source_and_visible_characters() {
         let rich = format!("<p>{}</p>", "x".repeat(100));

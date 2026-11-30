@@ -7,7 +7,7 @@ use std::io;
 use tokio::time::Instant;
 use tokio::time::pause;
 
-/// [T-BGC001] Drop during TERM grace must stop resistant descendants.
+/// Drop during TERM grace must stop resistant descendants.
 #[tokio::test]
 async fn browser_owner_cleans_interrupted_reap() {
     let browser = FakeBrowser::new(false);
@@ -24,7 +24,7 @@ async fn browser_owner_cleans_interrupted_reap() {
     browser.assert_clean();
 }
 
-/// [T-F085][T-201-8] Non-proxy flags retain their order; proxy options include the supplied port.
+/// Non-proxy flags retain their order; proxy options include the supplied port.
 #[test]
 fn launch_arguments() {
     for port in [0, 54321] {
@@ -58,7 +58,7 @@ fn launch_arguments() {
     }
 }
 
-/// [T-BGC007] Injected OS failures preserve KILL/wait, retry state and bounded wait.
+/// Injected OS failures preserve KILL/wait, retry state and bounded wait.
 #[tokio::test(start_paused = true)]
 #[tracing_test::traced_test]
 async fn reap_preserves_fallback_on_os_errors() {

@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-SK018] Adjacent mentions are each replaced, with nothing lost between them.
+/// Adjacent mentions are each replaced, with nothing lost between them.
 #[test]
 fn adjacent_mentions_are_each_replaced() {
     let cache: HashMap<String, String> = [
@@ -16,7 +16,7 @@ fn adjacent_mentions_are_each_replaced() {
     );
 }
 
-/// [T-SK019] An unclosed mention is left as written after the earlier mentions
+/// An unclosed mention is left as written after the earlier mentions
 /// are replaced.
 #[test]
 fn unclosed_mention_is_left_as_written() {
@@ -27,7 +27,7 @@ fn unclosed_mention_is_left_as_written() {
     );
 }
 
-/// [T-SK020] Mentions after and between multibyte characters are replaced
+/// Mentions after and between multibyte characters are replaced
 /// without splitting those characters.
 #[test]
 fn mentions_next_to_multibyte_text_are_replaced() {
@@ -51,30 +51,30 @@ fn mentions_next_to_multibyte_text_are_replaced() {
 #[test]
 fn mention_display_name_precedence() {
     for (cached, text, expected) in [
-        // [T-SK021] Resolved name with no embedded label.
+        // Resolved name with no embedded label.
         (
             Some(("U100", "Alice")),
             "hello <@U100> world",
             "hello @Alice world",
         ),
-        // [T-SK022] Unknown ID with no label.
+        // Unknown ID with no label.
         (None, "hello <@UXXX> world", "hello @UXXX world"),
-        // [T-SK023] A populated cache does not change ordinary text.
+        // A populated cache does not change ordinary text.
         (
             Some(("U100", "Alice")),
             "no mentions here",
             "no mentions here",
         ),
-        // [T-SK024] Resolved name takes priority over the embedded label.
+        // Resolved name takes priority over the embedded label.
         (
             Some(("U123", "Alice")),
             "cc <@U123|alice_handle>",
             "cc @Alice",
         ),
-        // [T-SK061] Absent cache entry. [T-SK062] Empty embedded label.
+        // Absent cache entry. Empty embedded label.
         (None, "cc <@U123|alice>", "cc @alice"),
         (None, "x <@U123|>", "x @U123"),
-        // [T-SK063] An empty cached name falls back to the label.
+        // An empty cached name falls back to the label.
         (Some(("U123", "")), "cc <@U123|alice>", "cc @alice"),
     ] {
         let cache = cached
@@ -89,7 +89,7 @@ fn mention_display_name_precedence() {
     }
 }
 
-/// [T-SK084] `<@…>` holding something that cannot be a user id is left alone
+/// `<@…>` holding something that cannot be a user id is left alone
 ///
 /// Slack ids carry no whitespace and no `<`, so these are some other use of the
 /// sequence. Substituting them rewrites text the author did not write as a
@@ -112,14 +112,14 @@ fn malformed_mention_tokens_are_left_verbatim() {
     }
 }
 
-/// [T-SK085] a malformed token contributes no id to the lookup queue
+/// A malformed token contributes no id to the lookup queue
 #[test]
 fn malformed_mention_tokens_are_not_collected() {
     let ids = mention_ids("<@U1 hi> <@> <@REAL>").collect::<Vec<_>>();
     assert_eq!(ids, ["REAL"], "only the real id is queued");
 }
 
-/// [T-SK086] a well-formed mention after a malformed one still resolves
+/// A well-formed mention after a malformed one still resolves
 ///
 /// The scan resumes past the rejected token rather than abandoning the line.
 #[test]
@@ -133,7 +133,7 @@ fn mention_after_malformed_token_still_substitutes() {
     );
 }
 
-/// [T-SK089] Unicode whitespace (and ASCII vertical tab) cannot be part of an
+/// Unicode whitespace (and ASCII vertical tab) cannot be part of an
 /// ID. Preserve malformed text and keep it out of the user lookup queue.
 #[test]
 fn whitespace_in_mention_id_is_preserved_and_not_looked_up() {

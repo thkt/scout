@@ -117,7 +117,7 @@ mod tests {
     const GUIDANCE: &str =
         "Pass <QUERY>, pipe it via stdin, or use `-` to read stdin interactively";
 
-    /// [T-S002] [T-S003] [T-S004] [T-S005] [T-S006] [T-S007] [T-S008] Explicit values win, pipes trim, and only a dash reads a terminal.
+    /// Explicit values win, pipes trim, and only a dash reads a terminal.
     #[tokio::test]
     async fn positional_sources() {
         for (value, terminal, bytes, expected) in [
@@ -139,7 +139,7 @@ mod tests {
         }
     }
 
-    /// [T-S009] Invalid stdin identifies the byte offset and incomplete sequences.
+    /// Invalid stdin identifies the byte offset and incomplete sequences.
     #[tokio::test]
     async fn invalid_utf8_reports_the_offset_and_incomplete_sequence() {
         for (bytes, detail) in [
@@ -157,7 +157,7 @@ mod tests {
         }
     }
 
-    /// [T-SR001] [T-SR002] [T-SR004] [T-SR005] Explicit arguments preserve the buffer, the first
+    /// Explicit arguments preserve the buffer, the first
     /// stdin consumer takes it, and a second gets guidance specific to its spelling.
     #[tokio::test]
     async fn one_read_for_all_positionals() {

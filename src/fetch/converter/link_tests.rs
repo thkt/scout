@@ -1,8 +1,7 @@
 use super::test_helpers::{article, assert_bodies, convert};
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 
-/// [T-FC026] [T-FC048] [T-FC049] [T-FC050] [T-FC051] [T-FC073] [T-FC074]
-/// [T-FC075] [T-FC076] [T-FC077] Link labels, destinations and optional titles.
+/// Link labels, destinations and optional titles.
 #[test]
 fn anchor_output_depends_on_label_and_destination() {
     assert_bodies(&[
@@ -85,7 +84,7 @@ const BACKSLASH_TITLES: [(&str, &str); 3] = [
     (r"a\*b", r"a\*b"),
 ];
 
-/// [T-FC106] [T-FC107] [T-FC108] CommonMark reads the entire title back from one inline element.
+/// CommonMark reads the entire title back from one inline element.
 #[test]
 fn image_and_empty_anchor_titles_round_trip() {
     for (attribute, title) in LINE_BREAK_TITLES.into_iter().chain(BACKSLASH_TITLES) {

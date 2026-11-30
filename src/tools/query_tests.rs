@@ -32,7 +32,7 @@ async fn expect_auto_search(
         .await;
 }
 
-/// [T-TS024] [T-TS025] [T-TS027] Both views of ranked, single and empty results.
+/// Both views of ranked, single and empty results.
 #[tokio::test]
 async fn search_returns_plain_url_list_and_exact_source_data() {
     for (query, sources, markdown) in [
@@ -85,7 +85,7 @@ fn emitted(result: CommandOutput, json_mode: bool) -> String {
     String::from_utf8(stdout).unwrap()
 }
 
-/// [T-TS029] [T-TS030] [T-HP007] Research exits successfully for 503 or no hits;
+/// Research exits successfully for 503 or no hits;
 /// only 503 warns, and an unauthorized response exits 64.
 #[tokio::test]
 async fn research_search_failure_is_distinct_from_successful_zero_results() {
@@ -161,7 +161,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     assert_eq!(err.exit_code(), 75);
 }
 
-/// [T-TS003] [T-TS004] [T-TS034] [T-TS035] All four fallback/decoding states.
+/// All four fallback/decoding states.
 #[test]
 fn fetch_output_places_notes_before_shifted_headings() {
     const RAW: &str = "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
@@ -199,7 +199,6 @@ fn fetch_output_places_notes_before_shifted_headings() {
     }
 }
 
-/// [T-TS005]
 #[test]
 fn fetch_output_truncates_long_content() {
     let result = FetchResult::for_test(
@@ -223,7 +222,7 @@ fn fetch_output_truncates_long_content() {
     );
 }
 
-/// [T-FC087] A prebuilt Markdown fixture has a YAML marker inside a closed
+/// A prebuilt Markdown fixture has a YAML marker inside a closed
 /// fence. Truncation removes the close; output must have no bare --- line.
 #[test]
 fn fetch_output_truncated_inside_a_closed_fence_leaves_no_live_marker() {
@@ -261,7 +260,7 @@ impl serde::Serialize for FailingSerialize {
     }
 }
 
-/// [T-TDV002] Serialization failure must return Internal (exit 70), not panic.
+/// Serialization failure must return Internal (exit 70), not panic.
 #[test]
 fn to_data_value_maps_serialize_failure_to_internal_bug() {
     let err = to_data_value(&FailingSerialize, "fetch result").unwrap_err();
@@ -274,7 +273,6 @@ fn to_data_value_maps_serialize_failure_to_internal_bug() {
     );
 }
 
-/// [T-TS048] [T-TS042] [T-F095] [T-F096] [T-F097] [T-FC112] [T-FC113]
 /// Only fetch surfaces the site search template. The redirect determines its
 /// origin, and even a template longer than a metadata field stays verbatim.
 #[tokio::test]
@@ -370,7 +368,7 @@ async fn fetch_and_research_handle_the_same_announced_search_endpoint() {
     );
 }
 
-/// [T-F071] Mock HTML with smart-quote bytes mislabeled utf-8 returns Ok
+/// Mock HTML with smart-quote bytes mislabeled utf-8 returns Ok
 /// with DecodeUncertain through the loopback client/public resolver seam.
 #[tokio::test]
 async fn fetch_flags_decode_uncertain_for_undecodable_body() {
@@ -409,7 +407,7 @@ async fn fetch_flags_decode_uncertain_for_undecodable_body() {
     );
 }
 
-/// [T-TS039] Plain-text headings and trailing blank lines survive the output boundary.
+/// Plain-text headings and trailing blank lines survive the output boundary.
 #[test]
 fn fetch_output_preserves_plain_text_literals() {
     let result = plain_text_result(
@@ -423,7 +421,7 @@ fn fetch_output_preserves_plain_text_literals() {
     );
 }
 
-/// [T-TS047] run() caps `search` with the outer search_timeout: a Brave response
+/// run() caps `search` with the outer search_timeout: a Brave response
 /// that never arrives within the budget exits 124 instead of waiting it out.
 #[tokio::test]
 async fn run_search_times_out_on_slow_brave() {

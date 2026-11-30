@@ -14,7 +14,7 @@ fn assert_failed_save_is_removed(write: impl FnOnce(&mut fs::File) -> io::Result
     assert!(!path.exists(), "partial file must be removed");
 }
 
-/// [T-TS043] A partial write fails and leaves the name available for retry.
+/// A partial write fails and leaves the name available for retry.
 #[test]
 fn failed_write_removes_the_file_it_created() {
     assert_failed_save_is_removed(|file| {
@@ -23,7 +23,7 @@ fn failed_write_removes_the_file_it_created() {
     });
 }
 
-/// [T-TS049] A completed write may still fail when syncing. A pipe gives
+/// A completed write may still fail when syncing. A pipe gives
 /// sync_all a descriptor that cannot be synced, without filling the disk.
 #[cfg(unix)]
 #[test]
@@ -38,7 +38,7 @@ fn failed_sync_removes_the_file_it_created() {
     });
 }
 
-/// [T-TS044] The write itself refuses an existing file and keeps its bytes,
+/// The write itself refuses an existing file and keeps its bytes,
 /// for a file that appears after the pre-download check.
 #[test]
 fn existing_file_is_not_replaced_at_write_time() {
@@ -52,7 +52,7 @@ fn existing_file_is_not_replaced_at_write_time() {
     assert_eq!(fs::read(&path).unwrap(), b"earlier content");
 }
 
-/// [T-TS045] The pre-download check rejects an existing path and a missing
+/// The pre-download check rejects an existing path and a missing
 /// parent directory, and accepts a new name in an existing directory.
 #[test]
 fn pre_download_check_rejects_paths_that_cannot_be_created() {

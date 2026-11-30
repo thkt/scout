@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-BRC001] [T-NS001] ApiKeyNotSet sets next_step pointing to the BRAVE_SEARCH_API_KEY
+/// ApiKeyNotSet sets next_step pointing to the BRAVE_SEARCH_API_KEY
 /// env var and to the macOS Keychain item of the same service name
 #[test]
 fn brave_api_key_not_set_has_next_step() {
@@ -16,7 +16,7 @@ fn brave_api_key_not_set_has_next_step() {
     );
 }
 
-/// [T-GHC001] [T-NS002] GitHubError::Forbidden separates GITHUB_TOKEN hint into next_step (not message)
+/// GitHubError::Forbidden separates GITHUB_TOKEN hint into next_step (not message)
 #[test]
 fn github_forbidden_separates_hint_into_next_step() {
     let err = ScoutError::from(github::GitHubError::Forbidden("denied".into()));
@@ -26,7 +26,6 @@ fn github_forbidden_separates_hint_into_next_step() {
     );
 }
 
-/// [T-FEC003] [T-NS004]
 #[test]
 fn fetch_404_has_next_step() {
     let err = ScoutError::from(FetchError::Status(404));
@@ -36,7 +35,6 @@ fn fetch_404_has_next_step() {
     );
 }
 
-/// [T-BRC002] [T-NS005]
 #[test]
 fn brave_unauthorized_separates_dashboard_hint() {
     let err = ScoutError::from(BraveError::Unauthorized);
@@ -46,7 +44,6 @@ fn brave_unauthorized_separates_dashboard_hint() {
     );
 }
 
-/// [T-NS006]
 #[test]
 fn github_rate_limited_with_retry_after_embeds_duration() {
     let err = ScoutError::from(github::GitHubError::RateLimited {
@@ -60,7 +57,7 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
     );
 }
 
-/// [T-NS007] GitHubError::RateLimited without retry_after still suggests setting GITHUB_TOKEN
+/// GitHubError::RateLimited without retry_after still suggests setting GITHUB_TOKEN
 #[test]
 fn github_rate_limited_without_retry_after_suggests_token() {
     let err = ScoutError::from(github::GitHubError::RateLimited { retry_after: None });
@@ -68,7 +65,6 @@ fn github_rate_limited_without_retry_after_suggests_token() {
     assert!(err.next_step().is_some_and(|h| h.contains("GITHUB_TOKEN")));
 }
 
-/// [T-NS008]
 #[test]
 fn display_includes_next_step() {
     let err = ScoutError::from(BraveError::ApiKeyNotSet);
@@ -80,7 +76,6 @@ fn display_includes_next_step() {
     assert!(display.contains(next_step), "{display}");
 }
 
-/// [T-NS009]
 #[test]
 fn display_omits_next_step_when_absent() {
     let err = ScoutError::io_error("io failure");
@@ -88,8 +83,8 @@ fn display_omits_next_step_when_absent() {
     assert_eq!(display, "io failure");
 }
 
-/// [T-ER034] [T-BRC003] HTTP status through each adapter, including 4xx exceptions and range endpoints.
-/// [T-ER023] [T-ER024] [T-ER026] Pin the caller's exit and retry contracts through From.
+/// HTTP status through each adapter, including 4xx exceptions and range endpoints.
+/// Pin the caller's exit and retry contracts through From.
 #[test]
 fn http_status_table_is_answered_identically_across_backends() {
     for (statuses, kind, exit, retryable) in [
@@ -137,7 +132,7 @@ fn http_status_table_is_answered_identically_across_backends() {
     }
 }
 
-/// [T-ER030] [T-GHC002] GitHub 401 adds an authentication hint to the HTTP status contract.
+/// GitHub 401 adds an authentication hint to the HTTP status contract.
 #[test]
 fn github_401_classifies_as_usage_error_with_auth_hint() {
     let err = ScoutError::from(github::GitHubError::Api {
@@ -150,8 +145,7 @@ fn github_401_classifies_as_usage_error_with_auth_hint() {
     );
 }
 
-/// [T-NS003] [T-GHC004] GitHub's not-found hint reaches the JSON field intact.
-/// [T-EN001] [T-EN002] [T-EN003] [T-EN004] [T-EN016]
+/// GitHub's not-found hint reaches the JSON field intact.
 /// Render actual errors with and without optional fields, including escaped message bytes.
 #[test]
 fn render_json_error_preserves_fields_and_escapes_message() {

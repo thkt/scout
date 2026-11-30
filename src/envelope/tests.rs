@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-EN005] [T-EN007] [T-EN009] [T-EN015] [T-RJS001] Both success constructors emit one JSON line with the required fields.
+/// Both success constructors emit one JSON line with the required fields.
 #[test]
 fn complete_output_serializes_with_empty_notes() {
     let data = serde_json::json!({"markdown":"a\nb"});
@@ -16,7 +16,7 @@ fn complete_output_serializes_with_empty_notes() {
     }
 }
 
-/// [T-EN006] [T-EN008] [T-EN012] [T-EN013] Partial success serializes each note and reason in insertion order.
+/// Partial success serializes each note and reason in insertion order.
 #[test]
 fn partial_output_preserves_ordered_notes_and_reasons() {
     let mut degradation = Degradation::default();
@@ -29,7 +29,7 @@ fn partial_output_preserves_ordered_notes_and_reasons() {
     );
 }
 
-/// [T-EN011] DegradedReason serializes as SCREAMING_SNAKE_CASE
+/// DegradedReason serializes as SCREAMING_SNAKE_CASE
 #[test]
 fn degraded_reason_serializes_screaming_snake_case() {
     let pairs = [
@@ -87,7 +87,7 @@ fn degraded_reason_serializes_screaming_snake_case() {
     }
 }
 
-/// [T-EN010] [T-EN014] [T-EN017] Wire tags and process exit codes are public. Both READMEs list every code.
+/// Wire tags and process exit codes are public. Both READMEs list every code.
 #[test]
 fn error_codes_match_the_wire_and_both_readmes() {
     use ErrorCode::*;

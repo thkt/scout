@@ -1,6 +1,5 @@
 use super::*;
 
-/// [T-FEC009]
 #[test]
 fn dns_resolution_is_temp_failure_with_dns_hint() {
     let c = FetchError::DnsResolution("dns failed".into()).classify();

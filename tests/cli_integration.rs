@@ -5,7 +5,7 @@ mod display;
 use common::{parse_envelope, scout};
 use std::process::Output;
 
-/// [T-HP008] Non-GitHub commands and invalid repo input never launch GitHub authentication.
+/// Non-GitHub commands and invalid repo input never launch GitHub authentication.
 #[cfg(unix)]
 #[test]
 fn commands_do_not_consult_unneeded_github_credentials() {
@@ -70,7 +70,7 @@ fn commands_do_not_consult_unneeded_github_credentials() {
     );
 }
 
-/// [T-HP009] Missing Slack credentials produce the public usage-error envelope.
+/// Missing Slack credentials produce the public usage-error envelope.
 #[test]
 fn slack_fetch_without_token_reports_usage_error() {
     let output = common::scout_with_clean_env()
@@ -93,7 +93,6 @@ fn slack_fetch_without_token_reports_usage_error() {
     assert_eq!(envelope["error"]["retryable"], false);
 }
 
-/// [T-C014]
 #[cfg(unix)]
 #[test]
 fn non_utf8_argument_is_a_usage_error_not_a_panic() {
@@ -114,7 +113,7 @@ fn non_utf8_argument_is_a_usage_error_not_a_panic() {
     );
 }
 
-/// [T-C052] A non-UTF-8 environment variable unrelated to scout does not abort startup.
+/// A non-UTF-8 environment variable unrelated to scout does not abort startup.
 #[cfg(unix)]
 #[test]
 fn non_utf8_environment_variable_does_not_panic() {
@@ -134,7 +133,7 @@ fn non_utf8_environment_variable_does_not_panic() {
     );
 }
 
-/// [T-C003] [T-C038] Missing and whitespace-only Brave keys both yield usage guidance.
+/// Missing and whitespace-only Brave keys both yield usage guidance.
 #[test]
 fn missing_brave_key_is_a_usage_error() {
     for key in [None, Some("   ")] {
@@ -152,7 +151,6 @@ fn missing_brave_key_is_a_usage_error() {
     }
 }
 
-/// [T-C004]
 #[test]
 fn fetch_invalid_url_exits_65() {
     let output = scout()
@@ -171,7 +169,6 @@ fn fetch_invalid_url_exits_65() {
     );
 }
 
-/// [T-C005]
 #[test]
 fn repo_tree_bad_format_exits_65() {
     let output = scout()
@@ -190,7 +187,7 @@ fn repo_tree_bad_format_exits_65() {
     );
 }
 
-/// [T-C007] [T-C009] Malformed repositories emit exactly one complete error envelope.
+/// Malformed repositories emit exactly one complete error envelope.
 #[test]
 fn json_emits_envelope_on_error() {
     let output = scout()
@@ -235,7 +232,6 @@ fn json_emits_envelope_on_error() {
     );
 }
 
-/// [T-C008]
 #[test]
 fn json_missing_api_key_emits_usage_error_with_next_step() {
     let output = scout()
@@ -285,7 +281,6 @@ fn assert_reject_envelope(output: &Output, form_name: &str) -> serde_json::Value
     value
 }
 
-/// [T-C017]
 #[test]
 fn localhost_hostname_fetch_exits_65_data_error() {
     let mut cmd = scout();
@@ -304,7 +299,7 @@ struct LaunchForm {
     env: Vec<(&'static str, &'static str)>,
 }
 
-/// [T-C019] Direct/proxied/JS forms reject loopback with identical guidance.
+/// Direct/proxied/JS forms reject loopback with identical guidance.
 /// Without js-rendering, BrowserNotFound precedes SSRF checking. With it,
 /// rejection precedes Chromium launch. cfg! avoids default-build unused-mut.
 #[test]
@@ -375,7 +370,7 @@ fn stderr_of_invalid_fetch(extra_env: &[(&str, &str)]) -> String {
     String::from_utf8_lossy_owned(output.stderr)
 }
 
-/// [T-C054] A piped stderr receives log lines without ANSI escapes.
+/// A piped stderr receives log lines without ANSI escapes.
 #[test]
 fn piped_stderr_log_lines_carry_no_ansi_escapes() {
     let stderr = stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3")]);
@@ -386,7 +381,7 @@ fn piped_stderr_log_lines_carry_no_ansi_escapes() {
     assert!(!stderr.contains('\u{1b}'), "got:\n{stderr:?}");
 }
 
-/// [T-C055] [T-C059] [T-C060] Only a matching crate or global directive silences scout.
+/// Only a matching crate or global directive silences scout.
 #[test]
 fn log_filter_controls_scout_info() {
     for (directive, visible) in [
@@ -413,14 +408,14 @@ fn log_filter_controls_scout_info() {
     }
 }
 
-/// [T-C057] A command that never searches does not report the missing Brave key.
+/// A command that never searches does not report the missing Brave key.
 #[test]
 fn fetch_without_brave_key_logs_nothing_about_brave() {
     let stderr = stderr_of_invalid_fetch(&[]);
     assert!(!stderr.contains("Brave"), "got:\n{stderr}");
 }
 
-/// [T-C078] A command deadline must exit while an upstream writer still holds the pipe.
+/// A command deadline must exit while an upstream writer still holds the pipe.
 #[tokio::test]
 async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
     use std::process::Stdio;

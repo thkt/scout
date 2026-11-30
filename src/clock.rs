@@ -34,7 +34,7 @@ impl Clock for FixedClock {
 mod tests {
     use super::*;
 
-    /// [T-CLOCK002] SystemClock returns a unix epoch second that is plausibly
+    /// SystemClock returns a unix epoch second that is plausibly
     /// "now" (after 2020-01-01), rather than always returning zero.
     #[test]
     fn system_clock_returns_post_2020_epoch_seconds() {

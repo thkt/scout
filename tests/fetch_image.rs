@@ -17,7 +17,7 @@ const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\xff\xfe\x80";
 const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\xff\xfe\x00";
 const WEBP: &[u8] = b"RIFF\x1a\x00\x00\x00WEBPVP8 \xff\xfe\x80\x00";
 
-/// [T-C061] Declared raster types and [T-C072] untyped signatures produce identical saved bytes and metadata.
+/// Declared raster types and untyped signatures produce identical saved bytes and metadata.
 #[test]
 fn declared_and_untyped_images_are_saved_verbatim_with_canonical_metadata() {
     for (declared, mime, body) in [
@@ -40,7 +40,7 @@ fn declared_and_untyped_images_are_saved_verbatim_with_canonical_metadata() {
     }
 }
 
-/// [T-C062] `--json` carries the same four fields in `data` and no image bytes.
+/// `--json` carries the same four fields in `data` and no image bytes.
 #[test]
 fn image_response_json_data_has_path_url_content_type_and_bytes() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -69,7 +69,7 @@ fn image_response_json_data_has_path_url_content_type_and_bytes() {
     assert_eq!(fs::read(&path).expect("saved file"), PNG);
 }
 
-/// [T-C063] Images require --output. The [T-C074] jpg alias gives the same guidance.
+/// Images require --output. The jpg alias gives the same guidance.
 #[test]
 fn image_response_without_output_is_rejected_with_an_output_hint() {
     for (declared, body, hint) in [
@@ -88,7 +88,7 @@ fn image_response_without_output_is_rejected_with_an_output_hint() {
     }
 }
 
-/// [T-C064] A declared image with the wrong or incomplete signature leaves no file.
+/// A declared image with the wrong or incomplete signature leaves no file.
 #[test]
 fn image_body_not_matching_its_content_type_is_rejected_without_a_file() {
     for (content_type, body) in [
@@ -112,7 +112,7 @@ fn image_body_not_matching_its_content_type_is_rejected_without_a_file() {
     }
 }
 
-/// [T-C065] An existing file at `--output` fails with exit 74 before any
+/// An existing file at `--output` fails with exit 74 before any
 /// request and keeps its bytes. No proxy is set, so a request would fail DNS
 /// with a different exit code.
 #[test]
@@ -127,7 +127,7 @@ fn existing_output_file_is_refused_before_any_request() {
     assert_eq!(fs::read(&path).expect("seed file"), b"earlier content");
 }
 
-/// [T-C066] A missing parent directory fails with exit 74 before any request
+/// A missing parent directory fails with exit 74 before any request
 /// and creates nothing.
 #[test]
 fn output_path_in_a_missing_directory_is_refused_before_any_request() {
@@ -141,7 +141,7 @@ fn output_path_in_a_missing_directory_is_refused_before_any_request() {
     assert!(!parent.exists(), "parent directory must not be created");
 }
 
-/// [T-C067] Only types fetch can return as text get the hint to drop --output.
+/// Only types fetch can return as text get the hint to drop --output.
 #[test]
 fn non_image_response_with_output_is_rejected_without_a_file() {
     for (content_type, fetchable_as_text) in [
@@ -162,8 +162,8 @@ fn non_image_response_with_output_is_rejected_without_a_file() {
     }
 }
 
-/// [T-C068] The declared image type decides the flag error before signature validation.
-/// [T-C069] A page reports the --output mismatch. [T-C077] Untyped bodies need a signature
+/// The declared image type decides the flag error before signature validation.
+/// A page reports the --output mismatch. Untyped bodies need a signature
 /// before --js can fail, but a recognized image never needs the remaining oversized body.
 #[test]
 fn js_conflict_depends_on_media_type_before_reading_the_remaining_image_body() {
@@ -207,7 +207,7 @@ fn js_conflict_depends_on_media_type_before_reading_the_remaining_image_body() {
     }
 }
 
-/// [T-C070] A URL and a path longer than the 450-byte frontmatter field
+/// A URL and a path longer than the 450-byte frontmatter field
 /// budget are reported whole, so the reported path is the file that exists.
 #[test]
 fn long_url_and_path_are_reported_whole() {
@@ -229,7 +229,7 @@ fn long_url_and_path_are_reported_whole() {
     );
 }
 
-/// [T-C071] An `--output` path that is not UTF-8 is a usage error before any
+/// An `--output` path that is not UTF-8 is a usage error before any
 /// request: frontmatter and JSON could not report it back.
 #[cfg(unix)]
 #[test]
@@ -258,7 +258,7 @@ const UNTYPED_HEADERS: [&str; 5] = [
     "Content-Type: ; charset=binary\r\n",
 ];
 
-/// [T-C073] A three-byte JPEG signature fits in a body shorter than the sniff budget.
+/// A three-byte JPEG signature fits in a body shorter than the sniff budget.
 /// The jpg alias verifies the canonical type on the saved-file path as well.
 #[test]
 fn short_untyped_and_jpg_alias_responses_are_saved_as_jpeg() {
@@ -277,7 +277,7 @@ fn short_untyped_and_jpg_alias_responses_are_saved_as_jpeg() {
     }
 }
 
-/// [T-C075] A missing type allows a text retry. An explicit octet-stream type rejects it.
+/// A missing type allows a text retry. An explicit octet-stream type rejects it.
 #[test]
 fn untyped_non_image_body_is_rejected_without_a_file() {
     for (headers, fetchable_as_text) in [(UNTYPED_HEADERS[0], true), (UNTYPED_HEADERS[1], false)] {
@@ -297,7 +297,7 @@ fn untyped_non_image_body_is_rejected_without_a_file() {
     }
 }
 
-/// [T-C076] An invalid header wins over a recognizable PNG signature.
+/// An invalid header wins over a recognizable PNG signature.
 #[test]
 fn non_ascii_content_type_is_not_read_by_signature() {
     assert_rejected(

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 use tokio::time::{Instant, advance, pause, sleep};
 
-/// [T-BGC004] Injected reap command completes signal drain and cleans its group/profile.
+/// Injected reap command completes signal drain and cleans its group/profile.
 #[tokio::test]
 async fn signal_drain_completion_cleans_browser_group_and_profile() {
     for signal in [InterruptSignal::Sigint, InterruptSignal::Sigterm] {
@@ -51,7 +51,7 @@ async fn signal_drain_completion_cleans_browser_group_and_profile() {
     }
 }
 
-/// [T-BGC002] DevTools URL timeout cleans the owned group and profile.
+/// DevTools URL timeout cleans the owned group and profile.
 #[tokio::test]
 async fn internal_devtools_timeout_cleans_browser_group_and_profile() {
     let browser = FakeBrowser::new(false);
@@ -77,7 +77,7 @@ async fn internal_devtools_timeout_cleans_browser_group_and_profile() {
     browser.assert_clean();
 }
 
-/// [T-BGC003] Stderr EOF cleans the owned group and profile.
+/// Stderr EOF cleans the owned group and profile.
 #[tokio::test]
 async fn devtools_eof_cleans_browser_group_and_profile() {
     let browser = FakeBrowser::new(true);
@@ -94,7 +94,7 @@ async fn devtools_eof_cleans_browser_group_and_profile() {
     browser.assert_clean();
 }
 
-/// [T-F060] A nonexistent injected browser path reports a chromium spawn failure.
+/// A nonexistent injected browser path reports a chromium spawn failure.
 #[tokio::test]
 async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     let (cancel, _) = watch::channel(false);
@@ -117,7 +117,7 @@ async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     );
 }
 
-/// [T-F051] Rendered content; [T-F057] deletion of this launch's recorded profile.
+/// Rendered content; deletion of this launch's recorded profile.
 /// Requires real chromium; recording only this profile avoids concurrent fixtures.
 #[tokio::test]
 #[ignore = "requires chromium"]
@@ -167,7 +167,7 @@ exec '{browser}' "$@"
     );
 }
 
-/// [T-BGC011] A DevTools endpoint that cannot connect still requires group
+/// A DevTools endpoint that cannot connect still requires group
 /// cleanup; discovery success alone must not release ownership.
 #[tokio::test]
 async fn devtools_connect_failure_cleans_browser_group_and_profile() {

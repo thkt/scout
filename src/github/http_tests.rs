@@ -11,7 +11,7 @@ use crate::test_support::{
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-GH021] get_contents on a directory reports the path shape, not a decode fault
+/// get_contents on a directory reports the path shape, not a decode fault
 ///
 /// The contents endpoint answers with a JSON array for a directory, which the
 /// file-shaped struct cannot parse. Left as `Decode`, that reaches the caller as
@@ -54,8 +54,7 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     );
 }
 
-/// [T-GH002] [T-GH003] [T-GH007] [T-GH008] [T-GH010] [T-GH015] [T-GH016]
-/// [T-GH022] [T-GH024] A rate-limited response carries its original wait.
+/// A rate-limited response carries its original wait.
 /// The retry budget only controls how many requests are sent.
 #[tracing_test::traced_test]
 #[tokio::test(start_paused = true)]
@@ -128,7 +127,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
     assert!(logs_contain("delay_ms=30000"));
 }
 
-/// [T-GH001] [T-GH004] [T-GH006] Terminal failures preserve their payload;
+/// Terminal failures preserve their payload;
 /// internal server errors consume the retry budget.
 #[tokio::test(start_paused = true)]
 async fn http_failures_keep_their_status_path_or_message() {
@@ -163,28 +162,27 @@ async fn http_failures_keep_their_status_path_or_message() {
     }
 }
 
-/// [T-GH011a]
 #[test]
 fn per_page_new_preserves_boundary_values() {
     assert_eq!(super::PerPage::new(1).to_string(), "1");
     assert_eq!(super::PerPage::new(100).to_string(), "100");
 }
 
-/// [T-GH011b] PerPage rejects 0; GitHub API's per_page=0 behavior is implementation-defined (empty array or default)
+/// PerPage rejects 0; GitHub API's per_page=0 behavior is implementation-defined (empty array or default)
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
 fn per_page_new_panics_on_zero() {
     let _ = super::PerPage::new(0);
 }
 
-/// [T-GH011c] PerPage rejects values over 100
+/// PerPage rejects values over 100
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
 fn per_page_new_panics_on_over_100() {
     let _ = super::PerPage::new(101);
 }
 
-/// [T-GH012] A 2xx response with malformed JSON returns GitHubError::Decode.
+/// A 2xx response with malformed JSON returns GitHubError::Decode.
 ///
 /// `get_json_once` maps serde parse failures explicitly to Decode, so they
 /// surface as Internal(70), non-retryable, rather than an unclassified
@@ -210,7 +208,7 @@ async fn get_json_2xx_malformed_body_returns_decode() {
     );
 }
 
-/// [T-GH013] A mid-stream body drop exhausts the default retry budget.
+/// A mid-stream body drop exhausts the default retry budget.
 /// Body-read failures map to Network; recognizing the io::Error source in
 /// reqwest's decode error makes classification retryable. Paused tokio time
 /// advances backoff without delaying the std::thread-driven server.
@@ -240,7 +238,7 @@ async fn get_json_2xx_mid_stream_drop_exhausts_retries() {
     join_server_thread(handle);
 }
 
-/// [T-GH020] A 2xx response whose body exceeds `MAX_GITHUB_RESPONSE_BYTES`
+/// A 2xx response whose body exceeds `MAX_GITHUB_RESPONSE_BYTES`
 /// returns `ResponseTooLarge` instead of buffering the whole body.
 /// The variant is non-retriable, so the mock is hit exactly once.
 #[tokio::test]
@@ -267,7 +265,7 @@ async fn get_json_2xx_oversized_body_returns_too_large() {
     );
 }
 
-/// [T-GH023] github retries an API that answers HTTP 408 once and returns the second,
+/// GitHub retries an API that answers HTTP 408 once and returns the second,
 /// successful response
 ///
 /// The retry loop must follow the shared status classification: 408 is
@@ -301,7 +299,7 @@ async fn get_json_408_retries_once_then_succeeds() {
     );
 }
 
-/// [T-GHH026] extract_error_message pulls the message field from GitHub JSON payloads
+/// extract_error_message pulls the message field from GitHub JSON payloads
 #[test]
 fn extract_error_message_from_json() {
     assert_eq!(
@@ -311,7 +309,7 @@ fn extract_error_message_from_json() {
     assert_eq!(extract_error_message("plain text"), "plain text");
 }
 
-/// [T-GHH032] `API_BASE` parses to an `https` URL on `api.github.com`.
+/// `API_BASE` parses to an `https` URL on `api.github.com`.
 #[test]
 fn production_base_url_is_https() {
     let url = api_base();
@@ -319,7 +317,7 @@ fn production_base_url_is_https() {
     assert_eq!(url.host_str(), Some("api.github.com"));
 }
 
-/// [T-GHH033] `request_url` keeps percent-encoded segments as written, splits
+/// `request_url` keeps percent-encoded segments as written, splits
 /// the query at the first `?`, resolves dot segments, and appends to a test
 /// base without doubling the `/`.
 #[test]

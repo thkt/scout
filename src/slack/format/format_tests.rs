@@ -16,7 +16,6 @@ fn permalink() -> SlackUrl {
         .expect("URL fixture should parse")
 }
 
-/// [T-SK008]
 #[test]
 fn format_output_uses_reply_as_primary_when_targeted() {
     let slack_url = parse_slack_url(
@@ -46,7 +45,7 @@ parent body
     assert_eq!(output, expected);
 }
 
-/// [T-SK070] an untrusted message body starting with `---` cannot inject a YAML
+/// An untrusted message body starting with `---` cannot inject a YAML
 /// document boundary into scout's frontmatter output (a naive multi-document YAML
 /// reader splits on bare `---`/`...` lines; the body must contribute none).
 #[test]
@@ -73,7 +72,7 @@ fn body_cannot_inject_yaml_document_marker() {
     );
 }
 
-/// [T-SK071] a reply author's untrusted display name (user-settable) cannot inject
+/// A reply author's untrusted display name (user-settable) cannot inject
 /// a YAML document marker into the body either
 #[test]
 fn reply_author_cannot_inject_yaml_document_marker() {
@@ -94,7 +93,7 @@ fn reply_author_cannot_inject_yaml_document_marker() {
     );
 }
 
-/// [T-SK088] Fenced body marker is rewritten to `***` even inside a closed fence
+/// Fenced body marker is rewritten to `***` even inside a closed fence
 ///
 /// `format_slack_output` neutralizes the body through
 /// [`crate::yaml::neutralize_yaml_markers`], not the fence-aware
@@ -118,7 +117,7 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
     assert_eq!(body, "before\n```\n***\n```\nafter\n");
 }
 
-/// [T-SK091] Message fences cannot absorb reply labels or subsequent bodies.
+/// Message fences cannot absorb reply labels or subsequent bodies.
 #[test]
 fn message_fences_preserve_reply_boundaries() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -288,7 +287,7 @@ fn message_fences_preserve_reply_boundaries() {
     }
 }
 
-/// [T-SK090] Truncation closes code before the note within the source byte cap.
+/// Truncation closes code before the note within the source byte cap.
 #[test]
 fn truncated_slack_fences_keep_note_outside_code_and_bound_closure() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};

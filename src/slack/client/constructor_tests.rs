@@ -5,7 +5,7 @@ use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-SK033] A token neither the env var nor the Keychain held surfaces as
+/// A token neither the env var nor the Keychain held surfaces as
 /// `SlackError::TokenNotSet`.
 #[test]
 fn missing_token_is_rejected_as_token_not_set() {
@@ -19,7 +19,7 @@ fn missing_token_is_rejected_as_token_not_set() {
     );
 }
 
-/// [T-SK035] A client built from a resolved user token sends it as a
+/// A client built from a resolved user token sends it as a
 /// bearer token on every Slack API request.
 #[tokio::test]
 async fn user_token_is_sent_as_bearer_authorization() {
@@ -41,7 +41,7 @@ async fn user_token_is_sent_as_bearer_authorization() {
     result.expect("the request carrying the resolved token must be answered");
 }
 
-/// [T-SK065] [T-SK066] The token check applies to bot tokens and unrecognized strings.
+/// The token check applies to bot tokens and unrecognized strings.
 #[test]
 fn invalid_token_types_are_rejected_at_construction() {
     for token in ["xoxb-bot-token", "garbage"] {
@@ -51,7 +51,7 @@ fn invalid_token_types_are_rejected_at_construction() {
     }
 }
 
-/// [T-SK093] `API_BASE` parses to an `https` URL that serializes back to the
+/// `API_BASE` parses to an `https` URL that serializes back to the
 /// literal.
 #[test]
 fn production_base_url_is_https() {

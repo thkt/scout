@@ -10,7 +10,6 @@ use std::assert_matches;
 use std::io;
 use std::thread::JoinHandle;
 
-/// [T-F017]
 #[tokio::test]
 async fn blocks_ssrf_to_localhost() {
     let fetcher = Fetcher::new(
@@ -25,7 +24,7 @@ async fn blocks_ssrf_to_localhost() {
     assert_matches!(result, Err(FetchError::InternalHost));
 }
 
-/// [T-F076] SSRF refusal must still redact credentials from the warning.
+/// SSRF refusal must still redact credentials from the warning.
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
@@ -62,7 +61,7 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
     );
 }
 
-/// [T-F072] A public pre-flight address followed by a private connect-time
+/// A public pre-flight address followed by a private connect-time
 /// address must trigger the DNS-rebind guard. A domain forces
 /// resolver use; the warning distinguishes rejection from connection failure.
 #[tokio::test]
@@ -95,7 +94,6 @@ async fn fetch_blocks_dns_rebind_at_connect_time() {
     );
 }
 
-/// [T-F019]
 #[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
 async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
@@ -118,7 +116,6 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
     );
 }
 
-/// [T-F073]
 #[tokio::test]
 async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_domain_url_routed_through_a_local_forward_proxy_while_the_dns_resolver_is_never_consulted()
  {
@@ -214,7 +211,7 @@ async fn fetch_article_via_proxy(
     Some((result, handle))
 }
 
-/// [T-F081] Normal extraction keeps the language class for the fence info
+/// Normal extraction keeps the language class for the fence info
 /// string while dropping navigation chrome.
 #[tokio::test]
 async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallback() {
@@ -250,7 +247,7 @@ async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallbac
     join_server_thread(handle);
 }
 
-/// [T-F082] Raw extraction preserves language classes and fence info strings.
+/// Raw extraction preserves language classes and fence info strings.
 #[tokio::test]
 async fn raw_path_keeps_pre_class_language_in_the_fence() {
     let Some((result, handle)) = fetch_article_via_proxy(
@@ -276,7 +273,7 @@ async fn raw_path_keeps_pre_class_language_in_the_fence() {
     join_server_thread(handle);
 }
 
-/// [T-F083] Readability cleanup must preserve table structure for conversion.
+/// Readability cleanup must preserve table structure for conversion.
 #[tokio::test]
 async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
     let html = article_page(
@@ -321,7 +318,6 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
     join_server_thread(handle);
 }
 
-/// [T-F074]
 #[tokio::test]
 async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked_before_any_request_reaches_the_proxy()
  {
@@ -343,7 +339,7 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
     );
 }
 
-/// [T-F084] Thin-extract detection must hold through real Readability scoring.
+/// Thin-extract detection must hold through real Readability scoring.
 /// Without js-rendering this asserts the warning without launching Chrome;
 /// with the feature, concurrent profile directories would interfere with the
 /// CDP cleanup test. This does not verify browser fallback dynamically.

@@ -11,7 +11,6 @@ fn make_msg(user: Option<&str>, text: &str, ts: Option<&str>) -> Message {
 }
 
 #[traced_test]
-/// [T-SK026]
 #[test]
 fn message_without_user_renders_no_author_and_logs_debug() {
     let messages = vec![make_msg(None, "hello", Some("1000.000"))];
@@ -25,7 +24,6 @@ fn message_without_user_renders_no_author_and_logs_debug() {
 }
 
 #[traced_test]
-/// [T-SK027]
 #[test]
 fn message_without_ts_renders_empty_ts_and_logs_warn() {
     let messages = vec![make_msg(Some("U1"), "hi", None)];
@@ -39,7 +37,6 @@ fn message_without_ts_renders_empty_ts_and_logs_warn() {
 }
 
 #[traced_test]
-/// [T-SK028]
 #[test]
 fn author_and_mentions_render_as_display_names() {
     let messages = vec![make_msg(Some("U1"), "cc <@U2>", Some("1000.000"))];
@@ -53,7 +50,6 @@ fn author_and_mentions_render_as_display_names() {
     assert_eq!(resolved[0].ts, "1000.000");
 }
 
-/// [T-SK029]
 #[test]
 fn unresolved_author_renders_as_user_id() {
     let messages = vec![make_msg(Some("UXXX"), "text", Some("1000.000"))];
@@ -64,10 +60,10 @@ fn unresolved_author_renders_as_user_id() {
     assert_eq!(resolved[0].author, "UXXX");
 }
 
-/// [T-SK067] resolve_messages treats an empty resolved name as a miss
+/// resolve_messages treats an empty resolved name as a miss
 ///
-/// Same rule as T-SK063 on the mention path, which shares this map: an empty
-/// value is a failed resolution, not a name. Rendering it as the author would
+/// Same rule as the empty cached name case in `mention_display_name_precedence`
+/// on the mention path, which shares this map: an empty value is a failed resolution, not a name. Rendering it as the author would
 /// emit `author: ""` with nothing in the logs to say the lookup came up short.
 #[test]
 fn empty_resolved_name_falls_back_to_the_user_id() {

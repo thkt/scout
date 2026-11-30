@@ -14,7 +14,7 @@ use tokio::task::yield_now;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-DNS001] End-to-end check that the `Arc<dyn DnsResolver>` handed to
+/// End-to-end check that the `Arc<dyn DnsResolver>` handed to
 /// `ScoutBuilder::with_dns` reaches the `Fetcher.dns` slot and is consulted on
 /// `Scout::fetch`'s SSRF path.
 ///
@@ -46,7 +46,7 @@ async fn scout_builder_with_dns_blocks_fetch_via_injected_private_ip() {
     );
 }
 
-/// [T-DNS002] Injecting a `FailingDnsResolver` makes `Scout::fetch` return a
+/// Injecting a `FailingDnsResolver` makes `Scout::fetch` return a
 /// `ScoutError` originating in `FetchError::DnsResolution`, which pins that the
 /// resolver's failure path propagates through the SSRF route.
 #[tokio::test]
@@ -68,7 +68,7 @@ async fn scout_builder_with_dns_propagates_resolver_failure() {
     );
 }
 
-/// [T-SB004] A reset beyond the retry budget fails after one HTTP request.
+/// A reset beyond the retry budget fails after one HTTP request.
 #[tokio::test]
 async fn github_rate_limit_beyond_budget_fails_without_retries() {
     let Some(server) = try_spawn_mock_server("tools::scout_builder_seam").await else {
@@ -101,7 +101,7 @@ async fn github_rate_limit_beyond_budget_fails_without_retries() {
     assert_eq!(err.exit_code(), 75);
 }
 
-/// [T-SB005] End-to-end check that the wiremock endpoint injected via
+/// End-to-end check that the wiremock endpoint injected via
 /// `with_slack_endpoint` reaches the `SlackClient` built on the production path
 /// `fetch` (slack permalink) → `fetch_slack` → `slack()`. Because `build()`
 /// pre-sets `slack()`'s `OnceCell`, the injected client is used even with
@@ -142,12 +142,14 @@ async fn scout_builder_slack_endpoint_reaches_fetch_slack_via_seam() {
     );
 }
 
-/// [T-SB006] `with_egress(Proxied)` drives the `Scout::fetch` → `Fetcher::page`
+/// `with_egress(Proxied)` drives the `Scout::fetch` → `Fetcher::page`
 /// egress plumbing end-to-end: a public-domain fetch routes through a local
 /// forward proxy and returns the body, while the injected `FailingDnsResolver`
 /// is never consulted (Proxied skips scout's DNS pre-check). This exercises the
 /// `with_egress` seam and proves `ScoutBuilder::build` moves the egress mode
-/// into `Scout`'s `Fetcher`. It complements the `Fetcher::page`-level T-F073/T-F074: those
+/// into `Scout`'s `Fetcher`. It complements the `Fetcher::page`-level
+/// `with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_domain_url_routed_through_a_local_forward_proxy_while_the_dns_resolver_is_never_consulted`
+/// and `with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked_before_any_request_reaches_the_proxy`: those
 /// pin the proxied client shape, this pins the builder → query wiring that
 /// produces it. A regression to `Direct` would consult the resolver and surface
 /// as a `DnsResolution` error instead of the body.
@@ -207,7 +209,7 @@ impl SecretSource for ScriptedSource {
     }
 }
 
-/// [T-SB007] [T-GH018] [T-GH019] The cached GitHub client sends the resolved
+/// The cached GitHub client sends the resolved
 /// token on the wire and also caches an anonymous client when no token exists.
 #[tokio::test]
 async fn github_resolves_once_and_sends_only_the_resolved_bearer() {
@@ -246,7 +248,7 @@ async fn github_resolves_once_and_sends_only_the_resolved_bearer() {
     }
 }
 
-/// [T-SB008] [T-SB010] Overlapping first uses share each provider's client.
+/// Overlapping first uses share each provider's client.
 #[tokio::test]
 async fn brave_and_slack_resolve_once_on_first_use() {
     let source = ScriptedSource::new([
@@ -268,7 +270,7 @@ async fn brave_and_slack_resolve_once_on_first_use() {
     assert!(source.0.lock().unwrap().is_empty());
 }
 
-/// [T-SB009] Failed Brave and Slack client construction is retried.
+/// Failed Brave and Slack client construction is retried.
 #[tokio::test]
 async fn required_credentials_are_resolved_again_after_an_error() {
     let source = ScriptedSource::new([
@@ -298,7 +300,7 @@ async fn required_credentials_are_resolved_again_after_an_error() {
     assert!(source.0.lock().unwrap().is_empty());
 }
 
-/// [T-SB011] `repo-overview` and a non-Slack `fetch` that both succeed never
+/// `repo-overview` and a non-Slack `fetch` that both succeed never
 /// ask for a secret, so they never run the Keychain lookup.
 #[tokio::test]
 async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
@@ -363,7 +365,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");
 }
 
-/// [T-SB012] `for_test` resolves no Brave key or Slack token, so a test that
+/// `for_test` resolves no Brave key or Slack token, so a test that
 /// does not inject an endpoint or a source never sees the developer's env var
 /// or Keychain.
 #[tokio::test]

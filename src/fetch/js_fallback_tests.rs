@@ -48,8 +48,9 @@ async fn fetch_via_proxy(
     Some((fetcher.page(url, opts).await, handle))
 }
 
-/// [T-F098] A script shell is replaced by the page the browser renders.
-/// Requires chromium and access to example.com, like T-F051.
+/// A script shell is replaced by the page the browser renders.
+/// Requires chromium and access to example.com, like
+/// `chromium_renders_the_page_and_removes_its_profile_dir`.
 #[tokio::test]
 #[ignore = "requires chromium"]
 async fn script_shell_page_returns_the_browser_rendered_content() {
@@ -73,7 +74,7 @@ async fn script_shell_page_returns_the_browser_rendered_content() {
     join_server_thread(handle);
 }
 
-/// [T-F099] With `--js`, a failed render is returned as a browser failure.
+/// With `--js`, a failed render is returned as a browser failure.
 #[tokio::test]
 #[ignore = "requires chromium"]
 async fn js_flag_with_a_failed_render_returns_browser_failed() {
@@ -99,7 +100,7 @@ async fn js_flag_with_a_failed_render_returns_browser_failed() {
     join_server_thread(handle);
 }
 
-/// [T-F100] Without `--js`, a script shell whose render fails keeps the
+/// Without `--js`, a script shell whose render fails keeps the
 /// downloaded HTML.
 #[tokio::test]
 #[ignore = "requires chromium"]
@@ -125,7 +126,7 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
     join_server_thread(handle);
 }
 
-/// [T-F101] A thin extract is replaced by the browser-rendered page when that
+/// A thin extract is replaced by the browser-rendered page when that
 /// page has enough text. Requires chromium and access to example.com.
 #[tokio::test]
 #[ignore = "requires chromium"]
@@ -150,7 +151,7 @@ async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
     join_server_thread(handle);
 }
 
-/// [T-F102] A thin extract whose rendered page is also thin returns the
+/// A thin extract whose rendered page is also thin returns the
 /// rendered page. Requires chromium and access to captive.apple.com, whose
 /// body is the single word "Success".
 #[tokio::test]
@@ -176,7 +177,7 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
     join_server_thread(handle);
 }
 
-/// [T-F103] A thin extract whose render fails keeps the original extraction.
+/// A thin extract whose render fails keeps the original extraction.
 #[tokio::test]
 #[ignore = "requires chromium"]
 #[tracing_test::traced_test]

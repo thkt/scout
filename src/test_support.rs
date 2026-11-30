@@ -1,8 +1,4 @@
-//! Shared test scaffolding and test-id conventions.
-//!
-//! Each test doc starts with `[T-<PREFIX><NNN>]`. Prefixes identify subjects;
-//! numbers are unique within each prefix across files.
-//! Cite other tests without brackets: brackets define an ID.
+//! Shared test scaffolding and test conventions.
 //!
 //! Test docs name actual detection conditions and necessary fixture premises,
 //! without repeating implementation rationale.
@@ -19,7 +15,6 @@
 //! `SCOUT_NETWORK_TESTS` is set, which CI does. Read those skips locally with
 //! `cargo nextest run --success-output immediate`.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -238,26 +233,6 @@ struct ScannedToken {
     token: String,
 }
 
-/// Preserve cited legacy T-201 IDs. This closed allowlist
-/// does not admit new digit-leading IDs.
-const DIGIT_LEADING_ALLOWLIST: &[&str] = &[
-    "201-1", "201-2", "201-3", "201-4", "201-5", "201-6", "201-8", "201-9", "201-10", "201-11",
-    "201-12", "201-13", "201-14", "201-15", "201-16",
-];
-
-fn scan_test_id_violations() -> Vec<String> {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut occurrences = Vec::new();
-    for dir in ["src", "tests"] {
-        collect_occurrences(
-            &crate_root.join(dir),
-            extract_bracketed_test_ids,
-            &mut occurrences,
-        );
-    }
-    find_test_id_violations(&occurrences)
-}
-
 /// Scans src/tests only; requirement citations remain allowed outside them.
 fn scan_requirement_code_violations() -> Vec<String> {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -274,32 +249,6 @@ fn scan_requirement_code_violations() -> Vec<String> {
     let this_file = crate_root.join("src").join("test_support.rs");
     occurrences.retain(|o| o.file != this_file);
     find_requirement_code_violations(&occurrences)
-}
-
-fn find_test_id_violations(occurrences: &[ScannedToken]) -> Vec<String> {
-    let mut violations = Vec::new();
-    let mut first_seen: HashMap<&str, &Path> = HashMap::new();
-
-    for occurrence in occurrences {
-        let id = occurrence.token.as_str();
-        let file = occurrence.file.display();
-
-        if id.starts_with(|c: char| c.is_ascii_digit()) && !DIGIT_LEADING_ALLOWLIST.contains(&id) {
-            violations.push(format!("{file}: test id [T-{id}] starts with a digit"));
-        }
-
-        match first_seen.get(id) {
-            Some(first_file) => violations.push(format!(
-                "{file}: duplicate test id [T-{id}], already defined in {}",
-                first_file.display()
-            )),
-            None => {
-                first_seen.insert(id, &occurrence.file);
-            }
-        }
-    }
-
-    violations
 }
 
 fn find_requirement_code_violations(occurrences: &[ScannedToken]) -> Vec<String> {
@@ -341,26 +290,6 @@ fn collect_occurrences(
     }
 }
 
-/// Extracts bracketed IDs containing ASCII letters, digits or hyphens.
-/// The convention placeholder is not an ID.
-fn extract_bracketed_test_ids(contents: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let mut offset = 0;
-
-    while let Some(rel_open) = contents[offset..].find("[T-") {
-        let after_prefix = &contents[offset + rel_open + "[T-".len()..];
-        let id_len = after_prefix
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .unwrap_or(after_prefix.len());
-        if id_len > 0 && after_prefix[id_len..].starts_with(']') {
-            ids.push(after_prefix[..id_len].to_owned());
-        }
-        offset += rel_open + "[T-".len();
-    }
-
-    ids
-}
-
 /// Match bare FR/BR/NFR prefixes with exactly three ASCII digits, with no
 /// preceding ASCII letter or following digit; backticks are not required.
 fn extract_requirement_codes(contents: &str) -> Vec<String> {
@@ -400,7 +329,7 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use tracing_test::traced_test;
 
-    /// [T-SUP017] A loopback bind that succeeds yields a MockServer whose URI
+    /// A loopback bind that succeeds yields a MockServer whose URI
     /// is on 127.0.0.1.
     #[tokio::test]
     async fn try_spawn_mock_server_returns_some_in_normal_env() {
@@ -415,7 +344,7 @@ mod tests {
         );
     }
 
-    /// [T-C028] [T-SUP018] A bind failure without SCOUT_NETWORK_TESTS returns None and
+    /// A bind failure without SCOUT_NETWORK_TESTS returns None and
     /// logs a warning naming the test.
     #[traced_test]
     #[tokio::test]
@@ -431,7 +360,7 @@ mod tests {
         assert!(logs_contain("permission_denied"));
     }
 
-    /// [T-C047] [T-SUP019] A bind failure with SCOUT_NETWORK_TESTS set panics with a
+    /// A bind failure with SCOUT_NETWORK_TESTS set panics with a
     /// message naming the test.
     #[tokio::test]
     #[should_panic(
@@ -446,7 +375,7 @@ mod tests {
         let _result = loopback::guard_loopback_bind("forced_panic", bind_err, true);
     }
 
-    /// [T-SUP001] [T-SUP002] The accept loop continues past a connection whose respond closure
+    /// The accept loop continues past a connection whose respond closure
     /// returned Err, and the counter reaches accept_count
     #[test]
     fn accept_loop_continues_past_respond_err_until_accept_count() {
@@ -478,7 +407,7 @@ mod tests {
         );
     }
 
-    /// [T-SUP003] Too few client connections cause a bounded join panic naming accept_count.
+    /// Too few client connections cause a bounded join panic naming accept_count.
     /// The blocked thread is detached and may be reported as leaky by nextest.
     #[test]
     #[should_panic(expected = "accept_count")]
@@ -499,7 +428,7 @@ mod tests {
         join_server_thread_with_deadline(handle, Duration::from_millis(200));
     }
 
-    /// [T-SUP004] A successful thread joins within 500ms against a 5s deadline.
+    /// A successful thread joins within 500ms against a 5s deadline.
     /// Direct thread creation avoids an unrelated loopback dependency.
     #[test]
     fn finished_server_thread_returns_before_deadline_elapses() {
@@ -516,7 +445,7 @@ mod tests {
         );
     }
 
-    /// [T-SUP005] Thread error retains its diagnostic and panics within 500ms.
+    /// Thread error retains its diagnostic and panics within 500ms.
     #[test]
     fn server_thread_err_panics_with_existing_message_before_deadline() {
         let handle =
@@ -544,79 +473,7 @@ mod tests {
         );
     }
 
-    /// [T-SUP006] [T-SUP007] [T-SUP008] [T-SUP010] [T-SUP011] [T-SUP012]
-    #[test]
-    fn test_id_diagnostics() {
-        let launch = "src/fetch/cdp/launch/cdp_launch_tests.rs";
-        let proxy = "src/fetch/cdp/proxy/proxy_tests.rs";
-        for (id, files, message) in [
-            (
-                "042ABC",
-                &["fake/digit_leading_tests.rs"][..],
-                Some("fake/digit_leading_tests.rs: test id [T-{id}] starts with a digit"),
-            ),
-            ("201-8", &[launch], None),
-            (
-                "FS022",
-                &["fake/a_tests.rs", "fake/b_tests.rs"],
-                Some(
-                    "fake/b_tests.rs: duplicate test id [T-{id}], already defined in fake/a_tests.rs",
-                ),
-            ),
-            (
-                "SLC016",
-                &["fake/a_tests.rs", "fake/a_tests.rs"],
-                Some(
-                    "fake/a_tests.rs: duplicate test id [T-{id}], already defined in fake/a_tests.rs",
-                ),
-            ),
-            ("201-1", &[proxy], None),
-            (
-                "201-17",
-                &[proxy],
-                Some("src/fetch/cdp/proxy/proxy_tests.rs: test id [T-{id}] starts with a digit"),
-            ),
-        ] {
-            let occurrences: Vec<_> = files
-                .iter()
-                .map(|file| ScannedToken {
-                    file: PathBuf::from(file),
-                    token: id.to_owned(),
-                })
-                .collect();
-            assert_eq!(
-                find_test_id_violations(&occurrences),
-                message.map(|text| text.replace("{id}", id)).as_slice(),
-                "{id}"
-            );
-        }
-    }
-
-    /// [T-SUP009] Scanning the real `src/` and `tests/` finds no test-id
-    /// violations. The scan of `src/` must find this test's own ID, so a
-    /// scanner that reads nothing cannot pass.
-    #[test]
-    fn scanning_src_and_tests_finds_no_violations() {
-        let mut occurrences = Vec::new();
-        collect_occurrences(
-            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-            extract_bracketed_test_ids,
-            &mut occurrences,
-        );
-        assert!(
-            occurrences.iter().any(|o| o.token == "SUP009"),
-            "the scan of src/ must find T-SUP009 in this file"
-        );
-
-        let violations = scan_test_id_violations();
-
-        assert!(
-            violations.is_empty(),
-            "src/ and tests/ should carry no test-id violations, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP013] Real extraction respects prefix/digit boundaries and reports file + code.
+    /// Real extraction respects prefix/digit boundaries and reports file + code.
     #[test]
     fn requirement_code_boundaries_and_diagnostics() {
         for (input, expected) in [
@@ -654,7 +511,7 @@ mod tests {
         }
     }
 
-    /// [T-SUP016] Scanning the real `src/` and `tests/` finds no requirement-code violations
+    /// Scanning the real `src/` and `tests/` finds no requirement-code violations
     #[test]
     fn scanning_src_and_tests_finds_no_requirement_code_violations() {
         let violations = scan_requirement_code_violations();

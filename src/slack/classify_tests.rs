@@ -9,7 +9,6 @@ use super::*;
 use crate::test_support::test_client_builder;
 use crate::tools::ScoutError;
 
-/// [T-SLC001]
 #[test]
 fn token_not_set_is_usage_error_with_token_hint() {
     let c = SlackError::TokenNotSet.classify();
@@ -24,7 +23,7 @@ fn token_not_set_is_usage_error_with_token_hint() {
     );
 }
 
-/// [T-SLC011] Same caller-facing treatment as `TokenNotSet`: both are a
+/// Same caller-facing treatment as `TokenNotSet`: both are a
 /// misconfigured credential the user must fix before retrying.
 #[test]
 fn token_wrong_type_is_usage_error_with_token_hint() {
@@ -39,9 +38,9 @@ fn token_wrong_type_is_usage_error_with_token_hint() {
     );
 }
 
-/// [T-SLC003] [T-SLC010] [T-ER021] [T-ER031] Native and scout-generated not-found messages.
-/// [T-SLC004] [T-SLAPI001] [T-SLAPI002] [T-SLAPI003] [T-ER020] Timing and paging hints.
-/// [T-SLC012] [T-SLC013] [T-SLC014] [T-SLC015] [T-ER022] Slack's API error vocabulary.
+/// Native and scout-generated not-found messages.
+/// Timing and paging hints.
+/// Slack's API error vocabulary.
 #[test]
 fn slack_api_errors_preserve_exit_code_and_hint() {
     let cases: &[(&[&str], ErrorCode, u8, Option<&str>)] = &[
@@ -131,7 +130,7 @@ fn slack_api_errors_preserve_exit_code_and_hint() {
     }
 }
 
-/// [T-SLNET001] A reqwest error originating in a connect or read timeout
+/// A reqwest error originating in a connect or read timeout
 /// classifies as Timeout(124).
 ///
 /// `classify` delegates `Network` to `Classification::from_reqwest`, which
@@ -161,10 +160,10 @@ async fn reqwest_timeout_error_classifies_as_timeout() {
     assert_eq!(c.kind, ErrorCode::Timeout);
 }
 
-/// [T-ER035] [T-SLNET002] A reqwest error originating in a refused connection classifies as
+/// A reqwest error originating in a refused connection classifies as
 /// TempFailure(75) with the network hint.
 ///
-/// Companion to T-ER009, which drives the same failure through `FetchError`.
+/// Companion to `fetch_error_http_connection_refused_is_transient`, which drives the same failure through `FetchError`.
 #[tokio::test]
 async fn reqwest_connection_refused_classifies_as_temp_failure_with_network_hint() {
     let Some(err) = connection_refused_error("reqwest_connection_refused_classifies").await else {
@@ -179,7 +178,7 @@ async fn reqwest_connection_refused_classifies_as_temp_failure_with_network_hint
     assert!(e.to_string().contains("retry may succeed"), "{e}");
 }
 
-/// [T-SLC016] every non-2xx status is transient, including ones the shared
+/// Every non-2xx status is transient, including ones the shared
 /// table would read as terminal
 ///
 /// This is the one arm that departs from the shared HTTP-status table, and the

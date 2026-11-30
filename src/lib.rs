@@ -256,7 +256,7 @@ mod tests {
         write_output,
     };
 
-    /// [T-DRV001] A ready SIGINT beats a pending command.
+    /// A ready SIGINT beats a pending command.
     /// Paused time avoids waiting for the drain timeout.
     #[tokio::test(start_paused = true)]
     async fn drive_returns_the_received_signal() {
@@ -270,7 +270,7 @@ mod tests {
         assert_matches!(outcome, Outcome::Interrupted(InterruptSignal::Sigint));
     }
 
-    /// [T-DRV002] Interrupting a pending command sets the cancellation flag.
+    /// Interrupting a pending command sets the cancellation flag.
     #[tokio::test(start_paused = true)]
     async fn drive_interrupt_notifies_cancel_handle() {
         let (cancel, rx) = watch::channel(false);
@@ -286,7 +286,7 @@ mod tests {
         );
     }
 
-    /// [T-DRV003] A ready command beats a pending signal without setting cancellation.
+    /// A ready command beats a pending signal without setting cancellation.
     #[tokio::test]
     async fn drive_command_completion_wins_over_pending_signal() {
         let (cancel, rx) = watch::channel(false);
@@ -304,14 +304,14 @@ mod tests {
         );
     }
 
-    /// [T-INIT001] A second tracing initialization must not panic.
+    /// A second tracing initialization must not panic.
     #[test]
     fn init_tracing_is_idempotent() {
         init_tracing();
         init_tracing();
     }
 
-    /// [T-INIT002] A directive sets scout's level only as a global level or a
+    /// A directive sets scout's level only as a global level or a
     /// target covering `scout`. Other targets and unparsable directives do not.
     #[test]
     fn sets_scout_level_follows_env_filter_matching() {
@@ -342,7 +342,6 @@ mod tests {
         }
     }
 
-    /// [T-W001]
     #[test]
     fn write_output_appends_newline_when_missing() {
         let mut buf = Vec::new();
@@ -350,7 +349,7 @@ mod tests {
         assert_eq!(&buf, b"hello\n");
     }
 
-    /// [T-W002] write_output preserves single trailing newline
+    /// write_output preserves single trailing newline
     #[test]
     fn write_output_preserves_existing_newline() {
         let mut buf = Vec::new();
@@ -358,7 +357,7 @@ mod tests {
         assert_eq!(&buf, b"hello\n");
     }
 
-    /// [T-W003] BrokenPipe returns 0 and StorageFull returns 74 through the CLI
+    /// BrokenPipe returns 0 and StorageFull returns 74 through the CLI
     /// success writer in both output modes.
     #[test]
     fn emit_success_preserves_write_failure_exit_codes() {
@@ -389,7 +388,7 @@ mod tests {
         }
     }
 
-    /// [T-W004] Write-failure rendering produces JSON IO_ERROR, retryable=false.
+    /// Write-failure rendering produces JSON IO_ERROR, retryable=false.
     #[test]
     fn write_failure_is_an_envelope_under_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
@@ -400,7 +399,7 @@ mod tests {
         assert_eq!(parsed["error"]["retryable"], false);
     }
 
-    /// [T-W005] without `--json` a stdout write failure stays a plain line
+    /// Without `--json` a stdout write failure stays a plain line
     #[test]
     fn write_failure_is_a_plain_line_without_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
@@ -411,7 +410,7 @@ mod tests {
         );
     }
 
-    /// [T-W007] [T-W008] [T-W009] Both output modes report the
+    /// Both output modes report the
     /// observed signal and return its documented process status.
     #[test]
     fn interruption_output_reports_the_signal_and_exit_status() {
@@ -445,7 +444,7 @@ mod tests {
         }
     }
 
-    /// [T-W006] Usage/IO failures are non-retryable; temporary failures/timeouts
+    /// Usage/IO failures are non-retryable; temporary failures/timeouts
     /// are retryable in the bare-error envelope.
     #[test]
     fn bare_error_line_derives_retryable_from_the_code() {

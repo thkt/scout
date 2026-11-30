@@ -230,7 +230,8 @@ impl ScoutBuilder {
     /// a public-IP `with_dns` so the pre-flight `ssrf_check` still passes. This
     /// seam is test-only and never weakens the production guard — `from_env`
     /// keeps `build_default_clients`. The SSRF contract stays pinned by the
-    /// dedicated T-F017 / T-F072 `Fetcher::page` tests, not by this client.
+    /// dedicated `blocks_ssrf_to_localhost` and `fetch_blocks_dns_rebind_at_connect_time`
+    /// `Fetcher::page` tests, not by this client.
     #[cfg(test)]
     pub(super) fn with_fetch_http(mut self, client: Client) -> Self {
         self.fetch_http_override = Some(client);

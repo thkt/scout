@@ -142,7 +142,7 @@ mod tests {
 
     use super::*;
 
-    /// [T-GHT004] a null `topics` from GitHub reaches the envelope as `[]`
+    /// A null `topics` from GitHub reaches the envelope as `[]`
     ///
     /// Both input shapes are asserted because `#[serde(default)]` handles only
     /// the absent one. A parser that trusts arrays to be non-null indexes
@@ -165,7 +165,7 @@ mod tests {
         }
     }
 
-    /// [T-GHT002] only a listing array reads as a directory
+    /// Only a listing array reads as a directory
     ///
     /// The `Vec` in [`ContentsPayload::Directory`] is load-bearing for the
     /// reason given there. Narrowing it back to a bare `IgnoredAny` passes every
@@ -193,9 +193,9 @@ mod tests {
         }
     }
 
-    /// [T-GHT003] a file object still reads as a file
+    /// A file object still reads as a file
     ///
-    /// The companion to T-GHT002: tightening the other arm must not narrow this
+    /// The companion to `only_an_array_reads_as_a_directory`: tightening the other arm must not narrow this
     /// one. `content` is absent for blobs over GitHub's inline size limit, which
     /// is why it is `Option` — that case must stay a file.
     #[test]

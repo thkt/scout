@@ -69,7 +69,7 @@ mod tests {
         endpoint(&format!("<html><head>{head}</head></html>"), &page)
     }
 
-    /// [T-FX019] [T-FX020] [T-FX025] [T-FX029] Keep the trimmed, HTML-decoded spelling.
+    /// Keep the trimmed, HTML-decoded spelling.
     #[test]
     fn accepted_templates_preserve_the_announced_text() {
         let default_port = "https://developers.example.com:443/search?q={query}";
@@ -89,7 +89,7 @@ mod tests {
         }
     }
 
-    /// [T-FX021] [T-FX022] [T-FX028] Only the first tag of each name can supply its value.
+    /// Only the first tag of each name can supply its value.
     #[test]
     fn both_first_meta_tags_must_announce_a_get_search() {
         let valid = meta(TEMPLATE, "GET");
@@ -111,7 +111,7 @@ mod tests {
         }
     }
 
-    /// [T-FX023] [T-FX024] [T-FX026] Reject invalid or ambiguous URLs, different origins, and missing placeholders.
+    /// Reject invalid or ambiguous URLs, different origins, and missing placeholders.
     #[test]
     fn only_unambiguous_same_origin_query_templates_are_accepted() {
         for template in [
@@ -138,7 +138,7 @@ mod tests {
         }
     }
 
-    /// [T-FX027] The 2,048-byte limit also applies to multibyte text.
+    /// The 2,048-byte limit also applies to multibyte text.
     #[test]
     fn template_size_is_measured_in_bytes() {
         for suffix in ["x", "é"] {

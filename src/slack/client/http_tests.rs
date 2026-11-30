@@ -48,7 +48,7 @@ async fn render_complete_thread(server: &MockServer, url: SlackUrl, messages: &V
         .markdown
 }
 
-/// [T-SK001] [T-SK002] [T-SK003] A 429 or a successful HTTP response
+/// A 429 or a successful HTTP response
 /// carrying the ratelimited envelope supplies the same retry hint.
 #[traced_test]
 #[tokio::test(start_paused = true)]
@@ -92,7 +92,7 @@ async fn api_get_preserves_rate_limit_and_retry_after() {
     assert!(logs_contain("delay_ms=4000"));
 }
 
-/// [T-SK004] [T-SK031] [T-SK068] The HTTP status decides whether to read
+/// The HTTP status decides whether to read
 /// a Slack envelope. Only a well-formed envelope can carry a Slack API error.
 #[tokio::test(start_paused = true)]
 async fn api_get_distinguishes_error_envelopes_from_gateway_responses() {
@@ -139,7 +139,6 @@ async fn api_get_distinguishes_error_envelopes_from_gateway_responses() {
     }
 }
 
-/// [T-SK032]
 /// Setup: wiremock returns a 2xx whose body exceeds
 /// `MAX_API_RESPONSE_BYTES` (1 MiB), simulating a runaway Slack
 /// thread/channel response.
@@ -171,7 +170,7 @@ async fn api_get_once_oversized_body_returns_decode() {
     }
 }
 
-/// [T-SK040] conversations.info 200 with a null channel.name emits a WARN
+/// conversations.info 200 with a null channel.name emits a WARN
 /// before falling back to the raw channel ID. Without it the label-resolution
 /// degradation is silent to operators. The Err branch
 /// already warns; this covers the Ok-but-null path.
@@ -203,8 +202,9 @@ async fn resolve_channel_null_name_warns_then_falls_back() {
     assert!(logs_contain("WARN"));
 }
 
-/// [T-SK041] users.info 200 with a null user emits a WARN before falling back
-/// to the raw user ID. Mirrors T-SK040 for the user path.
+/// users.info 200 with a null user emits a WARN before falling back
+/// to the raw user ID. Mirrors
+/// `resolve_channel_null_name_warns_then_falls_back` for the user path.
 #[tokio::test]
 #[traced_test]
 async fn fetch_user_name_null_user_warns_then_falls_back() {
@@ -232,7 +232,7 @@ async fn fetch_user_name_null_user_warns_then_falls_back() {
     assert!(logs_contain("WARN"));
 }
 
-/// [T-SK042] conversations.replies pagination: a thread whose target message
+/// conversations.replies pagination: a thread whose target message
 /// lands on the second page (page 1 returns has_more:true + next_cursor) is
 /// still found. Without the pagination loop only page 1 is fetched, so a
 /// >200-reply thread loses the target and fetch_message reports "not found".
@@ -282,7 +282,7 @@ async fn fetch_replies_paginates_to_find_target_on_page_two() {
     );
 }
 
-/// [T-SK044] When distinct IDs exceed SLACK_MAX_USER_LOOKUPS, message authors
+/// When distinct IDs exceed SLACK_MAX_USER_LOOKUPS, message authors
 /// are kept in the lookup set ahead of mentions. Authors render on every
 /// message, so dropping one degrades visible output more than dropping a
 /// mention. Taking an arbitrary HashSet slice would evict authors
@@ -316,7 +316,7 @@ async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
     );
 }
 
-/// [T-SK045] conversations.replies repeats the thread parent as messages[0] on
+/// conversations.replies repeats the thread parent as messages[0] on
 /// every page. The pagination loop flat-extends pages, so a parent that recurs
 /// across pages arrives once per page: target selection removes only the
 /// first copy, leaving the rest as duplicate replies that inflate
@@ -373,7 +373,7 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),
-        "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in T-SK055)"
+        "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in fetch_slack_user_cap_and_boundary)"
     );
     let out = outcome.markdown;
     assert!(
@@ -387,7 +387,7 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
     );
 }
 
-/// [T-SK087] When the target message is missing *and* paging stopped at
+/// When the target message is missing *and* paging stopped at
 /// `SLACK_MAX_REPLY_PAGES`, the error says the thread was cut short.
 ///
 /// The two causes of a missing target are indistinguishable in the message
@@ -440,7 +440,7 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     );
 }
 
-/// [T-SK095] [T-SK096] Slack can answer `has_more: true` with an empty
+/// Slack can answer `has_more: true` with an empty
 /// `next_cursor` or with no `response_metadata` at all. The following page
 /// cannot be requested, so the replies fetched so far are returned and the
 /// thread is flagged truncated with a note naming the missing cursor.
@@ -506,7 +506,7 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
     ));
 }
 
-/// [T-SK097] When the target message is missing and paging stopped on a
+/// When the target message is missing and paging stopped on a
 /// missing cursor, the error names the missing cursor rather than the page cap.
 #[tokio::test]
 async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() {
@@ -542,7 +542,7 @@ async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() 
     assert_eq!(err.classify().kind, ErrorCode::NotFound);
 }
 
-/// [T-SK047] A message-permalink URL (no thread_ts) whose target has replies
+/// A message-permalink URL (no thread_ts) whose target has replies
 /// triggers the conversations.history reply_count probe; when reply_count > 0
 /// fetch_thread re-fetches the full thread via conversations.replies and marks
 /// the result as a thread, so the replies render. Covers the has_replies
@@ -578,13 +578,13 @@ async fn fetch_message_link_with_replies_fetches_thread() {
     );
 }
 
-/// [T-SK048] When distinct authors exceed SLACK_MAX_USER_LOOKUPS, the keep set
+/// When distinct authors exceed SLACK_MAX_USER_LOOKUPS, the keep set
 /// is fixed to first-occurrence (thread chronological) order rather than
 /// HashSet iteration order, so which authors resolve to names is reproducible
 /// across runs. A thread carrying SLACK_MAX_USER_LOOKUPS + 10 distinct authors
 /// keeps exactly the first 50 by message order; authors 50..59 are evicted and
-/// render as raw IDs. T-SK044 has only 3 authors « cap, so it never exercises
-/// this path.
+/// render as raw IDs. `fetch_message_prioritizes_authors_over_mentions_when_capping`
+/// has only 3 authors « cap, so it never exercises this path.
 #[tokio::test]
 async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
@@ -623,7 +623,7 @@ async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
     }
 }
 
-/// [T-SK049] A user mentioned in an early message who authors a later message is
+/// A user mentioned in an early message who authors a later message is
 /// kept as an author, not demoted to an evictable mention. The keep set is built
 /// in two passes — all authors first, then mentions — sharing one `seen` set, so
 /// the author role wins a dual-role ID's single slot. A single interleaved pass
@@ -674,7 +674,7 @@ async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
     );
 }
 
-/// [T-SK077] The api error internal_error is retried once and the second, successful
+/// The api error internal_error is retried once and the second, successful
 /// response returns
 ///
 /// `internal_error` classifies as TempFailure (per `SlackError::classify`'s
@@ -710,7 +710,7 @@ async fn api_error_internal_error_retries_once_then_succeeds() {
     );
 }
 
-/// [T-SK078] When the second page of conversations.replies answers invalid_cursor, the
+/// When the second page of conversations.replies answers invalid_cursor, the
 /// same cursor is retried and no partial thread returns
 ///
 /// `api_get`'s retry closure recaptures the same `params`, so a retry resends
@@ -762,7 +762,7 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
     );
 }
 
-/// [T-SK079] A transport error that is neither timeout nor transient is not retried and
+/// A transport error that is neither timeout nor transient is not retried and
 /// returns after one attempt
 ///
 /// A redirect loop is neither `is_timeout()` nor `is_transient_network()`,
@@ -809,11 +809,11 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     );
 }
 
-/// [T-SK080] A mid-stream body drop on a 2xx lands on Network and classifies as TempFailure
+/// A mid-stream body drop on a 2xx lands on Network and classifies as TempFailure
 ///
 /// A transport-IO drop must land in TempFailure (retriable), not Decode
-/// (schema drift, terminal). T-R004 covers the transient check that
-/// recognizes reqwest's io::Error source.
+/// (schema drift, terminal). `is_transient_network_recognizes_mid_stream_body_drop`
+/// covers the transient check that recognizes reqwest's io::Error source.
 #[tokio::test]
 async fn mid_stream_body_drop_classifies_as_temp_failure() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
@@ -835,7 +835,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
     join_server_thread(handle);
 }
 
-/// [T-SK081] A SlackClient read timeout becomes exit code 124 through ScoutError
+/// A SlackClient read timeout becomes exit code 124 through ScoutError
 ///
 /// The seam from a real HTTP timeout through to the process exit code:
 /// a `SlackClient::api_get_once` call whose request timeout fires must reach
@@ -878,7 +878,7 @@ async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
     );
 }
 
-/// [T-SK073] User and [T-SK074] channel enrichment each fall back after a
+/// User and channel enrichment each fall back after a
 /// single failed lookup. Required message requests have their own retry policy.
 #[tokio::test(start_paused = true)]
 async fn optional_name_lookups_do_not_retry_a_500() {
@@ -907,7 +907,7 @@ async fn optional_name_lookups_do_not_retry_a_500() {
     }
 }
 
-/// [T-SK094] `method_url` appends `/{method}` under the base path and each
+/// `method_url` appends `/{method}` under the base path and each
 /// param as a form-encoded pair, leaves no `?` without params, and does not
 /// double the `/` on a test base.
 #[test]

@@ -2,7 +2,7 @@ use std::assert_matches;
 
 use super::*;
 
-/// [T-GHH001] parse_repo accepts slug, HTTPS URL, subpath URL, and .git-suffixed variants
+/// parse_repo accepts slug, HTTPS URL, subpath URL, and .git-suffixed variants
 #[test]
 fn parse_repo_valid_formats() {
     for (input, owner, repo) in [
@@ -31,7 +31,7 @@ fn parse_repo_valid_formats() {
     }
 }
 
-/// [T-GHH002] parse_repo rejects empty, incomplete, and unsafe repository strings
+/// parse_repo rejects empty, incomplete, and unsafe repository strings
 #[test]
 fn parse_repo_rejects_invalid() {
     for input in [
@@ -47,7 +47,7 @@ fn parse_repo_rejects_invalid() {
     }
 }
 
-/// [T-GHH003] GitRef::parse accepts a normal branch-like ref
+/// GitRef::parse accepts a normal branch-like ref
 #[test]
 fn branch_like_ref_is_accepted() {
     assert_eq!(
@@ -56,7 +56,7 @@ fn branch_like_ref_is_accepted() {
     );
 }
 
-/// [T-GHH004] GitRef::parse rejects refs violating git-check-ref-format rules
+/// GitRef::parse rejects refs violating git-check-ref-format rules
 #[test]
 fn ref_violating_check_ref_format_is_rejected() {
     for input in [
@@ -83,7 +83,7 @@ fn ref_violating_check_ref_format_is_rejected() {
     }
 }
 
-/// [T-GHH005] RepoPath::parse accepts relative paths and embedded ".." inside filenames
+/// RepoPath::parse accepts relative paths and embedded ".." inside filenames
 #[test]
 fn relative_repo_paths_are_accepted() {
     for input in [
@@ -99,7 +99,7 @@ fn relative_repo_paths_are_accepted() {
     }
 }
 
-/// [T-GHH006] RepoPath::parse rejects absolute paths and ".." traversal segments
+/// RepoPath::parse rejects absolute paths and ".." traversal segments
 #[test]
 fn absolute_and_traversal_repo_paths_are_rejected() {
     for input in [
@@ -117,7 +117,7 @@ fn absolute_and_traversal_repo_paths_are_rejected() {
     }
 }
 
-/// [T-GHH007] encode_path percent-encodes reserved characters in path segments
+/// encode_path percent-encodes reserved characters in path segments
 #[test]
 fn encode_path_encodes_special_chars() {
     assert_eq!(encode_path("main?recursive=0"), "main%3Frecursive%3D0");
@@ -132,7 +132,6 @@ fn encode_path_encodes_special_chars() {
     assert!(encode_path("a;b").contains("%3B"));
 }
 
-/// [T-GHH008]
 #[test]
 fn encode_path_preserves_slashes_and_encodes_non_ascii() {
     assert_eq!(encode_path("feature/my-branch"), "feature/my-branch");
@@ -141,7 +140,7 @@ fn encode_path_preserves_slashes_and_encodes_non_ascii() {
     assert!(!encoded.contains("日本語"));
 }
 
-/// [T-GHH009] parse_line_range accepts range, open-ended, and first-N forms
+/// parse_line_range accepts range, open-ended, and first-N forms
 #[test]
 fn parse_line_range_valid() {
     assert_eq!(parse_line_range("1-80").unwrap(), (1, Some(80)));
@@ -149,7 +148,7 @@ fn parse_line_range_valid() {
     assert_eq!(parse_line_range("100").unwrap(), (1, Some(100)));
 }
 
-/// [T-GHH010] parse_line_range rejects zero start, inverted bounds, and zero count
+/// parse_line_range rejects zero start, inverted bounds, and zero count
 #[test]
 fn parse_line_range_invalid() {
     for input in ["0", "80-1", "0-10"] {
@@ -157,7 +156,6 @@ fn parse_line_range_invalid() {
     }
 }
 
-/// [T-GHH011][T-GHH012][T-GHH013][T-GHH027][T-GHH028][T-GHH030]
 #[test]
 fn numbered_range_and_total() {
     let content = "a\nb\nc\nd\ne";
@@ -174,7 +172,7 @@ fn numbered_range_and_total() {
     }
 }
 
-/// [T-GHH029] All rows use the width of the file's largest line number.
+/// All rows use the width of the file's largest line number.
 #[test]
 fn numbered_range_crosses_six_figures() {
     let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999, Some(100_001));
@@ -182,7 +180,7 @@ fn numbered_range_crosses_six_figures() {
     assert_eq!(text, " 99999\tx\n100000\tx\n100001\tx");
 }
 
-/// [T-GHH014][T-GE012][T-GE013] GitHub content accepts plain and wrapped base64.
+/// GitHub content accepts plain and wrapped base64.
 #[test]
 fn decode_content_handles_base64() {
     for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
@@ -190,7 +188,6 @@ fn decode_content_handles_base64() {
     }
 }
 
-/// [T-GHH017][T-GHH018][T-GHH019][T-GHH020][T-GHH021][T-GHH022][T-GHH023]
 #[test]
 fn filter_tree_paths_and_types() {
     let entries = [
@@ -251,7 +248,7 @@ fn filter_tree_paths_and_types() {
     );
 }
 
-/// [T-GHH024] is_valid_github_name accepts alphanumerics, hyphens, underscores, and dots
+/// is_valid_github_name accepts alphanumerics, hyphens, underscores, and dots
 #[test]
 fn is_valid_github_name_accepts_normal() {
     for name in ["facebook", "my-repo.js", "repo_name"] {
@@ -259,7 +256,7 @@ fn is_valid_github_name_accepts_normal() {
     }
 }
 
-/// [T-GHH025] is_valid_github_name rejects empty, "..", and names with special characters
+/// is_valid_github_name rejects empty, "..", and names with special characters
 #[test]
 fn is_valid_github_name_rejects_special() {
     for name in ["", "..", "repo?q", "repo#frag", "a/b"] {
@@ -267,7 +264,7 @@ fn is_valid_github_name_rejects_special() {
     }
 }
 
-/// [T-GHH031] `..` and `.` are refused as whole owner or repo segments
+/// `..` and `.` are refused as whole owner or repo segments
 ///
 /// These two are the only names a URL normalizer acts on, and `owner`/`repo`
 /// reach the request path without `encode_path`. Names that merely contain dots

@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-/// [T-C049] HTML parsing must not consume explicit non-HTML source syntax or whitespace;
+/// HTML parsing must not consume explicit non-HTML source syntax or whitespace;
 /// neither HTML heuristic may launch Chrome for these short responses.
 #[test]
 fn non_html_source_survives_normal_raw_markdown_and_json() {
@@ -56,7 +56,7 @@ fn non_html_source_survives_normal_raw_markdown_and_json() {
     }
 }
 
-/// [T-C050] HTML, XHTML and responses without a usable media type go through
+/// HTML, XHTML and responses without a usable media type go through
 /// HTML conversion, which decodes entities and suppresses script text.
 #[test]
 fn html_and_xhtml_still_convert() {
@@ -80,7 +80,7 @@ fn html_and_xhtml_still_convert() {
     }
 }
 
-/// [T-C051] Non-HTML source output must still neutralize YAML boundaries.
+/// Non-HTML source output must still neutralize YAML boundaries.
 #[test]
 fn non_html_source_keeps_yaml_output_defense() {
     for content_type in ["text/plain", "text/markdown", "application/xml"] {

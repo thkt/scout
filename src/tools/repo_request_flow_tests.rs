@@ -24,7 +24,7 @@ async fn assert_github_timeout(test_name: &str, command: Command) {
     assert_eq!(err.exit_code(), 124);
 }
 
-/// [T-TS020] Slow repo-tree requests return the command's timeout error.
+/// Slow repo-tree requests return the command's timeout error.
 #[tokio::test]
 async fn run_repo_tree_times_out_on_slow_github() {
     let cmd = Command::RepoTree(RepoTreeParams {
@@ -37,7 +37,7 @@ async fn run_repo_tree_times_out_on_slow_github() {
     assert_github_timeout("tools::t_185", cmd).await;
 }
 
-/// [T-TS021] Slow repo-read requests return the command's timeout error.
+/// Slow repo-read requests return the command's timeout error.
 #[tokio::test]
 async fn run_repo_read_times_out_on_slow_github() {
     let cmd = Command::RepoRead(RepoReadParams {
@@ -51,7 +51,7 @@ async fn run_repo_read_times_out_on_slow_github() {
     assert_github_timeout("tools::t_185_read", cmd).await;
 }
 
-/// [T-TS022] Slow repo-overview requests return the command's timeout error.
+/// Slow repo-overview requests return the command's timeout error.
 #[tokio::test]
 async fn run_repo_overview_times_out_on_slow_github() {
     let cmd = Command::RepoOverview(RepoOverviewParams {
@@ -61,7 +61,6 @@ async fn run_repo_overview_times_out_on_slow_github() {
     assert_github_timeout("tools::t_185_overview", cmd).await;
 }
 
-/// [T-TS009]
 #[tokio::test]
 async fn repo_overview_404_skips_remaining_apis() {
     let Some(server) = try_spawn_mock_server("tools::t_001").await else {
@@ -85,7 +84,7 @@ async fn repo_overview_404_skips_remaining_apis() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-/// [T-TS010] [T-HP001] All optional requests must be in flight together.
+/// All optional requests must be in flight together.
 /// If README needs a blob, the lists wait for its request and the blob waits
 /// for theirs: either sequential scheduling mistake stalls this fixture.
 #[tokio::test]

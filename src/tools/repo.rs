@@ -274,7 +274,7 @@ mod tests {
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
 
-    /// [T-TS040] Repo-read preserves ranked small-tree hints and not-found output;
+    /// Repo-read preserves ranked small-tree hints and not-found output;
     /// long-path work, raw tree limits (including directories) and a truncated
     /// tree omit hints.
     #[tokio::test]
@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    /// [T-TS041] Only the JSON envelope renders not-found candidates,
+    /// Only the JSON envelope renders not-found candidates,
     /// so a run that cannot show them must not spend the repo and tree requests.
     #[tokio::test]
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
@@ -462,7 +462,7 @@ mod tests {
         Some(output)
     }
 
-    /// [T-TS032] [T-TS037] [T-TS038] The command returns the same filtered
+    /// The command returns the same filtered
     /// issues and fixed failure notes in both output modes.
     #[tokio::test]
     async fn repo_overview_sections_match_in_markdown_and_json() {

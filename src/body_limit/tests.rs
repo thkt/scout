@@ -8,7 +8,7 @@ use crate::test_support::{
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-R013][T-BL001] Oversize is detected in the header or while reading chunks.
+/// Oversize is detected in the header or while reading chunks.
 #[tokio::test]
 async fn declared_and_streamed_sizes_enforce_the_same_cap() {
     const CAP: usize = 16;
@@ -28,7 +28,7 @@ async fn declared_and_streamed_sizes_enforce_the_same_cap() {
     }
 }
 
-/// [T-BL002] A body of exactly cap bytes returns in full
+/// A body of exactly cap bytes returns in full
 #[tokio::test]
 async fn body_of_exactly_cap_bytes_returns_in_full() {
     const CAP: usize = 16;
@@ -52,7 +52,7 @@ async fn body_of_exactly_cap_bytes_returns_in_full() {
     );
 }
 
-/// [T-R016] A close-delimited response returns only the diagnostic prefix.
+/// A close-delimited response returns only the diagnostic prefix.
 /// This checks returned length, not bytes consumed; the uncapped-read lint
 /// separately prevents replacing the bounded reader with Response::text().
 #[tokio::test]
@@ -79,7 +79,7 @@ async fn read_body_snippet_stops_at_the_limit() {
     join_server_thread(handle);
 }
 
-/// [T-R017] a body shorter than the limit comes back whole
+/// A body shorter than the limit comes back whole
 #[tokio::test]
 async fn read_body_snippet_returns_a_short_body_intact() {
     let Some(server) = try_spawn_mock_server("body_limit::snippet_short").await else {
@@ -102,7 +102,7 @@ async fn read_body_snippet_returns_a_short_body_intact() {
     assert_eq!(body, b"nope");
 }
 
-/// [T-BL003] The leading bytes the caller already read come first in the
+/// The leading bytes the caller already read come first in the
 /// result, and the cap counts them: head plus rest at cap returns whole, one
 /// byte more is rejected.
 #[tokio::test]
@@ -130,7 +130,7 @@ async fn bytes_already_read_count_toward_the_download_limit() {
     }
 }
 
-/// [T-BL004] A head already longer than the cap is rejected without reading
+/// A head already longer than the cap is rejected without reading
 /// the rest.
 #[tokio::test]
 async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {

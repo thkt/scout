@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-F052][T-F053] The first browser URL wins, even after unrelated log lines.
+/// The first browser URL wins, even after unrelated log lines.
 #[tokio::test]
 async fn stderr_selects_first_browser_url() {
     for url in [
@@ -18,7 +18,7 @@ async fn stderr_selects_first_browser_url() {
     }
 }
 
-/// [T-F054][T-F055] EOF without a browser URL and a failed stderr read are distinct errors.
+/// EOF without a browser URL and a failed stderr read are distinct errors.
 #[tokio::test]
 async fn stderr_reports_why_discovery_ended() {
     let eof = "chromium exited before announcing DevTools URL";

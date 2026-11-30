@@ -1,6 +1,5 @@
 use super::test_helpers::assert_bodies;
 
-/// [T-FC041] [T-FC042] [T-FC043] [T-FC044] [T-FC045] [T-FC046] [T-FC047]
 #[test]
 fn whitespace_depends_on_its_enclosing_element() {
     assert_bodies(&[

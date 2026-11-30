@@ -4,8 +4,9 @@ use crate::test_support::try_spawn_mock_server;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-TS017] repo_read: the --encoding hint reaches the decoder. Auto-detection
-/// rejects these windows-1252 bytes (T-GE018), so only the hint can decode them.
+/// repo_read: the --encoding hint reaches the decoder. Auto-detection
+/// rejects these windows-1252 bytes (`github::encoding::tests::rejection_and_retry_guidance`),
+/// so only the hint can decode them.
 #[tokio::test]
 async fn repo_read_decodes_with_encoding_hint() {
     let Some(server) = try_spawn_mock_server("tools::t_008").await else {
@@ -44,7 +45,7 @@ async fn repo_read_decodes_with_encoding_hint() {
     );
 }
 
-/// [T-TS018] repo_tree: --path filter is wired through RepoTreeParams to
+/// repo_tree: --path filter is wired through RepoTreeParams to
 /// filter_tree_entries; files outside the prefix are excluded from output.
 #[tokio::test]
 async fn repo_tree_path_filter_excludes_non_matching_files() {
@@ -91,7 +92,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
     );
 }
 
-/// [T-TS033] a malformed --lines is rejected before any GitHub request
+/// A malformed --lines is rejected before any GitHub request
 ///
 /// `parse_line_range` only ever inspects the string's shape — empty, a bad
 /// number, a zero start, an end below the start — so none of it needs the file.

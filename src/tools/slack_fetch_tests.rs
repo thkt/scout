@@ -117,7 +117,7 @@ async fn fetch_capped_thread(server: &MockServer, messages: Value) -> CommandOut
     .await
 }
 
-/// [T-SK046] [T-SK050] The target is on the first page; every page advertises another.
+/// The target is on the first page; every page advertises another.
 /// Without a conversations.info mount the channel also falls back to its ID.
 #[tokio::test]
 #[tracing_test::traced_test]
@@ -155,8 +155,8 @@ async fn request_count(server: &MockServer, path: &str) -> usize {
         .count()
 }
 
-/// [T-SK043] [T-SK051] Additional mentions exceed the fifty-user lookup budget.
-/// [T-SK055] Exactly fifty are all resolved.
+/// Additional mentions exceed the fifty-user lookup budget.
+/// Exactly fifty are all resolved.
 #[tokio::test]
 async fn fetch_slack_user_cap_and_boundary() {
     for (count, reasons) in [(100, [USERS].as_slice()), (60, &[USERS]), (50, &[])] {
@@ -170,8 +170,8 @@ async fn fetch_slack_user_cap_and_boundary() {
     }
 }
 
-/// [T-SK075] A failed users.info call retains the raw author and flags lookup failure.
-/// [T-SK076] A successful lookup stays undegraded.
+/// A failed users.info call retains the raw author and flags lookup failure.
+/// A successful lookup stays undegraded.
 #[tokio::test]
 async fn fetch_slack_users_info_distinguishes_success_and_failure() {
     for success in [false, true] {
@@ -198,7 +198,7 @@ async fn fetch_slack_users_info_distinguishes_success_and_failure() {
     }
 }
 
-/// [T-SK052] A single line over 100KB produces an inline byte-count note.
+/// A single line over 100KB produces an inline byte-count note.
 #[tokio::test]
 async fn fetch_slack_output_truncation_sets_degraded_reason() {
     let Some(server) = try_spawn_mock_server("tools::slack_output_trunc").await else {
@@ -208,7 +208,7 @@ async fn fetch_slack_output_truncation_sets_degraded_reason() {
     assert_degradation(&output, &[OUTPUT]);
 }
 
-/// [T-SK053] Both caps survive a cut inside a code fence; the resulting notes are outside code.
+/// Both caps survive a cut inside a code fence; the resulting notes are outside code.
 #[tokio::test]
 async fn fetch_slack_thread_cap_note_survives_output_truncation() {
     let Some(server) = try_spawn_mock_server("tools::slack_combo_cap").await else {
@@ -235,7 +235,7 @@ async fn fetch_slack_thread_cap_note_survives_output_truncation() {
     }
 }
 
-/// [T-SK054] A short healthy message gets neither a reason nor a Markdown note.
+/// A short healthy message gets neither a reason nor a Markdown note.
 #[tokio::test]
 async fn fetch_slack_without_caps_stays_undegraded() {
     let Some(server) = try_spawn_mock_server("tools::slack_no_cap").await else {
@@ -249,7 +249,7 @@ async fn fetch_slack_without_caps_stays_undegraded() {
     assert_degradation(&output, &[]);
 }
 
-/// [T-SK056] A surviving reply introduces a second delimiter. Both cap notes
+/// A surviving reply introduces a second delimiter. Both cap notes
 /// belong between frontmatter and the parent, before that reply separator.
 #[tokio::test]
 async fn fetch_slack_thread_and_users_caps_place_joined_preamble_after_frontmatter() {
@@ -272,7 +272,7 @@ async fn fetch_slack_thread_and_users_caps_place_joined_preamble_after_frontmatt
     assert!(note < separator);
 }
 
-/// [T-SK072] A real delayed response reaches the Slack timeout; the error states it once.
+/// A real delayed response reaches the Slack timeout; the error states it once.
 #[tokio::test]
 async fn fetch_slack_timeout_message_states_the_timeout_once() {
     let Some(server) = try_spawn_mock_server("tools::slack_timeout").await else {
@@ -312,7 +312,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     );
 }
 
-/// [T-SK092] `--js`, `--raw` and `--output` on a Slack permalink are usage
+/// `--js`, `--raw` and `--output` on a Slack permalink are usage
 /// errors, reported before the Slack token is read.
 #[tokio::test]
 async fn fetch_slack_rejects_page_rendering_flags() {
@@ -336,7 +336,7 @@ async fn fetch_slack_rejects_page_rendering_flags() {
     }
 }
 
-/// [T-SK057] Without a frontmatter terminator, the note opens the output
+/// Without a frontmatter terminator, the note opens the output
 /// and the fixture body remains present.
 #[test]
 fn insert_preamble_notes_prepends_when_frontmatter_absent() {
@@ -347,7 +347,7 @@ fn insert_preamble_notes_prepends_when_frontmatter_absent() {
     assert_eq!(out, "> Note: a cap note\n\na body with no frontmatter");
 }
 
-/// [T-HP005] A reply permalink promotes its target and keeps context in source order.
+/// A reply permalink promotes its target and keeps context in source order.
 #[tokio::test]
 async fn slack_reply_permalink_preserves_target_and_context() {
     let server = HttpFixture::start(&[

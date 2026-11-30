@@ -2,7 +2,6 @@ use std::assert_matches;
 
 use super::*;
 
-/// [T-FS004]
 #[tokio::test]
 async fn ssrf_blocks_dns_resolving_to_private_ip() {
     let resolver = StaticDnsResolver::single("127.0.0.1");
@@ -10,7 +9,6 @@ async fn ssrf_blocks_dns_resolving_to_private_ip() {
     assert_matches!(result, Err(FetchError::InternalHost));
 }
 
-/// [T-FS005]
 #[tokio::test]
 async fn ssrf_allows_dns_resolving_to_public_ip() {
     let resolver = StaticDnsResolver::single("8.8.8.8");
@@ -19,7 +17,6 @@ async fn ssrf_allows_dns_resolving_to_public_ip() {
     assert_eq!(validated.as_str(), "https://example.com/page");
 }
 
-/// [T-FS006]
 #[tokio::test]
 async fn ssrf_returns_error_on_dns_failure() {
     let resolver = FailingDnsResolver("lookup failed".into());
@@ -27,7 +24,6 @@ async fn ssrf_returns_error_on_dns_failure() {
     assert_matches!(result, Err(FetchError::DnsResolution(_)));
 }
 
-/// [T-FS007]
 #[tokio::test]
 async fn ssrf_skips_dns_for_ip_literals() {
     let resolver = StaticDnsResolver(vec![]);
@@ -35,11 +31,9 @@ async fn ssrf_skips_dns_for_ip_literals() {
     assert!(result.is_ok());
 }
 
-/// [T-FS013]
-///
 /// A domain resolving to zero addresses (NOERROR + empty A/AAAA) must fail
 /// closed: the `ValidatedUrl` "DNS-checked" invariant is unmet, so an
-/// empty address set must not yield `Ok`. T-FS007 above shows the IP
+/// empty address set must not yield `Ok`. `ssrf_skips_dns_for_ip_literals` above shows the IP
 /// literal path stays `Ok` with the same empty resolver.
 #[tokio::test]
 async fn ssrf_rejects_empty_dns_response() {
@@ -52,8 +46,6 @@ async fn ssrf_rejects_empty_dns_response() {
     );
 }
 
-/// [T-FS016]
-///
 /// The connect-time resolver must reject a host that resolves to a
 /// private IP and emit the `"blocked connect to private IP"` warn, which
 /// distinguishes a working guard from a connect failure that would also error.
@@ -70,8 +62,6 @@ async fn ssrf_resolver_blocks_connect_to_private_ip() {
     assert!(logs_contain("blocked connect to private IP"));
 }
 
-/// [T-FS017]
-///
 /// A host resolving to a public IP passes through, and the resolved address is
 /// returned for reqwest to dial.
 #[tokio::test]
@@ -91,7 +81,6 @@ async fn ssrf_resolver_allows_connect_to_public_ip() {
     );
 }
 
-/// [T-FS008]
 #[test]
 fn redact_strips_userinfo() {
     let url = "https://user:password@example.com/path";
@@ -101,14 +90,14 @@ fn redact_strips_userinfo() {
     assert!(safe.contains("example.com/path"));
 }
 
-/// [T-FS009] A URL without userinfo is returned verbatim.
+/// A URL without userinfo is returned verbatim.
 #[test]
 fn redact_preserves_clean_url() {
     let url = "https://example.com/path";
     assert_eq!(redact_url_credentials(url), url);
 }
 
-/// [T-FS010] userinfo with a username and no password is still stripped
+/// Userinfo with a username and no password is still stripped
 #[test]
 fn redact_handles_username_only() {
     let url = "https://admin@example.com/";
@@ -117,8 +106,6 @@ fn redact_handles_username_only() {
     assert!(safe.contains("example.com"));
 }
 
-/// [T-FS011]
-///
 /// Guards the `Display` impl directly so a future divergence between
 /// `RedactedLogUrl::fmt` and `redact_url_credentials` would be caught.
 #[test]
@@ -129,8 +116,6 @@ fn redacted_log_url_display_strips_userinfo() {
     assert!(formatted.contains("example.com/path"));
 }
 
-/// [T-FS014]
-///
 /// `url::Url::parse` rejects `file://user:pass@host/path` with `IdnaError`
 /// (file scheme has no userinfo grammar, so `user:pass@host` parses as an
 /// invalid host). The browser-subrequest log path
@@ -145,9 +130,7 @@ fn redact_falls_back_when_unparseable() {
     assert_eq!(safe, "[redacted-url]");
 }
 
-/// [T-FS015]
-///
-/// Fail-closed parse handling (T-FS014) must not over-redact: a `@` in the
+/// Fail-closed parse handling (`redact_falls_back_when_unparseable`) must not over-redact: a `@` in the
 /// path parses cleanly with an empty username, so the URL is returned
 /// verbatim instead of collapsing to `[redacted-url]`.
 #[test]

@@ -12,7 +12,7 @@ use crate::search::Lang;
 use crate::test_support::http_fixture::HttpFixture;
 use crate::test_support::try_spawn_mock_server;
 
-/// [T-HP002] Channel lookup overlaps the complete message/user-resolution pipeline.
+/// Channel lookup overlaps the complete message/user-resolution pipeline.
 #[tokio::test]
 async fn slack_fetch_overlaps_channel_and_message_resolution() {
     let server = HttpFixture::start(&[
@@ -56,7 +56,7 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
     );
 }
 
-/// [T-HP003] A missing message is NotFound even when name resolution would hang.
+/// A missing message is NotFound even when name resolution would hang.
 #[tokio::test]
 async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     let Some(server) = try_spawn_mock_server("hotpaths::missing_slack_target").await else {
@@ -100,7 +100,7 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     assert!(err.message().contains("1111111111.222222"));
 }
 
-/// [T-HP006] Research respects depth and search rank despite out-of-order HTTP completion.
+/// Research respects depth and search rank despite out-of-order HTTP completion.
 #[tokio::test]
 async fn research_preserves_rank_and_depth_through_real_clients() {
     let Some(server) = try_spawn_mock_server("hotpaths::research_rank").await else {

@@ -75,14 +75,14 @@ fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
     browser.assert_clean();
 }
 
-/// [T-BGC005] Explicit --js on XML launches the browser; outer timeout returns
+/// Explicit --js on XML launches the browser; outer timeout returns
 /// 124 and cleans owned PIDs/profile.
 #[test]
 fn outer_fetch_timeout_reaps_browser_descendant_and_profile() {
     run_cleanup(None, 124);
 }
 
-/// [T-BGC006] Explicit --js on XML launches the browser; both OS signals clean
+/// Explicit --js on XML launches the browser; both OS signals clean
 /// owned PIDs/profile after the 7s drain cutoff.
 #[test]
 fn signal_drain_cutoff_reaps_browser_descendant_and_profile() {

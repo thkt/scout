@@ -1,9 +1,14 @@
 //! OS-dependent transport for the SOCKS5 proxy: the listener accept loop, the
 //! upstream dial, and the bidirectional byte tunnel.
 //!
-//! T-201-13 covers the failure reply for a refused loopback dial and T-F088 the
-//! fallback to a later address with a tunnel over loopback. T-F089 to T-F091
-//! cover how the dial budget is shared, with a stand-in dialer and a paused
+//! `t201_13_upstream_dial_refused_replies_general_failure` covers the failure reply
+//! for a refused loopback dial and
+//! `refused_first_address_falls_back_to_the_next_validated_address` the fallback to
+//! a later address with a tunnel over loopback.
+//! `silent_first_address_gives_way_after_its_share_of_the_budget`,
+//! `refused_addresses_leave_their_time_to_the_remaining_ones`, and
+//! `many_silent_addresses_keep_a_two_second_wait_and_stop_at_the_budget` cover how
+//! the dial budget is shared, with a stand-in dialer and a paused
 //! clock. Accept faults and mid-stream tunnel resets require other real socket
 //! faults and are not covered. This layer is excluded from the global diff
 //! coverage gate; the parent protocol layer remains on it.

@@ -1,8 +1,8 @@
 use super::test_helpers::{article, assert_bodies, convert};
 
-/// [T-FC015] [T-FC016] [T-FC017] [T-FC019] [T-FC020] [T-FC083] Fence width and language.
-/// [T-FC021] [T-FC022] [T-FC027] [T-FC028] [T-FC034] [T-FC035] Literal backticks and backslashes.
-/// [T-FC037] [T-FC039] [T-FC040] [T-FC052] [T-FC053] [T-FC054] [T-FC055] Child and sibling whitespace.
+/// Fence width and language.
+/// Literal backticks and backslashes.
+/// Child and sibling whitespace.
 #[test]
 fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
     assert_bodies(&[
@@ -63,7 +63,7 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
     ]);
 }
 
-/// [T-FC024] A nested pre must stay inside its list item.
+/// A nested pre must stay inside its list item.
 #[test]
 fn li_pre_stays_in_the_same_item_as_the_list_marker() {
     let article = article("<ul><li>intro<pre><code>line1\nline2</code></pre></li></ul>");
@@ -101,7 +101,7 @@ fn li_pre_stays_in_the_same_item_as_the_list_marker() {
     }
 }
 
-/// [T-FC036] A backtick-led text node after an element child survives
+/// A backtick-led text node after an element child survives
 /// unescaped when its pre is nested inside another pre.
 #[test]
 fn backtick_led_text_in_a_nested_pre_survives_unescaped() {
@@ -120,7 +120,7 @@ fn backtick_led_text_in_a_nested_pre_survives_unescaped() {
     );
 }
 
-/// [T-FC038] Adjacent block children must not accumulate extra blank lines.
+/// Adjacent block children must not accumulate extra blank lines.
 #[test]
 fn adjacent_block_children_boundary_keeps_newlines_capped_at_two() {
     let article = article("<pre><div>ALPHA</div><div>BETA</div></pre>");

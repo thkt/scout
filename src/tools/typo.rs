@@ -104,7 +104,7 @@ mod tests {
     use std::iter::repeat_n;
     use tokio::time::{advance, timeout};
 
-    /// [T-TY010] A 400-character pool stops at entry seven and returns no hints.
+    /// A 400-character pool stops at entry seven and returns no hints.
     #[tokio::test]
     async fn long_path_pool_stops_at_work_limit() {
         let target = "a".repeat(400);
@@ -123,40 +123,40 @@ mod tests {
         within(distance).await && (distance == 0 || !within(distance - 1).await)
     }
 
-    /// [T-TY001] Identical strings match at distance 0.
+    /// Identical strings match at distance 0.
     #[tokio::test]
     async fn identical_strings_have_distance_zero() {
         assert!(matches_at_exactly("README.md", "README.md", 0).await);
         assert!(matches_at_exactly("", "", 0).await);
     }
 
-    /// [T-TY002] An empty string is as far from another as that one is long.
+    /// An empty string is as far from another as that one is long.
     #[tokio::test]
     async fn empty_input_returns_length() {
         assert!(matches_at_exactly("", "hello", 5).await);
         assert!(matches_at_exactly("hello", "", 5).await);
     }
 
-    /// [T-TY003] Swapping two adjacent characters costs 1.
+    /// Swapping two adjacent characters costs 1.
     #[tokio::test]
     async fn transposition_counts_as_one() {
         assert!(matches_at_exactly("REDAME", "README", 1).await);
         assert!(matches_at_exactly("ab", "ba", 1).await);
     }
 
-    /// [T-TY004] Replacing one character costs 1.
+    /// Replacing one character costs 1.
     #[tokio::test]
     async fn substitution_counts_as_one() {
         assert!(matches_at_exactly("kitten", "sitten", 1).await);
     }
 
-    /// [T-TY005] The classic kitten/sitting pair is at distance 3.
+    /// The classic kitten/sitting pair is at distance 3.
     #[tokio::test]
     async fn kitten_sitting_distance_three() {
         assert!(matches_at_exactly("kitten", "sitting", 3).await);
     }
 
-    /// [T-TY006] closest_matches: returns top-N filtered by max_distance
+    /// closest_matches: returns top-N filtered by max_distance
     #[tokio::test]
     async fn closest_matches_filters_by_distance() {
         let pool = ["ab", "abdc", "abcd", "a", "wxyz", "abce"];
@@ -171,7 +171,6 @@ mod tests {
         assert_eq!(closest_matches("abcd", pool, 3, 2).await, ["abcd", "abdc"]);
     }
 
-    /// [T-TY007]
     #[tokio::test]
     async fn closest_matches_empty_pool_returns_empty() {
         let pool: Vec<&str> = vec![];
@@ -179,7 +178,6 @@ mod tests {
         assert!(matches.is_empty());
     }
 
-    /// [T-TY008]
     #[tokio::test]
     async fn closest_matches_all_too_far_returns_empty() {
         let pool = ["totally-different.txt", "completely-unrelated.json"];
@@ -187,7 +185,7 @@ mod tests {
         assert!(matches.is_empty());
     }
 
-    /// [T-TY011] Unicode paths at 512/513 characters and empty-entry pools at
+    /// Unicode paths at 512/513 characters and empty-entry pools at
     /// 4,096/4,097 entries check cap boundaries and discard of prefix hints.
     #[tokio::test]
     async fn path_and_pool_limits_omit_hints_only_above_boundary() {
@@ -231,7 +229,7 @@ mod tests {
         assert!(closest_matches("abcd", ["abcd"], 3, 0).await.is_empty());
     }
 
-    /// [T-TY012] Matching yields on its first poll and times out after virtual
+    /// Matching yields on its first poll and times out after virtual
     /// time advances, with only one pool entry consumed.
     #[tokio::test(start_paused = true)]
     async fn timeout_interrupts_matching_in_progress() {

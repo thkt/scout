@@ -217,7 +217,7 @@ mod tests {
         help.to_string()
     }
 
-    /// [T-H012] repo-tree --help states that --pattern matches the whole
+    /// repo-tree --help states that --pattern matches the whole
     /// repo-relative path
     #[test]
     fn repo_tree_help_states_pattern_matches_the_repo_relative_path() {
@@ -232,7 +232,7 @@ mod tests {
         );
     }
 
-    /// [T-H013] repo-overview --help states the per-section item caps and the
+    /// repo-overview --help states the per-section item caps and the
     /// absence of pagination
     #[test]
     fn repo_overview_help_states_item_caps_and_no_pagination() {
@@ -288,23 +288,17 @@ mod tests {
             .collect()
     }
 
-    /// [T-H009] [T-H011] Each subcommand documents its
+    /// Each subcommand documents its
     /// environment and piped usage. Every printed example parses with the real CLI.
     #[test]
     fn help_examples_parse() {
         let mut checked = 0;
         for (name, env_key) in [
-            // [T-H001]
             ("search", "BRAVE_SEARCH_API_KEY"),
-            // [T-H002]
             ("fetch", "SLACK_TOKEN"),
-            // [T-H003]
             ("research", "BRAVE_SEARCH_API_KEY"),
-            // [T-H004]
             ("repo-tree", "GITHUB_TOKEN"),
-            // [T-H005]
             ("repo-read", "GITHUB_TOKEN"),
-            // [T-H006]
             ("repo-overview", "GITHUB_TOKEN"),
         ] {
             let help = help_text(name);
@@ -338,7 +332,7 @@ mod tests {
         );
     }
 
-    /// [T-P001] research --depth accepts valid range 1..=10 and rejects out-of-range
+    /// research --depth accepts valid range 1..=10 and rejects out-of-range
     #[test]
     fn research_depth_valid_range() {
         for val in ["1", "3", "10"] {
@@ -351,7 +345,6 @@ mod tests {
         }
     }
 
-    /// [T-S001]
     #[test]
     fn optional_positional_is_none_when_omitted() {
         let cli = Cli::try_parse_from(["scout", "search"])
