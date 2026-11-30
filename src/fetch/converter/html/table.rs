@@ -5,32 +5,31 @@ use dom_query::NodeRef;
 
 pub(super) fn render(table: NodeRef<'_>) -> String {
     let mut captions = Vec::new();
-    let mut headers = Vec::new();
-    let mut rows = Vec::new();
-    let mut decided = false;
+    let mut sourced = Vec::new();
     for child in table.children_it(false) {
         match tag(child).as_str() {
             "caption" => captions.push(trim(&children(child, false)).to_owned()),
-            "thead" => {
-                let mut thead = child.children_it(false).filter(|node| tag(*node) == "tr");
-                if let Some(row) = thead.next() {
-                    headers = cells(row);
-                    decided = true;
-                }
-                for row in thead {
-                    let row = cells(row);
-                    if !row.is_empty() {
-                        rows.push(row);
-                    }
-                }
-            }
-            "tbody" | "tfoot" => {
+            section @ ("thead" | "tbody" | "tfoot") => {
+                let in_thead = section == "thead";
                 for row in child.children_it(false).filter(|node| tag(*node) == "tr") {
-                    add_row(row, &mut decided, &mut headers, &mut rows);
+                    push_row(row, in_thead, &mut sourced);
                 }
             }
-            "tr" => add_row(child, &mut decided, &mut headers, &mut rows),
+            "tr" => push_row(child, false, &mut sourced),
             _ => {}
+        }
+    }
+    let header_index = sourced
+        .iter()
+        .position(|row| row.in_thead)
+        .or_else(|| sourced.first().filter(|row| row.all_headers).map(|_| 0));
+    let mut headers = Vec::new();
+    let mut rows = Vec::new();
+    for (index, row) in sourced.into_iter().enumerate() {
+        if Some(index) == header_index {
+            headers = row.values;
+        } else {
+            rows.push(row.values);
         }
     }
     let width = headers
@@ -56,28 +55,26 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
     block(out.trim_end_matches('\n'))
 }
 
-fn add_row(
-    row: NodeRef<'_>,
-    decided: &mut bool,
-    headers: &mut Vec<String>,
-    rows: &mut Vec<Vec<String>>,
-) {
+struct SourcedRow {
+    values: Vec<String>,
+    in_thead: bool,
+    all_headers: bool,
+}
+
+fn push_row(row: NodeRef<'_>, in_thead: bool, sourced: &mut Vec<SourcedRow>) {
     let values = cells(row);
     if values.is_empty() {
         return;
     }
-    if !*decided {
-        *decided = true;
-        let all_headers = row
-            .children_it(false)
-            .filter(|node| matches!(tag(*node).as_str(), "th" | "td"))
-            .all(|node| tag(node) == "th");
-        if all_headers {
-            *headers = values;
-            return;
-        }
-    }
-    rows.push(values);
+    let all_headers = row
+        .children_it(false)
+        .filter(|node| matches!(tag(*node).as_str(), "th" | "td"))
+        .all(|node| tag(node) == "th");
+    sourced.push(SourcedRow {
+        values,
+        in_thead,
+        all_headers,
+    });
 }
 
 fn cells(row: NodeRef<'_>) -> Vec<String> {

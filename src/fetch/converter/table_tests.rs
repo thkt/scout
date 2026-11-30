@@ -528,3 +528,60 @@ fn table_row_keeps_a_space_between_a_trailing_backslash_and_the_closing_pipe() {
         "a trailing backslash must not run into the closing pipe:\n{markdown}"
     );
 }
+
+/// [T-FC115] A later thead must not overwrite an earlier all-th row.
+#[test]
+fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
+    let article = article(
+        "<table><tr><th>Early</th><th>Row</th></tr>\
+            <thead><tr><th>Name</th><th>Age</th></tr></thead>\
+            <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
+    );
+
+    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let markdown = result.markdown();
+
+    assert!(
+        markdown.contains("| Name | Age |\n| --- | --- |\n| Early | Row |\n| Alice | 30 |"),
+        "the thead row must be the header and the earlier all-th row must \
+         stay as a data row in document order:\n{markdown}"
+    );
+}
+
+/// [T-FC116] A second thead must not overwrite the first thead's header.
+#[test]
+fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
+    let article = article(
+        "<table><thead><tr><th>First</th></tr></thead>\
+            <tbody><tr><td>a</td></tr></tbody>\
+            <thead><tr><th>Second</th></tr></thead>\
+            <tbody><tr><td>b</td></tr></tbody></table>",
+    );
+
+    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let markdown = result.markdown();
+
+    assert!(
+        markdown.contains("| First |\n| --- |\n| a |\n| Second |\n| b |"),
+        "the first thead row must be the header and the second thead row \
+         must stay as a data row in document order:\n{markdown}"
+    );
+}
+
+/// [T-FC117] A cell-less first thead row must not fix an empty header.
+#[test]
+fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
+    let article = article(
+        "<table><thead><tr></tr><tr><th>Name</th><th>Age</th></tr></thead>\
+            <tbody><tr><th>Bob</th><th>40</th></tr></tbody></table>",
+    );
+
+    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let markdown = result.markdown();
+
+    assert!(
+        markdown.contains("| Name | Age |\n| --- | --- |\n| Bob | 40 |"),
+        "the thead row with cells must be the header and the all-th body row \
+         must stay a data row:\n{markdown}"
+    );
+}
