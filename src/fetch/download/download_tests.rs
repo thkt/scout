@@ -34,7 +34,6 @@ async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, Fetch
     .await
 }
 
-/// [T-F009]
 #[tokio::test]
 async fn download_success_returns_html() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -54,7 +53,7 @@ async fn download_success_returns_html() {
     assert!(page.text.contains("hello"));
 }
 
-/// [T-F067] download flags `decode_uncertain` for a body that cannot be decoded
+/// download flags `decode_uncertain` for a body that cannot be decoded
 /// cleanly under its label and that detection refuses. Windows-1252
 /// smart quotes mislabeled as utf-8 are the realistic single-byte case: the body
 /// still comes back (best-effort lossy, exit 0), but the uncertain flag is set.
@@ -89,7 +88,7 @@ async fn download_flags_decode_uncertain_for_undecodable_body() {
     );
 }
 
-/// [T-F069] download recovers a mislabeled multi-byte body via detection and does
+/// download recovers a mislabeled multi-byte body via detection and does
 /// NOT flag `decode_uncertain`. Shift_JIS content mislabeled as utf-8
 /// is the recoverable case the reliability gate trusts.
 #[tokio::test]
@@ -123,7 +122,6 @@ async fn download_recovers_mislabeled_multibyte_without_uncertain() {
     );
 }
 
-/// [T-F010]
 #[tokio::test]
 async fn download_non_success_returns_status_error() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -150,7 +148,6 @@ async fn download_non_success_returns_status_error() {
     );
 }
 
-/// [T-F011]
 #[tokio::test]
 async fn download_too_large_body_rejected() {
     let oversized = "x".repeat(MAX_RESPONSE_BYTES + 1);
@@ -167,7 +164,7 @@ async fn download_too_large_body_rejected() {
     assert_matches!(result, Err(FetchError::TooLarge));
 }
 
-/// [T-F012] The text download rejects binary types, images included, with the
+/// The text download rejects binary types, images included, with the
 /// message research records as a failed URL's reason.
 #[tokio::test]
 async fn download_rejects_non_html_content_type() {
@@ -195,7 +192,6 @@ async fn download_rejects_non_html_content_type() {
     }
 }
 
-/// [T-F013]
 #[tokio::test]
 async fn redirect_to_private_ip_blocked() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -217,8 +213,8 @@ async fn redirect_to_private_ip_blocked() {
     );
 }
 
-/// [T-F014] a redirect to a public-looking host is blocked when DNS resolves it
-/// to a private IP — the case T-F013 (literal IP in Location) cannot reach, which
+/// A redirect to a public-looking host is blocked when DNS resolves it
+/// to a private IP — the case `redirect_to_private_ip_blocked` (literal IP in Location) cannot reach, which
 /// is why this test injects a resolver and calls `download` directly.
 #[tokio::test]
 async fn redirect_to_dns_private_ip_blocked() {
@@ -251,7 +247,7 @@ async fn redirect_to_dns_private_ip_blocked() {
     );
 }
 
-/// [T-F056] Redirect-cap warnings carry chain length, hop cap and final URL
+/// Redirect-cap warnings carry chain length, hop cap and final URL
 /// for diagnosing terminal redirect failures.
 #[tokio::test]
 #[tracing_test::traced_test]
@@ -283,7 +279,6 @@ async fn redirect_cap_exceeded_emits_calibration_warn() {
     assert!(logs_contain("final_url"));
 }
 
-/// [T-F016]
 #[tokio::test]
 async fn redirect_missing_location_header_returns_error() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -303,7 +298,7 @@ async fn redirect_missing_location_header_returns_error() {
     );
 }
 
-/// [T-F058][T-F059] Both HTTP codings are decompressed before charset decoding.
+/// Both HTTP codings are decompressed before charset decoding.
 #[tokio::test]
 async fn download_transparently_decodes_compressed_responses() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -334,7 +329,6 @@ async fn download_transparently_decodes_compressed_responses() {
     }
 }
 
-/// [T-F077]
 #[tokio::test]
 async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_ip_url() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
@@ -375,7 +369,7 @@ async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage
     .await
 }
 
-/// [T-F093] An image body over the response cap is rejected as too large.
+/// An image body over the response cap is rejected as too large.
 #[tokio::test]
 async fn download_image_too_large_body_rejected() {
     let mut oversized = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -397,7 +391,7 @@ async fn download_image_too_large_body_rejected() {
     assert_matches!(result, Err(FetchError::TooLarge));
 }
 
-/// [T-F094] The image path blocks a redirect to a literal private IP.
+/// The image path blocks a redirect to a literal private IP.
 #[tokio::test]
 async fn download_image_redirect_to_private_ip_blocked() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {

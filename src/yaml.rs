@@ -227,7 +227,7 @@ mod tests {
 
     use super::*;
 
-    /// [T-FC105] An unchanged, already-neutralized dangling fence needs no copy.
+    /// An unchanged, already-neutralized dangling fence needs no copy.
     #[test]
     fn truncation_borrows_uncut_neutralized_body() {
         let body = "---\n---\n\n```yaml\n***\nbody\n\n";
@@ -236,7 +236,6 @@ mod tests {
         assert_eq!(output, body);
     }
 
-    /// [T-FC003]
     #[test]
     fn escapes_yaml_special_chars() {
         assert_eq!(escape_yaml(r#"He said "hello""#), r#"He said \"hello\""#);
@@ -247,7 +246,6 @@ mod tests {
         assert_eq!(escape_yaml("null\0byte"), "nullbyte");
     }
 
-    /// [T-FC004]
     #[test]
     fn escapes_combined_special_chars() {
         assert_eq!(
@@ -256,13 +254,13 @@ mod tests {
         );
     }
 
-    /// [T-FC012] escape_yaml borrows input that needs no escaping (no allocation)
+    /// escape_yaml borrows input that needs no escaping (no allocation)
     #[test]
     fn escape_yaml_borrows_when_no_escape_needed() {
         assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
     }
 
-    /// [T-FC013] C0 characters outside `\0\n\r\t` pass through unescaped.
+    /// C0 characters outside `\0\n\r\t` pass through unescaped.
     /// ESC remains borrowed even though strict YAML rejects it as non-printable.
     #[test]
     fn escape_yaml_passes_control_characters_through() {
@@ -276,7 +274,7 @@ mod tests {
         assert_eq!(escape_yaml("bell\u{7}"), "bell\u{7}");
     }
 
-    /// [T-FC005] neutralize_yaml_markers rewrites bare ---/... lines to ***
+    /// neutralize_yaml_markers rewrites bare ---/... lines to ***
     #[test]
     fn neutralize_yaml_markers_rewrites_bare_doc_markers() {
         assert_eq!(
@@ -287,7 +285,7 @@ mod tests {
         assert_eq!(neutralize_yaml_markers("...\r"), "***");
     }
 
-    /// [T-FC006] neutralize_yaml_markers leaves indented and inline --- intact
+    /// neutralize_yaml_markers leaves indented and inline --- intact
     #[test]
     fn neutralize_yaml_markers_preserves_non_markers() {
         assert_eq!(neutralize_yaml_markers("  ---"), "  ---");
@@ -297,7 +295,7 @@ mod tests {
         assert_eq!(neutralize_yaml_markers("plain"), "plain");
     }
 
-    /// [T-FC007] neutralize_yaml_markers catches markers carrying inline content
+    /// neutralize_yaml_markers catches markers carrying inline content
     /// (`--- evil: true`), which a YAML parser still honors as a document start
     #[test]
     fn neutralize_yaml_markers_rewrites_marker_with_content() {
@@ -307,14 +305,15 @@ mod tests {
         assert_eq!(neutralize_yaml_markers("... bar"), "*** bar");
     }
 
-    /// [T-FC030]
     #[test]
     fn yaml_marker_after_unclosed_fence_is_still_rewritten() {
         assert_eq!(
             neutralize_yaml_markers_outside_fences("```yaml\n---\nfoo"),
             "```yaml\n***\nfoo"
         );
-        // T-C042's inline-code shape must trigger the conservative YAML fallback.
+        // The inline-code shape of
+        // `closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_output`
+        // must trigger the conservative YAML fallback.
         assert_eq!(
             neutralize_yaml_markers_outside_fences(
                 "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail"
@@ -323,7 +322,6 @@ mod tests {
         );
     }
 
-    /// [T-FC031]
     #[test]
     fn yaml_marker_inside_closed_fence_is_preserved() {
         assert_eq!(
@@ -332,7 +330,6 @@ mod tests {
         );
     }
 
-    /// [T-FC032]
     #[test]
     fn yaml_marker_outside_fence_is_rewritten() {
         assert_eq!(
@@ -341,7 +338,6 @@ mod tests {
         );
     }
 
-    /// [T-FC033]
     #[test]
     fn three_backtick_line_inside_four_backtick_fence_does_not_close_it() {
         assert_eq!(
@@ -350,8 +346,9 @@ mod tests {
         );
     }
 
-    /// [T-FC100] Field-level truncation only; T-FC104 checks the closed
-    /// frontmatter after the caller's output cap.
+    /// Field-level truncation only;
+    /// `a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body` checks the
+    /// closed frontmatter after the caller's output cap.
     #[test]
     fn truncates_title_over_the_cap() {
         let long_title = "A".repeat(10_000);
@@ -364,7 +361,7 @@ mod tests {
         );
     }
 
-    /// [T-FC102] Truncate before escaping so a cut cannot split a doubled
+    /// Truncate before escaping so a cut cannot split a doubled
     /// backslash and escape the closing scalar quote.
     #[test]
     fn truncated_all_escapable_value_still_closes_the_quote() {
@@ -397,7 +394,6 @@ mod tests {
         );
     }
 
-    /// [T-FC103]
     #[test]
     fn value_within_the_cap_is_not_truncated_and_carries_no_ellipsis() {
         let title = "A plain title well under any byte cap";

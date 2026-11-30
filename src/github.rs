@@ -329,7 +329,8 @@ impl fmt::Display for PerPage {
     }
 }
 
-/// `API_BASE` parsed. The literal is an `https` URL, which T-GHH032 pins.
+/// `API_BASE` parsed. The literal is an `https` URL, which
+/// `http_tests::production_base_url_is_https` pins.
 fn api_base() -> Url {
     Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }

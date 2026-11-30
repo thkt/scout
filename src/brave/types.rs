@@ -50,13 +50,11 @@ impl WebSearchResponse {
     }
 }
 
-// T-BT### = Brave Types module-internal tests (serde deserialization coverage).
-// See `crate::test_support` for the id convention itself.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// [T-BT001] WebSearchResponse parses results from minimal payload
+    /// WebSearchResponse parses results from minimal payload
     #[test]
     fn parses_minimal_results() {
         let body = r#"{
@@ -74,7 +72,6 @@ mod tests {
         assert_eq!(results[0].description, "snippet");
     }
 
-    /// [T-BT002]
     #[test]
     fn tolerates_missing_description() {
         let body = r#"{
@@ -90,7 +87,7 @@ mod tests {
         assert_eq!(results[0].description, "");
     }
 
-    /// [T-BT004] WebSearchResponse tolerates unknown extra fields
+    /// WebSearchResponse tolerates unknown extra fields
     #[test]
     fn tolerates_unknown_fields() {
         let body = r#"{
@@ -109,7 +106,7 @@ mod tests {
         assert_eq!(results[0].url, "https://a.com");
     }
 
-    /// [T-BT005] a 200 without `web` warns before reporting zero results
+    /// A 200 without `web` warns before reporting zero results
     ///
     /// `classify_response` has already rejected error statuses, so this shape
     /// means Brave's response moved. Without the warn it is indistinguishable
@@ -126,9 +123,9 @@ mod tests {
         );
     }
 
-    /// [T-BT006] a genuine empty result set stays quiet
+    /// A genuine empty result set stays quiet
     ///
-    /// The companion to T-BT005: warning on every zero-result search would make
+    /// The companion to `missing_web_object_warns`: warning on every zero-result search would make
     /// the signal worthless.
     #[tracing_test::traced_test]
     #[test]
@@ -143,7 +140,7 @@ mod tests {
         );
     }
 
-    /// [T-BT007] a result missing `url` or `title` fails the whole parse
+    /// A result missing `url` or `title` fails the whole parse
     ///
     /// Only `description` carries `#[serde(default)]`, so one malformed entry
     /// costs the entire response rather than itself. Pinned because it is a

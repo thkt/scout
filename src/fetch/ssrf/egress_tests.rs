@@ -1,6 +1,5 @@
 use super::*;
 
-/// [T-FS022][T-FS023][T-FS024][T-FS027][T-FS029][T-FS031]
 #[test]
 fn first_available_proxy_wins_and_stops_further_lookups() {
     let keys = [
@@ -27,7 +26,7 @@ fn first_available_proxy_wins_and_stops_further_lookups() {
     }
 }
 
-/// [T-FS025][T-FS026] Blank settings fall through to the next nonblank value.
+/// Blank settings fall through to the next nonblank value.
 #[test]
 fn skips_blank_proxy_values() {
     for fallback in [None, Some("http://proxy.example:8080")] {

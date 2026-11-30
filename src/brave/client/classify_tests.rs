@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-BRC007] is_degradable is true exactly for TempFailure/Timeout infra faults.
+/// is_degradable is true exactly for TempFailure/Timeout infra faults.
 #[test]
 fn temp_failure_variants_are_degradable() {
     let cases: Vec<BraveError> = vec![
@@ -16,9 +16,10 @@ fn temp_failure_variants_are_degradable() {
     }
 }
 
-/// [T-BRC008] is_degradable is false for config, data, internal, and Unknown
+/// is_degradable is false for config, data, internal, and Unknown
 /// variants. The `Api { code: 304 }` case, which classifies as Unknown per the
-/// shared status table (T-ER034), propagates rather than degrading.
+/// shared status table (`http_status_table_is_answered_identically_across_backends`),
+/// propagates rather than degrading.
 #[test]
 fn non_temp_failure_variants_are_not_degradable() {
     let cases: Vec<BraveError> = vec![
@@ -39,7 +40,7 @@ fn non_temp_failure_variants_are_not_degradable() {
     }
 }
 
-/// [T-BRC009] A `reqwest::Error` converts through `From` (which strips the
+/// A `reqwest::Error` converts through `From` (which strips the
 /// request URL) and a connect-refused error classifies as TempFailure.
 #[tokio::test]
 async fn reqwest_error_conversion_classifies_as_temp_failure() {

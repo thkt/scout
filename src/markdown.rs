@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use crate::yaml::{ReportBody, finish_report_body};
 
-    /// [T-MD038] Literal completion controls: widths, decoy closes, indentation,
+    /// Literal completion controls: widths, decoy closes, indentation,
     /// invalid info, CR/CRLF and trailing tabs.
     #[test]
     fn report_body_preserves_body_and_adds_only_a_valid_close() {
@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    /// [T-MD001] [T-MD002] [T-MD003] [T-MD004] Visible text and destinations differ on pipes.
+    /// Visible text and destinations differ on pipes.
     #[test]
     fn escapes_link_delimiters_in_text_and_destinations() {
         for (source, expected) in [
@@ -334,14 +334,14 @@ mod tests {
         assert_eq!(md_link("x|y", "http://e/a|b"), r"[x\|y](http://e/a|b)");
     }
 
-    /// [T-MD005] sanitize_heading replaces newlines with spaces
+    /// sanitize_heading replaces newlines with spaces
     #[test]
     fn sanitize_heading_replaces_newlines() {
         assert_eq!(sanitize_heading("line1\nline2\rline3"), "line1 line2 line3");
         assert_eq!(sanitize_heading("no newlines"), "no newlines");
     }
 
-    /// [T-MD011] sanitize_heading borrows input without newlines (no allocation)
+    /// sanitize_heading borrows input without newlines (no allocation)
     #[test]
     fn sanitize_heading_borrows_when_no_newline() {
         assert_matches!(sanitize_heading("plain heading"), Cow::Borrowed(_));
@@ -351,78 +351,64 @@ mod tests {
     #[test]
     fn shift_headings_preserves_markdown_structure() {
         for (input, levels, expected) in [
-            // [T-MD006]
             (
                 "# H1\n## H2\nParagraph\n### H3",
                 3,
                 "#### H1\n##### H2\nParagraph\n###### H3",
             ),
-            // [T-MD008]
             (
                 "# Real heading\n```\n# comment in code\n```\n## Another heading",
                 2,
                 "### Real heading\n```\n# comment in code\n```\n#### Another heading",
             ),
-            // [T-MD013]
             (
                 "#include <stdio.h>\n# Real heading\n#123 issue ref\n## Also real",
                 2,
                 "#include <stdio.h>\n### Real heading\n#123 issue ref\n#### Also real",
             ),
-            // [T-MD021]
             (
                 "Title\n=====\n\nBody\n\nSection\n-------\n\nmore",
                 2,
                 "### Title\n\nBody\n\n#### Section\n\nmore",
             ),
-            // [T-MD024]
             (
                 "```\nTitle\n=====\n```\n# Real",
                 2,
                 "```\nTitle\n=====\n```\n### Real",
             ),
-            // [T-MD025]
             ("Deep\n----", 5, "###### Deep"),
-            // [T-MD026]
             (
                 "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n# Heading",
                 2,
                 "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n### Heading",
             ),
-            // [T-MD027]
             ("---\n\n# Heading", 2, "---\n\n### Heading"),
-            // [T-MD010]
             (
                 "##### H5\n###### H6\n# H1",
                 2,
                 "###### H5\n###### H6\n### H1",
             ),
-            // [T-MD030]
             (
                 "````\n```\ncontent\n````\n## After",
                 2,
                 "````\n```\ncontent\n````\n#### After",
             ),
-            // [T-MD035] An indented fence protects the heading inside it.
+            // An indented fence protects the heading inside it.
             (
                 "    ```\n# not a heading\n    ```\n# heading\n",
                 1,
                 "    ```\n# not a heading\n    ```\n## heading",
             ),
-            // [T-MD023] An ATX heading above dashes cannot become setext.
+            // An ATX heading above dashes cannot become setext.
             ("# Already ATX\n---", 2, "### Already ATX\n---"),
         ] {
             assert_eq!(shift_headings(input, levels), expected, "{input:?}");
         }
 
         for (input, levels) in [
-            // [T-MD007]
             ("# Title\nBody", 0),
-            // [T-MD009]
             ("No headings here\nJust text", 3),
-            // [T-MD022]
             ("Para\n\n---\n\nNext", 2),
-            // [T-MD031]
             ("````\n```\n## Not a heading\n````", 2),
             ("- item\n---", 2),
             ("> quote\n---", 2),
@@ -432,14 +418,14 @@ mod tests {
         }
     }
 
-    /// [T-MD014] md_link renders a clickable link for http/https targets
+    /// md_link renders a clickable link for http/https targets
     #[test]
     fn md_link_renders_safe_scheme() {
         assert_eq!(md_link("A", "https://a.com"), "[A](https://a.com)");
         assert_eq!(md_link("A", "http://a.com"), "[A](http://a.com)");
     }
 
-    /// [T-MD015] md_link neutralizes javascript:/data: targets to inert text
+    /// md_link neutralizes javascript:/data: targets to inert text
     #[test]
     fn md_link_neutralizes_unsafe_scheme() {
         assert_eq!(
@@ -452,7 +438,7 @@ mod tests {
         );
     }
 
-    /// [T-MD016] md_link fails closed on scheme obfuscation (case, leading space)
+    /// md_link fails closed on scheme obfuscation (case, leading space)
     #[test]
     fn md_link_unsafe_scheme_obfuscation_fails_closed() {
         assert_eq!(
@@ -462,13 +448,13 @@ mod tests {
         assert_eq!(md_link("x", " javascript:1"), "x ( javascript:1)");
     }
 
-    /// [T-MD017] md_link escapes link syntax in the visible text
+    /// md_link escapes link syntax in the visible text
     #[test]
     fn md_link_escapes_text() {
         assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
     }
 
-    /// [T-MD018] md_link routes a newline-bearing URL to the inert branch so it
+    /// md_link routes a newline-bearing URL to the inert branch so it
     /// cannot break out of `[](…)` and inject Markdown
     #[test]
     fn md_link_newline_in_url_cannot_break_out() {
@@ -478,7 +464,7 @@ mod tests {
         assert_eq!(out, "x (https://a.com ## Injected)");
     }
 
-    /// [T-MD012] [T-MD019] [T-MD020] [T-MD036] [T-MD037] Cut at a full line when possible
+    /// Cut at a full line when possible
     /// and at a UTF-8 character boundary otherwise. The note counts the bytes actually shown.
     #[test]
     fn truncation_preserves_the_expected_prefix_and_byte_counts() {
@@ -517,7 +503,6 @@ mod tests {
         }
     }
 
-    /// [T-MD028] [T-MD029] [T-MD032] [T-MD033] [T-MD034]
     #[test]
     fn fence_width_and_opening_marker() {
         assert_eq!(fence_delimiter("some ```` text"), "`````");

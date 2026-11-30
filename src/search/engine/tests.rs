@@ -33,7 +33,7 @@ fn report(query: &str, fetched_pages: Vec<FetchResult>) -> ResearchReport<'_> {
     }
 }
 
-/// [T-SE003] Failed URLs precede sources.
+/// Failed URLs precede sources.
 #[test]
 fn format_report_includes_sections() {
     let mut report = report("test query", vec![]);
@@ -51,7 +51,7 @@ fn format_report_includes_sections() {
     );
 }
 
-/// [T-SE007] [T-SE013] Empty reports retain the sanitized heading and zero-result marker.
+/// Empty reports retain the sanitized heading and zero-result marker.
 #[test]
 fn format_report_marks_zero_results_in_sources() {
     for (query, heading) in [
@@ -65,7 +65,7 @@ fn format_report_marks_zero_results_in_sources() {
     }
 }
 
-/// [T-SE010] A source URL with a non-http scheme stays inert.
+/// A source URL with a non-http scheme stays inert.
 #[test]
 fn format_report_neutralizes_javascript_source_url() {
     let mut report = report("q", vec![]);
@@ -78,7 +78,7 @@ fn format_report_neutralizes_javascript_source_url() {
     assert!(text.contains("Evil (javascript:"), "{text}");
 }
 
-/// [T-SE004] Fetched pages nest both heading levels.
+/// Fetched pages nest both heading levels.
 #[test]
 fn format_report_includes_fetched_pages() {
     let body = "# Example Page\n\n## Section\n\nSome content here.";
@@ -88,7 +88,7 @@ fn format_report_includes_fetched_pages() {
     assert!(text.contains("## Fetched Pages\n\n### https://example.com\n\n#### Example Page\n\n##### Section\n\nSome content here."), "{text}");
 }
 
-/// [T-SE011] [T-F070] A flagged page contributes one inline note and one envelope reason.
+/// A flagged page contributes one inline note and one envelope reason.
 #[test]
 fn format_report_prepends_decode_uncertain_note() {
     let note = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
@@ -119,7 +119,7 @@ fn format_report_prepends_decode_uncertain_note() {
     }
 }
 
-/// [T-SE005] The truncation note reports both byte counts.
+/// The truncation note reports both byte counts.
 #[test]
 fn format_report_truncates_long_pages() {
     let total = MAX_PAGE_BYTES + 2_000;
@@ -133,7 +133,7 @@ fn format_report_truncates_long_pages() {
     );
 }
 
-/// [T-SE015] Research timeouts must not repeat the error prefix.
+/// Research timeouts must not repeat the error prefix.
 /// A public pre-flight resolver and loopback HTTP client bypass only the mock
 /// connection guard; otherwise SSRF rejection would mask the timeout.
 #[tokio::test]
@@ -183,7 +183,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     );
 }
 
-/// [T-SE019] Two hand-built pages keep their four fenced blocks as four code
+/// Two hand-built pages keep their four fenced blocks as four code
 /// blocks with their own text, and the second page's URL heading parses as a
 /// heading rather than as text inside the first page's fence.
 #[test]
@@ -241,7 +241,7 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
     );
 }
 
-/// [T-SE020] Preserve a heading inside a wider fence and shift the one after it.
+/// Preserve a heading inside a wider fence and shift the one after it.
 #[test]
 fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
     let page = page(
@@ -262,7 +262,7 @@ fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
     );
 }
 
-/// [T-FC088] A hand-built unclosed four-backtick fence with a shorter decoy
+/// A hand-built unclosed four-backtick fence with a shorter decoy
 /// is truncated and contains no bare YAML marker afterward.
 /// The fixture bypasses initial neutralization and has no matching close.
 #[test]
@@ -285,7 +285,7 @@ fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_l
     );
 }
 
-/// [T-SE018] Failed URL and reason both require inline escaping; neither is
+/// Failed URL and reason both require inline escaping; neither is
 /// a link target where `|` could safely remain unescaped.
 #[test]
 fn failed_url_line_escapes_url_and_reason_alike() {
@@ -307,7 +307,7 @@ fn failed_url_line_escapes_url_and_reason_alike() {
     );
 }
 
-/// [T-SE023] Literal close/next-page/Failed URLs/Sources boundaries after a cut;
+/// Literal close/next-page/Failed URLs/Sources boundaries after a cut;
 /// both fence characters, widths, decoy closes and YAML markers.
 #[test]
 fn truncated_fences_keep_research_sections_independent() {
@@ -343,7 +343,7 @@ fn truncated_fences_keep_research_sections_independent() {
     }
 }
 
-/// [T-SE021] Research must not reinterpret plain-text headings or consume blank lines.
+/// Research must not reinterpret plain-text headings or consume blank lines.
 #[test]
 fn format_report_preserves_plain_text_literals() {
     let text = report(

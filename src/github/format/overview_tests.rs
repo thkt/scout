@@ -59,7 +59,7 @@ fn overview_with_readme(readme: &str) -> String {
     .markdown()
 }
 
-/// [T-GF006] [T-GF007] Absent metadata omits rows and optional sections.
+/// Absent metadata omits rows and optional sections.
 #[test]
 fn overview_metadata_and_empty_sections() {
     let minimal = RepoInfo {
@@ -97,7 +97,7 @@ fn overview_metadata_and_empty_sections() {
     );
 }
 
-/// [T-GF010] [T-GF011] [T-GF012] Each populated section prints its own row.
+/// Each populated section prints its own row.
 #[test]
 fn overview_list_rows_show_optional_details() {
     let mut report = overview();
@@ -131,7 +131,7 @@ fn overview_list_rows_show_optional_details() {
     assert!(report.markdown().ends_with("\n\n## Recent Issues\n\n- [#5](https://github.com/o/r/issues/5) Bug \\(bug, urgent\\) — @reporter\n\n"));
 }
 
-/// [T-GF015] [T-GF016] [T-GF017] Escape each field independently.
+/// Escape each field independently.
 #[test]
 fn overview_escapes_metadata_and_description() {
     for (field, input, expected) in [
@@ -153,7 +153,7 @@ fn overview_escapes_metadata_and_description() {
     }
 }
 
-/// [T-GF018] [T-GF019] Link syntax in an issue or pull title remains text.
+/// Link syntax in an issue or pull title remains text.
 #[test]
 fn overview_escapes_titles_under_their_list_headings() {
     let mut report = overview();
@@ -192,7 +192,6 @@ fn parse_shown_bytes(output: &str) -> usize {
         .expect("shown bytes should be a number")
 }
 
-/// [T-GF008] [T-GF020] [T-GF021] [T-GF022] [T-GF023] [T-GF024] [T-GF025]
 /// The README limit counts original bytes and prefers a complete source line.
 #[test]
 fn readme_byte_and_line_boundaries() {
@@ -230,7 +229,7 @@ fn readme_byte_and_line_boundaries() {
     }
 }
 
-/// [T-GF013] [T-GF014] [T-GF036] Only the README's own headings shift.
+/// Only the README's own headings shift.
 #[test]
 fn readme_headings_and_truncation_note() {
     let body = "# Getting Started\n## Install\nRun `cargo install`\n### Config";
@@ -250,7 +249,7 @@ fn readme_headings_and_truncation_note() {
     }
 }
 
-/// [T-GF044] [T-GF045] [T-GF046] [T-GF047] A closed code fence preserves YAML markers.
+/// A closed code fence preserves YAML markers.
 #[test]
 fn readme_markers_in_prose_and_fences() {
     let padding = make_readme_bytes(MAX_README_BYTES + 1_000);
@@ -323,7 +322,7 @@ fn assert_overview_lists(output: &str, prefix: &str) {
     );
 }
 
-/// [T-GF049] [T-GF050] Container syntax adds no closing fence in either size regime.
+/// Container syntax adds no closing fence in either size regime.
 #[test]
 fn container_fences_keep_the_readme_separate_from_lists() {
     let line = "ordinary text\n";
@@ -363,7 +362,7 @@ fn container_fences_keep_the_readme_separate_from_lists() {
     }
 }
 
-/// [T-GF048] Literal boundaries after cut fences. Keep the conservative
+/// Literal boundaries after cut fences. Keep the conservative
 /// whole-body YAML fallback.
 #[test]
 fn truncated_fences_keep_overview_sections_independent() {

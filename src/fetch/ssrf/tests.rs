@@ -2,7 +2,6 @@ use std::assert_matches;
 
 use super::*;
 
-/// [T-FS001]
 #[test]
 fn validate_url_accepts_valid() {
     for url in [
@@ -15,7 +14,6 @@ fn validate_url_accepts_valid() {
     }
 }
 
-/// [T-FS002]
 #[test]
 fn validate_url_rejects_bad_scheme() {
     for url in ["ftp://example.com", "file:///tmp/test", "not-a-url"] {
@@ -23,7 +21,6 @@ fn validate_url_rejects_bad_scheme() {
     }
 }
 
-/// [T-FS003]
 #[test]
 fn validate_url_rejects_internal_hosts() {
     for url in [
@@ -66,10 +63,8 @@ fn validate_url_rejects_internal_hosts() {
     }
 }
 
-/// [T-FS012]
-///
-/// CGN block is 100.64.0.0/10 (100.64.0.0–100.127.255.255). T-FS003 covers
-/// the inside of the range; this test guards the fence-post on both ends so
+/// CGN block is 100.64.0.0/10 (100.64.0.0–100.127.255.255).
+/// `validate_url_rejects_internal_hosts` covers the inside of the range; this test guards the fence-post on both ends so
 /// a one-octet shift in `is_cgn` cannot pass silently. The neighbors are
 /// public IPs and must be allowed by `validate_url_sync` (DNS-free pre-check).
 #[test]
@@ -85,7 +80,6 @@ fn validate_url_allows_cgn_boundary_neighbors() {
     }
 }
 
-/// [T-FS018]
 #[tokio::test]
 async fn proxied_mode_validates_a_public_domain_url_without_consulting_the_dns_resolver_failingdnsresolver_still_returns_ok()
  {
@@ -102,7 +96,6 @@ async fn proxied_mode_validates_a_public_domain_url_without_consulting_the_dns_r
     );
 }
 
-/// [T-FS019]
 #[tokio::test]
 async fn proxied_mode_rejects_a_literal_private_ip_url_with_internalhost() {
     let resolver = FailingDnsResolver("lookup failed".into());
@@ -119,7 +112,6 @@ async fn proxied_mode_rejects_a_literal_private_ip_url_with_internalhost() {
     );
 }
 
-/// [T-FS020]
 #[tokio::test]
 async fn proxied_mode_rejects_a_localhost_domain_url_with_internalhost() {
     let resolver = FailingDnsResolver("lookup failed".into());
@@ -136,7 +128,7 @@ async fn proxied_mode_rejects_a_localhost_domain_url_with_internalhost() {
     );
 }
 
-/// [T-FS028] A private IPv4 embedded in a NAT64 or 6to4 address is blocked;
+/// A private IPv4 embedded in a NAT64 or 6to4 address is blocked;
 /// the same prefixes around a public IPv4 are allowed.
 #[test]
 fn validate_url_rechecks_ipv4_embedded_in_nat64_and_6to4() {
@@ -163,7 +155,7 @@ fn validate_url_rechecks_ipv4_embedded_in_nat64_and_6to4() {
     }
 }
 
-/// [T-FS030] The local-use NAT64 prefix `64:ff9b:1::/48` is rechecked like the
+/// The local-use NAT64 prefix `64:ff9b:1::/48` is rechecked like the
 /// well-known prefix.
 #[test]
 fn validate_url_rechecks_ipv4_embedded_in_local_use_nat64() {

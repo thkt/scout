@@ -1,6 +1,6 @@
 use super::convert;
 
-/// [T-HMD001] Nested emphasis, links and images remain ordinary Markdown.
+/// Nested emphasis, links and images remain ordinary Markdown.
 #[test]
 fn renders_inline_formatting_and_link_destinations() {
     let html = r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#;
@@ -10,7 +10,7 @@ fn renders_inline_formatting_and_link_destinations() {
     );
 }
 
-/// [T-HMD002] A nested list remains inside the parent item; ordered starts survive.
+/// A nested list remains inside the parent item; ordered starts survive.
 #[test]
 fn renders_nested_lists_and_ordered_start() {
     let markdown =
@@ -20,7 +20,7 @@ fn renders_nested_lists_and_ordered_start() {
     assert!(markdown.contains("\n4.  second"), "{markdown}");
 }
 
-/// [T-HMD003] Quotes retain inline markup and nested paragraph boundaries.
+/// Quotes retain inline markup and nested paragraph boundaries.
 #[test]
 fn renders_blockquotes() {
     assert_eq!(
@@ -29,7 +29,7 @@ fn renders_blockquotes() {
     );
 }
 
-/// [T-HMD004] Math spans preserve the prior syntax, except inside code blocks.
+/// Math spans preserve the prior syntax, except inside code blocks.
 #[test]
 fn preserves_math_spans_outside_preformatted_content() {
     assert_eq!(
@@ -40,7 +40,7 @@ fn preserves_math_spans_outside_preformatted_content() {
     );
 }
 
-/// [T-HMD005] Templates and comments never contribute text, including within code.
+/// Templates and comments never contribute text, including within code.
 #[test]
 fn suppresses_inert_content() {
     assert_eq!(
@@ -51,7 +51,7 @@ fn suppresses_inert_content() {
     );
 }
 
-/// [T-HMD006] Representative tags retain byte-for-byte output from htmd 0.5.6.
+/// Representative tags retain byte-for-byte output from htmd 0.5.6.
 #[test]
 fn matches_the_previous_converter_corpus() {
     let check = |html: &str, expected: &str| assert_eq!(convert(html), expected, "HTML: {html}");
@@ -108,7 +108,7 @@ fn matches_the_previous_converter_corpus() {
     }
 }
 
-/// [T-HMD007] A block marker behind leading whitespace stays literal text.
+/// A block marker behind leading whitespace stays literal text.
 #[test]
 fn escapes_block_markers_after_leading_whitespace() {
     for (html, expected) in [
@@ -122,7 +122,7 @@ fn escapes_block_markers_after_leading_whitespace() {
     }
 }
 
-/// [T-HMD008] Text beside a `code` child inside `pre` becomes its own escaped
+/// Text beside a `code` child inside `pre` becomes its own escaped
 /// paragraph; the code keeps its closed fence and language.
 #[test]
 fn fences_pre_once_when_code_has_sibling_text() {
@@ -138,7 +138,7 @@ fn fences_pre_once_when_code_has_sibling_text() {
     );
 }
 
-/// [T-HMD009] Only http/https and scheme-less hrefs become links; any other
+/// Only http/https and scheme-less hrefs become links; any other
 /// scheme, including case and whitespace obfuscation, renders as inert text.
 #[test]
 fn renders_non_http_scheme_links_as_inert_text() {
@@ -175,7 +175,7 @@ fn renders_non_http_scheme_links_as_inert_text() {
     }
 }
 
-/// [T-HMD010] A math span whose text could open a block, a link or HTML is
+/// A math span whose text could open a block, a link or HTML is
 /// rendered as ordinary escaped text.
 #[test]
 fn math_span_with_markdown_structure_is_escaped() {

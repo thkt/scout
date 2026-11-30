@@ -1,6 +1,5 @@
 use super::*;
 
-/// [T-F001][T-F002]
 #[test]
 fn first_nonempty_charset_parameter_is_lowercased() {
     for (header, expected) in [
@@ -18,7 +17,6 @@ fn first_nonempty_charset_parameter_is_lowercased() {
     }
 }
 
-/// [T-F003][T-F004][T-F005][T-F006][T-F061][T-F065][T-F068]
 #[test]
 fn clean_labeled_or_recovered_body() {
     let mislabeled =
@@ -46,7 +44,6 @@ fn clean_labeled_or_recovered_body() {
     }
 }
 
-/// [T-F063][T-F064]
 #[test]
 fn failed_detection_returns_lossy_utf8_and_marks_uncertainty() {
     let cases: &[&[u8]] = &[

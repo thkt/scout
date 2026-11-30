@@ -41,7 +41,8 @@ pub(crate) enum EgressMode {
 /// egress test scenarios: `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`,
 /// uppercase before lowercase, first match wins; absence yields
 /// [`EgressMode::Direct`]. The case
-/// order (upper before lower) is a chosen convention pinned by T-FS029; reqwest
+/// order (upper before lower) is a chosen convention pinned by
+/// `first_available_proxy_wins_and_stops_further_lookups`; reqwest
 /// 0.13's own env-var precedence is undocumented on
 /// <https://docs.rs/reqwest/0.13/reqwest/struct.Proxy.html>, so agreement with
 /// it is unverified.

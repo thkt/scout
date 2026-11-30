@@ -3,7 +3,6 @@ use super::html::xhtml::close_self_closed_raw_text_tags;
 use super::test_helpers::{assert_bodies, convert};
 use crate::fetch::extractor::extract_article;
 
-/// [T-FC084] [T-FC085] [T-FC089] [T-FC091] [T-FC092] [T-FC111]
 /// Compare the whole body, including visible siblings, HTML desc and text after XHTML tags.
 #[test]
 fn rendered_body_keeps_visible_siblings_of_suppressed_nodes() {
@@ -47,7 +46,7 @@ fn rendered_body_keeps_visible_siblings_of_suppressed_nodes() {
     ]);
 }
 
-/// [T-FC086] Raw extraction bypasses Readability cleanup; suppression must
+/// Raw extraction bypasses Readability cleanup; suppression must
 /// still hold through the real extraction-to-conversion seam.
 #[test]
 fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
@@ -63,7 +62,7 @@ fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
     );
 }
 
-/// [T-FC090] Tag-name prefixes and quoted `>` must not confuse the byte scan;
+/// Tag-name prefixes and quoted `>` must not confuse the byte scan;
 /// ordinary closing tags must not receive another end tag.
 #[test]
 fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
@@ -84,7 +83,7 @@ fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
     );
 }
 
-/// [T-FC097] Hidden-source suppression must hold through Readability's raw
+/// Hidden-source suppression must hold through Readability's raw
 /// fallback, not only hand-built converter fixtures.
 #[test]
 fn readability_failure_path_still_drops_script_content() {

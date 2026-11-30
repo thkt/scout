@@ -1,6 +1,5 @@
 use super::*;
 
-/// [T-GF001][T-GF002][T-GF003][T-GF037][T-GF038][T-GF039][T-GF040][T-GF041]
 #[test]
 fn size_units_and_rounded_boundaries() {
     for (bytes, expected) in [

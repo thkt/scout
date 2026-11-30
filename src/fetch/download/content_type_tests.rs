@@ -2,9 +2,9 @@ use std::assert_matches;
 
 use super::*;
 
-/// [T-F007] Each accepted media type selects the extraction path.
-/// [T-F079] Application feeds with a +xml suffix are source text.
-/// [T-F086] ASCII case and parameters do not change that path.
+/// Each accepted media type selects the extraction path.
+/// Application feeds with a +xml suffix are source text.
+/// ASCII case and parameters do not change that path.
 #[test]
 fn accepts_textual_content_types() {
     use PageFormat::{Html, SourceText};
@@ -33,9 +33,9 @@ fn accepts_textual_content_types() {
     }
 }
 
-/// [T-F008] Reject unsupported media types.
-/// [T-F080] A +xml suffix is accepted only in the application family.
-/// [T-F087] Report the original spelling when rejecting a type.
+/// Reject unsupported media types.
+/// A +xml suffix is accepted only in the application family.
+/// Report the original spelling when rejecting a type.
 #[test]
 fn rejects_non_textual_content_types() {
     for header in [

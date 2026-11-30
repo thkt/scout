@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-SK005] parse_slack_url accepts a standard archive permalink
+/// parse_slack_url accepts a standard archive permalink
 #[test]
 fn parse_standard_url() {
     let url = "https://myteam.slack.com/archives/C0656BJSFL7/p1773819598273499";
@@ -11,7 +11,6 @@ fn parse_standard_url() {
     assert!(parsed.thread_ts.is_none());
 }
 
-/// [T-SK006]
 #[test]
 fn parse_parent_permalink_with_thread_ts() {
     let url = "https://team.slack.com/archives/C123/p1234567890123456?thread_ts=1234567890.123456&cid=C123";
@@ -21,7 +20,6 @@ fn parse_parent_permalink_with_thread_ts() {
     assert_eq!(parsed.thread_ts.as_deref(), Some("1234567890.123456"));
 }
 
-/// [T-SK007]
 #[test]
 fn parse_reply_permalink_has_different_ts_and_thread_ts() {
     let url = "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456&cid=C123";
@@ -30,25 +28,24 @@ fn parse_reply_permalink_has_different_ts_and_thread_ts() {
     assert_eq!(parsed.thread_ts.as_deref(), Some("1234567890.123456"));
 }
 
-/// [T-SK012] parse_slack_url rejects URLs outside *.slack.com
+/// parse_slack_url rejects URLs outside *.slack.com
 #[test]
 fn parse_rejects_non_slack_url() {
     assert!(parse_slack_url("https://example.com/page").is_none());
 }
 
-/// [T-SK013]
 #[test]
 fn parse_rejects_non_archives_path() {
     assert!(parse_slack_url("https://team.slack.com/messages/C123/p111111222222333").is_none());
 }
 
-/// [T-SK014] parse_slack_url rejects timestamps shorter than micro-precision
+/// parse_slack_url rejects timestamps shorter than micro-precision
 #[test]
 fn parse_rejects_short_timestamp() {
     assert!(parse_slack_url("https://team.slack.com/archives/C123/p12345").is_none());
 }
 
-/// [T-SK082] an empty channel segment is rejected
+/// An empty channel segment is rejected
 ///
 /// Checking `workspace` for emptiness but not `channel` lets `/archives//p…`
 /// split into three segments with an empty middle one and reach the Slack API
@@ -58,7 +55,7 @@ fn parse_rejects_empty_channel() {
     assert!(parse_slack_url("https://team.slack.com/archives//p1234567890123456").is_none());
 }
 
-/// [T-SK083] a non-numeric timestamp is rejected
+/// A non-numeric timestamp is rejected
 ///
 /// The length check alone lets `pabcdefgh` split into `ab.cdefgh` and travel on
 /// as a timestamp, which is a shape the struct's doc promises it does not carry.

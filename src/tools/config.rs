@@ -183,7 +183,7 @@ mod tests {
         }
     }
 
-    /// [T-CFG001] Every override changes only its own field.
+    /// Every override changes only its own field.
     #[test]
     fn defaults_and_individual_overrides() {
         let defaults = [95, 45, 45, 60, 180];
@@ -205,28 +205,22 @@ mod tests {
             "no overrides",
         );
         for (key, raw, budgets, retries) in [
-            // [T-CFG002]
             ("SCOUT_FETCH_TIMEOUT_SECS", "120", [120, 45, 45, 60, 180], 2),
-            // [T-CFG027]
             (
                 "SCOUT_SEARCH_TIMEOUT_SECS",
                 "120",
                 [95, 120, 45, 60, 180],
                 2,
             ),
-            // [T-CFG003]
             (
                 "SCOUT_RESEARCH_TIMEOUT_SECS",
                 "30",
                 [95, 45, 30, 60, 180],
                 2,
             ),
-            // [T-CFG004]
             ("SCOUT_SLACK_TIMEOUT_SECS", "10", [95, 45, 45, 10, 180], 2),
             ("SCOUT_GITHUB_TIMEOUT_SECS", "200", [95, 45, 45, 60, 200], 2),
-            // [T-CFG005]
             ("SCOUT_MAX_RETRIES", "5", defaults, 5),
-            // [T-CFG006]
             ("SCOUT_MAX_RETRIES", "0", defaults, 0),
         ] {
             let cfg = RuntimeConfig::from_env_with(single_env(key, raw)).unwrap();
@@ -238,19 +232,12 @@ mod tests {
     #[test]
     fn invalid_tuning_reports_usage_error() {
         for (key, value, reason) in [
-            // [T-CFG010]
             ("SCOUT_FETCH_TIMEOUT_SECS", "abc", "an integer"),
-            // [T-CFG011]
             ("SCOUT_MAX_RETRIES", "", "an integer"),
-            // [T-CFG012]
             ("SCOUT_FETCH_TIMEOUT_SECS", "0", "between"),
-            // [T-CFG013]
             ("SCOUT_RESEARCH_TIMEOUT_SECS", "601", "between"),
-            // [T-CFG014]
             ("SCOUT_MAX_RETRIES", "11", "at most"),
-            // [T-CFG015]
             ("SCOUT_SLACK_TIMEOUT_SECS", "-5", "an integer"),
-            // [T-CFG022]
             ("SCOUT_GITHUB_TIMEOUT_SECS", "0", "between"),
         ] {
             let err = RuntimeConfig::from_env_with(single_env(key, value)).unwrap_err();
@@ -286,19 +273,14 @@ mod tests {
         use crate::tools::repo::CANDIDATE_FETCH_TIMEOUT;
 
         let cfg = RuntimeConfig::for_test();
-        // [T-CFG028]
         assert!(cfg.search_timeout > REQUEST_TIMEOUT * 2);
-        // [T-CFG026]
         assert!(cfg.research_timeout > REQUEST_TIMEOUT + FETCH_TIMEOUT);
-        // [T-CFG021]
         assert!(cfg.github_timeout > HTTP_TIMEOUT);
         assert!(cfg.github_timeout > CANDIDATE_FETCH_TIMEOUT);
-        // [T-CFG025]
         #[cfg(feature = "js-rendering")]
         assert!(cfg.fetch_timeout > CDP_TIMEOUT);
     }
 
-    /// [T-CFG-LOG001] [T-CFG-LOG002] [T-CFG-LOG003]
     /// Observe defaults, each override on its own, then all overrides together.
     #[tracing_test::traced_test]
     #[test]

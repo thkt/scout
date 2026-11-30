@@ -62,7 +62,8 @@ pub(crate) enum SlackError {
 
     /// The payload names what did not respond and within what budget; the
     /// phrase itself belongs to this prefix alone (see `FetchError::Timeout`,
-    /// src/fetch.rs, for the doubling that prevents; pinned by `T-SK072`).
+    /// src/fetch.rs, for the doubling that prevents; pinned by
+    /// `fetch_slack_timeout_message_states_the_timeout_once`).
     #[error("Slack fetch timed out: {0}")]
     Timeout(String),
 
@@ -98,7 +99,8 @@ impl SlackError {
                 "Replace SLACK_TOKEN (env var, or the macOS Keychain item of that service name) with a User OAuth token (xoxp-…)",
             ),
             Self::Api { error } => match error.as_str() {
-                // Priority 1: USAGE_ERROR — closed auth list (T-SLC012).
+                // Priority 1: USAGE_ERROR — closed auth list
+                // (`slack_api_errors_preserve_exit_code_and_hint`).
                 "access_denied"
                 | "accesslimited"
                 | "account_inactive"

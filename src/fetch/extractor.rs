@@ -122,7 +122,7 @@ mod tests {
 </body>
 </html>"#;
 
-    /// [T-FX001] [T-FX016] Readability keeps article text and metadata and drops the surrounding chrome.
+    /// Readability keeps article text and metadata and drops the surrounding chrome.
     #[test]
     fn extracts_article_content() {
         let result = extract_article(BLOG_HTML, "https://example.com");
@@ -144,7 +144,6 @@ mod tests {
         }
     }
 
-    /// [T-FX002]
     #[test]
     fn raw_mode_returns_full_html() {
         let result = extract_raw(BLOG_HTML);
@@ -154,7 +153,6 @@ mod tests {
         assert_eq!(result.content_html, BLOG_HTML);
     }
 
-    /// [T-FX003]
     #[test]
     fn uses_parsed_result_for_minimal_html() {
         let minimal = "<html><body><p>hi</p></body></html>";
@@ -164,7 +162,6 @@ mod tests {
         assert!(result.content_html.contains("hi"));
     }
 
-    /// [T-FX008]
     #[test]
     fn extracts_title_from_minimal_html() {
         let html = "<html><head><title>Minimal Page</title></head><body><p>hi</p></body></html>";
@@ -174,7 +171,6 @@ mod tests {
         assert_eq!(result.title, Some("Minimal Page".to_owned()));
     }
 
-    /// [T-FX004] [T-FX005] [T-FX006] [T-FX007] [T-FX009] [T-FX010] [T-FX015]
     #[test]
     fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
         for (html, expected) in [
@@ -205,7 +201,7 @@ mod tests {
         }
     }
 
-    /// [T-FX013] [T-FX014] Raw title references follow the HTML parser, including bare ampersands.
+    /// Raw title references follow the HTML parser, including bare ampersands.
     ///
     /// dom_smoothie decodes the title it returns, and the converter decodes the
     /// body on the way to Markdown — so without this the frontmatter is the one
@@ -237,7 +233,7 @@ mod tests {
         }
     }
 
-    /// [T-FX011] readability fallback emits a WARN event whose `url`
+    /// Readability fallback emits a WARN event whose `url`
     /// field has credentials redacted, so the raw userinfo never reaches the log.
     #[tracing_test::traced_test]
     #[test]
@@ -261,8 +257,6 @@ mod tests {
         );
     }
 
-    /// [T-FX017]
-    ///
     /// dom_smoothie returns `GrabFailed` when it finds no article to grab, and
     /// a document holding only a `<script>` is such a case. From here the
     /// default path carries what `--raw` carries.
@@ -283,8 +277,6 @@ mod tests {
         );
     }
 
-    /// [T-FX018]
-    ///
     /// The other of the two fallback entries in `extract_article`:
     /// `Readability::new` rejects a relative `document_url` with
     /// `BadDocumentURL`. Production passes the final absolute URL, so only a

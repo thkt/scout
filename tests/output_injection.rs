@@ -1,12 +1,15 @@
 //! End-to-end YAML-boundary defense through `scout fetch` (src/yaml.rs).
 //! Outside closed fences, column-0 `---`/`...` markers become `***`; an
 //! unclosed conservative fence makes the entire body subject to rewriting.
-//! Both pre/code fences (T-C032) and bare-pre fences (T-C039, T-FC019)
+//! Both pre/code fences (`pre_code_column_zero_marker_survives_verbatim_inside_closed_fence`)
+//! and bare-pre fences (`bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence`)
 //! must preserve quoted markers when closed.
 //!
 //! Fixtures need enough article prose for Readability extraction. The helper
 //! rejects RAW_FALLBACK_NOTE so fallback cannot silently satisfy these checks.
-//! T-C033/T-C034 exercise quoted title values through write_yaml_str. Their
+//! `title_with_double_quotes_and_dashes_is_escaped_without_creating_a_new_line` and
+//! `markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_survive_verbatim`
+//! exercise quoted title values through write_yaml_str. Their
 //! short titles rely on Readability's separator-cleanup fallback retaining the
 //! original title; neither fixture tests literal title newlines. Newline
 //! escaping is covered by escapes_yaml_special_chars and
@@ -61,7 +64,9 @@ fn fetch_markdown(html: &str, context: &str) -> Option<String> {
 
 /// Split the first frontmatter block, allowing a preamble before its opener.
 /// Inspect the entire remaining body: stopping at a second delimiter could
-/// hide the very injected boundary T-C034 detects. Literal closing-delimiter
+/// hide the very injected boundary
+/// `markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_survive_verbatim`
+/// detects. Literal closing-delimiter
 /// matching is safe because escaped field values cannot contain raw newlines.
 fn split_frontmatter<'a>(markdown: &'a str, context: &str) -> (&'a str, &'a str) {
     let open_at = if markdown.starts_with("---\n") {
@@ -112,7 +117,7 @@ fn article_html_with_title(title: &str, injected: &str) -> String {
     )
 }
 
-/// `article_html_with_title` with the fixed title `T-C029`-`T-C032` share.
+/// `article_html_with_title` with the fixed title the body-marker injection tests share.
 fn article_html(injected: &str) -> String {
     article_html_with_title("Marker Injection Post", injected)
 }
@@ -132,7 +137,6 @@ fn assert_rendered_article(html: &str, expected: &str, context: &str) {
     );
 }
 
-/// [T-C029] body_originated_bare_dash_line_does_not_appear_after_frontmatter_close
 #[test]
 fn body_originated_bare_dash_line_does_not_appear_after_frontmatter_close() {
     let context = "bare dash body line";
@@ -148,7 +152,6 @@ fn body_originated_bare_dash_line_does_not_appear_after_frontmatter_close() {
     );
 }
 
-/// [T-C030] body_originated_bare_dots_line_does_not_appear_after_frontmatter_close
 #[test]
 fn body_originated_bare_dots_line_does_not_appear_after_frontmatter_close() {
     let context = "bare dots body line";
@@ -164,7 +167,6 @@ fn body_originated_bare_dots_line_does_not_appear_after_frontmatter_close() {
     );
 }
 
-/// [T-C031] body_dash_evil_true_line_is_rewritten_to_asterisks_evil_true
 #[test]
 fn body_dash_evil_true_line_is_rewritten_to_asterisks_evil_true() {
     let context = "dash marker with inline content";
@@ -183,7 +185,6 @@ fn body_dash_evil_true_line_is_rewritten_to_asterisks_evil_true() {
     );
 }
 
-/// [T-C032] pre_code_column_zero_marker_survives_verbatim_inside_closed_fence
 #[test]
 fn pre_code_column_zero_marker_survives_verbatim_inside_closed_fence() {
     let context = "pre element marker";
@@ -208,10 +209,11 @@ fn pre_code_column_zero_marker_survives_verbatim_inside_closed_fence() {
     );
 }
 
-/// [T-C039] bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence
-///
-/// Unlike T-C032's pre/code input, this exercises a bare pre with no code
-/// child (T-FC019) through Readability and the CLI.
+/// Unlike the pre/code input of
+/// `pre_code_column_zero_marker_survives_verbatim_inside_closed_fence`, this
+/// exercises a bare pre with no code child
+/// (the converter case in `pre_and_inline_code_preserve_their_contents_and_delimiters`) through
+/// Readability and the CLI.
 #[test]
 fn bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence() {
     let context = "bare pre element marker";
@@ -227,7 +229,8 @@ fn bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence() {
         "a bare <pre> (no <code> child) must be wrapped in a fence, and that \
          closed fence's column-0 YAML markers must \
          survive verbatim, not be rewritten to ***, the same combination \
-         T-C032 pins for <pre><code>, got body:\n{body}"
+         pre_code_column_zero_marker_survives_verbatim_inside_closed_fence pins for \
+         <pre><code>, got body:\n{body}"
     );
     assert!(
         !body.lines().any(|l| l == "***"),
@@ -235,7 +238,6 @@ fn bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence() {
     );
 }
 
-/// [T-C033] title_with_double_quotes_and_dashes_is_escaped_without_creating_a_new_line
 #[test]
 fn title_with_double_quotes_and_dashes_is_escaped_without_creating_a_new_line() {
     // Keep the short title so Readability retains it verbatim; see module docs.
@@ -266,10 +268,8 @@ fn title_with_double_quotes_and_dashes_is_escaped_without_creating_a_new_line() 
     );
 }
 
-/// [T-C045] row_heading_label_survives_and_column_alignment_padding_is_absent
-///
 /// Exercises table rendering through Readability and the CLI, beyond the direct
-/// T-FC060/T-FC061/T-FC062 converter checks. Unequal cell widths distinguish
+/// `table_rows_headers_and_captions` converter checks. Unequal cell widths distinguish
 /// unpadded rows from column-alignment padding.
 #[test]
 fn row_heading_label_survives_and_column_alignment_padding_is_absent() {
@@ -285,8 +285,6 @@ fn row_heading_label_survives_and_column_alignment_padding_is_absent() {
     );
 }
 
-/// [T-C041] unclosed_fence_body_falls_back_to_asterisks
-///
 /// Three content backticks force a four-backtick inline delimiter. Its opener
 /// is at column 0, but its close is mid-line; the conservative YAML tracker
 /// therefore sees an unclosed fence. No later line has four closing backticks.
@@ -310,7 +308,6 @@ fn unclosed_fence_body_falls_back_to_asterisks() {
     );
 }
 
-/// [T-C034] markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_survive_verbatim
 #[test]
 fn markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_survive_verbatim() {
     // One fixture carrying every hostile shape, so that `write_yaml_str`'s
@@ -327,7 +324,8 @@ fn markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_sur
     let (_, body) = split_frontmatter(&markdown, context);
 
     // The bare <pre> (no <code> child) is a closed fence: its own --- and ...
-    // lines survive verbatim, the same contract T-C032/T-C039 pin directly.
+    // lines survive verbatim, the same contract the pre/code and bare-pre
+    // column-zero marker tests pin directly.
     assert!(
         body.contains("```\n---\nevil: true\n...\n```"),
         "the closed fence's own column-0 YAML markers must survive verbatim, \
@@ -357,9 +355,9 @@ fn markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_sur
     );
 }
 
-/// [T-C043] on a page whose pre holds one span per line, no fetch output line carries a backslash
+/// On a page whose pre holds one span per line, no fetch output line carries a backslash
 ///
-/// Extends T-FC053 through Readability and the CLI; extraction must keep the
+/// Extends `pre_and_inline_code_preserve_their_contents_and_delimiters` through Readability and the CLI; extraction must keep the
 /// per-line span structure and its code text intact. Body text outside a fence
 /// would gain a backslash before a leading tilde or backtick, so those bytes
 /// make the no-backslash assertion discriminating.
@@ -376,11 +374,9 @@ fn pre_with_one_span_per_line_produces_no_backslash_in_fetch_output() {
     );
 }
 
-/// [T-C042] closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_output
-///
 /// A later unclosed fence removes marker protection from the whole body,
-/// including the earlier closed pre fence (T-C032/T-C039). Put the unclosed
-/// T-C041 trick last to distinguish global fallback from a tail-only rewrite.
+/// including the earlier closed pre fence. Put the unclosed
+/// `unclosed_fence_body_falls_back_to_asterisks` trick last to distinguish global fallback from a tail-only rewrite.
 #[test]
 fn closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_output() {
     let context = "closed fence, paragraph, and unclosed fence combined";
@@ -402,13 +398,15 @@ fn closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_out
         "the closed fence's own markers must not survive verbatim once a \
          later fence in the same page never closes, got body:\n{body}"
     );
-    // T-C031's outside-fence marker must still be rewritten.
+    // The outside-fence marker of `body_dash_evil_true_line_is_rewritten_to_asterisks_evil_true`
+    // must still be rewritten.
     assert!(
         body.lines().any(|l| l == "*** evil: true"),
         "the outside-fence paragraph marker must be rewritten to \
          *** evil: true, got body:\n{body}"
     );
-    // T-C041's post-opener marker must also be rewritten.
+    // The post-opener marker of `unclosed_fence_body_falls_back_to_asterisks` must
+    // also be rewritten.
     assert!(
         body.lines().any(|l| l == "*** evil: unclosed"),
         "the marker following the unclosed fence-looking line must be \
@@ -423,18 +421,19 @@ fn closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_out
     );
 }
 
-/// [T-C044] a page mixing paragraphs, a table and a list shows folding, hard breaks and the counter-examples in one output
+/// A page mixing paragraphs, a table and a list shows folding, hard breaks and the counter-examples in one output
 ///
 /// Compose the line-break cases through Readability and the CLI:
-/// paragraph folding/hard breaks (T-FC041/T-FC042), and table/list exceptions
-/// (T-FC045/T-FC046). Direct converter tests do not exercise this seam.
+/// paragraph folding/hard breaks and table/list exceptions
+/// (`whitespace_depends_on_its_enclosing_element`). Direct converter tests do not exercise this seam.
 #[test]
 fn paragraph_fold_hard_break_and_table_and_list_counter_examples_converge_in_one_output() {
     let context = "paragraph fold, hard break, and table/list counter-examples combined";
     let fold_paragraph = "<p>river bank line one\nriver bank line two</p>";
     let hard_break_paragraph = "<p>bridge deck line one<br>bridge deck line two</p>";
     // Row-heading shape (<tbody>, <th> label cell, two rows) mirrors the
-    // fixture T-C045 already proves Readability keeps as a genuine data
+    // fixture `row_heading_label_survives_and_column_alignment_padding_is_absent`
+    // already proves Readability keeps as a genuine data
     // table rather than unwrapping as a layout table; a single-row, no-<th>
     // table does not survive extraction intact.
     let table = "<table><tbody>\
@@ -455,10 +454,11 @@ fn paragraph_fold_hard_break_and_table_and_list_counter_examples_converge_in_one
     );
 }
 
-/// [T-C046] a page holding both an empty anchor and a titled link shows the suppression and the removal in one output
+/// A page holding both an empty anchor and a titled link shows the suppression and the removal in one output
 ///
 /// Compose empty highlighter anchors and titled prose links through the fetched
-/// page pipeline. T-FC048/T-FC073 test the converter directly; this catches
+/// page pipeline. `anchor_output_depends_on_label_and_destination` tests the
+/// converter directly; this catches
 /// extraction or registration changes that leave those isolated checks passing.
 #[test]
 fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output() {
@@ -475,9 +475,8 @@ fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output
     );
 }
 
-/// [T-C048] fetch_output_truncated_at_the_cap_leaves_no_live_yaml_document_marker
-///
-/// Conversion preserves the marker inside a closed pre fence (T-C032). Filler
+/// Conversion preserves the marker inside a closed pre fence
+/// (`pre_code_column_zero_marker_survives_verbatim_inside_closed_fence`). Filler
 /// exceeds the 100,000-byte output cap, removing that fence's close; truncation
 /// must re-neutralize the now-exposed marker. The private output cap cannot be
 /// imported by this integration binary.

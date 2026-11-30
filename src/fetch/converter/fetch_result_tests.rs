@@ -4,7 +4,6 @@ use crate::fetch::agent_search;
 use crate::search::engine::MAX_PAGE_BYTES;
 use crate::yaml::truncate_and_reneutralize;
 
-/// [T-FC001]
 #[test]
 fn always_includes_frontmatter() {
     let article = ExtractedArticle {
@@ -23,7 +22,6 @@ fn always_includes_frontmatter() {
     );
 }
 
-/// [T-FC002]
 #[test]
 fn frontmatter_omits_missing_fields() {
     let article = ExtractedArticle {
@@ -36,7 +34,7 @@ fn frontmatter_omits_missing_fields() {
     assert_eq!(result.markdown(), "---\ntitle: \"Only Title\"\n---\n\nText");
 }
 
-/// [T-FC008] Neutralize document markers when attaching the body to the frontmatter.
+/// Neutralize document markers when attaching the body to the frontmatter.
 #[test]
 fn frontmatter_body_cannot_inject_document_marker() {
     let body = "intro\n---\ninjected: pwned\nreal";
@@ -50,7 +48,7 @@ fn frontmatter_body_cannot_inject_document_marker() {
     assert!(after_fm.contains("injected: pwned"));
 }
 
-/// [T-FC014] Raw-fallback and decode-uncertain flags have different sources;
+/// Raw-fallback and decode-uncertain flags have different sources;
 /// swapping them or dropping either must be observable.
 #[test]
 fn to_fetch_result_carries_both_flags() {
@@ -79,7 +77,7 @@ fn to_fetch_result_carries_both_flags() {
     }
 }
 
-/// [T-FC104] Field caps must leave a closed frontmatter and body after
+/// Field caps must leave a closed frontmatter and body after
 /// the caller's output cap, not merely shorten individual fields.
 #[test]
 fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
@@ -105,7 +103,7 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     );
 }
 
-/// [T-FC109] A lone CR in a plain-text body cannot start a YAML document marker line.
+/// A lone CR in a plain-text body cannot start a YAML document marker line.
 #[test]
 fn plain_text_lone_cr_cannot_start_a_yaml_marker_line() {
     let result = plain_text_result(
@@ -117,7 +115,7 @@ fn plain_text_lone_cr_cannot_start_a_yaml_marker_line() {
     assert_eq!(result.markdown(), "---\n---\n\na\n*** evil: true\nb\n***\n");
 }
 
-/// [T-FC110] A lone CR inside inline code cannot start a YAML document marker line.
+/// A lone CR inside inline code cannot start a YAML document marker line.
 #[test]
 fn inline_code_lone_cr_cannot_start_a_yaml_marker_line() {
     let result = convert(&article("<p><code>x&#13;--- evil: true</code></p>"));
@@ -130,7 +128,7 @@ fn inline_code_lone_cr_cannot_start_a_yaml_marker_line() {
     );
 }
 
-/// [T-FC101] Author and date frontmatter values are capped like the title.
+/// Author and date frontmatter values are capped like the title.
 #[test]
 fn frontmatter_caps_byline_and_published_time() {
     let article = ExtractedArticle {
@@ -151,7 +149,7 @@ fn frontmatter_caps_byline_and_published_time() {
     }
 }
 
-/// [T-FC114] A template carrying `"` and a line break stays one escaped
+/// A template carrying `"` and a line break stays one escaped
 /// scalar inside a closed frontmatter
 #[test]
 fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {

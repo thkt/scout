@@ -5,7 +5,6 @@ fn private_dns() -> StaticDnsResolver {
     StaticDnsResolver::single("10.0.0.1")
 }
 
-/// [T-F044]
 #[tokio::test]
 async fn blocks_host_resolving_to_private_ip() {
     let resolver = private_dns();
@@ -15,7 +14,6 @@ async fn blocks_host_resolving_to_private_ip() {
     );
 }
 
-/// [T-F045]
 #[tokio::test]
 async fn blocks_loopback_ip_literal() {
     let resolver = StaticDnsResolver::public();
@@ -25,7 +23,6 @@ async fn blocks_loopback_ip_literal() {
     );
 }
 
-/// [T-F046]
 #[tokio::test]
 async fn allows_host_resolving_to_public_ip() {
     let resolver = StaticDnsResolver::public();
@@ -35,7 +32,6 @@ async fn allows_host_resolving_to_public_ip() {
     );
 }
 
-/// [T-F047]
 #[tokio::test]
 async fn allows_non_network_schemes() {
     let resolver = StaticDnsResolver::public();
@@ -52,7 +48,6 @@ async fn allows_non_network_schemes() {
     }
 }
 
-/// [T-F048]
 #[tokio::test]
 async fn blocks_unknown_schemes() {
     let resolver = StaticDnsResolver::public();
@@ -64,7 +59,6 @@ async fn blocks_unknown_schemes() {
     }
 }
 
-/// [T-F049]
 #[tokio::test]
 async fn blocks_websocket_to_loopback_host() {
     let resolver = StaticDnsResolver::public();
@@ -78,7 +72,6 @@ async fn blocks_websocket_to_loopback_host() {
     );
 }
 
-/// [T-F050]
 #[tokio::test]
 async fn blocks_websocket_host_resolving_to_private_ip() {
     let resolver = private_dns();

@@ -16,7 +16,6 @@ fn run(command: &mut Command, exit_code: i32) -> Output {
     output
 }
 
-/// [T-C001] [T-C006] [T-C058] [T-H000] [T-H010] [T-H014]
 #[test]
 fn root_help_documents_the_public_contract() {
     let output = run(scout().arg("--help"), 0);
@@ -98,7 +97,6 @@ fn root_help_documents_the_public_contract() {
     );
 }
 
-/// [T-C002] [T-C013] [T-C056]
 #[test]
 fn version_prints_the_release_and_separate_hint() {
     let version = concat!("scout ", env!("CARGO_PKG_VERSION"), "\n");
@@ -118,7 +116,7 @@ fn version_prints_the_release_and_separate_hint() {
     assert_eq!(quiet.stderr, hint.as_bytes());
 }
 
-/// [T-C010] A parse failure can occur before clap consumes the global JSON flag.
+/// A parse failure can occur before clap consumes the global JSON flag.
 #[test]
 fn usage_errors_select_plain_or_json_stderr() {
     let unknown = "--definitely-not-a-flag";

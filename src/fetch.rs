@@ -120,7 +120,8 @@ pub(crate) enum FetchError {
     ImageWithJs,
 
     /// Payload names the operation and budget without repeating this error prefix.
-    /// T-C024 and T-SE015 cover the fetch and research call sites.
+    /// `proxy_response_slower_than_fetch_timeout_exits_124_timeout` and
+    /// `source_fetch_timeout_states_the_timeout_once` cover the fetch and research call sites.
     #[error("fetch timed out: {0}")]
     Timeout(String),
 

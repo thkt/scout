@@ -11,9 +11,9 @@ use crate::test_support::{
     join_server_thread, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
 
-/// [T-R001] A retry with a server hint waits the requested interval.
-/// [T-R003] An excessive hint returns the original error without sleeping.
-/// [T-R019] The 300-second limit is inclusive; a missing hint uses backoff.
+/// A retry with a server hint waits the requested interval.
+/// An excessive hint returns the original error without sleeping.
+/// The 300-second limit is inclusive; a missing hint uses backoff.
 #[tokio::test(start_paused = true)]
 async fn retry_after_cap_includes_exact_boundary() {
     for (hint, should_retry) in [
@@ -63,8 +63,8 @@ async fn retry_after_cap_includes_exact_boundary() {
     }
 }
 
-/// [T-R002] Two retries add two sleeps: 500–1,000 ms and 1,000–2,000 ms.
-/// [T-R006] A zero retry budget runs the operation once without sleeping.
+/// Two retries add two sleeps: 500–1,000 ms and 1,000–2,000 ms.
+/// A zero retry budget runs the operation once without sleeping.
 #[tokio::test(start_paused = true)]
 async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
@@ -89,7 +89,7 @@ async fn retry_budget_limits_attempts_and_backoff() {
     }
 }
 
-/// [T-R007] The backoff is half the exponential base plus a random sample
+/// The backoff is half the exponential base plus a random sample
 /// below that half: attempt 0 gives 500 ms plus the jitter, attempt 1 gives
 /// 1000 ms plus the jitter.
 #[test]
@@ -105,7 +105,7 @@ fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
     }
 }
 
-/// [T-R014] At attempt 10 even the minimum 512-second backoff exceeds the cap.
+/// At attempt 10 even the minimum 512-second backoff exceeds the cap.
 #[test]
 fn backoff_is_capped_at_max_retry_after() {
     let cap = Duration::from_secs(MAX_RETRY_AFTER_SECS);
@@ -118,7 +118,7 @@ fn backoff_is_capped_at_max_retry_after() {
     }
 }
 
-/// [T-R004] reqwest 0.13 surfaces a mid-stream body drop as
+/// reqwest 0.13 surfaces a mid-stream body drop as
 /// `is_decode() == true` with an `io::Error` (UnexpectedEof) in the
 /// source chain. This checks that `is_transient_network` recognizes the
 /// transport failure as transient, not how a backend maps error variants.
@@ -148,8 +148,8 @@ async fn is_transient_network_recognizes_mid_stream_body_drop() {
     join_server_thread(handle);
 }
 
-/// [T-R005] Unlike T-R004's truncated body, malformed JSON has a serde_json
-/// source rather than an io::Error and must not be considered transient.
+/// Unlike the truncated body in `is_transient_network_recognizes_mid_stream_body_drop`,
+/// malformed JSON has a serde_json source rather than an io::Error and must not be considered transient.
 /// This checks `is_transient_network`, not backend error-variant mapping.
 #[expect(
     clippy::disallowed_methods,
@@ -177,7 +177,6 @@ async fn is_transient_network_rejects_schema_fail() {
     );
 }
 
-/// [T-R008][T-R009][T-R010][T-R011][T-R012]
 #[test]
 fn retry_after_header_and_clock() {
     let date = "Wed, 21 Oct 2015 07:28:00 GMT";

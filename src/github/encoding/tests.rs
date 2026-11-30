@@ -3,7 +3,6 @@ use std::assert_matches;
 use super::*;
 use DetectionSource::{Bom, Detected, Explicit};
 
-/// [T-GE001][T-GE002][T-GE004][T-GE005][T-GE006][T-GE016][T-GE019]
 #[test]
 fn decoding_priority_and_metadata() {
     let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67"; // テスト
@@ -60,7 +59,6 @@ fn decoding_priority_and_metadata() {
     }
 }
 
-/// [T-GE003][T-GE007][T-GE008][T-GE009][T-GE015][T-GE018]
 #[test]
 fn rejection_and_retry_guidance() {
     let single_byte = b"caf\xe9 cr\xe8me br\xfbl\xe9e \xe0 la fran\xe7aise, d\xe9j\xe0 vu";
@@ -90,7 +88,7 @@ fn rejection_and_retry_guidance() {
     }
 }
 
-/// [T-GE017] A trusted Shift_JIS guess that fails decoding must not be suggested again.
+/// A trusted Shift_JIS guess that fails decoding must not be suggested again.
 #[test]
 fn failed_trusted_guess_is_not_a_retry_candidate() {
     use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
@@ -112,7 +110,6 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
     assert!(message.contains("--encoding shift_jis"), "{message}");
 }
 
-/// [T-GE014]
 #[test]
 fn invalid_base64_returns_decode_error() {
     assert_matches!(

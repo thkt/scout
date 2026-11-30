@@ -33,7 +33,6 @@ fn output(code: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
     })
 }
 
-/// [T-KC001] [T-KC008] [T-KC009] [T-TOK001] [T-TOK002] [T-TOK007]
 #[tokio::test]
 async fn environment_priority_and_keychain_opt_out_skip_the_command() {
     let both = [(GITHUB, "preferred-token"), (GH, "fallback-token")];
@@ -86,7 +85,6 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
     }
 }
 
-/// [T-KC002] [T-KC003] [T-KC007] [T-TOK003] [T-TOK005]
 #[tokio::test]
 async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
     for (provider, env, stdout, expected) in [
@@ -140,7 +138,7 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
     }
 }
 
-/// [T-KC004] [T-TOK004] The log's level and message distinguish a missing item.
+/// The log's level and message distinguish a missing item.
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn failed_children_withhold_output_and_report_the_exit() {
@@ -202,7 +200,7 @@ async fn failed_children_withhold_output_and_report_the_exit() {
     }
 }
 
-/// [T-KC005] [T-KC006] [T-TOK006] Both fallback paths give up after five seconds.
+/// Both fallback paths give up after five seconds.
 #[tokio::test(start_paused = true)]
 async fn unavailable_or_timed_out_child_returns_no_credential() {
     for provider in [Brave, GitHub] {

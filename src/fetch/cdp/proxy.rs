@@ -13,9 +13,11 @@
 //!
 //! This file is the SOCKS5 protocol layer: greeting/request parsing, fail-closed
 //! IP validation, and reply encoding. Generic client streams allow offline
-//! parse/reject tests (T-201-*). A tunnel through this layer to a real upstream
+//! parse/reject tests (`proxy_tests`). A tunnel through this layer to a real upstream
 //! is exercised only by the Chromium integration test, which requires a browser
-//! and real upstream access; T-F088 covers the transport's tunnel over loopback.
+//! and real upstream access;
+//! `refused_first_address_falls_back_to_the_next_validated_address` covers the
+//! transport's tunnel over loopback.
 //! The listener accept loop, upstream dial, and byte tunnel live in `transport`.
 
 use std::io;

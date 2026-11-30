@@ -33,27 +33,24 @@ impl fmt::Debug for Redacted {
 mod tests {
     use super::*;
 
-    /// [T-RD001] Redacted value hides contents in Debug output
+    /// Redacted value hides contents in Debug output
     #[test]
     fn debug_is_redacted() {
         let secret = Redacted::new("super-secret").expect("static literal is non-empty");
         assert_eq!(format!("{secret:?}"), "[REDACTED]");
     }
 
-    /// [T-RD002]
     #[test]
     fn new_rejects_empty_input() {
         assert!(Redacted::new("").is_none());
     }
 
-    /// [T-RD003]
     #[test]
     fn new_rejects_whitespace_only_input() {
         assert!(Redacted::new("   ").is_none());
         assert!(Redacted::new("\t\n").is_none());
     }
 
-    /// [T-RD004]
     #[test]
     fn new_trims_surrounding_whitespace() {
         let secret = Redacted::new("  abc  ").expect("non-empty after trim");

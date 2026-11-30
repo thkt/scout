@@ -20,7 +20,7 @@ fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError
     }
 }
 
-/// [T-ER001a] [T-FEC001] Backend-specific configuration failures.
+/// Backend-specific configuration failures.
 #[test]
 fn usage_errors_have_exit_code_64() {
     check_errors(
@@ -38,7 +38,7 @@ fn usage_errors_have_exit_code_64() {
     );
 }
 
-/// [T-ER001b] [T-GHC003] [T-FEC007] Invalid inputs, including file and media errors.
+/// Invalid inputs, including file and media errors.
 #[test]
 fn data_errors_have_exit_code_65() {
     check_errors(
@@ -66,8 +66,8 @@ fn data_errors_have_exit_code_65() {
     );
 }
 
-/// [T-ER001c] [T-ER002] [T-ER004] [T-FEC010] External IO and missing resources.
-/// [T-ER025] [T-BRC005] [T-GHC008] [T-GHC010] [T-SLC009] A schema failure is internal.
+/// External IO and missing resources.
+/// A schema failure is internal.
 #[test]
 fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
     check_errors(
@@ -97,7 +97,6 @@ fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
     );
 }
 
-/// [T-ER003] [T-ER027] [T-BRC004] [T-SLC006] [T-FEC008] [T-SLC008]
 /// Temporary failures and timeouts both invite a retry, with different exit codes.
 #[test]
 fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
@@ -124,7 +123,6 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
     );
 }
 
-/// [T-ER009]
 #[tokio::test]
 async fn fetch_error_http_connection_refused_is_transient() {
     use crate::retry::is_transient_network;
@@ -154,7 +152,7 @@ async fn fetch_error_http_connection_refused_is_transient() {
     );
 }
 
-/// [T-ER033] [T-SLNET003] A non-transport JSON decode error stays Unknown through all four backends.
+/// A non-transport JSON decode error stays Unknown through all four backends.
 #[expect(
     clippy::disallowed_methods,
     reason = "the invalid fixture body creates the reqwest decode error"
@@ -200,7 +198,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
     );
 }
 
-/// [T-ER036] An internal_error that persists after retries becomes exit code 75 with a
+/// An internal_error that persists after retries becomes exit code 75 with a
 /// retry hint through ScoutError
 ///
 /// The seam from a persistently-failing real HTTP call through to the

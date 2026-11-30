@@ -13,64 +13,64 @@ fn render_table(html: &str) -> String {
 #[test]
 fn table_rows_headers_and_captions() {
     assert_bodies(&[
-        // [T-FC023] [T-FC062] Explicit column headers and their separator.
+        // Explicit column headers and their separator.
         (
             "<table><thead><tr><th>Name</th><th>Age</th></tr></thead>\
              <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
             COLUMNS,
         ),
-        // [T-FC060] [T-FC067] Mixed row headers keep an empty column header.
+        // Mixed row headers keep an empty column header.
         (
             "<table><tbody><tr><th>Name</th><td>Alice</td></tr>\
              <tr><th>Age</th><td>30</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| Name | Alice |\n| Age | 30 |",
         ),
-        // [T-FC061] Column widths do not add padding.
+        // Column widths do not add padding.
         (
             "<table><thead><tr><th>Name</th><th>City</th></tr></thead>\
              <tbody><tr><td>Al</td><td>Springfield</td></tr></tbody></table>",
             "| Name | City |\n| --- | --- |\n| Al | Springfield |",
         ),
-        // [T-FC063] A nonbreaking space remains inside the cell.
+        // A nonbreaking space remains inside the cell.
         (
             "<table><thead><tr><th>Name</th><th>Value</th></tr></thead>\
              <tbody><tr><td>A\u{00A0}B</td><td>x</td></tr></tbody></table>",
             "| Name | Value |\n| --- | --- |\n| A\u{00A0}B | x |",
         ),
-        // [T-FC064] The first thead row can contain a data cell.
+        // The first thead row can contain a data cell.
         (
             "<table><thead><tr><th>Name</th><td>Alice</td></tr></thead>\
              <tbody><tr><td>Bob</td><td>30</td></tr></tbody></table>",
             "| Name | Alice |\n| --- | --- |\n| Bob | 30 |",
         ),
-        // [T-FC065] An all-th row after the first data row stays in the body.
+        // An all-th row after the first data row stays in the body.
         (
             "<table><tbody><tr><td>Alice</td><td>30</td></tr>\
              <tr><th>Bob</th><th>40</th></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| Alice | 30 |\n| Bob | 40 |",
         ),
-        // [T-FC066] Later thead rows precede the tbody rows.
+        // Later thead rows precede the tbody rows.
         (
             "<table><thead><tr><th>Name</th><th>Age</th></tr>\
              <tr><th>Category A</th><th>Category B</th></tr></thead>\
              <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
             "| Name | Age |\n| --- | --- |\n| Category A | Category B |\n| Alice | 30 |",
         ),
-        // [T-FC069] The first all-th body row supplies column headers.
+        // The first all-th body row supplies column headers.
         (
             "<table><tbody><tr><th>Name</th><th>Age</th></tr>\
              <tr><td>Alice</td><td>30</td></tr></tbody></table>",
             COLUMNS,
         ),
-        // [T-FC071] A rowless table preserves its caption.
+        // A rowless table preserves its caption.
         (CAPTION_ONLY, "Empty"),
-        // [T-FC072] Newlines between tr and its children do not split rows.
+        // Newlines between tr and its children do not split rows.
         (
             "<table>\n  <tr>\n    <th>Name</th>\n    <th>Age</th>\n  </tr>\n\
              \n  <tr>\n    <td>Alice</td>\n    <td>30</td>\n  </tr>\n</table>",
             COLUMNS,
         ),
-        // [T-FC082] The caption sits immediately above the header.
+        // The caption sits immediately above the header.
         (
             "<table><caption>Cap</caption><thead><tr><th>A</th><th>B</th></tr></thead>\
              <tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
@@ -110,7 +110,7 @@ fn table_row_groups_preserve_headers_body_order_and_column_count() {
     ]);
 }
 
-/// [T-FC115] A late thead promotes its header and preserves the earlier all-th row.
+/// A late thead promotes its header and preserves the earlier all-th row.
 #[test]
 fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
     assert_bodies(&[(
@@ -121,7 +121,7 @@ fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
     )]);
 }
 
-/// [T-FC116] Later thead rows stay in document order among the data rows.
+/// Later thead rows stay in document order among the data rows.
 #[test]
 fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
     assert_bodies(&[(
@@ -133,7 +133,7 @@ fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
     )]);
 }
 
-/// [T-FC117] The first thead row with cells supplies the header.
+/// The first thead row with cells supplies the header.
 #[test]
 fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
     assert_bodies(&[(
@@ -146,56 +146,56 @@ fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
 #[test]
 fn preformatted_table_cells() {
     assert_bodies(&[
-        // [T-FC025] Code lines stay in one cell.
+        // Code lines stay in one cell.
         (
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
              <pre><code>line1\nline2</code></pre></td></tr></tbody></table>",
             "| H |\n| --- |\n| `line1 line2` |",
         ),
-        // [T-FC078] Preformatted code uses an inline delimiter.
+        // Preformatted code uses an inline delimiter.
         (
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
              <pre><code>let x = 1;</code></pre></td></tr></tbody></table>",
             "| H |\n| --- |\n| `let x = 1;` |",
         ),
-        // [T-FC079] The delimiter is longer than the backtick run in the content.
+        // The delimiter is longer than the backtick run in the content.
         (
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
              <pre><code>a ``` b</code></pre></td></tr></tbody></table>",
             "| H |\n| --- |\n| ````a ``` b```` |",
         ),
-        // [T-FC080] Edge backticks need padding inside the delimiter.
+        // Edge backticks need padding inside the delimiter.
         (
             "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
              <pre><code>`code`</code></pre></td></tr></tbody></table>",
             "| H |\n| --- |\n| `` `code` `` |",
         ),
-        // [T-FC093] A bare pre folds its newline into a space.
+        // A bare pre folds its newline into a space.
         (
             "<table><tbody><tr><td><pre>x\ny</pre></td><td>b</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| `x y` | b |",
         ),
-        // [T-FC094] Content on both sides of the code child survives.
+        // Content on both sides of the code child survives.
         (
             "<table><tbody><tr><td><pre>prefix<code>x</code>suffix</pre></td>\
              <td>b</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| `prefixxsuffix` | b |",
         ),
-        // [T-FC095] Script text stays out of the cell.
+        // Script text stays out of the cell.
         (
             "<table><tbody><tr><td><pre><code>visible\
              <script>hidden()</script></code></pre></td><td>b</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| `visible` | b |",
         ),
-        // [T-FC096] A br separates the words.
+        // A br separates the words.
         (
             "<table><tbody><tr><td><pre><code>a<br>b</code></pre></td>\
              <td>c</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| `a b` | c |",
         ),
-        // [T-FC098] A literal pipe stays inside the code span.
+        // A literal pipe stays inside the code span.
         (PIPE_IN_CODE, "|  |  |\n| --- | --- |\n| `a \\| b` | x |"),
-        // [T-FC099] A trailing literal backslash stays inside the code span.
+        // A trailing literal backslash stays inside the code span.
         (
             "<table><tbody><tr><td><pre><code>a\\</code></pre></td><td>second</td></tr></tbody></table>",
             "|  |  |\n| --- | --- |\n| `a\\` | second |",
