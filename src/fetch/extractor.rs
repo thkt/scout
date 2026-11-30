@@ -10,9 +10,19 @@ pub(super) struct ExtractedArticle {
     pub(super) byline: Option<String>,
     pub(super) published_time: Option<String>,
     pub(super) content_html: String,
-    /// False for both successful extraction and explicit raw mode.
-    pub(super) used_raw_fallback: bool,
+    pub(super) extraction: Extraction,
     pub(super) agent_search_endpoint: Option<String>,
+}
+
+/// How `content_html` was produced from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Extraction {
+    /// Readability isolated the article body.
+    Readability,
+    /// The caller asked for the whole page with `--raw`.
+    RawRequested,
+    /// Readability failed, so the whole page stands in for the article body.
+    RawFallback,
 }
 
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
@@ -87,7 +97,7 @@ pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
                 byline: article.byline.map(|b| b.to_string()),
                 published_time: article.published_time.map(|t| t.to_string()),
                 content_html: article.content.to_string(),
-                used_raw_fallback: false,
+                extraction: Extraction::Readability,
                 agent_search_endpoint: None,
             }
         }
@@ -99,20 +109,20 @@ pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
 }
 
 pub(super) fn extract_raw(html: &str) -> ExtractedArticle {
-    make_raw(html, false)
+    make_raw(html, Extraction::RawRequested)
 }
 
 fn raw_fallback(html: &str) -> ExtractedArticle {
-    make_raw(html, true)
+    make_raw(html, Extraction::RawFallback)
 }
 
-fn make_raw(html: &str, used_raw_fallback: bool) -> ExtractedArticle {
+fn make_raw(html: &str, extraction: Extraction) -> ExtractedArticle {
     ExtractedArticle {
         title: extract_title_from_html(html),
         byline: None,
         published_time: None,
         content_html: html.to_owned(),
-        used_raw_fallback,
+        extraction,
         agent_search_endpoint: None,
     }
 }
@@ -181,7 +191,7 @@ mod tests {
     fn extracts_article_content() {
         let result = extract_article(BLOG_HTML, "https://example.com");
 
-        assert!(!result.used_raw_fallback);
+        assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
         assert_eq!(result.byline.as_deref(), Some("By John Doe"));
         assert!(
@@ -206,7 +216,7 @@ mod tests {
     fn raw_mode_returns_full_html() {
         let result = extract_raw(BLOG_HTML);
 
-        assert!(!result.used_raw_fallback);
+        assert_eq!(result.extraction, Extraction::RawRequested);
         assert!(result.content_html.contains("<nav>"));
         assert!(result.content_html.contains("<footer>"));
     }
@@ -217,7 +227,7 @@ mod tests {
         let minimal = "<html><body><p>hi</p></body></html>";
         let result = extract_article(minimal, "https://example.com");
 
-        assert!(!result.used_raw_fallback);
+        assert_eq!(result.extraction, Extraction::Readability);
         assert!(result.content_html.contains("hi"));
     }
 
@@ -258,7 +268,7 @@ mod tests {
         let html = "<html><head><title>Minimal Page</title></head><body><p>hi</p></body></html>";
         let result = extract_article(html, "https://example.com");
 
-        assert!(!result.used_raw_fallback);
+        assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title, Some("Minimal Page".to_owned()));
     }
 
@@ -341,8 +351,9 @@ mod tests {
     fn readability_removes_nav_and_footer() {
         let result = extract_article(BLOG_HTML, "https://example.com");
 
-        assert!(
-            !result.used_raw_fallback,
+        assert_eq!(
+            result.extraction,
+            Extraction::Readability,
             "this fixture must extract cleanly"
         );
         assert!(
@@ -367,7 +378,7 @@ mod tests {
         // Empty HTML drives readability into the fallback path.
         let result = extract_article("", "https://user:s3cret@example.com/page");
 
-        assert!(result.used_raw_fallback);
+        assert_eq!(result.extraction, Extraction::RawFallback);
         assert!(
             logs_contain("using raw fallback"),
             "expected the fallback WARN event"
@@ -394,8 +405,9 @@ mod tests {
 
         let result = extract_article(html, "https://example.com");
 
-        assert!(
-            result.used_raw_fallback,
+        assert_eq!(
+            result.extraction,
+            Extraction::RawFallback,
             "a document with nothing to grab must take the fallback"
         );
         assert_eq!(
@@ -416,8 +428,9 @@ mod tests {
 
         let result = extract_article(html, "/relative");
 
-        assert!(
-            result.used_raw_fallback,
+        assert_eq!(
+            result.extraction,
+            Extraction::RawFallback,
             "a relative document URL must take the fallback"
         );
         assert_eq!(result.content_html, html);

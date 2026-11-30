@@ -33,7 +33,9 @@ use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::{DownloadedImage, ImageFormat};
 use download::{DownloadedPage, MediaType, download, is_fetchable_as_text, open_image};
-use extractor::{ExtractedArticle, agent_search_endpoint, extract_article, extract_raw};
+use extractor::{
+    ExtractedArticle, Extraction, agent_search_endpoint, extract_article, extract_raw,
+};
 
 /// Options for [`fetch_page`] that control rendering, output, and egress.
 #[derive(Debug, Clone, Default)]
@@ -330,7 +332,8 @@ pub(crate) async fn fetch_page(
         extract_article(&html, final_url.as_str())
     };
 
-    let need_thin_fallback = !opts.raw && !need_js && is_thin_extract(&article);
+    let need_thin_fallback =
+        article.extraction != Extraction::RawRequested && !need_js && is_thin_extract(&article);
     #[cfg(feature = "js-rendering")]
     let article = if need_thin_fallback {
         warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content, trying JS rendering fallback");
@@ -378,7 +381,7 @@ pub(crate) async fn fetch_page(
 /// Raw fallback is always thin because shell text (nav, footer) inflates
 /// the count but the article body is missing.
 fn is_thin_extract(article: &extractor::ExtractedArticle) -> bool {
-    article.used_raw_fallback
+    article.extraction == Extraction::RawFallback
         || visible_text_len(&article.content_html, EXTRACT_TEXT_THRESHOLD) < EXTRACT_TEXT_THRESHOLD
 }
 
