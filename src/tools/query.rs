@@ -1,5 +1,3 @@
-//! `Scout` query commands: web search, page fetch (including Slack), research.
-
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::future::Future;
@@ -46,8 +44,6 @@ impl Scout {
         let [url] = input::resolve([(params.url, "url", URL)]).await?;
 
         if let Some(slack_url) = parse_slack_url(&url) {
-            // A Slack permalink is read through the Slack API, so there is no
-            // page for these flags to render.
             for (set, flag) in [
                 (params.js, "--js"),
                 (params.raw, "--raw"),
@@ -94,24 +90,17 @@ impl Scout {
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }
 
-    /// Save an image response to `path` and report where it went. The body
-    /// never reaches stdout: a caller reads the pixels from the file.
     async fn fetch_image_to(
         &self,
         url: &str,
         js: bool,
         path: &Path,
     ) -> Result<CommandOutput, ScoutError> {
-        // Subscribed across the download: the interrupt handler signals with
-        // `send`, which stores the flag only while a receiver exists.
         let interrupted = self.cancel_handle().subscribe();
         ensure_new_file_can_be_created(path)?;
         let image = self
             .within_fetch_timeout(url, self.fetcher.image(url, js))
             .await?;
-        // An interrupt lets this command run on through the shutdown drain.
-        // Its result is discarded, so a file written now would be reported
-        // nowhere and would block the retry on the same path.
         if *interrupted.borrow() {
             return Err(ScoutError::io_error(
                 "interrupted before the image was saved",
@@ -137,8 +126,6 @@ impl Scout {
         Ok(CommandOutput::ok(markdown, data))
     }
 
-    /// Bound one fetch by `SCOUT_FETCH_TIMEOUT_SECS`, mapping expiry to
-    /// `FetchError::Timeout`.
     async fn within_fetch_timeout<T>(
         &self,
         url: &str,
@@ -181,7 +168,6 @@ impl Scout {
             })?;
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack) complete");
 
-        // Add the preamble after truncation so it survives the body cap.
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
         let output_truncated = matches!(truncated, Cow::Owned(_));
 
@@ -192,7 +178,6 @@ impl Scout {
         };
         let markdown = insert_preamble_notes(body, degradation.notes());
 
-        // Truncation already has a marker at the end of the Markdown body.
         if output_truncated {
             degradation.push(
                 "Output truncated at the size cap; trailing content is omitted.".to_owned(),
@@ -246,8 +231,6 @@ impl Scout {
     }
 }
 
-/// Map serialization failure to Internal (exit 70) rather than panicking
-/// outside the error-envelope path. `what` identifies the failed value.
 pub(super) fn to_data_value<T: serde::Serialize>(
     value: &T,
     what: &str,
@@ -256,9 +239,6 @@ pub(super) fn to_data_value<T: serde::Serialize>(
         .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
 }
 
-/// Place Slack cap notes after frontmatter. Its first `---\n\n` terminates
-/// frontmatter; later occurrences are reply separators. Call after truncation
-/// so notes survive the cap.
 pub(super) fn insert_preamble_notes(mut markdown: String, notes: &[String]) -> String {
     const FRONTMATTER_END: &str = "---\n\n";
     if notes.is_empty() {

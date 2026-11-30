@@ -35,7 +35,6 @@ use tools::{Scout, ScoutError};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::{Directive, LevelFilter};
 
-/// Allow CDP close (5s) and subprocess cleanup, with a bounded interrupt delay.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
 
 #[cfg_attr(test, derive(Debug))]
@@ -46,7 +45,6 @@ enum Outcome<T> {
 
 fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
     if output.is_empty() {
-        // Zero search results must not create a phantom line in URL pipelines.
         return Ok(());
     }
     w.write_all(output.as_bytes())?;
@@ -56,15 +54,7 @@ fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Reuse an installed tracing subscriber when run is invoked again.
-///
-/// scout logs at INFO unless `RUST_LOG` sets the level of the whole crate
-/// (`sets_scout_level`). A `RUST_LOG` that names only other crates or a scout
-/// submodule keeps the rest of scout at INFO, so its warnings stay visible.
-/// Colour is for a terminal only: an agent reading a piped stderr would
-/// receive the escape bytes as text.
 fn init_tracing() {
-    // Trimmed once, so the filter and `sets_scout_level` read the same directives.
     let rust_log = env::var("RUST_LOG").unwrap_or_default();
     let directives: Vec<&str> = rust_log
         .split(',')
@@ -85,13 +75,6 @@ fn init_tracing() {
         .try_init();
 }
 
-/// Whether one `RUST_LOG` directive fixes the level of every scout target: a
-/// bare global level such as `off`, or a directive whose target covers `scout`.
-///
-/// Follows how `EnvFilter` reads a directive. A bare token that is not a level
-/// names a target. A directive covers the targets that start with its own, so
-/// `sc=off` covers scout and `scout::fetch=trace` leaves the rest of scout
-/// unset. A directive that fails to parse is dropped.
 fn sets_scout_level(directive: &str) -> bool {
     if directive.parse::<Directive>().is_err() {
         return false;
@@ -102,8 +85,6 @@ fn sets_scout_level(directive: &str) -> bool {
     }
 }
 
-/// On interrupt, notify CDP cancellation and drain before dropping the command.
-/// Injected futures let tests check this ordering without OS signal handlers.
 async fn drive<C, S>(
     cmd_fut: C,
     signal_fut: S,
@@ -156,8 +137,6 @@ pub async fn run() -> ExitCode {
     }
 }
 
-/// Inject the writer to test CLI rendering and exit codes without replacing
-/// process streams or exposing a production endpoint override.
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
     let rendered = if json_mode {
         to_json_line(&output.into_envelope())
@@ -174,7 +153,6 @@ fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W
     }
 }
 
-/// Use the bare message so next_step occurs only once in the JSON.
 fn render_json_error(err: &ScoutError) -> String {
     error_line(
         err.error_kind(),
@@ -205,7 +183,6 @@ fn error_line(
     })
 }
 
-/// Write failures must obey the JSON stderr contract when requested.
 fn write_failure_line(err: &io::Error, json_mode: bool) -> String {
     if json_mode {
         bare_error_line(ErrorCode::IoError, &err.to_string())
@@ -214,8 +191,6 @@ fn write_failure_line(err: &io::Error, json_mode: bool) -> String {
     }
 }
 
-/// A caller's retry on exit 130 is a strategy, not a claim of transient
-/// failure; the JSON retryable flag remains false.
 fn interruption_output(sig: InterruptSignal, json_mode: bool) -> (ExitCode, String) {
     let code = match sig {
         InterruptSignal::Sigint => ErrorCode::InterruptedSigint,
@@ -256,8 +231,6 @@ mod tests {
         write_output,
     };
 
-    /// A ready SIGINT beats a pending command.
-    /// Paused time avoids waiting for the drain timeout.
     #[tokio::test(start_paused = true)]
     async fn drive_returns_the_received_signal() {
         let (cancel, _rx) = watch::channel(false);
@@ -270,7 +243,6 @@ mod tests {
         assert_matches!(outcome, Outcome::Interrupted(InterruptSignal::Sigint));
     }
 
-    /// Interrupting a pending command sets the cancellation flag.
     #[tokio::test(start_paused = true)]
     async fn drive_interrupt_notifies_cancel_handle() {
         let (cancel, rx) = watch::channel(false);
@@ -286,7 +258,6 @@ mod tests {
         );
     }
 
-    /// A ready command beats a pending signal without setting cancellation.
     #[tokio::test]
     async fn drive_command_completion_wins_over_pending_signal() {
         let (cancel, rx) = watch::channel(false);
@@ -304,15 +275,12 @@ mod tests {
         );
     }
 
-    /// A second tracing initialization must not panic.
     #[test]
     fn init_tracing_is_idempotent() {
         init_tracing();
         init_tracing();
     }
 
-    /// A directive sets scout's level only as a global level or a
-    /// target covering `scout`. Other targets and unparsable directives do not.
     #[test]
     fn sets_scout_level_follows_env_filter_matching() {
         for directive in [
@@ -343,13 +311,19 @@ mod tests {
     }
 
     #[test]
+    fn write_output_writes_no_line_for_empty_output() {
+        let mut buf = Vec::new();
+        write_output(&mut buf, "").unwrap();
+        assert!(buf.is_empty());
+    }
+
+    #[test]
     fn write_output_appends_newline_when_missing() {
         let mut buf = Vec::new();
         write_output(&mut buf, "hello").unwrap();
         assert_eq!(&buf, b"hello\n");
     }
 
-    /// write_output preserves single trailing newline
     #[test]
     fn write_output_preserves_existing_newline() {
         let mut buf = Vec::new();
@@ -357,8 +331,6 @@ mod tests {
         assert_eq!(&buf, b"hello\n");
     }
 
-    /// BrokenPipe returns 0 and StorageFull returns 74 through the CLI
-    /// success writer in both output modes.
     #[test]
     fn emit_success_preserves_write_failure_exit_codes() {
         struct FailingWriter(io::ErrorKind);
@@ -388,7 +360,6 @@ mod tests {
         }
     }
 
-    /// Write-failure rendering produces JSON IO_ERROR, retryable=false.
     #[test]
     fn write_failure_is_an_envelope_under_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
@@ -399,7 +370,6 @@ mod tests {
         assert_eq!(parsed["error"]["retryable"], false);
     }
 
-    /// Without `--json` a stdout write failure stays a plain line
     #[test]
     fn write_failure_is_a_plain_line_without_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
@@ -410,8 +380,6 @@ mod tests {
         );
     }
 
-    /// Both output modes report the
-    /// observed signal and return its documented process status.
     #[test]
     fn interruption_output_reports_the_signal_and_exit_status() {
         for (sig, exit, tag, message) in [
@@ -444,8 +412,6 @@ mod tests {
         }
     }
 
-    /// Usage/IO failures are non-retryable; temporary failures/timeouts
-    /// are retryable in the bare-error envelope.
     #[test]
     fn bare_error_line_derives_retryable_from_the_code() {
         for (code, expected) in [

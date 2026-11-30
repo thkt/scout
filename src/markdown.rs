@@ -3,8 +3,6 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 
-/// Allow only http/https links without ASCII whitespace or controls;
-/// render other URLs as escaped, inert text.
 pub(crate) fn md_link(text: &str, url: &str) -> String {
     let lower = url.to_ascii_lowercase();
     let scheme_ok = lower.starts_with("http://") || lower.starts_with("https://");
@@ -22,12 +20,10 @@ pub(crate) fn md_link(text: &str, url: &str) -> String {
     }
 }
 
-/// Prevent table column/row breaks and link injection in untrusted inline text.
 pub(crate) fn escape_md_inline(s: &str) -> String {
     escape_md_link(s, true)
 }
 
-/// Both contexts escape link delimiters and fold CR/LF. Visible text also escapes table pipes.
 fn escape_md_link(s: &str, escape_pipe: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -39,7 +35,6 @@ fn escape_md_link(s: &str, escape_pipe: bool) -> String {
     out
 }
 
-/// Fold CR/LF to spaces; borrow input that needs no change.
 pub(crate) fn sanitize_heading(s: &str) -> Cow<'_, str> {
     if !s.contains(['\n', '\r']) {
         return Cow::Borrowed(s);
@@ -49,12 +44,10 @@ pub(crate) fn sanitize_heading(s: &str) -> Cow<'_, str> {
         .collect()
 }
 
-/// Shared byte-count note for callers that transform text after the cut.
 pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
     format!("\n\n(truncated: showing {shown} / {total} bytes)")
 }
 
-/// Prefer a complete line so cutting `-------` cannot manufacture `---`.
 pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -71,9 +64,6 @@ pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{shown}{}", truncation_note(shown.len(), s.len())))
 }
 
-/// Count leading `---`-delimited frontmatter lines; return 0 if unclosed.
-/// Skipping this block prevents a closing `---` from becoming the setext
-/// underline of a metadata field.
 fn frontmatter_len(markdown: &str) -> usize {
     let mut lines = markdown.lines();
     if lines.next() == Some("---") {
@@ -83,8 +73,7 @@ fn frontmatter_len(markdown: &str) -> usize {
     }
 }
 
-/// Recognize setext h1/h2 underlines after paragraph-like text (CommonMark §4.3).
-/// A blank predecessor makes dashes a thematic break instead.
+// source: https://spec.commonmark.org/0.31.2/#setext-headings
 fn setext_heading_level(text: &str, underline: &str) -> Option<usize> {
     let text = text.trim();
     if text.is_empty() || text.starts_with(['#', '-', '*', '+', '>', '|', '=']) {
@@ -102,8 +91,7 @@ fn setext_heading_level(text: &str, underline: &str) -> Option<usize> {
     Some(if first == '=' { 1 } else { 2 })
 }
 
-/// Return the heading level (1–6) if `trimmed` is a valid ATX heading
-/// (CommonMark §4.2), or `None` otherwise.
+// source: https://spec.commonmark.org/0.31.2/#atx-headings
 fn atx_heading_level(trimmed: &str) -> Option<usize> {
     let hashes = trimmed.len() - trimmed.trim_start_matches('#').len();
     if hashes == 0 || hashes > 6 {
@@ -113,7 +101,6 @@ fn atx_heading_level(trimmed: &str) -> Option<usize> {
     (rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t')).then_some(hashes)
 }
 
-/// Lengths used by both inline code spans and fenced code blocks.
 pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
     content
         .as_bytes()
@@ -122,15 +109,11 @@ pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
         .map(<[u8]>::len)
 }
 
-/// A block fence is at least three backticks and longer than every content run.
 pub(crate) fn fence_delimiter(content: &str) -> String {
     let longest = backtick_runs(content).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }
 
-/// Track same-character fence runs; shorter runs cannot close a wider opener.
-/// Return true for protected content and delimiter lines. This conservative
-/// tracker also accepts fence-looking inline code; YAML defense relies on it.
 pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool {
     let marker = fence_marker(line.trim_start());
     match (*fence, marker) {
@@ -143,16 +126,10 @@ pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool
     fence.is_some() || marker.is_some()
 }
 
-/// Find a dangling top-level fence at a report composition boundary.
-/// Parse block context before examining delimiters: fence-looking lines in
-/// HTML, lists, blockquotes or indented code must not manufacture a new block.
-/// YAML defense continues to use the separate conservative `track_fence`.
 pub(crate) fn dangling_report_fence(body: &str) -> Option<(usize, char, usize)> {
     observe_report_fences(body, |_| {})
 }
 
-/// Visit actual top-level closing lines and return the first dangling opener.
-/// Ranges index the original input because parser normalization preserves byte offsets.
 pub(crate) fn observe_report_fences(
     body: &str,
     mut on_close: impl FnMut(Range<usize>),
@@ -197,9 +174,6 @@ pub(crate) fn observe_report_fences(
     None
 }
 
-/// pulldown-cmark 0.13.4 scans block lines by LF and closing whitespace by
-/// spaces. Normalize lone CR and trailing tabs only for parsing. Replacing
-/// these ASCII bytes preserves source offsets and leaves emitted text intact.
 fn report_parser_input(body: &str) -> Cow<'_, str> {
     if !body.contains(['\r', '\t']) {
         return Cow::Borrowed(body);
@@ -222,8 +196,6 @@ fn report_parser_input(body: &str) -> Cow<'_, str> {
     Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
 }
 
-/// Return the character and width of a leading 3+ backtick or tilde run.
-/// This lexical check does not validate indentation or info strings.
 fn fence_marker(trimmed: &str) -> Option<(char, usize)> {
     let c = trimmed.chars().next()?;
     if c != '`' && c != '~' {
@@ -233,8 +205,6 @@ fn fence_marker(trimmed: &str) -> Option<(char, usize)> {
     (run >= 3).then_some((c, run))
 }
 
-/// Deepen ATX and setext headings, clamping at h6.
-/// Convert setext to ATX; preserve frontmatter and conservative fence content.
 pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
     if levels == 0 {
         return markdown.to_owned();
@@ -257,7 +227,7 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
             .peek()
             .and_then(|(_, next)| setext_heading_level(line, next))
         {
-            lines.next(); // the underline belongs to this heading
+            let _setext_underline = lines.next();
             out.push_str(&"######"[..(level + levels).min(6)]);
             out.push(' ');
             out.push_str(line.trim());
@@ -283,8 +253,6 @@ mod tests {
     use super::*;
     use crate::yaml::{ReportBody, finish_report_body};
 
-    /// Literal completion controls: widths, decoy closes, indentation,
-    /// invalid info, CR/CRLF and trailing tabs.
     #[test]
     fn report_body_preserves_body_and_adds_only_a_valid_close() {
         for (body, expected) in [
@@ -316,7 +284,6 @@ mod tests {
         }
     }
 
-    /// Visible text and destinations differ on pipes.
     #[test]
     fn escapes_link_delimiters_in_text_and_destinations() {
         for (source, expected) in [
@@ -334,20 +301,17 @@ mod tests {
         assert_eq!(md_link("x|y", "http://e/a|b"), r"[x\|y](http://e/a|b)");
     }
 
-    /// sanitize_heading replaces newlines with spaces
     #[test]
     fn sanitize_heading_replaces_newlines() {
         assert_eq!(sanitize_heading("line1\nline2\rline3"), "line1 line2 line3");
         assert_eq!(sanitize_heading("no newlines"), "no newlines");
     }
 
-    /// sanitize_heading borrows input without newlines (no allocation)
     #[test]
     fn sanitize_heading_borrows_when_no_newline() {
         assert_matches!(sanitize_heading("plain heading"), Cow::Borrowed(_));
     }
 
-    /// ATX and setext headings share the h6 limit; frontmatter and code keep their text.
     #[test]
     fn shift_headings_preserves_markdown_structure() {
         for (input, levels, expected) in [
@@ -393,13 +357,11 @@ mod tests {
                 2,
                 "````\n```\ncontent\n````\n#### After",
             ),
-            // An indented fence protects the heading inside it.
             (
                 "    ```\n# not a heading\n    ```\n# heading\n",
                 1,
                 "    ```\n# not a heading\n    ```\n## heading",
             ),
-            // An ATX heading above dashes cannot become setext.
             ("# Already ATX\n---", 2, "### Already ATX\n---"),
         ] {
             assert_eq!(shift_headings(input, levels), expected, "{input:?}");
@@ -418,14 +380,12 @@ mod tests {
         }
     }
 
-    /// md_link renders a clickable link for http/https targets
     #[test]
     fn md_link_renders_safe_scheme() {
         assert_eq!(md_link("A", "https://a.com"), "[A](https://a.com)");
         assert_eq!(md_link("A", "http://a.com"), "[A](http://a.com)");
     }
 
-    /// md_link neutralizes javascript:/data: targets to inert text
     #[test]
     fn md_link_neutralizes_unsafe_scheme() {
         assert_eq!(
@@ -438,7 +398,6 @@ mod tests {
         );
     }
 
-    /// md_link fails closed on scheme obfuscation (case, leading space)
     #[test]
     fn md_link_unsafe_scheme_obfuscation_fails_closed() {
         assert_eq!(
@@ -448,14 +407,11 @@ mod tests {
         assert_eq!(md_link("x", " javascript:1"), "x ( javascript:1)");
     }
 
-    /// md_link escapes link syntax in the visible text
     #[test]
     fn md_link_escapes_text() {
         assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
     }
 
-    /// md_link routes a newline-bearing URL to the inert branch so it
-    /// cannot break out of `[](…)` and inject Markdown
     #[test]
     fn md_link_newline_in_url_cannot_break_out() {
         let out = md_link("x", "https://a.com\n## Injected");
@@ -464,8 +420,6 @@ mod tests {
         assert_eq!(out, "x (https://a.com ## Injected)");
     }
 
-    /// Cut at a full line when possible
-    /// and at a UTF-8 character boundary otherwise. The note counts the bytes actually shown.
     #[test]
     fn truncation_preserves_the_expected_prefix_and_byte_counts() {
         let lines = "01234\n".repeat(15);

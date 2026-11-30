@@ -1,5 +1,3 @@
-//! `Scout` repository commands: tree listing, file read, and overview.
-
 use std::time::Duration;
 
 use tokio::time::timeout;
@@ -27,7 +25,6 @@ impl Scout {
 
         info!(repository = %repository, "repo_tree");
 
-        // Reject invalid paths and refs before token resolution or network requests.
         let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
         let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
 
@@ -69,7 +66,6 @@ impl Scout {
 
         let path = RepoPath::parse(&path)?;
         let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
-        // Line-range syntax needs no file data; reject it before fetching content.
         let line_range = params
             .lines
             .as_deref()
@@ -138,7 +134,6 @@ impl Scout {
 
         let github = self.github().await;
 
-        // Verify repo exists first: a 404 here avoids 4 wasted parallel API calls.
         let repository = github.get_repo(repo).await?;
 
         let mut degradation = Degradation::default();
@@ -173,15 +168,11 @@ impl Scout {
     }
 }
 
-/// Budget for best-effort not-found hints, including tree lookup and matching.
-/// Visible to the config test that checks the outer GitHub timeout exceeds it.
 pub(super) const CANDIDATE_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CANDIDATE_MAX_DISTANCE: usize = 3;
 const CANDIDATE_TOP_N: usize = 3;
 
-/// Omit hints on API failure, timeout, a truncated tree, or tree/matching
-/// work-cap exhaustion.
 async fn collect_path_candidates(
     github: &GitHubClient,
     repo: RepoRef<'_>,
@@ -206,8 +197,6 @@ async fn collect_path_candidates(
         if tree.truncated {
             return Vec::new();
         }
-        // Count all entries, including directories, before the lazy blob filter:
-        // otherwise an arbitrarily large directory-only tree is one sync scan.
         if tree.tree.len() > typo::MAX_POOL_ENTRIES {
             return Vec::new();
         }
@@ -223,7 +212,6 @@ async fn collect_path_candidates(
         .unwrap_or_default()
 }
 
-/// Fetch, recover the blob body and decode in one branch of the overview join.
 async fn fetch_readme(
     github: &GitHubClient,
     repo: RepoRef<'_>,
@@ -274,9 +262,6 @@ mod tests {
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
 
-    /// Repo-read preserves ranked small-tree hints and not-found output;
-    /// long-path work, raw tree limits (including directories) and a truncated
-    /// tree omit hints.
     #[tokio::test]
     async fn repo_read_not_found_preserves_contract_with_bounded_candidates() {
         let Some(server) = try_spawn_mock_server("repo_read_bounded_candidates").await else {
@@ -362,8 +347,6 @@ mod tests {
         }
     }
 
-    /// Only the JSON envelope renders not-found candidates,
-    /// so a run that cannot show them must not spend the repo and tree requests.
     #[tokio::test]
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
         let Some(server) = try_spawn_mock_server("repo_read_skips_candidates").await else {
@@ -412,8 +395,6 @@ mod tests {
         assert!(err.candidates().is_empty(), "{:?}", err.candidates());
     }
 
-    /// Exercise the public command with fixed GitHub responses. Match every
-    /// query and count every request, including any unexpected blob lookup.
     async fn run_overview(
         readme: ResponseTemplate,
         blob: Option<ResponseTemplate>,
@@ -462,8 +443,6 @@ mod tests {
         Some(output)
     }
 
-    /// The command returns the same filtered
-    /// issues and fixed failure notes in both output modes.
     #[tokio::test]
     async fn repo_overview_sections_match_in_markdown_and_json() {
         use serde_json::json;

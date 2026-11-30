@@ -1,5 +1,3 @@
-//! Root command-line parsing and output that completes before Scout is constructed.
-
 use std::env;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::process::ExitCode;
@@ -66,8 +64,6 @@ pub(super) struct Cli {
     pub(super) command: Command,
 }
 
-/// Version-only discovery must still point agents to help. Written to stderr
-/// to keep stdout parseable, and not through tracing so `RUST_LOG` cannot hide it.
 const AGENT_HELP_HINT: &str = "If you are a coding agent, run `scout --help` and `scout <command> --help` before answering questions about scout or troubleshooting its errors. The help output is authoritative for the installed version.";
 
 pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
@@ -85,8 +81,6 @@ pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
         return Break(ExitCode::SUCCESS);
     }
 
-    // No parsed flags exist on a usage error. Check original OS arguments,
-    // including non-UTF-8 arguments and tokens following a positional "--".
     if env::args_os().any(|arg| arg == "--json") {
         eprintln!(
             "{}",

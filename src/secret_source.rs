@@ -1,5 +1,3 @@
-//! Resolve a credential when its client is first needed.
-
 use std::env;
 use std::future::Future;
 use std::io;
@@ -18,8 +16,8 @@ use crate::slack::TOKEN_VAR;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SECURITY_BIN: &str = "/usr/bin/security";
 const NO_KEYCHAIN_VAR: &str = "SCOUT_NO_KEYCHAIN";
-/// Preserve the target used to filter GitHub credential diagnostics.
-const GH_LOG: &str = "scout::token_source";
+const SECURITY_ITEM_NOT_FOUND_EXIT: i32 = 44;
+const GITHUB_CREDENTIAL_LOG_TARGET: &str = "scout::token_source";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Credential {
@@ -90,7 +88,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         Ok(Ok(output)) => output,
         Ok(Err(e)) => {
             if credential == Credential::GitHub {
-                warn!(target: GH_LOG, error = %e, "gh auth token command failed; falling back to unauthenticated");
+                warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, error = %e, "gh auth token command failed; falling back to unauthenticated");
             } else {
                 warn!(secret = name, error = %e, "keychain lookup could not start");
             }
@@ -99,7 +97,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         Err(_) => {
             let seconds = LOOKUP_TIMEOUT.as_secs();
             if credential == Credential::GitHub {
-                warn!(target: GH_LOG, "gh auth token timed out after {seconds}s; falling back to unauthenticated");
+                warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, "gh auth token timed out after {seconds}s; falling back to unauthenticated");
             } else {
                 warn!(secret = name, "keychain lookup timed out after {seconds}s");
             }
@@ -110,12 +108,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     if output.status.success() {
         return Redacted::new(&String::from_utf8_lossy(&output.stdout));
     }
-    // Both helpers can echo secrets on stderr; log only the exit status.
     let code = output.status.code().unwrap_or(-1);
     if credential == Credential::GitHub {
-        warn!(target: GH_LOG, redacted_reason = %format!("non-zero exit (code {code}); stderr withheld"),
+        warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, redacted_reason = %format!("non-zero exit (code {code}); stderr withheld"),
             "gh auth token failed; falling back to unauthenticated");
-    } else if code == 44 {
+    } else if code == SECURITY_ITEM_NOT_FOUND_EXIT {
         debug!(secret = name, code, "no keychain item; stderr withheld");
     } else {
         warn!(

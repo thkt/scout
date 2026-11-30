@@ -1,16 +1,10 @@
-//! Writing a fetched image to the path given by `fetch --output`.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 use super::ScoutError;
 
-/// Fail before the download when `path` exists or its directory does not, so
-/// an unusable path costs no request. [`save_new_file`] still decides at write
-/// time: the filesystem can change while the image downloads.
 pub(super) fn ensure_new_file_can_be_created(path: &Path) -> Result<(), ScoutError> {
-    // Not `exists()`: that follows a dangling symlink, which `create_new` rejects.
     if path.symlink_metadata().is_ok() {
         return Err(already_exists(path));
     }
@@ -28,13 +22,10 @@ pub(super) fn ensure_new_file_can_be_created(path: &Path) -> Result<(), ScoutErr
     Ok(())
 }
 
-/// Create `path` and write `bytes` to it. An existing file is never replaced.
 pub(super) fn save_new_file(path: &Path, bytes: &[u8]) -> Result<(), ScoutError> {
     save_new_file_with(path, |file| file.write_all(bytes))
 }
 
-/// Tests can fail a write or supply a handle that fails to sync after creation.
-/// Both errors go through the same close-and-remove path.
 fn save_new_file_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -50,12 +41,9 @@ fn save_new_file_with(
                 write_failure(path, &e)
             }
         })?;
-    // Sync before reporting success: a full or remote filesystem can accept
-    // the write into its cache and report the failure only on flush.
     let written = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
     written.map_err(|e| {
-        // `create_new` succeeded, so this run created the file being removed.
         let _ = fs::remove_file(path);
         write_failure(path, &e)
     })
@@ -75,5 +63,7 @@ fn write_failure(path: &Path, e: &io::Error) -> ScoutError {
     ))
 }
 
+#[cfg(all(test, unix))]
+mod symlink_tests;
 #[cfg(test)]
 mod tests;

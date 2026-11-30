@@ -1,15 +1,9 @@
-//! Wall-clock abstraction. `SystemClock` for production, `FixedClock` for tests
-//! that need deterministic `now`.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Source of unix-epoch wall-clock seconds. `Send + Sync` so implementations
-/// can live behind an `Arc<dyn Clock>` shared across async tasks.
 pub(crate) trait Clock: Send + Sync {
     fn now_secs(&self) -> u64;
 }
 
-/// Returns 0 when the wall clock is pre-epoch (treat as unknown).
 pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
@@ -34,15 +28,14 @@ impl Clock for FixedClock {
 mod tests {
     use super::*;
 
-    /// SystemClock returns a unix epoch second that is plausibly
-    /// "now" (after 2020-01-01), rather than always returning zero.
+    const JAN_1_2020_UNIX_SECS: u64 = 1_577_836_800;
+
     #[test]
     fn system_clock_returns_post_2020_epoch_seconds() {
         let c = SystemClock;
         let now = c.now_secs();
-        // 2020-01-01T00:00:00Z = 1_577_836_800 unix seconds.
         assert!(
-            now > 1_577_836_800,
+            now > JAN_1_2020_UNIX_SECS,
             "system clock should be after 2020-01-01, got {now}"
         );
     }

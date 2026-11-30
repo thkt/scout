@@ -1,14 +1,9 @@
 use std::fmt;
 
-/// A secret value that hides its contents from `Debug` formatting.
-/// Construction returns `None` for empty/whitespace input so callers
-/// cannot store an effectively missing credential.
 #[derive(Clone)]
 pub(crate) struct Redacted(String);
 
 impl Redacted {
-    /// Construct a redacted secret. Returns `None` when `s` is empty or
-    /// contains only whitespace; otherwise stores the trimmed value.
     pub(crate) fn new(s: &str) -> Option<Self> {
         let trimmed = s.trim();
         if trimmed.is_empty() {
@@ -33,7 +28,6 @@ impl fmt::Debug for Redacted {
 mod tests {
     use super::*;
 
-    /// Redacted value hides contents in Debug output
     #[test]
     fn debug_is_redacted() {
         let secret = Redacted::new("super-secret").expect("static literal is non-empty");

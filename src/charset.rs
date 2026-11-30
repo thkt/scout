@@ -1,5 +1,3 @@
-//! Reliability-gated charset detection shared by fetch and GitHub.
-
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 
@@ -24,11 +22,6 @@ pub(crate) fn detect(bytes: &[u8]) -> Detection {
     }
 }
 
-/// Returns true for encodings that chardetng can reliably detect.
-///
-/// Multi-byte encodings have strict byte-pattern constraints, so a successful decode
-/// is meaningful evidence. Single-byte encodings (windows-1252, windows-1251, iso-8859-*,
-/// etc.) accept nearly every byte, making `had_errors == false` an unreliable signal.
 fn is_reliable_detection(encoding: &'static Encoding) -> bool {
     [
         encoding_rs::UTF_8,
@@ -51,9 +44,8 @@ mod tests {
         UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, WINDOWS_1252,
     };
 
-    /// Only the eight trusted guesses pass the reliability gate.
     #[test]
-    fn reliability_gate() {
+    fn only_multi_byte_encodings_pass_the_reliability_gate() {
         for encoding in [
             UTF_8,
             SHIFT_JIS,

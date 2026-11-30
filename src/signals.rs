@@ -1,8 +1,5 @@
 use std::fmt;
 
-/// Interrupt signal observed by `wait_for_signal`. Maps to a POSIX exit
-/// convention so shell pipeline callers can distinguish user-initiated
-/// interruption from internal errors.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) enum InterruptSignal {
@@ -21,14 +18,6 @@ impl fmt::Display for InterruptSignal {
     }
 }
 
-/// Wait until a process-terminating signal arrives.
-///
-/// On Unix: races SIGINT and SIGTERM. The first to fire wins.
-/// On non-Unix: only SIGINT (via `ctrl_c()`).
-///
-/// If installing the SIGTERM handler fails, falls back to SIGINT-only and warns.
-/// That path provides no structured SIGTERM exit or Drop-based browser cleanup
-/// guarantee.
 pub(crate) async fn wait_for_signal() -> InterruptSignal {
     use tokio::signal::ctrl_c;
 

@@ -45,42 +45,23 @@ const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
     http: Client,
-    /// Page and image fetching with per-hop SSRF checks, and the shutdown
-    /// flag shared with `lib::run`.
     fetcher: Fetcher,
-    /// Lazy-initialized on first search or research. Other commands never read
-    /// the Brave key, so they never run the Keychain lookup. Tests
-    /// pre-set the cell via `ScoutBuilder::with_brave_endpoint`.
     brave: OnceCell<BraveClient>,
-    /// Lazy-initialized on first GitHub API call. Non-GitHub commands
-    /// (search, fetch, research) never pay the `gh auth token` cost.
     github: OnceCell<GitHubClient>,
-    /// Lazy-initialized on first Slack permalink fetch. Mirrors `github`:
-    /// non-Slack commands never read `SLACK_TOKEN`. Tests pre-set the cell via
-    /// `ScoutBuilder::with_slack_endpoint`.
     slack: OnceCell<SlackClient>,
-    /// Tunables overridable via `SCOUT_*` env vars.
     config: RuntimeConfig,
-    /// Forwarded into `GitHubClient` on first `github()` call. Held on `Scout`
-    /// rather than constructed inside `github()` so tests can inject before
-    /// the `OnceCell` initializes.
     clock: Arc<dyn Clock>,
-    /// Read inside the selected client's OnceCell initializer.
     secret_source: Arc<dyn SecretSource>,
-    /// Whether a repo-read 404 looks up path candidates. Only the JSON envelope
-    /// renders them, so Markdown runs skip the repo and tree requests.
     not_found_candidates: bool,
 }
 
 impl Scout {
-    /// Construct clients synchronously; token subprocesses remain lazy.
     pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
         Ok(ScoutBuilder::from_env()?
             .with_not_found_candidates(not_found_candidates)
             .build())
     }
 
-    /// Share shutdown state with `lib::run` without borrowing `Scout`.
     pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
         self.fetcher.cancel_handle()
     }
@@ -95,8 +76,6 @@ impl Scout {
             .await
     }
 
-    /// Defer the Brave key read, and its Keychain lookup, until the first
-    /// search or research.
     async fn brave(&self) -> Result<&BraveClient, ScoutError> {
         self.brave
             .get_or_try_init(|| async {
@@ -108,8 +87,6 @@ impl Scout {
             .await
     }
 
-    /// Defer the fallible Slack token read until the first Slack fetch.
-    /// Tests can pre-set the client via ScoutBuilder.
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
             .get_or_try_init(|| async {
@@ -121,9 +98,6 @@ impl Scout {
             .await
     }
 
-    /// Cap a whole command: each HTTP call can exhaust its own timeout and
-    /// retry budget, and rate-limit waits run up to `MAX_RETRY_AFTER_SECS`, so
-    /// without this a command could take minutes in total.
     async fn with_command_timeout<F>(
         &self,
         label: &str,
@@ -188,7 +162,6 @@ impl Scout {
     }
 }
 
-/// Put degradation notes in the body so non-JSON callers also see them.
 fn format_fetch_output(result: &FetchResult) -> String {
     let body = result.with_heading_offset(2);
     let mut output = String::new();
