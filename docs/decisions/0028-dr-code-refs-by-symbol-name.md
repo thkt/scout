@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "deprecated"
 date: 2026-08-18
 decision-makers: thkt (project owner)
 ---
 
 # DR のコード参照はシンボル名で指す
+
+> **Deprecated (2026-11-30)**: この規約は [`README.md` の Writing a DR 節](README.md#writing-a-dr) へ移した。以降はそちらを正とする。
 
 ## Context and Problem Statement
 

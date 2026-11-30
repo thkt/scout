@@ -6,6 +6,18 @@
 //!
 //! Test docs name actual detection conditions and necessary fixture premises,
 //! without repeating implementation rationale.
+//!
+//! A test whose prerequisite is a fixed property of the host, such as a
+//! chromium binary, carries `#[ignore = "requires <prerequisite>"]`, so a host
+//! without it counts the test as ignored instead of passing it silently. CI runs
+//! these in the `Test (js-rendering)` step with `--run-ignored all` and in the
+//! `Generate coverage` step with `-- --include-ignored`; without the latter the
+//! chromium path drops out of the diff-cover gate.
+//!
+//! A prerequisite that depends on runtime host state, such as a loopback bind,
+//! goes through `guard_loopback_bind` instead: it skips locally and panics when
+//! `SCOUT_NETWORK_TESTS` is set, which CI does. Read those skips locally with
+//! `cargo nextest run --success-output immediate`.
 
 use std::collections::HashMap;
 use std::fs;
