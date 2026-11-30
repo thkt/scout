@@ -72,7 +72,7 @@ async fn read_args<const N: usize>(
 
     let mut remaining = Some(buffer.trim());
     let mut resolved = [const { String::new() }; N];
-    for ((value, label, placeholder), slot) in args.into_iter().zip(&mut resolved) {
+    for ((value, label, value_name), slot) in args.into_iter().zip(&mut resolved) {
         let dash = value.is_some();
         if let Some(arg) = value
             && arg != "-"
@@ -85,7 +85,7 @@ async fn read_args<const N: usize>(
                 format!("stdin already read — cannot use `-` for {label}")
             } else {
                 format!(
-                    "no {label} provided. Pass {placeholder} as an argument (stdin was already read by the previous argument)"
+                    "no {label} provided. Pass <{value_name}> as an argument (stdin was already read by the previous argument)"
                 )
             };
             return Err(ScoutError::user_error(message));
@@ -99,7 +99,7 @@ async fn read_args<const N: usize>(
             continue;
         };
         return Err(ScoutError::user_error(format!(
-            "{reason}. Pass {placeholder}, pipe it via stdin, or use `-` to read stdin interactively"
+            "{reason}. Pass <{value_name}>, pipe it via stdin, or use `-` to read stdin interactively"
         )));
     }
     Ok(resolved)
@@ -107,10 +107,11 @@ async fn read_args<const N: usize>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::params::{FILE_PATH, QUERY};
     use super::*;
 
     fn query(value: Option<&str>) -> Positional {
-        (value.map(str::to_owned), "query", "<QUERY>")
+        (value.map(str::to_owned), "query", QUERY)
     }
 
     const GUIDANCE: &str =
@@ -177,10 +178,7 @@ mod tests {
                 ),
             ),
         ] {
-            let args = [
-                query(first),
-                (second.map(str::to_owned), "path", "<FILE_PATH>"),
-            ];
+            let args = [query(first), (second.map(str::to_owned), "path", FILE_PATH)];
             let result = read_args(args, false, &b"piped"[..]).await;
             match expected {
                 Ok(values) => assert_eq!(result.unwrap(), values),

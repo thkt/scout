@@ -10,7 +10,7 @@ use crate::github::format::Overview;
 use crate::github::{self, GitHubClient, GitRef, PerPage, RepoPath, RepoRef};
 
 use super::errors::OverviewList;
-use super::params::{RepoOverviewParams, RepoReadParams, RepoTreeParams};
+use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
 use super::{Scout, ScoutError, input, typo};
 
 const OVERVIEW_ITEMS: PerPage = PerPage::new(5);
@@ -21,8 +21,7 @@ impl Scout {
         &self,
         params: RepoTreeParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository] =
-            input::resolve([(params.repository, "repository", "<OWNER/REPO>")]).await?;
+        let [repository] = input::resolve([(params.repository, "repository", OWNER_REPO)]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -59,8 +58,8 @@ impl Scout {
         params: RepoReadParams,
     ) -> Result<CommandOutput, ScoutError> {
         let [repository, path] = input::resolve([
-            (params.repository, "repository", "<OWNER/REPO>"),
-            (params.path, "path", "<FILE_PATH>"),
+            (params.repository, "repository", OWNER_REPO),
+            (params.path, "path", FILE_PATH),
         ])
         .await?;
 
@@ -131,8 +130,7 @@ impl Scout {
         &self,
         params: RepoOverviewParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository] =
-            input::resolve([(params.repository, "repository", "<OWNER/REPO>")]).await?;
+        let [repository] = input::resolve([(params.repository, "repository", OWNER_REPO)]).await?;
 
         let repo = github::parse_repo(&repository)?;
 

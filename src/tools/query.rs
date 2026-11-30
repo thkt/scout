@@ -16,13 +16,13 @@ use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
-use super::params::{FetchParams, ResearchParams, SearchParams};
+use super::params::{FetchParams, QUERY, ResearchParams, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
 use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, input};
 
 impl Scout {
     pub(super) async fn search(&self, params: SearchParams) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(params.query, "query", "<QUERY>")]).await?;
+        let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
 
         info!(query = %query, "search");
 
@@ -43,7 +43,7 @@ impl Scout {
     }
 
     pub(super) async fn fetch(&self, params: FetchParams) -> Result<CommandOutput, ScoutError> {
-        let [url] = input::resolve([(params.url, "url", "<URL>")]).await?;
+        let [url] = input::resolve([(params.url, "url", URL)]).await?;
 
         if let Some(slack_url) = parse_slack_url(&url) {
             // A Slack permalink is read through the Slack API, so there is no
@@ -208,7 +208,7 @@ impl Scout {
         &self,
         params: ResearchParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(params.query, "query", "<QUERY>")]).await?;
+        let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
 
         info!(query = %query, depth = params.depth, "research");
 
