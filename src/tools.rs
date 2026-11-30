@@ -150,7 +150,16 @@ impl Scout {
                     .await
             }
             Command::Fetch(params) => self.fetch(params).await,
-            Command::Research(params) => self.research(params).await,
+            Command::Research(params) => {
+                let depth = params.depth;
+                let budget = self.config.research_timeout;
+                timeout(budget, self.research(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
+                        Err(ScoutError::timeout("research", budget))
+                    })
+            }
             Command::RepoTree(params) => {
                 self.with_command_timeout(
                     "repo-tree",
@@ -196,6 +205,8 @@ fn format_fetch_output(result: &FetchResult) -> String {
     }
 }
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod builder_tests;
 #[cfg(test)]

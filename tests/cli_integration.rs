@@ -452,6 +452,35 @@ async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
     );
 }
 
+#[tokio::test]
+async fn stalled_stdin_counts_against_the_research_budget() {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use tokio::process::Command;
+    use tokio::time::timeout;
+
+    let mut child = Command::from(common::scout_with_clean_env())
+        .env("SCOUT_RESEARCH_TIMEOUT_SECS", "1")
+        .args(["--json", "research", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _writer = child.stdin.take().unwrap();
+    let output = timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .expect("the CLI should exit without EOF")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(124));
+    assert!(output.stdout.is_empty());
+    let envelope = parse_envelope(&output, "stalled research stdin");
+    assert_eq!(envelope["error"]["code"], "TIMEOUT");
+    assert_eq!(envelope["error"]["message"], "research timed out after 1s");
+}
+
 /// Each positional's missing-argument error names it with the same value name
 /// that `--help` shows, and that value name is the agreed one.
 #[test]

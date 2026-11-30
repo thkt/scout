@@ -157,9 +157,12 @@ impl Scout {
 
     async fn fetch_slack(&self, slack_url: SlackUrl) -> Result<CommandOutput, ScoutError> {
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack)");
-        let client = self.slack().await?;
+        let slack_fetch = async {
+            let client = self.slack().await?;
+            Ok::<_, ScoutError>(client.fetch_message(&slack_url).await)
+        };
         let slack_timeout = self.config.slack_timeout;
-        let outcome = timeout(slack_timeout, client.fetch_message(&slack_url))
+        let outcome = timeout(slack_timeout, slack_fetch)
             .await
             .unwrap_or_else(|_| {
                 warn!(
@@ -168,11 +171,11 @@ impl Scout {
                     timeout_secs = slack_timeout.as_secs(),
                     "slack fetch timed out"
                 );
-                Err(SlackError::Timeout(format!(
+                Ok(Err(SlackError::Timeout(format!(
                     "no response within {}s",
                     slack_timeout.as_secs()
-                )))
-            })
+                ))))
+            })?
             .inspect_err(|e| {
                 warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), error = %e, "slack fetch failed");
             })?;
@@ -213,24 +216,14 @@ impl Scout {
         info!(query = %query, depth = params.depth, "research");
 
         let brave = self.brave().await?;
-        let research = async {
+        let result: Result<_, BraveError> = async {
             let results = SearchResults::lookup(brave, &query, params.lang).await?;
             let report = results
                 .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
                 .await;
             Ok(report)
-        };
-        let research_timeout = self.config.research_timeout;
-        let result: Result<_, BraveError> =
-            timeout(research_timeout, research).await.map_err(|_| {
-                warn!(
-                    query = %query,
-                    depth = params.depth,
-                    timeout_secs = research_timeout.as_secs(),
-                    "research timed out"
-                );
-                ScoutError::timeout("research", research_timeout)
-            })?;
+        }
+        .await;
         let report = match result {
             Ok(report) => report,
             Err(e) if e.is_degradable() => {

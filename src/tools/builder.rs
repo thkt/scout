@@ -262,6 +262,12 @@ impl ScoutBuilder {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_research_timeout(mut self, timeout: Duration) -> Self {
+        self.config.research_timeout = timeout;
+        self
+    }
+
     /// The `fetch_slack` counterpart of `with_github_timeout`: a test forces the
     /// `tokio::time::timeout` around `fetch_message` to trip against a delayed
     /// wiremock response instead of waiting the production 60s.
