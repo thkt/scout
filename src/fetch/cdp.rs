@@ -10,7 +10,6 @@ use std::mem::DropGuard;
 use std::path::Path;
 #[cfg(feature = "js-rendering")]
 use std::sync::Arc;
-#[cfg(feature = "js-rendering")]
 use std::time::Duration;
 
 #[cfg(feature = "js-rendering")]
@@ -53,8 +52,7 @@ impl From<BrowserError> for FetchError {
 #[cfg(feature = "js-rendering")]
 pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[cfg(feature = "js-rendering")]
-const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(feature = "js-rendering")]
 pub(super) async fn fetch_with_cdp(
