@@ -411,10 +411,7 @@ fn readme_closed_fence_dashes_stay_verbatim() {
     );
 }
 
-/// [T-GF048] Literal boundaries after cut fences; normal container blocks
-/// must not gain a fence. Keep the conservative whole-body YAML fallback.
-#[test]
-fn truncated_fences_keep_overview_sections_independent() {
+fn overview_lists() -> ([IssueInfo; 1], [PullInfo; 1], [ReleaseInfo; 1]) {
     let issues = [IssueInfo {
         number: 1,
         title: "Issue".into(),
@@ -437,41 +434,96 @@ fn truncated_fences_keep_overview_sections_independent() {
         published_at: None,
         prerelease: false,
     }];
-    // Normal HTML/container fences must not trigger completion.
-    for prefix in [
-        "<!--\n```\n-->\n",
-        "- ```rust\n  let x = 1;\n  ```\n",
-        "<pre>\n```\n</pre>\n",
-        "<![CDATA[\n```\n]]>\n",
-        "```\rcode\r```\n",
-        "```\ncode\n```\t\nprose\n",
+    (issues, pulls, releases)
+}
+
+const CONTAINER_FENCE_PREFIXES: [&str; 6] = [
+    "<!--\n```\n-->\n",
+    "- ```rust\n  let x = 1;\n  ```\n",
+    "<pre>\n```\n</pre>\n",
+    "<![CDATA[\n```\n]]>\n",
+    "```\rcode\r```\n",
+    "```\ncode\n```\t\nprose\n",
+];
+
+fn readme_section(output: &str) -> &str {
+    output
+        .split("## README\n\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\n## Recent Issues\n")
+        .next()
+        .unwrap()
+}
+
+fn assert_list_sections_present(output: &str, prefix: &str) {
+    for heading in [
+        "\n\n## Recent Issues\n",
+        "\n\n## Recent Pull Requests\n",
+        "\n\n## Recent Releases\n",
     ] {
-        for padding in [String::new(), "ordinary text\n".repeat(2500)] {
-            let readme = format!("{prefix}\n{padding}");
-            let output = format_overview(&sample_repo(), Some(&readme), &issues, &pulls, &releases);
-            let retained = output
-                .split("## README\n\n")
-                .nth(1)
-                .unwrap()
-                .split("\n\n## Recent Issues\n")
-                .next()
-                .unwrap();
-            if padding.is_empty() {
-                assert_eq!(
-                    retained.trim_end(),
-                    prefix.trim_end(),
-                    "false completion: {prefix:?}"
-                );
-            } else {
-                assert!(retained.ends_with(')'), "false completion: {prefix:?}");
-            }
-            assert!(retained.starts_with(prefix.trim_end()));
-            assert_eq!(output.contains("(truncated: showing"), !padding.is_empty());
-            assert!(output.contains("\n\n## Recent Issues\n"));
-            assert!(output.contains("\n\n## Recent Pull Requests\n"));
-            assert!(output.contains("\n\n## Recent Releases\n"));
-        }
+        assert!(
+            output.contains(heading),
+            "missing {heading:?} after README: {prefix:?}"
+        );
     }
+}
+
+/// [T-GF049] A below-cap README whose fences sit inside HTML or container
+/// blocks is reproduced as is, with no fence closure and no truncation note.
+#[test]
+fn untruncated_container_fences_gain_no_closure() {
+    let (issues, pulls, releases) = overview_lists();
+    for prefix in CONTAINER_FENCE_PREFIXES {
+        let readme = format!("{prefix}\n");
+        let output = format_overview(&sample_repo(), Some(&readme), &issues, &pulls, &releases);
+        assert_eq!(
+            readme_section(&output).trim_end(),
+            prefix.trim_end(),
+            "false completion: {prefix:?}"
+        );
+        assert!(
+            !output.contains("(truncated: showing"),
+            "below-cap README must not carry a truncation note: {prefix:?}"
+        );
+        assert_list_sections_present(&output, prefix);
+    }
+}
+
+/// [T-GF050] An over-cap README whose fences sit inside HTML or container
+/// blocks keeps every complete line that fits in `MAX_README_BYTES`, followed
+/// only by the truncation note, with no fence closure.
+#[test]
+fn truncated_container_fences_keep_whole_lines_then_note() {
+    let (issues, pulls, releases) = overview_lists();
+    let line = "ordinary text\n";
+    for prefix in CONTAINER_FENCE_PREFIXES {
+        let head = format!("{prefix}\n");
+        let readme = format!("{head}{}", line.repeat(2500));
+        assert!(readme.len() > MAX_README_BYTES);
+        let shown = head.len() + (MAX_README_BYTES - head.len()) / line.len() * line.len();
+        let kept_lines = readme[..shown]
+            .strip_suffix('\n')
+            .expect("the cut lands after a line break");
+        let output = format_overview(&sample_repo(), Some(&readme), &issues, &pulls, &releases);
+        assert_eq!(
+            readme_section(&output),
+            format!(
+                "{kept_lines}\n\n(truncated: showing {shown} / {} bytes)",
+                readme.len()
+            ),
+            "false completion or wrong cut: {prefix:?}"
+        );
+        assert_eq!(parse_shown_bytes(&output), shown, "{prefix:?}");
+        assert_list_sections_present(&output, prefix);
+    }
+}
+
+/// [T-GF048] Literal boundaries after cut fences. Keep the conservative
+/// whole-body YAML fallback.
+#[test]
+fn truncated_fences_keep_overview_sections_independent() {
+    let (issues, pulls, releases) = overview_lists();
     // Invalid Markdown fence syntax still triggers conservative YAML defense.
     let readme = "```\n---\n```\n\n```` ``` ```` before marker\n... tail";
     let output = format_overview(&sample_repo(), Some(readme), &issues, &pulls, &releases);

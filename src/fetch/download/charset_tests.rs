@@ -99,7 +99,10 @@ fn decode_body_marks_undecodable_bytes_uncertain() {
         b"It\x92s a nice day, isn\x92t it? \x93quoted\x94 and an \x97 em dash, plus more text.";
     let decoded = decode_body(bytes, Some("utf-8"));
     assert!(decoded.uncertain);
-    assert!(!decoded.text.is_empty());
+    assert_eq!(
+        decoded.text,
+        "It\u{FFFD}s a nice day, isn\u{FFFD}t it? \u{FFFD}quoted\u{FFFD} and an \u{FFFD} em dash, plus more text."
+    );
 }
 
 /// [T-F064] mostly-valid UTF-8 with a few corrupt bytes returns a lossy body, uncertain, no hard fail

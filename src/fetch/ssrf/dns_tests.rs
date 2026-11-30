@@ -13,7 +13,8 @@ async fn ssrf_blocks_dns_resolving_to_private_ip() {
 async fn ssrf_allows_dns_resolving_to_public_ip() {
     let resolver = StaticDnsResolver::single("8.8.8.8");
     let result = ssrf_check("https://example.com/page", &resolver, &EgressMode::Direct).await;
-    assert!(result.is_ok());
+    let validated = result.expect("a domain resolving to a public IP must pass the SSRF check");
+    assert_eq!(validated.as_str(), "https://example.com/page");
 }
 
 /// [T-FS006]
