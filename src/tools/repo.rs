@@ -7,7 +7,7 @@ use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::github::format::Overview;
-use crate::github::{self, GitHubClient, PerPage, RepoRef};
+use crate::github::{self, GitHubClient, GitRef, PerPage, RepoPath, RepoRef};
 
 use super::errors::OverviewList;
 use super::params::{RepoOverviewParams, RepoReadParams, RepoTreeParams};
@@ -29,33 +29,23 @@ impl Scout {
         info!(repository = %repository, "repo_tree");
 
         // Reject invalid paths and refs before token resolution or network requests.
-        if let Some(ref p) = params.path {
-            github::validate_path(p)?;
-        }
-        if let Some(ref r) = params.ref_ {
-            github::validate_ref(r)?;
-        }
+        let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
+        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
 
         let github = self.github().await;
 
-        let ref_ = match params.ref_ {
-            Some(r) => r,
-            None => github.get_repo(repo).await?.default_branch,
-        };
+        let ref_ = github.resolve_ref(repo, ref_.as_ref()).await?;
 
         let tree = github.get_tree(repo, &ref_).await?;
 
-        let filtered = github::filter_tree_entries(
-            &tree.tree,
-            params.path.as_deref(),
-            params.pattern.as_deref(),
-        )?;
+        let filtered =
+            github::filter_tree_entries(&tree.tree, path.as_ref(), params.pattern.as_deref())?;
 
-        let markdown = github::format::format_tree(repo, &ref_, &filtered, tree.truncated);
+        let markdown = github::format::format_tree(repo, ref_.as_str(), &filtered, tree.truncated);
         let data = serde_json::json!({
             "owner": repo.owner(),
             "repo": repo.name(),
-            "ref": ref_,
+            "ref": ref_.as_str(),
             "entries": filtered,
             "truncated": tree.truncated,
         });
@@ -78,10 +68,8 @@ impl Scout {
 
         info!(repository = %repository, path = %path, "repo_read");
 
-        github::validate_path(&path)?;
-        if let Some(ref r) = params.ref_ {
-            github::validate_ref(r)?;
-        }
+        let path = RepoPath::parse(&path)?;
+        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
         // Line-range syntax needs no file data; reject it before fetching content.
         let line_range = params
             .lines
@@ -91,16 +79,14 @@ impl Scout {
 
         let github = self.github().await;
 
-        let contents = match github
-            .get_contents(repo, &path, params.ref_.as_deref())
-            .await
-        {
+        let contents = match github.get_contents(repo, &path, ref_.as_ref()).await {
             Ok(c) => c,
             Err(github::GitHubError::NotFound(_)) => {
-                let mut err = ScoutError::from(github::GitHubError::NotFound(path.clone()));
+                let mut err =
+                    ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
                 if self.not_found_candidates {
                     let candidates =
-                        collect_path_candidates(github, repo, params.ref_.as_deref(), &path).await;
+                        collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await;
                     if !candidates.is_empty() {
                         err = err.with_candidates(candidates);
                     }
@@ -111,13 +97,8 @@ impl Scout {
         };
 
         let hint = params.encoding.as_deref();
-        let decode_result =
-            if let Some(encoded) = contents.content.as_ref().filter(|c| !c.is_empty()) {
-                github::decode_content(encoded, hint)?
-            } else {
-                let blob = github.get_blob(repo, &contents.sha).await?;
-                github::decode_content(&blob.content, hint)?
-            };
+        let encoded = github.file_body(repo, &contents).await?;
+        let decode_result = github::decode_content(&encoded, hint)?;
         let encoding_label = match decode_result.source {
             github::encoding::DetectionSource::Detected if decode_result.encoding == "utf-8" => {
                 None
@@ -129,16 +110,20 @@ impl Scout {
         let (start, end) = line_range.unwrap_or((1, None));
         let (total, content) = github::apply_line_range(&raw, start, end);
 
-        let markdown =
-            github::format::format_file_content(&path, total, &content, encoding_label.as_deref());
+        let markdown = github::format::format_file_content(
+            path.as_str(),
+            total,
+            &content,
+            encoding_label.as_deref(),
+        );
         let data = serde_json::json!({
-            "path": path,
+            "path": path.as_str(),
             "total_lines": total,
             "content": content,
             "encoding": encoding_label,
         });
 
-        info!(path = %path, lines = total, "repo_read complete");
+        info!(path = %path.as_str(), lines = total, "repo_read complete");
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -202,19 +187,16 @@ const CANDIDATE_TOP_N: usize = 3;
 async fn collect_path_candidates(
     github: &GitHubClient,
     repo: RepoRef<'_>,
-    ref_: Option<&str>,
+    ref_: Option<&GitRef>,
     target: &str,
 ) -> Vec<String> {
     let fut = async {
-        let resolved_ref = match ref_ {
-            Some(r) => r.to_owned(),
-            None => match github.get_repo(repo).await {
-                Ok(info) => info.default_branch,
-                Err(e) => {
-                    warn!(%e, "candidate fetch: get_repo failed");
-                    return Vec::new();
-                }
-            },
+        let resolved_ref = match github.resolve_ref(repo, ref_).await {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(%e, "candidate fetch: get_repo failed");
+                return Vec::new();
+            }
         };
         let tree = match github.get_tree(repo, &resolved_ref).await {
             Ok(t) => t,
@@ -261,19 +243,16 @@ async fn fetch_readme(
             return failed("Could not fetch README", DegradedReason::ReadmeFetchFailed);
         }
     };
-    let encoded = match entry.content.filter(|body| !body.is_empty()) {
-        Some(content) => content,
-        None => match github.get_blob(repo, &entry.sha).await {
-            Ok(blob) if blob.content.is_empty() => return None,
-            Ok(blob) => blob.content,
-            Err(e) => {
-                warn!(%e, "failed to fetch README blob");
-                return failed(
-                    "README could not be fetched",
-                    DegradedReason::ReadmeBlobFetchFailed,
-                );
-            }
-        },
+    let encoded = match github.file_body(repo, &entry).await {
+        Ok(body) if body.is_empty() => return None,
+        Ok(body) => body,
+        Err(e) => {
+            warn!(%e, "failed to fetch README blob");
+            return failed(
+                "README could not be fetched",
+                DegradedReason::ReadmeBlobFetchFailed,
+            );
+        }
     };
     match github::decode_content(&encoded, None) {
         Ok(result) => Some(result.text),

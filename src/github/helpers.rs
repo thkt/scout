@@ -11,9 +11,9 @@ use super::types::{EntryType, TreeEntry};
 ///
 /// Preserves `/` for path structure but encodes query/fragment delimiters and special chars.
 /// `:` is intentionally NOT in this set because GitHub API paths may legitimately contain
-/// it (e.g., refs in URL form). `validate_ref` separately rejects `:` in ref-only positions
+/// it (e.g., refs in URL form). `GitRef::parse` separately rejects `:` in ref-only positions
 /// per `git-check-ref-format`. The asymmetry reflects two distinct rule surfaces:
-/// URL path encoding (this set) vs git ref name validation (`validate_ref`).
+/// URL path encoding (this set) vs git ref name validation (`GitRef::parse`).
 const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'?')
@@ -27,7 +27,7 @@ const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b';')
     .add(b'=')
     // The `url` crate reads `\` as `/` in an https URL and then resolves `..`,
-    // which would step around `validate_path`.
+    // which would step around `RepoPath::parse`.
     .add(b'\\');
 
 pub(super) fn encode_path(s: &str) -> String {
@@ -100,33 +100,57 @@ pub(crate) fn parse_repo(repository: &str) -> Result<RepoRef<'_>, GitHubError> {
     })
 }
 
-/// Validate a git ref (branch, tag, or SHA).
-///
-/// Rejects empty, control characters, and `..` sequences (git-check-ref-format).
-pub(crate) fn validate_ref(ref_: &str) -> Result<(), GitHubError> {
-    if ref_.is_empty()
-        || ref_.contains(['\0', '\n', '\r', ' ', '~', '^', ':', '\\', '*', '?', '['])
-        || ref_.contains("..")
-        || ref_.ends_with('.')
-        || ref_.ends_with(".lock")
-    {
-        return Err(GitHubError::InvalidRef(ref_.to_owned()));
+/// A git ref (branch, tag, or SHA) that a request may carry. A caller-supplied
+/// ref goes through [`GitRef::parse`]; only a ref GitHub itself returned skips
+/// it, via [`GitRef::from_api`].
+#[derive(Debug, Clone)]
+pub(crate) struct GitRef(String);
+
+impl GitRef {
+    /// Rejects empty, control characters, and `..` sequences (git-check-ref-format).
+    pub(crate) fn parse(ref_: &str) -> Result<Self, GitHubError> {
+        if ref_.is_empty()
+            || ref_.contains(['\0', '\n', '\r', ' ', '~', '^', ':', '\\', '*', '?', '['])
+            || ref_.contains("..")
+            || ref_.ends_with('.')
+            || ref_.ends_with(".lock")
+        {
+            return Err(GitHubError::InvalidRef(ref_.to_owned()));
+        }
+        Ok(Self(ref_.to_owned()))
     }
-    Ok(())
+
+    /// Wraps a ref the GitHub API returned, such as a repository's
+    /// `default_branch`, without the caller-input checks of [`GitRef::parse`].
+    pub(super) fn from_api(ref_: String) -> Self {
+        Self(ref_)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// Validate a file path within a repository.
-///
-/// Rejects empty, absolute paths, control characters, and `..` path traversal.
-pub(crate) fn validate_path(path: &str) -> Result<(), GitHubError> {
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.contains(['\0', '\n', '\r'])
-        || path.split('/').any(|s| s == "..")
-    {
-        return Err(GitHubError::InvalidPath(path.to_owned()));
+/// A file or directory path within a repository that passed [`RepoPath::parse`].
+#[derive(Debug, Clone)]
+pub(crate) struct RepoPath(String);
+
+impl RepoPath {
+    /// Rejects empty, absolute paths, control characters, and `..` path traversal.
+    pub(crate) fn parse(path: &str) -> Result<Self, GitHubError> {
+        if path.is_empty()
+            || path.starts_with('/')
+            || path.contains(['\0', '\n', '\r'])
+            || path.split('/').any(|s| s == "..")
+        {
+            return Err(GitHubError::InvalidPath(path.to_owned()));
+        }
+        Ok(Self(path.to_owned()))
     }
-    Ok(())
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Decode base64-encoded content from the GitHub Contents/Blob API.
@@ -190,9 +214,10 @@ pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) 
 /// Filter tree entries to blobs matching an optional path prefix and glob pattern.
 pub(crate) fn filter_tree_entries<'a>(
     entries: &'a [TreeEntry],
-    path: Option<&str>,
+    path: Option<&RepoPath>,
     pattern: Option<&str>,
 ) -> Result<Vec<&'a TreeEntry>, GitHubError> {
+    let path = path.map(RepoPath::as_str);
     let matcher = pattern
         .map(Glob::new)
         .transpose()

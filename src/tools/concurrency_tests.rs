@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use reqwest::redirect::Policy;
 use serde_json::json;
 use tokio::time::timeout;
 use wiremock::matchers::{method, path, query_param};
@@ -11,7 +10,6 @@ use crate::envelope::ErrorCode;
 use crate::fetch::EgressMode;
 use crate::search::Lang;
 use crate::test_support::http_fixture::HttpFixture;
-use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 
 /// [T-HP002] Channel lookup overlaps the complete message/user-resolution pipeline.
@@ -157,14 +155,8 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .expect(0)
         .mount(&server)
         .await;
-    let fetch_http = test_client_builder()
-        .proxy(reqwest::Proxy::all(server.uri()).unwrap())
-        .redirect(Policy::none())
-        .build()
-        .unwrap();
     let scout = ScoutBuilder::for_test()
         .with_brave_endpoint(&format!("{}/search", server.uri()))
-        .with_fetch_http(fetch_http)
         .with_egress(EgressMode::Proxied(server.uri()))
         .build();
     let result = scout

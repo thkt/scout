@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use tracing::warn;
 
@@ -70,8 +71,13 @@ impl ScoutError {
     /// (exit 124, GNU coreutils `timeout`) per ADR-0002. Retryable like
     /// `transient`, but separated so caller scripts/agents can apply a longer
     /// backoff than for rate-limit / 5xx temp failures.
-    pub(super) fn timeout(msg: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Timeout, msg)
+    ///
+    /// `label` names what ran out of `budget`, such as a command name.
+    pub(super) fn timeout(label: &str, budget: Duration) -> Self {
+        Self::new(
+            ErrorCode::Timeout,
+            format!("{label} timed out after {}s", budget.as_secs()),
+        )
     }
 
     /// Build a `ScoutError` from a backend-emitted [`Classification`] paired

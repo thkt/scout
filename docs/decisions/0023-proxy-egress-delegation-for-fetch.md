@@ -112,3 +112,7 @@ CDP 経路 (ADR-0021) は chromium を独立の loopback SOCKS5 proxy 経由で�
 `.no_proxy()` が閉じる経路として残るのは OS の proxy 設定だが、reqwest がそれを検出するかどうかも、この行がそれを無効にすることも確かめていない。この行を単独で検証するテストは無い。
 
 検証は `src/fetch/ssrf/egress_tests.rs` の `[T-FS029]` (大文字優先) と `[T-FS031]` (`ALL_PROXY` の検出と優先順)、`tests/exit_code_contract.rs` の `[T-C053]` (`ALL_PROXY` だけの環境で proxy へ接続が届く)。
+
+### Amended 2026-11-30
+
+The Confirmation section above says no test passes `Proxied` to the production client constructor. That no longer holds. `ScoutBuilder::with_egress` (`src/tools/builder.rs`) now rebuilds the fetch client through `build_clients_from`, the function `build_default_clients` delegates to, with `test_support::test_client_builder` as the base builder. Tests no longer hand-build a proxied client. T-SB006 and T-SB011 (`src/tools/builder_tests.rs`), T-HP006 (`src/tools/concurrency_tests.rs`), and the T-TS048 group (`src/tools/query_tests.rs`) therefore fetch through the `EgressMode::Proxied` branch of `build_clients_from`. The one part still untested with `Proxied` is the base builder itself: `build_default_clients` passes `reqwest::Client::builder`, which tests cannot call (`clippy.toml`). `ScoutBuilder::with_fetch_http` remains for the `Direct` loopback case and overrides the egress-derived client regardless of setter order.

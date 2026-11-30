@@ -6,11 +6,7 @@ use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::search::Lang;
 use crate::secret_source::SecretFuture;
-use crate::test_support::{
-    join_server_thread, spawn_forward_proxy, test_client_builder, try_spawn_mock_server,
-};
-use reqwest::Proxy;
-use reqwest::redirect::Policy;
+use crate::test_support::{join_server_thread, spawn_forward_proxy, try_spawn_mock_server};
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::Mutex;
@@ -167,17 +163,7 @@ async fn scout_builder_with_egress_routes_proxied_fetch_through_proxy() {
         return; // loopback bind unavailable — cannot exercise the proxy path
     };
 
-    // Mirror what production `build_default_clients` builds for Proxied: a
-    // proxied, guard-free client (no `SsrfResolver`, which by design blocks the
-    // loopback proxy). `for_test`'s default `fetch_http` is the Direct
-    // guard-carrying client, so it must be replaced via `with_fetch_http`.
-    let fetch_http = test_client_builder()
-        .redirect(Policy::none())
-        .proxy(Proxy::all(&proxy_url).expect("proxy url"))
-        .build()
-        .unwrap();
     let scout = ScoutBuilder::for_test()
-        .with_fetch_http(fetch_http)
         .with_egress(EgressMode::Proxied(proxy_url.clone()))
         .with_dns(Arc::new(FailingDnsResolver(
             "resolver must not be consulted in Proxied mode".into(),
@@ -351,14 +337,8 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
             .await;
     }
 
-    let fetch_http = test_client_builder()
-        .redirect(Policy::none())
-        .proxy(Proxy::all(server.uri()).expect("proxy url"))
-        .build()
-        .unwrap();
     let scout = ScoutBuilder::for_test()
         .with_secret_source(ScriptedSource::new([]))
-        .with_fetch_http(fetch_http)
         .with_egress(EgressMode::Proxied(server.uri()))
         .with_github_endpoint(&server.uri())
         .build();

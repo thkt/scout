@@ -22,6 +22,7 @@ pub(crate) use ssrf::{FailingDnsResolver, StaticDnsResolver};
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::watch;
@@ -113,6 +114,14 @@ pub(crate) enum FetchError {
 
     #[error("browser rendering failed: {0}")]
     BrowserFailed(String),
+}
+
+impl FetchError {
+    /// The `Timeout` a caller reports when a fetch gave no response within
+    /// `budget`.
+    pub(crate) fn no_response_within(budget: Duration) -> Self {
+        Self::Timeout(format!("no response within {}s", budget.as_secs()))
+    }
 }
 
 /// What a response's Content-Type header said about its media type.

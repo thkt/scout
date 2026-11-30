@@ -38,7 +38,13 @@ const MAX_REDIRECTS: usize = 5;
 /// `build` is sync + infallible so fallibility stays in `from_env`.
 pub(super) struct ScoutBuilder {
     http: Client,
+    /// The client `build_clients_from` shapes for `egress`. `with_egress`
+    /// rebuilds it, so it always matches the egress mode `build()` installs.
     fetch_http: Client,
+    /// A test's replacement for `fetch_http`, kept apart so it wins over the
+    /// egress-derived client regardless of setter order.
+    #[cfg(test)]
+    fetch_http_override: Option<Client>,
     clock: Arc<dyn Clock>,
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
@@ -144,6 +150,8 @@ impl ScoutBuilder {
             config,
             not_found_candidates: true,
             #[cfg(test)]
+            fetch_http_override: None,
+            #[cfg(test)]
             github_endpoint: None,
             #[cfg(test)]
             brave_endpoint: None,
@@ -173,6 +181,7 @@ impl ScoutBuilder {
             cancel: watch::channel(false).0,
             config: RuntimeConfig::for_test(),
             not_found_candidates: true,
+            fetch_http_override: None,
             github_endpoint: None,
             brave_endpoint: None,
             slack_endpoint: None,
@@ -200,12 +209,14 @@ impl ScoutBuilder {
 
     /// Override the egress mode `build()` installs into `Scout.egress` so a test
     /// can drive the Proxied `fetch` path without setting process-wide proxy env.
-    /// Pair with `with_fetch_http` (a proxied, guard-free client, as production
-    /// `build_default_clients` builds for `Proxied`) since `for_test`'s default
-    /// `fetch_http` is the `Direct` guard-carrying client. Mirrors the other
-    /// `with_*` setters.
+    /// Rebuilds `fetch_http` through `build_clients_from`, the function
+    /// production uses, so a `Proxied` mode gets the proxied, guard-free client
+    /// production builds for it. A `with_fetch_http` override still wins.
     #[cfg(test)]
     pub(super) fn with_egress(mut self, egress: EgressMode) -> Self {
+        let (_, fetch_http) =
+            build_clients_from(&egress, test_client_builder).expect("test client init");
+        self.fetch_http = fetch_http;
         self.egress = egress;
         self
     }
@@ -220,7 +231,7 @@ impl ScoutBuilder {
     /// dedicated T-F017 / T-F072 fetch_page tests, not by this client.
     #[cfg(test)]
     pub(super) fn with_fetch_http(mut self, client: Client) -> Self {
-        self.fetch_http = client;
+        self.fetch_http_override = Some(client);
         self
     }
 
@@ -307,9 +318,13 @@ impl ScoutBuilder {
                     .with_clock(self.clock.clone()),
             );
         }
+        #[cfg(test)]
+        let fetch_http = self.fetch_http_override.unwrap_or(self.fetch_http);
+        #[cfg(not(test))]
+        let fetch_http = self.fetch_http;
         Scout {
             http: self.http,
-            fetch_http: self.fetch_http,
+            fetch_http,
             brave,
             github,
             slack,

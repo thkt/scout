@@ -12,7 +12,7 @@ use crate::brave::client::{BraveClient, BraveError};
 use crate::brave::types::SearchResult;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch;
-use crate::fetch::converter::FetchResult;
+use crate::fetch::converter::{FetchResult, PageDegradation};
 use crate::fetch::{DnsResolver, EgressMode};
 use crate::markdown::{escape_md_inline, md_link, sanitize_heading, truncate_with_note};
 use crate::search::Lang;
@@ -82,10 +82,7 @@ impl<'q> SearchResults<'q> {
                         .await;
                         let result = match result {
                             Ok(inner) => inner,
-                            Err(_) => Err(fetch::FetchError::Timeout(format!(
-                                "no response within {}s",
-                                source_timeout.as_secs()
-                            ))),
+                            Err(_) => Err(fetch::FetchError::no_response_within(source_timeout)),
                         };
                         (idx, url, result)
                     }
@@ -148,18 +145,10 @@ impl<'q> ResearchReport<'q> {
         }
         let _ = writeln!(out, "# Research: {}\n", sanitize_heading(self.search.query));
 
-        let mut raw_fallback = Vec::new();
-        let mut decode_uncertain = Vec::new();
         if !self.fetched_pages.is_empty() {
             out.push_str("***\n\n## Fetched Pages\n\n");
         }
         for page in &self.fetched_pages {
-            if page.used_raw_fallback() {
-                raw_fallback.push(page.url());
-            }
-            if page.decode_uncertain() {
-                decode_uncertain.push(page.url());
-            }
             let _ = writeln!(out, "### {}\n", sanitize_heading(page.url()));
             page.push_markdown_notes(&mut out);
             let content = page.with_heading_offset(3);
@@ -184,23 +173,26 @@ impl<'q> ResearchReport<'q> {
             }
             out.push('\n');
         }
-        if !raw_fallback.is_empty() {
-            degradation.push(
-                format!(
-                    "Readability extraction failed for: {}",
-                    raw_fallback.join(", ")
+        for page_degradation in PageDegradation::ORDER {
+            let urls: Vec<&str> = self
+                .fetched_pages
+                .iter()
+                .filter(|page| page.degradations().any(|d| d == page_degradation))
+                .map(FetchResult::url)
+                .collect();
+            if urls.is_empty() {
+                continue;
+            }
+            let urls = urls.join(", ");
+            let note = match page_degradation {
+                PageDegradation::RawFallback => {
+                    format!("Readability extraction failed for: {urls}")
+                }
+                PageDegradation::DecodeUncertain => format!(
+                    "Character encoding could not be determined for: {urls}. The body is a best-effort decode and may be garbled."
                 ),
-                DegradedReason::ReadabilityFallback,
-            );
-        }
-        if !decode_uncertain.is_empty() {
-            degradation.push(
-                format!(
-                    "Character encoding could not be determined for: {}. The body is a best-effort decode and may be garbled.",
-                    decode_uncertain.join(", ")
-                ),
-                DegradedReason::DecodeUncertain,
-            );
+            };
+            degradation.push(note, page_degradation.reason());
         }
 
         out.push_str("## Sources\n\n");

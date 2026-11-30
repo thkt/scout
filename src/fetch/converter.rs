@@ -4,6 +4,7 @@ mod html;
 use serde::Serialize;
 
 use super::extractor::{ExtractedArticle, Extraction};
+use crate::envelope::DegradedReason;
 use crate::markdown::shift_headings;
 use crate::yaml::{neutralize_yaml_markers_outside_fences, write_yaml_str, write_yaml_str_whole};
 
@@ -44,21 +45,33 @@ impl FetchResult {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn used_raw_fallback(&self) -> bool {
         self.used_raw_fallback
     }
 
+    #[cfg(test)]
     pub(crate) fn decode_uncertain(&self) -> bool {
         self.decode_uncertain
     }
 
-    /// Both Markdown callers report raw fallback before decoding uncertainty.
+    /// The ways this page fell short, in [`PageDegradation::ORDER`]. Every
+    /// caller reports them in this order, in Markdown and in JSON.
+    pub(crate) fn degradations(&self) -> impl Iterator<Item = PageDegradation> + '_ {
+        PageDegradation::ORDER
+            .into_iter()
+            .filter(|degradation| match degradation {
+                PageDegradation::RawFallback => self.used_raw_fallback,
+                PageDegradation::DecodeUncertain => self.decode_uncertain,
+            })
+    }
+
     pub(crate) fn push_markdown_notes(&self, out: &mut String) {
-        if self.used_raw_fallback {
-            out.push_str(RAW_FALLBACK_NOTE);
-        }
-        if self.decode_uncertain {
-            out.push_str(DECODE_UNCERTAIN_NOTE);
+        for degradation in self.degradations() {
+            out.push_str(match degradation {
+                PageDegradation::RawFallback => RAW_FALLBACK_NOTE,
+                PageDegradation::DecodeUncertain => DECODE_UNCERTAIN_NOTE,
+            });
         }
     }
 
@@ -79,6 +92,29 @@ impl FetchResult {
     pub(crate) fn with_decode_uncertain(mut self, decode_uncertain: bool) -> Self {
         self.decode_uncertain = decode_uncertain;
         self
+    }
+}
+
+/// A way a fetched page fell short. Each caller words its own note, and the
+/// exhaustive match makes a new kind of shortfall a compile error there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageDegradation {
+    /// Readability extraction failed and the raw page conversion was used.
+    RawFallback,
+    /// The body could not be decoded cleanly and is a best-effort rendering.
+    DecodeUncertain,
+}
+
+impl PageDegradation {
+    /// The order every caller reports these in: raw fallback before decoding
+    /// uncertainty.
+    pub(crate) const ORDER: [Self; 2] = [Self::RawFallback, Self::DecodeUncertain];
+
+    pub(crate) fn reason(self) -> DegradedReason {
+        match self {
+            Self::RawFallback => DegradedReason::ReadabilityFallback,
+            Self::DecodeUncertain => DegradedReason::DecodeUncertain,
+        }
     }
 }
 

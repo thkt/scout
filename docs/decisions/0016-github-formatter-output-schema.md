@@ -123,3 +123,7 @@ out.push_str(&shift_headings(&content[..end], 2)); // 見出し level を 2 下�
 ## Addendum (2026-11-10): 切り詰めで開いたままになるフェンス
 
 Consequences の「残した前半のフェンスが閉じないまま残る」は、[DR-0031](0031-close-report-body-code-fences.md) で変わった。`src/yaml.rs` の `finish_report_body` が切り詰めた README の末尾に閉じフェンスを足す。
+
+### Amended 2026-11-30
+
+The `repo-tree` section names `validate_ref` as the check that keeps `[` out of the ref in the header. That function is now `GitRef::parse` in `src/github/helpers.rs`, with the same rules and the same `GitHubError::InvalidRef`. `GitHubClient::get_tree` (`src/github.rs`) takes a `GitRef`, so a caller cannot skip the check. The one ref that does not pass it is the repository's `default_branch` when the caller gives no ref. `GitHubClient::resolve_ref` wraps that value with `GitRef::from_api`, as the code passed it through unchecked before this change.
