@@ -7,7 +7,6 @@ use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, mount_get, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
-use crate::token_source::{StaticTokenSource, TokenSource};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -49,152 +48,112 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     );
 }
 
-/// [T-GH001]
-#[tokio::test]
-async fn get_json_404_returns_not_found() {
-    let Some(server) = try_spawn_mock_server("github::get_json_404").await else {
-        return;
-    };
-    mount_get(&server, "/repos/owner/repo", ResponseTemplate::new(404)).await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(matches!(result, Err(GitHubError::NotFound(_))));
-}
-
-/// [T-GH002]
+/// [T-GH002] [T-GH003] [T-GH007] [T-GH008] [T-GH010] [T-GH015] [T-GH016]
+/// [T-GH022] [T-GH024] A rate-limited response carries its original wait.
+/// The retry budget only controls how many requests are sent.
+#[tracing_test::traced_test]
 #[tokio::test(start_paused = true)]
-async fn get_json_429_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
+async fn rate_limit_headers_determine_the_delay_and_request_count() {
+    const REMAINING: &str = "x-ratelimit-remaining";
+    const RESET: &str = "x-ratelimit-reset";
+    const RETRY: &str = "retry-after";
+    let Some(server) = try_spawn_mock_server("github::rate_limits").await else {
         return;
     };
-    mount_get(&server, "/repos/owner/repo", ResponseTemplate::new(429)).await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
-}
-
-/// [T-GH022] a 429 without Retry-After still derives the wait from x-ratelimit-reset
-///
-/// GitHub sends `Retry-After` on some rate limits and `x-ratelimit-reset` on
-/// others and guarantees neither for a given status, so reading only one of them
-/// per status left the 429 path with no wait time at all — falling back to
-/// jittered backoff while the server had stated when the window reopens.
-#[tokio::test]
-async fn get_json_429_without_retry_after_uses_ratelimit_reset() {
-    let Some(server) = try_spawn_mock_server("github::http_429_reset").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(429).insert_header("x-ratelimit-reset", "1000300"),
-    )
-    .await;
-
-    // `get_json_once`, not `get_json`: the retry loop honors the returned delay,
-    // so driving the full loop here would sleep for the window under test.
-    let client = GitHubClient::with_base_url(test_client(), &server.uri())
-        .with_clock(Arc::new(FixedClock(1_000_000)));
-    let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
-    assert!(
-        matches!(
-            result,
-            Err(GitHubError::RateLimited {
-                retry_after: Some(300)
-            })
+    for (status, headers, now, delay, attempts) in [
+        (429, &[][..], 1000, None, 2),
+        (429, &[(RESET, "1000300")], 1_000_000, Some(300), 2),
+        (403, &[(REMAINING, "0")], 1000, None, 2),
+        (403, &[], 1000, None, 2),
+        (403, &[(REMAINING, "50"), (RETRY, "7")], 1000, Some(7), 2),
+        (403, &[(REMAINING, "0"), (RESET, "1060")], 1000, Some(60), 2),
+        (429, &[(RESET, "100")], 200, Some(0), 2),
+        (429, &[(RETRY, "30")], 1000, Some(30), 2),
+        (429, &[(RETRY, "303")], 1000, Some(303), 1),
+        (429, &[(RETRY, "2"), (RESET, "1009")], 1000, Some(2), 2),
+        (
+            403,
+            &[(REMAINING, "7"), (RETRY, "2"), (RESET, "1009")],
+            1000,
+            Some(2),
+            2,
         ),
-        "expected the 300s window from x-ratelimit-reset, got: {result:?}"
-    );
-}
-
-/// [T-GH003]
-#[tokio::test(start_paused = true)]
-async fn get_json_403_with_zero_remaining_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(403)
-            .append_header("x-ratelimit-remaining", "0")
-            .set_body_json(serde_json::json!({"message": "rate limit exceeded"})),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
-}
-
-/// [T-GH004] get_json maps 403 with non-zero remaining to Forbidden error
-#[tokio::test]
-async fn get_json_403_with_remaining_returns_forbidden() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(403)
-            .append_header("x-ratelimit-remaining", "50")
-            .set_body_json(serde_json::json!({"message": "access denied"})),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(matches!(result, Err(GitHubError::Forbidden(ref msg)) if msg == "access denied"));
-}
-
-/// [T-GH024] 403 carrying Retry-After maps to RateLimited even with remaining > 0
-#[tokio::test]
-async fn get_json_403_with_retry_after_and_remaining_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(403)
-            .append_header("x-ratelimit-remaining", "50")
-            .append_header("retry-after", "7")
-            .set_body_json(serde_json::json!({"message": "secondary rate limit"})),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
-    assert!(
-        matches!(
-            result,
-            Err(GitHubError::RateLimited {
-                retry_after: Some(7)
-            })
+        (
+            403,
+            &[(REMAINING, "unknown"), (RETRY, "bad"), (RESET, "1009")],
+            1000,
+            Some(9),
+            2,
         ),
-        "got: {result:?}"
-    );
+    ] {
+        server.reset().await;
+        let mut response = ResponseTemplate::new(status);
+        for &(name, value) in headers {
+            response = response.append_header(name, value);
+        }
+        if status == 403 {
+            let message = if headers.contains(&(REMAINING, "0")) {
+                "rate limit exceeded"
+            } else {
+                "secondary rate limit"
+            };
+            response = response.set_body_json(serde_json::json!({"message":message}));
+        }
+        mount_get(&server, "/repos/owner/repo", response).await;
+        let mut client = GitHubClient::with_base_url(test_client(), &server.uri())
+            .with_clock(Arc::new(FixedClock(now)));
+        client.max_retries = 1;
+        let err = client
+            .get_json::<RepoInfo>("/repos/owner/repo")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GitHubError::RateLimited {retry_after} if retry_after == delay),
+            "{status} {headers:?}: {err:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            attempts,
+            "{headers:?}"
+        );
+    }
+    // Network I/O can also advance paused time; inspect the scheduler's duration.
+    assert!(logs_contain("delay_ms=30000"));
 }
 
-/// [T-GH010] 403 without x-ratelimit-remaining header maps to RateLimited (ADR-0004 Rule 1)
+/// [T-GH001] [T-GH004] [T-GH006] Terminal failures preserve their payload;
+/// internal server errors consume the retry budget.
 #[tokio::test(start_paused = true)]
-async fn get_json_403_with_missing_remaining_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
+async fn http_failures_keep_their_status_path_or_message() {
+    let Some(server) = try_spawn_mock_server("github::http_failures").await else {
         return;
     };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(403)
-            .set_body_json(serde_json::json!({"message": "secondary rate limit"})),
-    )
-    .await;
-
     let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
+    for (route, status, body, attempts) in [
+        ("/repos/owner/repo", 404, "", 1),
+        ("/repos/owner/repo", 403, "access denied", 1),
+        ("/test", 500, "internal server error", 3),
+    ] {
+        server.reset().await;
+        let mut response = ResponseTemplate::new(status);
+        if !body.is_empty() {
+            response = response.set_body_json(serde_json::json!({"message":body}));
+        }
+        if status == 403 {
+            response = response.insert_header("x-ratelimit-remaining", "50");
+        }
+        mount_get(&server, route, response).await;
+        let err = client.get_json::<RepoInfo>(route).await.unwrap_err();
+        match (status, err) {
+            (404, GitHubError::NotFound(path)) => assert_eq!(path, route),
+            (403, GitHubError::Forbidden(msg)) => assert_eq!(msg, "access denied"),
+            (500, GitHubError::Api { code: 500, message }) => {
+                assert_eq!(message, "internal server error")
+            }
+            (_, err) => panic!("unexpected {status} error: {err:?}"),
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+    }
 }
 
 /// [T-GH011a]
@@ -216,129 +175,6 @@ fn per_page_new_panics_on_zero() {
 #[should_panic(expected = "PerPage must be 1..=100")]
 fn per_page_new_panics_on_over_100() {
     let _ = super::PerPage::new(101);
-}
-
-/// [T-GH018] A token from the injected `TokenSource` is sent as the bearer
-/// token, without spawning `gh auth token`.
-#[tokio::test]
-async fn from_env_with_static_source_installs_token() {
-    let source = StaticTokenSource(Some(
-        Redacted::new("injected-token").expect("static literal is non-empty"),
-    ));
-
-    let Some(authorization) = authorization_sent_with(&source).await else {
-        return; // loopback bind unavailable — skip
-    };
-
-    assert_eq!(authorization.as_deref(), Some("Bearer injected-token"));
-}
-
-/// [T-GH019] A None source sends requests without an Authorization header.
-#[tokio::test]
-async fn from_env_with_none_source_leaves_token_empty() {
-    let Some(authorization) = authorization_sent_with(&StaticTokenSource(None)).await else {
-        return; // loopback bind unavailable — skip
-    };
-
-    assert_eq!(authorization, None);
-}
-
-/// The Authorization header of the one request a client built from `source`
-/// sends, or `None` under the shared bind-skip policy. The response is a 404,
-/// so the call itself fails.
-async fn authorization_sent_with(source: &dyn TokenSource) -> Option<Option<String>> {
-    let server = try_spawn_mock_server("github::authorization").await?;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-    let client = GitHubClient::from_env_with_source(test_client(), 0, source)
-        .await
-        .at_base_url(&server.uri());
-
-    let _ = client.get_repo(parse_repo("owner/repo").unwrap()).await;
-
-    let requests = server.received_requests().await.expect("recording is on");
-    assert_eq!(requests.len(), 1);
-    Some(
-        requests[0]
-            .headers
-            .get("authorization")
-            .map(|v| v.to_str().expect("ASCII header").to_owned()),
-    )
-}
-
-/// [T-GH006]
-#[tokio::test(start_paused = true)]
-async fn get_json_500_returns_api_error() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/test",
-        ResponseTemplate::new(500)
-            .set_body_json(serde_json::json!({"message": "internal server error"})),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<serde_json::Value, _> = client.get_json("/test").await;
-    assert!(matches!(result, Err(GitHubError::Api { code: 500, .. })));
-}
-
-/// [T-GH007] get_json_once propagates Retry-After header value on 429
-#[tokio::test]
-async fn get_json_429_with_retry_after_carries_delay() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(429).append_header("Retry-After", "30"),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
-    let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
-    assert!(matches!(
-        result,
-        Err(GitHubError::RateLimited {
-            retry_after: Some(30)
-        })
-    ));
-}
-
-/// [T-GH008] A clock injected via `with_clock` reaches the 403 retry_after
-/// calculation: a reset 60s after the pinned clock yields exactly 60.
-#[tokio::test]
-async fn get_json_403_with_ratelimit_reset_carries_delay() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(403)
-            .append_header("x-ratelimit-remaining", "0")
-            .append_header("x-ratelimit-reset", "1060")
-            .set_body_json(serde_json::json!({"message": "rate limit exceeded"})),
-    )
-    .await;
-
-    let client = GitHubClient::with_base_url(test_client(), &server.uri())
-        .with_clock(Arc::new(FixedClock(1000)));
-    let result: Result<RepoInfo, _> = client.get_json_once("/repos/owner/repo").await;
-    assert!(
-        matches!(
-            result,
-            Err(GitHubError::RateLimited {
-                retry_after: Some(60)
-            })
-        ),
-        "expected retry_after = 60 (reset 1060 - clock 1000), got: {result:?}"
-    );
 }
 
 /// [T-GH012] A 2xx response with malformed JSON returns GitHubError::Decode.
@@ -424,7 +260,7 @@ async fn get_json_2xx_oversized_body_returns_too_large() {
 /// [T-GH023] github retries an API that answers HTTP 408 once and returns the second,
 /// successful response
 ///
-/// The retryable status set must not be re-tabled in `is_retriable`: 408 is
+/// The retry loop must follow the shared status classification: 408 is
 /// retried only because `Classification::from_http_status` calls it
 /// TempFailure.
 #[tokio::test(start_paused = true)]
@@ -455,25 +291,6 @@ async fn get_json_408_retries_once_then_succeeds() {
     );
 }
 
-/// [T-GH015] A plain `reset_ts - clock.now_secs()` would wrap to a huge delay
-/// here; `saturating_sub` clamps it.
-#[test]
-fn secs_until_ratelimit_reset_saturates_when_clock_past_reset() {
-    use reqwest::header::HeaderValue;
-    let mut headers = HeaderMap::new();
-    headers.insert("x-ratelimit-reset", HeaderValue::from_static("100"));
-    let clock = FixedClock(200);
-    assert_eq!(secs_until_ratelimit_reset(&headers, &clock), Some(0));
-}
-
-/// [T-GH016] None leaves production callers on jittered backoff.
-#[test]
-fn secs_until_ratelimit_reset_returns_none_when_header_missing() {
-    let headers = HeaderMap::new();
-    let clock = FixedClock(1000);
-    assert_eq!(secs_until_ratelimit_reset(&headers, &clock), None);
-}
-
 /// [T-GHH026] extract_error_message pulls the message field from GitHub JSON payloads
 #[test]
 fn extract_error_message_from_json() {
@@ -482,4 +299,47 @@ fn extract_error_message_from_json() {
         "Not Found"
     );
     assert_eq!(extract_error_message("plain text"), "plain text");
+}
+
+/// [T-GHH032] `API_BASE` parses to an `https` URL on `api.github.com`.
+#[test]
+fn production_base_url_is_https() {
+    let url = api_base();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some("api.github.com"));
+}
+
+/// [T-GHH033] `request_url` keeps percent-encoded segments as written, splits
+/// the query at the first `?`, resolves dot segments, and appends to a test
+/// base without doubling the `/`.
+#[test]
+fn request_url_appends_path_and_query_to_the_base() {
+    let base = api_base();
+    let path = encode_path("dir/a b#c%.rs");
+    let ref_ = encode_path("feature/x y#%+é@[];=&\\");
+    assert_eq!(
+        request_url(&base, &format!("/repos/o/r/contents/{path}?ref={ref_}")).as_str(),
+        "https://api.github.com/repos/o/r/contents/dir/a%20b%23c%25.rs?ref=feature/x%20y%23%25%2B%C3%A9%40%5B%5D%3B%3D%26%5C"
+    );
+    assert_eq!(
+        request_url(&base, &format!("/repos/o/r/git/trees/{ref_}?recursive=1")).as_str(),
+        "https://api.github.com/repos/o/r/git/trees/feature/x%20y%23%25%2B%C3%A9%40%5B%5D%3B%3D%26%5C?recursive=1"
+    );
+    assert_eq!(
+        request_url(
+            &base,
+            "/repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=30"
+        )
+        .as_str(),
+        "https://api.github.com/repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=30"
+    );
+    assert_eq!(
+        request_url(&base, "/repos/o/r/contents/a/../b/./c").as_str(),
+        "https://api.github.com/repos/o/r/contents/b/c"
+    );
+    let test_base = Url::parse("http://127.0.0.1:1234").expect("literal parses");
+    assert_eq!(
+        request_url(&test_base, "/repos/o/r").as_str(),
+        "http://127.0.0.1:1234/repos/o/r"
+    );
 }

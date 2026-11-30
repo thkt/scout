@@ -29,7 +29,6 @@ html5ever = "0.40.1"
 # call site for a feature outside it fails to compile, which is the signal we
 # want over a silent dependency.
 tokio = { version = "1", features = [
-  "io-std",
   "io-util",
   "macros",
   "net",

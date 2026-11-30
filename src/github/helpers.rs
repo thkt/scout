@@ -132,7 +132,7 @@ pub(crate) fn validate_path(path: &str) -> Result<(), GitHubError> {
 /// Decode base64-encoded content from the GitHub Contents/Blob API.
 ///
 /// `hint` is an optional encoding label (e.g. `"shift_jis"`) passed by the caller.
-/// When `None`, chardetng auto-detects the encoding (BOM → chardetng → UTF-8 fallback).
+/// Without a hint, a BOM takes precedence over reliability-gated detection.
 ///
 /// Returns a [`DecodeResult`] containing the decoded text, encoding label, and detection source.
 pub(crate) fn decode_content(
@@ -148,57 +148,43 @@ pub(crate) fn parse_line_range(range: &str) -> Result<(usize, Option<usize>), Gi
     let range = range.trim();
     let err = || GitHubError::InvalidLineRange(range.to_owned());
 
-    if range.is_empty() {
+    let (start, end) = match range.split_once('-') {
+        Some((start, end)) => (start.trim(), end.trim()),
+        None if !range.is_empty() => ("1", range),
+        None => return Err(err()),
+    };
+    let start = start.parse().map_err(|_| err())?;
+    let end = if end.is_empty() {
+        None
+    } else {
+        Some(end.parse().map_err(|_| err())?)
+    };
+    if start == 0 || end.is_some_and(|end| end < start) {
         return Err(err());
     }
-
-    if let Some((start, end)) = range.split_once('-') {
-        let start: usize = start.trim().parse().map_err(|_| err())?;
-        if start == 0 {
-            return Err(err());
-        }
-        if end.trim().is_empty() {
-            Ok((start, None))
-        } else {
-            let end: usize = end.trim().parse().map_err(|_| err())?;
-            if end < start {
-                return Err(err());
-            }
-            Ok((start, Some(end)))
-        }
-    } else {
-        let n: usize = range.parse().map_err(|_| err())?;
-        if n == 0 {
-            return Err(err());
-        }
-        Ok((1, Some(n)))
-    }
+    Ok((start, end))
 }
 
-/// Extract a line range from content, returning numbered lines.
-///
-/// `start` is 1-based and `end` inclusive. A backwards range yields nothing
-/// rather than panicking: `parse_line_range` rejects `end < start`, so the pair
-/// only arrives reversed from a caller that assembled it some other way, and
-/// `lines[start..end]` would panic on it.
-pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) -> String {
+/// Return the file's total line count and the numbered 1-based inclusive range.
+pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) -> (usize, String) {
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len();
     let start_idx = start.saturating_sub(1);
-    let end_idx = end.map_or(total, |e| e.min(total)).max(start_idx);
-
     if start_idx >= total {
-        return format!("(file has {total} lines, requested start at {start})");
+        return (
+            total,
+            format!("(file has {total} lines, requested start at {start})"),
+        );
     }
-
-    // Short files keep a five-column gutter; large files need their full line width.
+    let end_idx = end.unwrap_or(total).clamp(start_idx, total);
     let width = total.to_string().len().max(5);
-    lines[start_idx..end_idx]
+    let numbered = lines[start_idx..end_idx]
         .iter()
         .enumerate()
         .map(|(i, line)| format!("{:>width$}\t{}", start_idx + i + 1, line))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    (total, numbered)
 }
 
 /// Filter tree entries to blobs matching an optional path prefix and glob pattern.
@@ -208,30 +194,22 @@ pub(crate) fn filter_tree_entries<'a>(
     pattern: Option<&str>,
 ) -> Result<Vec<&'a TreeEntry>, GitHubError> {
     let matcher = pattern
-        .map(|p| {
-            Glob::new(p)
-                .map_err(|e| GitHubError::InvalidPattern(e.to_string()))
-                .map(|g| g.compile_matcher())
-        })
-        .transpose()?;
-
-    let dir_prefix = path.filter(|p| !p.ends_with('/')).map(|p| format!("{p}/"));
-
+        .map(Glob::new)
+        .transpose()
+        .map_err(|e| GitHubError::InvalidPattern(e.to_string()))?
+        .map(|glob| glob.compile_matcher());
     Ok(entries
         .iter()
         .filter(|e| e.entry_type == EntryType::Blob)
         .filter(|e| {
             path.is_none_or(|prefix| {
-                e.path == prefix || e.path.starts_with(dir_prefix.as_deref().unwrap_or(prefix))
+                e.path.strip_prefix(prefix).is_some_and(|rest| {
+                    rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')
+                })
             })
         })
-        .filter(|e| {
-            // ADR-0004 Rule 3: glob matches against the full repo-relative path
-            // (e.g., `src/*.rs` matches `src/main.rs`). Matching the filename
-            // component alone makes a path-scoped pattern silently produce zero
-            // results.
-            matcher.as_ref().is_none_or(|m| m.is_match(&e.path))
-        })
+        // The glob matches the full repo-relative path (ADR-0004 Rule 3).
+        .filter(|e| matcher.as_ref().is_none_or(|m| m.is_match(&e.path)))
         .collect())
 }
 

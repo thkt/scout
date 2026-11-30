@@ -18,6 +18,7 @@ const HINT_CHECK_NETWORK: &str = "Check your network connection";
 pub(crate) struct Classification {
     pub(crate) kind: ErrorCode,
     pub(crate) next_step: Option<String>,
+    pub(crate) retry_after: Option<u64>,
 }
 
 impl Classification {
@@ -25,11 +26,17 @@ impl Classification {
         Self {
             kind,
             next_step: None,
+            retry_after: None,
         }
     }
 
     pub(crate) fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.next_step = Some(hint.into());
+        self
+    }
+
+    pub(crate) fn with_retry_after(mut self, seconds: Option<u64>) -> Self {
+        self.retry_after = seconds;
         self
     }
 

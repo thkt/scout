@@ -5,21 +5,37 @@ use std::path::Path;
 use super::{ensure_new_file_can_be_created, save_new_file, save_new_file_with};
 use crate::envelope::ErrorCode;
 
-/// [T-TS043] A write that fails after the file was created removes the file
-/// and surfaces as an IO error.
-#[test]
-fn failed_write_removes_the_file_it_created() {
+#[track_caller]
+fn assert_failed_save_is_removed(write: impl FnOnce(&mut fs::File) -> io::Result<()>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("partial.png");
-
-    let err = save_new_file_with(&path, |file| {
-        io::Write::write_all(file, b"\x89PNG")?;
-        Err(io::Error::from(io::ErrorKind::StorageFull))
-    })
-    .unwrap_err();
-
+    let err = save_new_file_with(&path, write).unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::IoError, "{err}");
     assert!(!path.exists(), "partial file must be removed");
+}
+
+/// [T-TS043] A partial write fails and leaves the name available for retry.
+#[test]
+fn failed_write_removes_the_file_it_created() {
+    assert_failed_save_is_removed(|file| {
+        io::Write::write_all(file, b"\x89PNG").expect("write a partial file");
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    });
+}
+
+/// [T-TS049] A completed write may still fail when syncing. A pipe gives
+/// sync_all a descriptor that cannot be synced, without filling the disk.
+#[cfg(unix)]
+#[test]
+fn failed_sync_removes_the_file_it_created() {
+    use std::os::fd::OwnedFd;
+
+    let (_reader, writer) = io::pipe().unwrap();
+    assert_failed_save_is_removed(|file| {
+        io::Write::write_all(file, b"written").expect("write before syncing");
+        *file = fs::File::from(OwnedFd::from(writer));
+        Ok(())
+    });
 }
 
 /// [T-TS044] The write itself refuses an existing file and keeps its bytes,

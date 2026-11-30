@@ -45,7 +45,7 @@ Option B は chromium subprocess を ppid=1 へ orphan させ OS reaper に clea
 
 ### Confirmation
 
-`src/signals.rs` の `[T-SIG001]`/`[T-SIG002]` が `Sigint.exit_code() == 130`/`Sigterm.exit_code() == 143` を assert する。`src/lib.rs` の `[T-DRV001]` は `start_paused` で 7s を自動進行させ、`drive(pending, ready(SIGINT))` が `Interrupted(Sigint)` (exit 130) を返すこと、`[T-DRV002]` は中断で cancel handle が通知されること、`[T-DRV003]` は command 先行完了時に cancel が通知されないことを検証する。`[T-H000]` は `--help` が sysexits + 130/143 と "Interrupted by SIGINT/SIGTERM" を含むことを assert し、コード追加時の更新漏れを検出する。
+`src/signals.rs` の `[T-SIG001]`/`[T-SIG002]` が `Sigint.exit_code() == 130`/`Sigterm.exit_code() == 143` を assert する。`src/lib.rs` の `[T-DRV001]` は `start_paused` で 7s を自動進行させ、`drive(pending, ready(SIGINT))` が `Interrupted(Sigint)` (exit 130) を返すこと、`[T-DRV002]` は中断で cancel handle が通知されること、`[T-DRV003]` は command 先行完了時に cancel が通知されないことを検証する。[表示の契約テスト](../../tests/cli_integration/display.rs) の T-H000 は `--help` が sysexits + 130/143 と "Interrupted by SIGINT/SIGTERM" を含むことを assert し、コード追加時の更新漏れを検出する。
 
 ## Pros and Cons of the Options
 

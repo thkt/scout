@@ -54,48 +54,25 @@ fn assert_proxy_was_dialed_for_exit_code(connection_count: &AtomicUsize, context
     );
 }
 
-/// Uses a domain target so the configured proxy handles resolution instead of
-/// triggering scout's IP-literal preflight rejection.
-fn assert_proxy_status_maps_to(
-    proxy_status: u16,
-    expected_exit_code: i32,
-    expected_error_code: &str,
-) {
-    let Some((proxy_url, connection_count, _handle)) =
-        common::spawn_mock_proxy(proxy_status, Duration::ZERO, b"upstream response body")
-    else {
-        return;
-    };
-
-    let output = run_scout_fetch(&[("HTTP_PROXY", &proxy_url)]);
-    let context = format!("proxy status {proxy_status}");
-
-    assert_exits_with(&output, expected_exit_code, expected_error_code, &context);
-    assert_proxy_was_dialed_for_exit_code(&connection_count, &context);
-}
-
-/// [T-C020]
+/// [T-C020] [T-C021] [T-C022] [T-C023] HTTP status maps to the process exit and JSON code.
 #[test]
-fn proxied_404_exits_66_not_found() {
-    assert_proxy_status_maps_to(404, 66, "NOT_FOUND");
-}
-
-/// [T-C021]
-#[test]
-fn proxied_403_exits_64_usage_error() {
-    assert_proxy_status_maps_to(403, 64, "USAGE_ERROR");
-}
-
-/// [T-C022]
-#[test]
-fn proxied_400_exits_65_data_error() {
-    assert_proxy_status_maps_to(400, 65, "DATA_ERROR");
-}
-
-/// [T-C023]
-#[test]
-fn proxied_500_exits_75_temp_failure() {
-    assert_proxy_status_maps_to(500, 75, "TEMP_FAILURE");
+fn proxied_status_selects_exit_and_json_code() {
+    for (status, exit, code) in [
+        (404, 66, "NOT_FOUND"),
+        (403, 64, "USAGE_ERROR"),
+        (400, 65, "DATA_ERROR"),
+        (500, 75, "TEMP_FAILURE"),
+    ] {
+        let Some((url, count, _handle)) =
+            common::spawn_mock_proxy(status, Duration::ZERO, b"upstream response body")
+        else {
+            return;
+        };
+        let output = run_scout_fetch(&[("HTTP_PROXY", &url)]);
+        let context = format!("proxy status {status}");
+        assert_exits_with(&output, exit, code, &context);
+        assert_proxy_was_dialed_for_exit_code(&count, &context);
+    }
 }
 
 /// [T-C024] A 2s proxy delay exceeds the minimum 1s outer fetch timeout:

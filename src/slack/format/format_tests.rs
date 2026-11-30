@@ -1,6 +1,19 @@
 use super::*;
 use crate::slack::parse_slack_url;
 
+fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
+    ResolvedMessage {
+        author: author.into(),
+        text: text.into(),
+        ts: ts.into(),
+    }
+}
+
+fn permalink() -> SlackUrl {
+    parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
+        .expect("URL fixture should parse")
+}
+
 /// [T-SK008]
 #[test]
 fn format_output_uses_reply_as_primary_when_targeted() {
@@ -8,16 +21,8 @@ fn format_output_uses_reply_as_primary_when_targeted() {
         "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456",
     )
     .expect("URL fixture should parse");
-    let reply = ResolvedMessage {
-        author: "reply-author".into(),
-        text: "reply body".into(),
-        ts: "1111111111.222222".into(),
-    };
-    let parent = ResolvedMessage {
-        author: "parent-author".into(),
-        text: "parent body".into(),
-        ts: "1234567890.123456".into(),
-    };
+    let reply = message("reply-author", "reply body", "1111111111.222222");
+    let parent = message("parent-author", "parent body", "1234567890.123456");
     let output = format_slack_output(&slack_url, "#general", &reply, &[parent]);
     let expected = "\
 ---
@@ -44,13 +49,12 @@ parent body
 /// reader splits on bare `---`/`...` lines; the body must contribute none).
 #[test]
 fn body_cannot_inject_yaml_document_marker() {
-    let slack_url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
-        .expect("URL fixture should parse");
-    let first = ResolvedMessage {
-        author: "attacker".into(),
-        text: "---\ninjected: pwned\nreal body".into(),
-        ts: "1111111111.222222".into(),
-    };
+    let slack_url = permalink();
+    let first = message(
+        "attacker",
+        "---\ninjected: pwned\nreal body",
+        "1111111111.222222",
+    );
     let output = format_slack_output(&slack_url, "#general", &first, &[]);
 
     let body = output
@@ -71,18 +75,9 @@ fn body_cannot_inject_yaml_document_marker() {
 /// a YAML document marker into the body either
 #[test]
 fn reply_author_cannot_inject_yaml_document_marker() {
-    let slack_url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
-        .expect("URL fixture should parse");
-    let first = ResolvedMessage {
-        author: "alice".into(),
-        text: "hello".into(),
-        ts: "1111111111.222222".into(),
-    };
-    let reply = ResolvedMessage {
-        author: "evil\n---\ninjected: pwned".into(),
-        text: "reply".into(),
-        ts: "1234567890.123456".into(),
-    };
+    let slack_url = permalink();
+    let first = message("alice", "hello", "1111111111.222222");
+    let reply = message("evil\n---\ninjected: pwned", "reply", "1234567890.123456");
     let output = format_slack_output(&slack_url, "#general", &first, &[reply]);
 
     // The only bare `---` lines scout emits are structural: the frontmatter open and
@@ -106,13 +101,12 @@ fn reply_author_cannot_inject_yaml_document_marker() {
 /// ```` ``` ```` fence in the message text.
 #[test]
 fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
-    let slack_url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
-        .expect("URL fixture should parse");
-    let first = ResolvedMessage {
-        author: "author".into(),
-        text: "before\n```\n---\n```\nafter".into(),
-        ts: "1111111111.222222".into(),
-    };
+    let slack_url = permalink();
+    let first = message(
+        "author",
+        "before\n```\n---\n```\nafter",
+        "1111111111.222222",
+    );
     let output = format_slack_output(&slack_url, "#general", &first, &[]);
 
     let body = output
@@ -127,6 +121,7 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
 fn message_fences_preserve_reply_boundaries() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
+    #[derive(Default)]
     struct FenceCase {
         text: &'static str,
         code_contains: &'static [&'static str],
@@ -135,96 +130,66 @@ fn message_fences_preserve_reply_boundaries() {
         body_contains: &'static [&'static str],
         source_kept_verbatim: bool,
     }
-    const NONE: &[&str] = &[];
     const TABBED_CODE_EXCLUDES: &[&str] = &["```\t", "~~~~~\t"];
     let cases = [
         FenceCase {
             text: "```rust\nlet x = 1;",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "~~~~\nlet x = 1;\n~~~",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "`````rust\nlet x = 1;\n```",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
             source_kept_verbatim: true,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "```rust\nlet x = 1;\n```",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
             source_kept_verbatim: true,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "~~~rust\nlet x = 1;\n~~~",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
             source_kept_verbatim: true,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "```rust\nlet x = 1;\n\tdata\t\n```\t",
             code_contains: &["\tdata\t\n"],
             code_excludes: TABBED_CODE_EXCLUDES,
-            prose_contains: NONE,
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "```rust\nlet x = 1;\r```\t",
-            code_contains: NONE,
-            code_excludes: NONE,
-            prose_contains: NONE,
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "~~~rust\rlet x = 1;\r---\r...\r~~~\t\rafter close",
             code_contains: &["***"],
             code_excludes: &["---"],
             prose_contains: &["after close"],
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "```rust\r\nlet x = 1;\r\n```\t\r\nafter close",
-            code_contains: NONE,
-            code_excludes: NONE,
             prose_contains: &["after close"],
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "````rust\nlet x = 1;\n```\t\n````\t\nafter close\t",
             code_contains: &["```\t\n"],
-            code_excludes: NONE,
             prose_contains: &["after close"],
             body_contains: &["after close\t"],
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
         FenceCase {
             text: "~~~~rust\nlet x = 1;\n\tdata\t\n ~~~~~\t \t\nafter close",
             code_contains: &["\tdata\t\n"],
             code_excludes: TABBED_CODE_EXCLUDES,
             prose_contains: &["after close"],
-            body_contains: NONE,
-            source_kept_verbatim: false,
+            ..FenceCase::default()
         },
     ];
     let authors = [
@@ -234,27 +199,14 @@ fn message_fences_preserve_reply_boundaries() {
         ("evil\n```\n---", "evil ``` ***"),
     ];
 
-    let url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
-        .expect("URL fixture should parse");
+    let url = permalink();
     for case in &cases {
         let text = case.text;
         for (author, visible_author) in authors {
-            let first = ResolvedMessage {
-                author: "parent".into(),
-                text: text.into(),
-                ts: "1111111111.222222".into(),
-            };
+            let first = message("parent", text, "1111111111.222222");
             let replies = [
-                ResolvedMessage {
-                    author: author.into(),
-                    text: "reply body\n~~~\nreply code".into(),
-                    ts: "2.000001".into(),
-                },
-                ResolvedMessage {
-                    author: "last-author".into(),
-                    text: "last body".into(),
-                    ts: "3.000001".into(),
-                },
+                message(author, "reply body\n~~~\nreply code", "2.000001"),
+                message("last-author", "last body", "3.000001"),
             ];
             let output = format_slack_output(&url, "#general", &first, &replies);
             let body = output.split_once("---\n\n").unwrap().1;

@@ -281,7 +281,7 @@ Repo metadata, README, the 5 open issues and 5 open pull requests GitHub returns
 
 In Markdown output, the README body is limited to 24,000 bytes before heading shifts, with the same UTF-8/line-boundary truncation note. After YAML marker neutralization, an open code fence is closed so Recent Issues, Pull Requests, and Releases remain separate sections.
 
-The lists are not paginated. Each shows one page — at most 5 issues, 5 pull requests, and 3 releases — so a busier repository holds more than the overview shows.
+Scout requests one page per list, with page sizes of 5 issues, 5 pull requests, and 3 releases. It removes pull requests from the issues response without fetching replacements.
 
 All GitHub commands accept `owner/repo`, full URLs (`https://github.com/denoland/deno`), and `.git`-suffixed URLs.
 
@@ -395,7 +395,7 @@ When a degradable Brave Search error (such as HTTP 503) persists after retry, `r
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Brave Search API key needed | `search` and `research` need `BRAVE_SEARCH_API_KEY`. Free tier: $5/month recurring credit (~1,000 q/month)                                |
 | JS rendering needs Chrome   | `fetch` auto-detects SPAs. With `--features js-rendering`, falls back to headless Chrome (CDP) for JS rendering. Requires Chrome/Chromium |
-| GitHub rate limits          | Unauthenticated: 60/hour. With token: 5,000/hour. `repo-overview` uses 5–6 requests per call                                              |
+| GitHub rate limits          | Unauthenticated: 60/hour. With token: 5,000/hour. `repo-overview` uses 5 requests on the normal path, including metadata (6 with a README blob). Retries add requests                                              |
 | Fetch size cap              | 10 MB download limit (response body), 100 KB output cap (markdown after extraction)                                                       |
 
 ## License

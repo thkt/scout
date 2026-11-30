@@ -47,63 +47,46 @@ fn mentions_next_to_multibyte_text_are_replaced() {
     );
 }
 
-/// [T-SK021]
+/// The rendered name is the first available of cache, embedded label, and ID.
 #[test]
-fn cached_user_renders_as_display_name() {
-    let cache: HashMap<String, String> = [("U100".into(), "Alice".into())].into_iter().collect();
-    let result = substitute_mentions("hello <@U100> world", &cache);
-    assert_eq!(result, "hello @Alice world");
-}
-
-/// [T-SK022] substitute_mentions falls back to @UID when user unknown
-#[test]
-fn uncached_user_without_label_renders_as_user_id() {
-    let cache: HashMap<String, String> = HashMap::new();
-    let result = substitute_mentions("hello <@UXXX> world", &cache);
-    assert_eq!(result, "hello @UXXX world");
-}
-
-/// [T-SK023] substitute_mentions returns text unchanged when no mentions present
-#[test]
-fn text_without_mentions_is_returned_unchanged() {
-    let cache: HashMap<String, String> = [("U100".into(), "Alice".into())].into_iter().collect();
-    let text = "no mentions here";
-    let result = substitute_mentions(text, &cache);
-    assert_eq!(result, text);
-}
-
-/// [T-SK024] substitute_mentions prefers the cached display name over the embedded pipe label
-#[test]
-fn cached_display_name_replaces_embedded_label() {
-    let cache: HashMap<String, String> = [("U123".into(), "Alice".into())].into_iter().collect();
-    let result = substitute_mentions("cc <@U123|alice_handle>", &cache);
-    assert_eq!(result, "cc @Alice");
-}
-
-/// [T-SK061] substitute_mentions falls back to embedded label when the user id
-/// is absent from the cache
-#[test]
-fn uncached_user_renders_embedded_label() {
-    let cache: HashMap<String, String> = HashMap::new();
-    let result = substitute_mentions("cc <@U123|alice>", &cache);
-    assert_eq!(result, "cc @alice");
-}
-
-/// [T-SK062] substitute_mentions falls back to the raw user id when the cache
-/// misses and the embedded label is empty
-#[test]
-fn uncached_user_with_empty_label_renders_user_id() {
-    let cache: HashMap<String, String> = HashMap::new();
-    let result = substitute_mentions("x <@U123|>", &cache);
-    assert_eq!(result, "x @U123");
-}
-
-/// [T-SK063]
-#[test]
-fn empty_cached_name_falls_back_to_embedded_label() {
-    let cache: HashMap<String, String> = [("U123".into(), String::new())].into_iter().collect();
-    let result = substitute_mentions("cc <@U123|alice>", &cache);
-    assert_eq!(result, "cc @alice");
+fn mention_display_name_precedence() {
+    for (cached, text, expected) in [
+        // [T-SK021] Resolved name with no embedded label.
+        (
+            Some(("U100", "Alice")),
+            "hello <@U100> world",
+            "hello @Alice world",
+        ),
+        // [T-SK022] Unknown ID with no label.
+        (None, "hello <@UXXX> world", "hello @UXXX world"),
+        // [T-SK023] A populated cache does not change ordinary text.
+        (
+            Some(("U100", "Alice")),
+            "no mentions here",
+            "no mentions here",
+        ),
+        // [T-SK024] Resolved name takes priority over the embedded label.
+        (
+            Some(("U123", "Alice")),
+            "cc <@U123|alice_handle>",
+            "cc @Alice",
+        ),
+        // [T-SK061] Absent cache entry. [T-SK062] Empty embedded label.
+        (None, "cc <@U123|alice>", "cc @alice"),
+        (None, "x <@U123|>", "x @U123"),
+        // [T-SK063] An empty cached name falls back to the label.
+        (Some(("U123", "")), "cc <@U123|alice>", "cc @alice"),
+    ] {
+        let cache = cached
+            .into_iter()
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect();
+        assert_eq!(
+            substitute_mentions(text, &cache),
+            expected,
+            "{text} with {cached:?}"
+        );
+    }
 }
 
 /// [T-SK084] `<@…>` holding something that cannot be a user id is left alone
@@ -132,11 +115,8 @@ fn malformed_mention_tokens_are_left_verbatim() {
 /// [T-SK085] a malformed token contributes no id to the lookup queue
 #[test]
 fn malformed_mention_tokens_are_not_collected() {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    collect_mention_ids_ordered("<@U1 hi> <@> <@REAL>", &mut seen, &mut out);
-
-    assert_eq!(out, vec!["REAL".to_owned()], "only the real id is queued");
+    let ids = mention_ids("<@U1 hi> <@> <@REAL>").collect::<Vec<_>>();
+    assert_eq!(ids, ["REAL"], "only the real id is queued");
 }
 
 /// [T-SK086] a well-formed mention after a malformed one still resolves
@@ -175,9 +155,7 @@ fn whitespace_in_mention_id_is_preserved_and_not_looked_up() {
                 format!("{malformed} @Alice"),
                 "whitespace {space:?} must not become an ID"
             );
-            let mut seen = HashSet::new();
-            let mut ids = Vec::new();
-            collect_mention_ids_ordered(&text, &mut seen, &mut ids);
+            let ids = mention_ids(&text).collect::<Vec<_>>();
             assert_eq!(ids, ["U100"], "invalid ID must not consume a lookup");
         }
     }

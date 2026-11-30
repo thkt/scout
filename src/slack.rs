@@ -20,9 +20,7 @@ pub(in crate::slack) use format::{
 };
 
 mod mention;
-pub(in crate::slack) use mention::{
-    collect_mention_ids_ordered, resolved_display_name, substitute_mentions,
-};
+pub(in crate::slack) use mention::{mention_ids, resolved_display_name, substitute_mentions};
 
 mod url;
 pub(crate) use url::{SlackUrl, parse_slack_url};
@@ -62,15 +60,6 @@ pub(crate) enum SlackError {
     #[error("Slack request failed: {0}")]
     Network(#[source] reqwest::Error),
 
-    /// URL construction failure inside `client::api_get_once`. Slack's
-    /// `base_url` is a `const` (`client::API_BASE`) outside tests, so this arm
-    /// is unreachable in production; a hit here is a scout-side bug, not a
-    /// user-facing data problem.
-    #[error("Invalid Slack API URL: {0}")]
-    // Qualified `::url` (crate root), not `url`: the local `mod url` declared
-    // above shadows the `url` crate name within this module's path resolution.
-    ParseUrl(#[from] ::url::ParseError),
-
     /// The payload names what did not respond and within what budget; the
     /// phrase itself belongs to this prefix alone (see `FetchError::Timeout`,
     /// src/fetch.rs, for the doubling that prevents; pinned by `T-SK072`).
@@ -79,9 +68,6 @@ pub(crate) enum SlackError {
 
     #[error("Slack response decode error: {0}")]
     Decode(String),
-
-    #[error("Insecure URL: HTTPS required for token-bearing request")]
-    InsecureUrl,
 }
 
 /// Hand-written (not `#[from]`) so the conversion strips the request URL:
@@ -111,8 +97,6 @@ impl SlackError {
             Self::TokenWrongType => Classification::new(ErrorCode::UsageError).with_hint(
                 "Replace SLACK_TOKEN (env var, or the macOS Keychain item of that service name) with a User OAuth token (xoxp-…)",
             ),
-            // Priority 2: DATA_ERROR (insecure URL — peer to BraveError::InsecureBaseUrl)
-            Self::InsecureUrl => Classification::new(ErrorCode::DataError),
             Self::Api { error } => match error.as_str() {
                 // Priority 1: USAGE_ERROR — closed auth list from ADR-0011 (T-SLC012).
                 "access_denied"
@@ -158,13 +142,14 @@ impl SlackError {
                 _ => Classification::new(ErrorCode::Unknown),
             },
             // Priority 4: TEMP_FAILURE
-            Self::RateLimited { .. } | Self::Server(_) => Classification::transient_retry(),
+            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::Server(_) => Classification::transient_retry(),
             // Priority 4 (TIMEOUT or TEMP_FAILURE) or the retreat slot, by error kind
             Self::Network(re) => Classification::from_reqwest(re),
             // Priority 4: TIMEOUT
             Self::Timeout(_) => Classification::timeout_retry(),
-            // Priority 5: INTERNAL — scout-side bug (unexpected schema / URL build failure)
-            Self::Decode(_) | Self::ParseUrl(_) => Classification::new(ErrorCode::Internal),
+            // Priority 5: INTERNAL — scout-side bug (unexpected schema)
+            Self::Decode(_) => Classification::new(ErrorCode::Internal),
         }
     }
 }

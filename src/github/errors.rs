@@ -47,9 +47,6 @@ pub(crate) enum GitHubError {
 
     #[error("{0}")]
     NonUtf8(String),
-
-    #[error("Insecure URL: HTTPS required for token-bearing request")]
-    InsecureUrl,
 }
 
 /// Hand-written (not `#[from]`) so the conversion strips the request URL:
@@ -89,12 +86,12 @@ impl GitHubError {
                 .with_hint("Use a glob pattern like '*.rs' or '*.{ts,tsx}'"),
             Self::NonUtf8(_) => Classification::new(ErrorCode::DataError)
                 .with_hint("Pass --encoding to decode non-UTF-8 files (e.g., shift_jis)"),
-            Self::InsecureUrl => Classification::new(ErrorCode::DataError),
             // Priority 3: NOT_FOUND
             Self::NotFound(_) => Classification::new(ErrorCode::NotFound)
                 .with_hint("Check that the repository or path exists, and that you have access"),
             // Priority 4: TEMP_FAILURE
             Self::RateLimited { retry_after } => Classification::new(ErrorCode::TempFailure)
+                .with_retry_after(*retry_after)
                 .with_hint(match retry_after {
                     Some(secs) => format!(
                         "Retry after {secs} seconds, or set GITHUB_TOKEN to increase rate limit"

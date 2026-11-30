@@ -8,10 +8,9 @@
 //! without repeating implementation rationale.
 
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,42 +96,15 @@ pub(crate) async fn mount_get(server: &MockServer, path: &str, template: Respons
         .await;
 }
 
-/// Bind failure skips locally but panics when SCOUT_NETWORK_TESTS is set.
-fn guard_loopback_bind(
-    test_name: &str,
-    bind_result: io::Result<TcpListener>,
-    force: bool,
-) -> Option<TcpListener> {
-    match bind_result {
-        Ok(listener) => Some(listener),
-        Err(e) => {
-            if force {
-                panic!(
-                    "[network-guard] {test_name}: bind failed and SCOUT_NETWORK_TESTS is set: {e}"
-                );
-            }
-            tracing::warn!("[network-guard] {test_name}: loopback bind unavailable, early return");
-            None
-        }
-    }
-}
+mod loopback;
+use loopback::bind_loopback;
 
-fn bind_loopback(test_name: &str) -> Option<TcpListener> {
-    let force = env::var("SCOUT_NETWORK_TESTS").is_ok();
-    guard_loopback_bind(test_name, TcpListener::bind("127.0.0.1:0"), force)
+fn warn_loopback_skip(test_name: &str) {
+    tracing::warn!("[network-guard] {test_name}: loopback bind unavailable, early return");
 }
 
 pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer> {
-    let force = env::var("SCOUT_NETWORK_TESTS").is_ok();
-    try_spawn_with_bind(test_name, TcpListener::bind("127.0.0.1:0"), force).await
-}
-
-async fn try_spawn_with_bind(
-    test_name: &str,
-    bind_result: io::Result<TcpListener>,
-    force: bool,
-) -> Option<MockServer> {
-    let listener = guard_loopback_bind(test_name, bind_result, force)?;
+    let listener = bind_loopback(test_name)?;
     Some(MockServer::builder().listener(listener).start().await)
 }
 
@@ -431,62 +403,38 @@ mod tests {
         );
     }
 
-    /// [T-SUP018] A bind failure without SCOUT_NETWORK_TESTS returns None and
+    /// [T-C028] [T-SUP018] A bind failure without SCOUT_NETWORK_TESTS returns None and
     /// logs a warning naming the test.
     #[traced_test]
     #[tokio::test]
     async fn bind_failure_without_force_returns_none_and_warns() {
-        let bind_err: io::Result<TcpListener> = Err(io::Error::new(
+        let bind_err = Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "mock bind failure",
         ));
 
-        let result = try_spawn_with_bind("permission_denied", bind_err, false).await;
+        let result = loopback::guard_loopback_bind("permission_denied", bind_err, false);
 
-        assert!(
-            result.is_none(),
-            "try_spawn_with_bind should return None on bind failure"
-        );
+        assert!(result.is_none(), "guard should return None on bind failure");
         assert!(logs_contain("permission_denied"));
     }
 
-    /// [T-SUP019] A bind failure with SCOUT_NETWORK_TESTS set panics with a
+    /// [T-C047] [T-SUP019] A bind failure with SCOUT_NETWORK_TESTS set panics with a
     /// message naming the test.
     #[tokio::test]
-    #[should_panic(expected = "forced_panic")]
+    #[should_panic(
+        expected = "forced_panic: bind failed and SCOUT_NETWORK_TESTS is set: mock bind failure"
+    )]
     async fn bind_failure_with_force_panics() {
-        let bind_err: io::Result<TcpListener> = Err(io::Error::new(
+        let bind_err = Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "mock bind failure",
         ));
 
-        let _result = try_spawn_with_bind("forced_panic", bind_err, true).await;
+        let _result = loopback::guard_loopback_bind("forced_panic", bind_err, true);
     }
 
-    /// [T-SUP001] When the respond closure returns Err, the server thread's join result is Err
-    #[test]
-    fn respond_err_makes_thread_join_result_err() {
-        let Some((addr, _counter, handle)) = spawn_accept_loop(
-            "respond_err_makes_thread_join_result_err",
-            1,
-            |_stream: &mut TcpStream| -> io::Result<()> { Err(io::Error::other("respond failed")) },
-        ) else {
-            return;
-        };
-
-        let host = addr
-            .strip_prefix("http://")
-            .expect("spawn_accept_loop should return an http:// URL");
-        let _ = TcpStream::connect(host);
-
-        let result = handle.join().expect("server thread should not panic");
-        assert!(
-            result.is_err(),
-            "respond closure's io failure should surface via the join result"
-        );
-    }
-
-    /// [T-SUP002] The accept loop continues past a connection whose respond closure
+    /// [T-SUP001] [T-SUP002] The accept loop continues past a connection whose respond closure
     /// returned Err, and the counter reaches accept_count
     #[test]
     fn accept_loop_continues_past_respond_err_until_accept_count() {
@@ -506,7 +454,11 @@ mod tests {
             let _ = TcpStream::connect(host);
         }
 
-        let _ = handle.join().expect("server thread should not panic");
+        let error = handle
+            .join()
+            .expect("server thread should not panic")
+            .unwrap_err();
+        assert_eq!(error.to_string(), "respond failed");
         assert_eq!(
             counter.load(Ordering::SeqCst),
             accept_count,
@@ -580,120 +532,52 @@ mod tests {
         );
     }
 
-    /// [T-SUP006] Input carrying an ID that starts with a digit is reported as a violation
+    /// [T-SUP006] [T-SUP007] [T-SUP008] [T-SUP010] [T-SUP011] [T-SUP012]
     #[test]
-    fn digit_leading_id_is_reported_as_violation() {
-        let occurrences = vec![ScannedToken {
-            file: PathBuf::from("fake/digit_leading_tests.rs"),
-            token: "042ABC".to_owned(),
-        }];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations
+    fn test_id_diagnostics() {
+        let launch = "src/fetch/cdp/launch/cdp_launch_tests.rs";
+        let proxy = "src/fetch/cdp/proxy/proxy_tests.rs";
+        for (id, files, message) in [
+            (
+                "042ABC",
+                &["fake/digit_leading_tests.rs"][..],
+                Some("fake/digit_leading_tests.rs: test id [T-{id}] starts with a digit"),
+            ),
+            ("201-8", &[launch], None),
+            (
+                "FS022",
+                &["fake/a_tests.rs", "fake/b_tests.rs"],
+                Some(
+                    "fake/b_tests.rs: duplicate test id [T-{id}], already defined in fake/a_tests.rs",
+                ),
+            ),
+            (
+                "SLC016",
+                &["fake/a_tests.rs", "fake/a_tests.rs"],
+                Some(
+                    "fake/a_tests.rs: duplicate test id [T-{id}], already defined in fake/a_tests.rs",
+                ),
+            ),
+            ("201-1", &[proxy], None),
+            (
+                "201-17",
+                &[proxy],
+                Some("src/fetch/cdp/proxy/proxy_tests.rs: test id [T-{id}] starts with a digit"),
+            ),
+        ] {
+            let occurrences: Vec<_> = files
                 .iter()
-                .any(|v| v.contains("fake/digit_leading_tests.rs") && v.contains("042ABC")),
-            "digit-leading id should be reported by file and id, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP007] The allow-listed 201-8 ID is accepted.
-    #[test]
-    fn t201_family_id_is_not_reported_as_violation() {
-        let occurrences = vec![ScannedToken {
-            file: PathBuf::from("src/fetch/cdp/launch/cdp_launch_tests.rs"),
-            token: "201-8".to_owned(),
-        }];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations.is_empty(),
-            "T-201-8 is allow-listed and should not be reported, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP008] Input where the same ID appears twice is reported as a duplicate
-    #[test]
-    fn duplicate_id_across_files_is_reported_as_violation() {
-        let occurrences = vec![
-            ScannedToken {
-                file: PathBuf::from("fake/a_tests.rs"),
-                token: "FS022".to_owned(),
-            },
-            ScannedToken {
-                file: PathBuf::from("fake/b_tests.rs"),
-                token: "FS022".to_owned(),
-            },
-        ];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("FS022") && v.to_lowercase().contains("duplicate")),
-            "duplicate id across files should be reported, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP010] Duplicate IDs within one file are reported.
-    #[test]
-    fn duplicate_id_within_one_file_is_reported_as_violation() {
-        let occurrences = vec![
-            ScannedToken {
-                file: PathBuf::from("fake/a_tests.rs"),
-                token: "SLC016".to_owned(),
-            },
-            ScannedToken {
-                file: PathBuf::from("fake/a_tests.rs"),
-                token: "SLC016".to_owned(),
-            },
-        ];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("SLC016") && v.to_lowercase().contains("duplicate")),
-            "a duplicate inside one file should be reported, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP011] The allow-listed 201-1 ID is accepted.
-    #[test]
-    fn t201_1_added_to_allowlist_is_not_reported_as_violation() {
-        let occurrences = vec![ScannedToken {
-            file: PathBuf::from("src/fetch/cdp/proxy/proxy_tests.rs"),
-            token: "201-1".to_owned(),
-        }];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations.is_empty(),
-            "T-201-1 is allow-listed and should not be reported, got: {violations:?}"
-        );
-    }
-
-    /// [T-SUP012] 201-17, absent from the allowlist, is reported as a violation
-    #[test]
-    fn t201_17_absent_from_allowlist_is_reported_as_violation() {
-        let occurrences = vec![ScannedToken {
-            file: PathBuf::from("src/fetch/cdp/proxy/proxy_tests.rs"),
-            token: "201-17".to_owned(),
-        }];
-
-        let violations = find_test_id_violations(&occurrences);
-
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("201-17") && v.contains("starts with a digit")),
-            "T-201-17 is not allow-listed and should be reported, got: {violations:?}"
-        );
+                .map(|file| ScannedToken {
+                    file: PathBuf::from(file),
+                    token: id.to_owned(),
+                })
+                .collect();
+            assert_eq!(
+                find_test_id_violations(&occurrences),
+                message.map(|text| text.replace("{id}", id)).as_slice(),
+                "{id}"
+            );
+        }
     }
 
     /// [T-SUP009] Scanning the real `src/` and `tests/` finds no test-id

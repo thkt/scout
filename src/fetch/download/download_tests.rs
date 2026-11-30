@@ -9,20 +9,6 @@ use super::*;
 use crate::fetch::{FETCH_MAX_REDIRECTS, ssrf};
 use crate::test_support::{no_redirect_client, try_spawn_mock_server};
 
-fn gzip(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(bytes).unwrap();
-    encoder.finish().unwrap()
-}
-
-/// reqwest's `deflate` Content-Encoding expects zlib-wrapped data (not raw
-/// DEFLATE), which is what `ZlibEncoder` produces.
-fn zlib_deflate(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(bytes).unwrap();
-    encoder.finish().unwrap()
-}
-
 fn validated(url: &str) -> ValidatedUrl {
     ValidatedUrl::for_test(url)
 }
@@ -313,65 +299,35 @@ async fn redirect_missing_location_header_returns_error() {
     );
 }
 
-/// [T-F058] download_transparently_decodes_gzip_response: a server
-/// that returns `Content-Encoding: gzip` even without an `Accept-Encoding`
-/// request header must be transparently decompressed, not handed to the charset
-/// decoder as raw gzip bytes (which yields mojibake). Requires reqwest's `gzip`
-/// feature so its default `Accepts` advertises and auto-decodes the encoding.
+/// [T-F058][T-F059] Both HTTP codings are decompressed before charset decoding.
 #[tokio::test]
-async fn download_transparently_decodes_gzip_response() {
+async fn download_transparently_decodes_compressed_responses() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
     };
     let html = "<html><body><p>hello</p></body></html>";
-    Mock::given(method("GET"))
-        .and(path("/gz"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/html; charset=utf-8")
-                .insert_header("content-encoding", "gzip")
-                .set_body_bytes(gzip(html.as_bytes())),
-        )
-        .mount(&server)
-        .await;
-
-    let page = download_default(&server.uri(), "/gz").await.unwrap();
-
-    assert!(
-        page.text.contains("hello"),
-        "gzip body should be transparently decompressed, got: {:?}",
-        page.text
-    );
-}
-
-/// [T-F059] Pins a second enabled codec beyond gzip.
-/// `Content-Encoding: deflate` carries zlib-wrapped data; reqwest's `deflate`
-/// feature must transparently decompress it rather than hand the raw bytes to
-/// the charset decoder.
-#[tokio::test]
-async fn download_transparently_decodes_deflate_response() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    let html = "<html><body><p>hello</p></body></html>";
-    Mock::given(method("GET"))
-        .and(path("/df"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/html; charset=utf-8")
-                .insert_header("content-encoding", "deflate")
-                .set_body_bytes(zlib_deflate(html.as_bytes())),
-        )
-        .mount(&server)
-        .await;
-
-    let page = download_default(&server.uri(), "/df").await.unwrap();
-
-    assert!(
-        page.text.contains("hello"),
-        "deflate body should be transparently decompressed, got: {:?}",
-        page.text
-    );
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(html.as_bytes()).unwrap();
+    // HTTP deflate uses the zlib wrapper.
+    let mut deflate = ZlibEncoder::new(Vec::new(), Compression::default());
+    deflate.write_all(html.as_bytes()).unwrap();
+    for (route, coding, bytes) in [
+        ("/gz", "gzip", gzip.finish().unwrap()),
+        ("/df", "deflate", deflate.finish().unwrap()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html; charset=utf-8")
+                    .insert_header("content-encoding", coding)
+                    .set_body_bytes(bytes),
+            )
+            .mount(&server)
+            .await;
+        let page = download_default(&server.uri(), route).await.unwrap();
+        assert_eq!(page.text, html, "{coding}");
+    }
 }
 
 /// [T-F077]
@@ -403,18 +359,13 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
     );
 }
 
-/// `open_image` then `read`, with the same defaults as `download_default`.
 async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage, FetchError> {
-    let client = no_redirect_client();
-    open_image(
-        &client,
+    download_image(
+        &no_redirect_client(),
         &validated(&format!("{uri}{path}")),
-        FETCH_MAX_REDIRECTS,
         &public_resolver(),
-        &ssrf::EgressMode::Direct,
+        &FetchOptions::default(),
     )
-    .await?
-    .read()
     .await
 }
 

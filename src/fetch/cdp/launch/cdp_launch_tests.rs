@@ -24,42 +24,37 @@ async fn browser_owner_cleans_interrupted_reap() {
     browser.assert_clean();
 }
 
-/// [T-F085] The nine non-proxy hardening flags match exactly, including order.
+/// [T-F085][T-201-8] Non-proxy flags retain their order; proxy options include the supplied port.
 #[test]
-fn launch_args_hardening_flags_match_exactly_in_order() {
-    let args = build_launch_args(0);
-    let hardening: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with("--proxy-") && *a != "--disable-quic")
-        .collect();
-    assert_eq!(
-        hardening,
-        [
-            "--headless=new",
-            "--disable-webrtc",
-            "--disable-background-networking",
-            "--disable-features=DnsOverHttps",
-            "--disable-domain-reliability",
-            "--no-pings",
-            "--disable-extensions",
-            "--no-first-run",
-            "--disable-default-apps",
-        ]
-    );
-}
-
-/// [T-201-8] Launch includes the SOCKS5 port, loopback bypass override and QUIC disable flag.
-#[test]
-fn t201_8_launch_args_contain_ssrf_proxy_flags() {
-    let args = build_launch_args(54321);
-    assert!(
-        args.iter()
-            .any(|a| a == "--proxy-server=socks5://127.0.0.1:54321"),
-        "missing SOCKS5 proxy-server flag with port"
-    );
-    for flag in ["--proxy-bypass-list=<-loopback>", "--disable-quic"] {
-        assert!(args.iter().any(|a| a == flag), "missing proxy flag: {flag}");
+fn launch_arguments() {
+    for port in [0, 54321] {
+        let args = build_launch_args(port);
+        let (proxy, hardening): (Vec<_>, Vec<_>) = args
+            .iter()
+            .map(String::as_str)
+            .partition(|a| a.starts_with("--proxy-") || *a == "--disable-quic");
+        assert_eq!(
+            hardening,
+            [
+                "--headless=new",
+                "--disable-webrtc",
+                "--disable-background-networking",
+                "--disable-features=DnsOverHttps",
+                "--disable-domain-reliability",
+                "--no-pings",
+                "--disable-extensions",
+                "--no-first-run",
+                "--disable-default-apps",
+            ]
+        );
+        let server = format!("--proxy-server=socks5://127.0.0.1:{port}");
+        for flag in [
+            server.as_str(),
+            "--proxy-bypass-list=<-loopback>",
+            "--disable-quic",
+        ] {
+            assert!(proxy.contains(&flag), "missing {flag}");
+        }
     }
 }
 

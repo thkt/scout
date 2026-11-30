@@ -1,322 +1,203 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::fetch::converter::plain_text_result;
+use reqwest::Proxy;
+use reqwest::redirect::Policy;
 use serde::ser::Error as _;
 
 use super::query::to_data_value;
 use super::test_helpers::*;
 use super::*;
 use crate::envelope::ErrorCode;
+use crate::fetch::converter::plain_text_result;
 use crate::search::Lang;
-use crate::test_support::try_spawn_mock_server;
+use crate::test_support::{mount_get, test_client_builder, try_spawn_mock_server};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// [T-TS024]
-#[tokio::test]
-async fn search_returns_plain_url_list() {
-    let Some(server) = try_spawn_mock_server("tools::integration").await else {
-        return;
-    };
+/// Every Auto fixture checks the verbatim query and absence of a language filter.
+async fn expect_auto_search(
+    server: &MockServer,
+    query: &str,
+    response: ResponseTemplate,
+    attempts: u64,
+) {
     Mock::given(method("GET"))
         .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "web": {
-                "results": [
-                    {"url": "https://rust-lang.org", "title": "Rust", "description": "snippet"},
-                    {"url": "https://doc.rust-lang.org", "title": "Docs", "description": "more"}
-                ]
-            }
-        })))
-        .expect(1)
-        .mount(&server)
+        .and(query_param("q", query))
+        .and(query_param_is_missing("search_lang"))
+        .respond_with(response)
+        .expect(attempts)
+        .mount(server)
         .await;
+}
 
-    let s = scout_with_brave(&server.uri());
-    let params = SearchParams {
-        query: Some("What is Rust?".into()),
-        lang: Lang::Auto,
-    };
+/// [T-TS024] [T-TS025] [T-TS027] Both views of ranked, single and empty results.
+#[tokio::test]
+async fn search_returns_plain_url_list_and_exact_source_data() {
+    for (query, sources, markdown) in [
+        (
+            "What is Rust?",
+            json!([
+                {"url":"https://rust-lang.org","title":"Rust","description":"snippet"},
+                {"url":"https://doc.rust-lang.org","title":"Docs","description":"more"}
+            ]),
+            "https://rust-lang.org\nhttps://doc.rust-lang.org",
+        ),
+        (
+            "foo",
+            json!([{"url":"https://a.com","title":"A","description":"d"}]),
+            "https://a.com",
+        ),
+        ("foo", json!([]), ""),
+    ] {
+        let Some(server) = try_spawn_mock_server("tools::search_results").await else {
+            continue;
+        };
+        expect_auto_search(
+            &server,
+            query,
+            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})),
+            1,
+        )
+        .await;
+        let result = scout_with_brave(&server.uri())
+            .run(Command::Search(SearchParams {
+                query: Some(query.into()),
+                lang: Lang::Auto,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result.markdown(), markdown);
+        assert_eq!(
+            serde_json::to_value(result.into_envelope()).unwrap(),
+            json!({"data":{"query":query,"sources":sources},"degraded":false,"notes":[]})
+        );
+    }
+}
 
-    let result = s.run(Command::Search(params)).await.unwrap();
+fn emitted(result: CommandOutput, json_mode: bool) -> String {
+    let mut stdout = Vec::new();
     assert_eq!(
-        result.markdown(),
-        "https://rust-lang.org\nhttps://doc.rust-lang.org",
-        "stdout should be one URL per line, no markdown decoration"
+        crate::emit_success(result, json_mode, &mut stdout),
+        ExitCode::SUCCESS
     );
+    String::from_utf8(stdout).unwrap()
 }
 
-/// [T-TS025] Search data retains query and source fields without answer.
-#[tokio::test]
-async fn search_json_schema_omits_answer() {
-    let Some(server) = try_spawn_mock_server("tools::integration").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "web": {
-                "results": [
-                    {"url": "https://a.com", "title": "A", "description": "d"}
-                ]
-            }
-        })))
-        .mount(&server)
-        .await;
-
-    let s = scout_with_brave(&server.uri());
-    let params = SearchParams {
-        query: Some("foo".into()),
-        lang: Lang::Auto,
-    };
-
-    let result = s.run(Command::Search(params)).await.unwrap();
-    let data = result.data();
-    assert!(data.get("answer").is_none(), "answer field must be absent");
-    assert_eq!(data["query"], "foo");
-    assert!(data["sources"].is_array());
-    assert_eq!(data["sources"][0]["url"], "https://a.com");
-    assert_eq!(data["sources"][0]["title"], "A");
-    assert_eq!(data["sources"][0]["description"], "d");
-}
-
-/// [T-TS027] Successful zero-result search has empty Markdown and sources.
-#[tokio::test]
-async fn search_zero_results_returns_empty() {
-    let Some(server) = try_spawn_mock_server("tools::integration").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "web": {"results": []}
-        })))
-        .mount(&server)
-        .await;
-
-    let s = scout_with_brave(&server.uri());
-    let params = SearchParams {
-        query: Some("foo".into()),
-        lang: Lang::Auto,
-    };
-    let result = s.run(Command::Search(params)).await.unwrap();
-    assert_eq!(result.markdown(), "", "empty stdout for zero results");
-    assert_eq!(result.data()["sources"].as_array().unwrap().len(), 0);
-}
-
-/// [T-TS029] Mock 503 and successful zero results differ at the CLI writer:
-/// only failure opens with a warning and carries JSON degradation; both
-/// return 0 with identical empty data arrays.
+/// [T-TS029] [T-TS030] [T-HP007] Research exits successfully for 503 or no hits;
+/// only 503 warns, and an unauthorized response exits 64.
 #[tokio::test]
 async fn research_search_failure_is_distinct_from_successful_zero_results() {
-    let Some(server) = try_spawn_mock_server("tools::research_search_failure").await else {
+    const WARNING: &str = "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n";
+    let Some(server) = try_spawn_mock_server("tools::research_search").await else {
         return;
     };
-    let s = scout_with_brave(&server.uri());
-    let mut markdowns = Vec::new();
-    let mut envelopes = Vec::new();
-    for status in [503, 200] {
+    let scout = scout_with_brave(&server.uri());
+    let empty = json!({"web": {"results": []}});
+    let unavailable = ResponseTemplate::new(503).set_body_json(&empty);
+    for (query, depth, status, attempts) in [
+        ("foo", 1, 503, 3),
+        ("foo", 1, 200, 1),
+        ("foo", 1, 401, 1),
+        ("型安全 TypeScript", 3, 200, 1),
+    ] {
         server.reset().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(status).set_body_json(serde_json::json!({
-                    "web": {"results": []}
-                })),
-            )
-            .expect(1..)
-            .mount(&server)
-            .await;
-        let result = s
-            .research(ResearchParams {
-                query: Some("foo".into()),
-                depth: 1,
-                lang: Lang::Auto,
-            })
-            .await
-            .expect("both degraded search and successful zero results must return Ok");
-        // reset() discards expectations without checking them. Verify this
-        // response was reached before the next scenario can erase its mock.
-        server.verify().await;
-        // Output mode is selected after acquisition; reuse this fixed response
-        // to exercise both consuming writers without repeating HTTP retries.
-        for json_mode in [false, true] {
-            let mut stdout = Vec::new();
-            assert_eq!(
-                crate::emit_success(result.clone(), json_mode, &mut stdout),
-                ExitCode::SUCCESS,
-                "both output modes must preserve exit code 0"
-            );
-            let text = String::from_utf8(stdout).unwrap();
-            if json_mode {
-                envelopes.push(serde_json::from_str::<serde_json::Value>(&text).unwrap());
-            } else {
-                markdowns.push(text);
-            }
+        let mut response = ResponseTemplate::new(status);
+        if status != 401 {
+            response = response.set_body_json(&empty);
         }
+        expect_auto_search(&server, query, response, attempts).await;
+        let result = scout
+            .run(Command::Research(ResearchParams {
+                query: Some(query.into()),
+                depth,
+                lang: Lang::Auto,
+            }))
+            .await;
+        server.verify().await;
+        if status == 401 {
+            let err = result.unwrap_err();
+            assert_eq!(err.exit_code(), 64);
+            assert_eq!(err.error_kind(), ErrorCode::UsageError);
+            let error: serde_json::Value =
+                serde_json::from_str(&crate::render_json_error(&err)).unwrap();
+            assert_eq!(error["error"]["code"], "USAGE_ERROR");
+            assert_eq!(error["error"]["retryable"], false);
+            assert!(error.get("data").is_none());
+            continue;
+        }
+        let result = result.unwrap();
+        let data = json!({"query":query,"sources":[],"fetched_pages":[],"failed_urls":[]});
+        let envelope: serde_json::Value =
+            serde_json::from_str(&emitted(result.clone(), true)).unwrap();
+        let prefix = if status == 503 {
+            let note = "Brave search failed: Brave API server error (HTTP 503)";
+            assert_eq!(
+                envelope,
+                json!({"data":data, "degraded":true, "degraded_reasons":["BRAVE_SEARCH_FAILED"], "notes":[note]})
+            );
+            WARNING
+        } else {
+            assert_eq!(envelope, json!({"data":data, "degraded":false, "notes":[]}));
+            ""
+        };
+        assert_eq!(
+            emitted(result, false),
+            format!("{prefix}# Research: {query}\n\n## Sources\n\n(no results)\n")
+        );
     }
-    let failed = &envelopes[0];
-    let empty = &envelopes[1];
-    assert_ne!(markdowns[0], markdowns[1]);
-    assert!(markdowns[0].starts_with(
-        "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n"
-    ));
-    assert!(markdowns[1].starts_with("# Research: foo\n\n"));
-    assert!(!markdowns[1].contains("Warning:"));
-    for markdown in &markdowns {
-        assert!(markdown.contains("## Sources"));
-        assert!(markdown.contains("(no results)"));
-    }
-    assert_eq!(failed["degraded"], true);
-    assert_eq!(
-        failed["degraded_reasons"],
-        serde_json::json!(["BRAVE_SEARCH_FAILED"])
-    );
-    assert_eq!(failed["notes"].as_array().unwrap().len(), 1);
-    assert!(
-        failed["notes"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("Brave search failed:")
-    );
-    assert_eq!(empty["degraded"], false);
-    assert!(empty.get("degraded_reasons").is_none());
-    assert_eq!(empty["notes"], serde_json::json!([]));
-    assert_eq!(failed["data"], empty["data"]);
-    assert_eq!(empty["data"]["query"], "foo");
-    for key in ["sources", "fetched_pages", "failed_urls"] {
-        assert_eq!(empty["data"][key], serde_json::json!([]));
-    }
-}
-
-/// [T-TS030] Mock 401 remains an error with exit 64 and non-retryable
-/// USAGE_ERROR JSON, without success data.
-#[tokio::test]
-async fn research_unauthorized_propagates_as_error() {
-    let Some(server) = try_spawn_mock_server("tools::integration").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(401))
-        .mount(&server)
-        .await;
-
-    let s = scout_with_brave(&server.uri());
-    let result = s
-        .research(ResearchParams {
+    server.reset().await;
+    expect_auto_search(&server, "foo", unavailable, 3).await;
+    let err = scout
+        .run(Command::Search(SearchParams {
             query: Some("foo".into()),
-            depth: 1,
             lang: Lang::Auto,
-        })
-        .await;
-
-    let err = result.expect_err("Unauthorized must propagate as Err, not be degraded");
-    assert_eq!(err.exit_code(), 64);
-    assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    let json: serde_json::Value = serde_json::from_str(&crate::render_json_error(&err)).unwrap();
-    assert_eq!(json["error"]["code"], "USAGE_ERROR");
-    assert_eq!(json["error"]["retryable"], false);
-    assert!(json.get("data").is_none());
+        }))
+        .await
+        .unwrap_err();
+    server.verify().await;
+    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
+    assert_eq!(err.exit_code(), 75);
 }
 
-/// [T-F070] A flagged page adds DecodeUncertain and its URL to the note;
-/// the clean fixture URL is absent.
+/// [T-TS003] [T-TS004] [T-TS034] [T-TS035] All four fallback/decoding states.
 #[test]
-fn collect_research_degradations_pushes_decode_uncertain() {
-    use super::query::collect_research_degradations;
-    use crate::envelope::{Degradation, DegradedReason};
-    use crate::search::engine::ResearchReport;
-
-    let report = ResearchReport {
-        fetched_pages: vec![
-            FetchResult::for_test("https://clean.example".into(), "Readable.".into(), false),
-            FetchResult::for_test(
-                "https://garbled.example".into(),
-                "Best-effort.".into(),
-                false,
-            )
-            .with_decode_uncertain(true),
-        ],
-        failed_urls: vec![],
-        sources: vec![],
-    };
-
-    let mut degradation = Degradation::default();
-    collect_research_degradations(&report, &mut degradation);
-    let (notes, reasons) = degradation.into_parts();
-
-    assert_eq!(
-        reasons,
-        vec![DegradedReason::DecodeUncertain],
-        "only the uncertain page yields a DecodeUncertain reason, got: {reasons:?}"
-    );
-    assert!(
-        notes[0].contains("https://garbled.example"),
-        "note must name the uncertain URL, got: {notes:?}"
-    );
-    assert!(
-        !notes[0].contains("https://clean.example"),
-        "the clean page must not appear in the note, got: {notes:?}"
-    );
-}
-
-/// [T-TS003]
-#[test]
-fn fetch_output_shifts_headings() {
-    let result = FetchResult::for_test(
-        "https://example.com".into(),
-        "# Title\n## Section\nContent".into(),
-        false,
-    );
-    let output = format_fetch_output(&result);
-    assert!(output.contains("### Title"), "h1 should shift to h3");
-    assert!(output.contains("#### Section"), "h2 should shift to h4");
-}
-
-/// [T-TS004]
-#[test]
-fn fetch_output_shifts_headings_with_raw_fallback() {
-    let result = FetchResult::for_test(
-        "https://example.com".into(),
-        "# Raw Title\nBody".into(),
-        true,
-    );
-    let output = format_fetch_output(&result);
-    assert!(
-        output.starts_with(RAW_FALLBACK_NOTE.trim_end()),
-        "should prepend fallback note"
-    );
-    assert!(output.contains("### Raw Title"), "h1 should shift to h3");
-}
-
-/// [T-TS034] A decode-uncertain fixture opens with the Markdown warning.
-#[test]
-fn fetch_output_marks_an_uncertain_decode() {
-    let result = FetchResult::for_test("https://example.com".into(), "# Title\nBody".into(), false)
-        .with_decode_uncertain(true);
-    let output = format_fetch_output(&result);
-    assert!(
-        output.starts_with(DECODE_UNCERTAIN_NOTE.trim_end()),
-        "an uncertain decode must be stated in the body, got: {output}"
-    );
-}
-
-/// [T-TS035] Raw-fallback note opens the output before the decode note.
-#[test]
-fn fetch_output_orders_the_fallback_note_before_the_decode_note() {
-    let result = FetchResult::for_test("https://example.com".into(), "# Title\nBody".into(), true)
-        .with_decode_uncertain(true);
-    let output = format_fetch_output(&result);
-    assert_eq!(
-        output.find(RAW_FALLBACK_NOTE.trim_end()),
-        Some(0),
-        "the fallback note must open the body, got: {output}"
-    );
-    assert!(
-        output.find(DECODE_UNCERTAIN_NOTE.trim_end()) > output.find(RAW_FALLBACK_NOTE.trim_end()),
-        "the decode note must follow the fallback note, got: {output}"
-    );
+fn fetch_output_places_notes_before_shifted_headings() {
+    const RAW: &str = "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
+    const DECODE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
+    for (raw, uncertain, prefix, input, expected) in [
+        (
+            false,
+            false,
+            &[][..],
+            "# Title\n## Section\nContent",
+            "### Title\n#### Section\nContent",
+        ),
+        (
+            true,
+            false,
+            &[RAW],
+            "# Raw Title\nBody",
+            "### Raw Title\nBody",
+        ),
+        (false, true, &[DECODE], "# Title\nBody", "### Title\nBody"),
+        (
+            true,
+            true,
+            &[RAW, DECODE],
+            "# Title\nBody",
+            "### Title\nBody",
+        ),
+    ] {
+        let page = FetchResult::for_test("https://example.com".into(), input.into(), raw)
+            .with_decode_uncertain(uncertain);
+        assert_eq!(
+            format_fetch_output(&page),
+            format!("{}{expected}", prefix.concat())
+        );
+    }
 }
 
 /// [T-TS005]
@@ -394,105 +275,105 @@ fn to_data_value_maps_serialize_failure_to_internal_bug() {
     );
 }
 
-/// [T-TS048] `fetch` turns on site search discovery: a same-origin GET
-/// template reaches both the Markdown output and `data.markdown`
+/// [T-TS048] [T-TS042] [T-F095] [T-F096] [T-F097] [T-FC112] [T-FC113]
+/// Only fetch surfaces the site search template. The redirect determines its
+/// origin, and even a template longer than a metadata field stays verbatim.
 #[tokio::test]
-async fn fetch_writes_the_announced_search_endpoint() {
-    let Some(server) = try_spawn_mock_server("query::fetch_agent_search").await else {
+async fn fetch_and_research_handle_the_same_announced_search_endpoint() {
+    let Some(server) = try_spawn_mock_server("query::announced_search").await else {
         return;
     };
-    let addr = *server.address();
-    let endpoint = format!(
-        "http://scout-test.example:{}/.well-known/search?q={{query}}",
-        addr.port()
+    let initial = "http://start.example/start";
+    let final_url = "http://docs.example/article";
+    let endpoint = format!("http://DOCS.example:80/{}?q={{query}}", "x".repeat(500));
+    let html = format!(
+        r#"<html><head><title>Scout Test</title>
+        <meta name="agent:endpoint" content="{endpoint}"><meta name="agent:method" content="GET">
+        </head><body><nav>Site navigation</nav><article><h1>Scout Test</h1>
+        <p>This article explains how to search the documentation. It contains enough prose
+        for Readability to extract the article and discard the surrounding navigation.</p>
+        </article></body></html>"#
     );
-    Mock::given(method("GET"))
-        .and(path("/page"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            format!(
-                "<html><head><title>Scout Test</title>\
-             <meta name=\"agent:endpoint\" content=\"{endpoint}\">\
-             <meta name=\"agent:method\" content=\"GET\"></head>\
-             <body><article><h1>Scout Test</h1>\
-             <p>This is a sufficiently long article body so Readability extracts it cleanly \
-             rather than falling back to raw conversion. Lorem ipsum dolor sit amet, \
-             consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et \
-             dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation.</p>\
-             </article></body></html>"
-            ),
-            "text/html",
-        ))
-        .mount(&server)
-        .await;
-    let scout = scout_reaching(addr);
+    mount_get(
+        &server,
+        "/start",
+        ResponseTemplate::new(302).insert_header("Location", final_url),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/article",
+        ResponseTemplate::new(200).set_body_raw(html, "text/html"),
+    )
+    .await;
+    expect_auto_search(
+        &server,
+        "docs",
+        ResponseTemplate::new(200).set_body_json(json!({
+            "web":{"results":[{"url":initial,"title":"Scout Test"}]}
+        })),
+        1,
+    )
+    .await;
+    let client = test_client_builder()
+        .redirect(Policy::none())
+        .proxy(Proxy::all(server.uri()).unwrap())
+        .build()
+        .unwrap();
+    let scout = ScoutBuilder::for_test()
+        .with_brave_endpoint(&server.uri())
+        .with_egress(EgressMode::Proxied(server.uri()))
+        .with_fetch_http(client)
+        .build();
 
-    let params = super::params::FetchParams::for_test(&format!(
-        "http://scout-test.example:{}/page",
-        addr.port()
-    ));
-    let output = scout.fetch(params).await.expect("fetch should succeed");
+    let title = "---\ntitle: \"Scout Test\"\n";
+    let block = format!("{title}agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n\n");
+    for raw in [false, true] {
+        let result = scout
+            .run(Command::Fetch(FetchParams {
+                raw,
+                ..FetchParams::for_test(initial)
+            }))
+            .await
+            .unwrap();
+        let data = result.data();
+        assert_eq!(data["url"], final_url);
+        assert!(result.degraded_reasons().is_empty());
+        for markdown in [result.markdown(), data["markdown"].as_str().unwrap()] {
+            assert!(markdown.starts_with(&block), "{markdown:?}");
+            assert!(markdown.contains("This article explains"));
+            assert_eq!(markdown.contains("Site navigation"), raw);
+        }
+    }
 
-    let block = format!("agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n");
+    let report = scout
+        .run(Command::Research(ResearchParams {
+            query: Some("docs".into()),
+            depth: 1,
+            lang: Lang::Auto,
+        }))
+        .await
+        .unwrap();
+    let page = &report.data()["fetched_pages"][0];
+    assert_eq!(page["url"], final_url);
     assert!(
-        output.markdown().contains(&block),
-        "the Markdown frontmatter must carry the agent block: {}",
-        output.markdown()
-    );
-    let data = output.data();
-    assert!(
-        data["markdown"]
+        page["markdown"]
             .as_str()
-            .is_some_and(|m| m.contains(&block)),
-        "data.markdown must carry the agent block, got: {data}"
+            .unwrap()
+            .starts_with(&format!("{title}---\n\n"))
     );
-}
+    for markdown in [report.markdown(), page["markdown"].as_str().unwrap()] {
+        assert!(!markdown.contains("agent:"));
+        assert!(markdown.contains("This article explains"));
+    }
 
-/// [T-TS042] Mock fetch retains the host and title in data and emits nonempty
-/// Markdown. The loopback client/public resolver is a test seam, not a
-/// production connect-time guard.
-#[tokio::test]
-async fn fetch_returns_ok_for_reachable_page() {
-    let Some(server) = try_spawn_mock_server("query::fetch_ok").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/page"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(
-            "<html><head><title>Scout Test</title></head><body><article><h1>Scout Test</h1>\
-             <p>This is a sufficiently long article body so Readability extracts it cleanly \
-             rather than falling back to raw conversion. Lorem ipsum dolor sit amet, \
-             consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et \
-             dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation.</p>\
-             </article></body></html>",
-        ))
-        .mount(&server)
-        .await;
-
-    let addr = *server.address();
-    let scout = scout_reaching(addr);
-
-    let params = super::params::FetchParams::for_test(&format!(
-        "http://scout-test.example:{}/page",
-        addr.port()
-    ));
-    let output = scout.fetch(params).await.expect("fetch should succeed");
-
-    let data = output.data();
-    assert!(
-        data["url"]
-            .as_str()
-            .is_some_and(|u| u.contains("scout-test.example")),
-        "data.url should echo the fetched host, got: {data}"
-    );
-    assert!(
-        data["markdown"]
-            .as_str()
-            .is_some_and(|m| m.contains("Scout Test")),
-        "data.markdown should contain the page heading, got: {data}"
-    );
-    assert!(
-        !output.markdown().is_empty(),
-        "rendered markdown should be non-empty"
+    let requests = server.received_requests().await.unwrap();
+    let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/start", "/article", "/start", "/article", "/", "/start", "/article"
+        ]
     );
 }
 
@@ -546,43 +427,6 @@ fn fetch_output_preserves_plain_text_literals() {
     assert_eq!(
         format_fetch_output(&result),
         "---\n---\n\nTitle\n=====\n# comment\nbody\n\n"
-    );
-}
-
-/// [T-HP007] Auto language sends one verbatim query and returns an undegraded empty report.
-#[tokio::test]
-async fn research_auto_language_keeps_the_query_and_zero_result_contract() {
-    let Some(server) = try_spawn_mock_server("hotpaths::research_auto").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(query_param("q", "型安全 TypeScript"))
-        .and(query_param_is_missing("search_lang"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"web": {"results": []}})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let scout = ScoutBuilder::for_test()
-        .with_brave_endpoint(&server.uri())
-        .build();
-    let result = scout
-        .run(Command::Research(ResearchParams {
-            query: Some("型安全 TypeScript".into()),
-            depth: 3,
-            lang: Lang::Auto,
-        }))
-        .await
-        .unwrap();
-    assert_eq!(
-        result.data(),
-        &json!({
-            "query": "型安全 TypeScript", "sources": [], "fetched_pages": [], "failed_urls": []
-        })
-    );
-    assert!(result.markdown().contains("## Sources\n\n(no results)"));
-    assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded"],
-        false
     );
 }
 

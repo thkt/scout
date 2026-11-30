@@ -8,67 +8,24 @@ use crate::test_support::{
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
-/// [T-R013] Reject an oversized close-delimited body through the chunk loop.
-/// No Content-Length means the header pre-check cannot satisfy the assertion.
-/// A tiny cap exercises the same guard without a large transfer.
+/// [T-R013][T-BL001] Oversize is detected in the header or while reading chunks.
 #[tokio::test]
-async fn read_body_capped_rejects_close_delimited_oversized_body() {
+async fn declared_and_streamed_sizes_enforce_the_same_cap() {
     const CAP: usize = 16;
-    let Some((url, handle)) = spawn_close_delimited_body_server(CAP + 1) else {
-        return; // loopback bind unavailable — skip
-    };
-    let resp = test_client().get(&url).send().await.expect("send");
-
-    assert!(
-        resp.content_length().is_none(),
-        "close-delimited response must have no Content-Length so the chunk \
-         loop, not the pre-check, is the cap guard under test"
-    );
-
-    // Distinct sentinels so a transport/framing fault surfaces as `network`
-    // rather than masquerading as the `too_large` we want to assert.
-    let result: Result<Vec<u8>, &str> =
-        read_body_capped(resp, CAP, || "too_large", |_e| "network").await;
-
-    assert_eq!(
-        result,
-        Err("too_large"),
-        "body exceeding cap with absent Content-Length must be rejected by \
-         the chunk loop"
-    );
-
-    join_server_thread(handle);
-}
-
-/// [T-BL001] Reject an oversized Content-Length before reading body bytes.
-/// The header-only server closes early: reading would yield a network error,
-/// not too_large. This distinguishes the pre-check from the chunk-loop guard.
-#[tokio::test]
-async fn content_length_over_cap_with_no_body_rejects_too_large_without_reading_body() {
-    const CAP: usize = 16;
-    let Some((url, handle)) = spawn_declared_length_no_body_server(CAP + 1) else {
-        return; // loopback bind unavailable — skip
-    };
-    let resp = test_client().get(&url).send().await.expect("send");
-
-    assert_eq!(
-        resp.content_length(),
-        Some((CAP + 1) as u64),
-        "server must declare the oversized Content-Length for the pre-check \
-         to see"
-    );
-
-    let result: Result<Vec<u8>, &str> =
-        read_body_capped(resp, CAP, || "too_large", |_e| "network").await;
-
-    assert_eq!(
-        result,
-        Err("too_large"),
-        "an oversized declared Content-Length must be rejected before any \
-         body byte is read"
-    );
-
-    join_server_thread(handle);
+    for declared in [None, Some(17)] {
+        // The declared-length server sends no body. Reading it would return
+        // a transport error, so this case proves rejection before the read.
+        let server = match declared {
+            Some(_) => spawn_declared_length_no_body_server(CAP + 1),
+            None => spawn_close_delimited_body_server(CAP + 1),
+        };
+        let Some((url, handle)) = server else { return };
+        let response = test_client().get(url).send().await.unwrap();
+        assert_eq!(response.content_length(), declared);
+        let result = read_body_capped(response, CAP, || "too_large", |_| "network").await;
+        join_server_thread(handle);
+        assert_eq!(result, Err("too_large"), "{declared:?}");
+    }
 }
 
 /// [T-BL002] A body of exactly cap bytes returns in full

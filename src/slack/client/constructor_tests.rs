@@ -38,33 +38,21 @@ async fn user_token_is_sent_as_bearer_authorization() {
     result.expect("the request carrying the resolved token must be answered");
 }
 
-/// [T-SK065] The `SLACK_TOKEN must be a User OAuth token` contract is enforced
-/// at construction, so a bot token cannot pass through to fail later with an
-/// opaque API error. A token read from the Keychain goes through the same check.
+/// [T-SK065] [T-SK066] The token check applies to bot tokens and unrecognized strings.
 #[test]
-fn bot_token_is_rejected_as_wrong_type() {
-    let result = SlackClient::from_secret(
-        test_client(),
-        DEFAULT_MAX_RETRIES,
-        Redacted::new("xoxb-bot-token"),
-    )
-    .map(|_| ());
-    assert!(
-        matches!(result, Err(SlackError::TokenWrongType)),
-        "expected TokenWrongType for bot token, got: {result:?}"
-    );
+fn invalid_token_types_are_rejected_at_construction() {
+    for token in ["xoxb-bot-token", "garbage"] {
+        let result =
+            SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, Redacted::new(token));
+        assert!(matches!(result, Err(SlackError::TokenWrongType)));
+    }
 }
 
-/// [T-SK066] from_secret rejects an arbitrary non-`xoxp-` string as
-/// `TokenWrongType` — the prefix check covers any string outside Slack's
-/// user-token taxonomy, not just bot tokens.
+/// [T-SK093] `API_BASE` parses to an `https` URL that serializes back to the
+/// literal.
 #[test]
-fn token_without_user_prefix_is_rejected_as_wrong_type() {
-    let result =
-        SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, Redacted::new("garbage"))
-            .map(|_| ());
-    assert!(
-        matches!(result, Err(SlackError::TokenWrongType)),
-        "expected TokenWrongType for arbitrary string, got: {result:?}"
-    );
+fn production_base_url_is_https() {
+    let url = api_base();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.as_str(), API_BASE);
 }

@@ -139,7 +139,9 @@ ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、DRIFT 側�
 
 ### module split は可読性要因で実施済み (trigger 未発火)
 
-`fetch.rs` は commit `a7a7a4f` (`refactor(fetch): split fetch.rs below 400 lines`) で `src/fetch/{ssrf,cdp,download,converter,extractor}.rs` 等へ分割され、本体は ADR 制定時の 1456 行から 400 行へ縮小した。Reassessment Triggers の「`fetch.rs` 行数 > 2000」「`#[cfg(feature = "js-rendering")]` 累積行数 > plain path」のいずれも発火していない。分割の動機は trigger 条件ではなく可読性で、commit message (`split fetch.rs below 400 lines`) が本体行数の削減を主目的として明示する。さらに `cdp` サブツリーは testability/coverage invariant に従い `cdp/{proxy,transport}.rs` へ 4-way split されている (`docs/audit/2026-06-24-020601-adr-gaps.md` finding #11、stream-generic ロジックを offline 100% でテストし OS-I/O を transport tier に隔離して diff-coverage gate から除外)。Option B の「現状構造維持」は incident や規模超過ではなく可読性主導の選択で上書きされたと読み替える。当時懸念した「fallback heuristic と orchestrator の文脈分断」は、`thin-extract` heuristic が `src/fetch/extractor.rs` に locality を保って収まることで実害化しなかった。
+`fetch.rs` は commit `a7a7a4f` (`refactor(fetch): split fetch.rs below 400 lines`) で `src/fetch/{ssrf,cdp,download,converter,extractor}.rs` 等へ分割され、本体は ADR 制定時の 1456 行から 384 行へ縮小した。Reassessment Triggers の「`fetch.rs` 行数 > 2000」「`#[cfg(feature = "js-rendering")]` 累積行数 > plain path」のいずれも発火していない。分割の動機は trigger 条件ではなく可読性で、commit message (`split fetch.rs below 400 lines`) が本体行数の削減を主目的として明示する。さらに `cdp` サブツリーは testability/coverage invariant に従い `cdp/proxy.rs` と `cdp/proxy/transport.rs` へ 4-way split されている (`docs/audit/2026-06-24-020601-adr-gaps.md` finding #11、stream-generic ロジックを offline 100% でテストし OS-I/O を transport tier に隔離して diff-coverage gate から除外)。Option B の「現状構造維持」は incident や規模超過ではなく可読性主導の選択で上書きされたと読み替える。この分割では、抽出した記事の本文が短いときに JS 描画を試すかどうかの判定は、呼び出し元と同じ `src/fetch.rs` に残った。
+
+2026-11-30 に、取得した HTML と抽出した記事のそれぞれについて、描画が必要かを判定する関数と境界値テストを [rendering_heuristics.rs](../../src/fetch/rendering_heuristics.rs) にまとめた。描画を試す順序と、描画に失敗したときに返す内容は引き続き [fetch_page](../../src/fetch.rs) が決める。
 
 ### URL 軸の型強制 (`ValidatedUrl`) が追加済み
 

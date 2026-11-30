@@ -1,131 +1,61 @@
 use super::*;
 
-/// [T-F001]
+/// [T-F001][T-F002]
 #[test]
-fn extracts_charset_from_content_type() {
-    assert_eq!(
-        extract_charset("text/html; charset=utf-8").as_deref(),
-        Some("utf-8")
-    );
-    assert_eq!(
-        extract_charset("text/html; charset=Shift_JIS").as_deref(),
-        Some("shift_jis")
-    );
-    assert_eq!(
-        extract_charset("text/html; charset=\"EUC-KR\"").as_deref(),
-        Some("euc-kr")
-    );
+fn first_nonempty_charset_parameter_is_lowercased() {
+    for (header, expected) in [
+        ("text/html; charset=utf-8", Some("utf-8")),
+        ("text/html; charset=Shift_JIS", Some("shift_jis")),
+        ("text/html; charset=\"EUC-KR\"", Some("euc-kr")),
+        ("text/html", None),
+        ("text/plain; boundary=something", None),
+        (
+            "text/html; CHARSET=\"\"; Charset=EUC-JP; charset=utf-8",
+            Some("euc-jp"),
+        ),
+    ] {
+        assert_eq!(extract_charset(header).as_deref(), expected, "{header}");
+    }
 }
 
-/// [T-F002]
+/// [T-F003][T-F004][T-F005][T-F006][T-F061][T-F065][T-F068]
 #[test]
-fn returns_none_when_no_charset() {
-    assert!(extract_charset("text/html").is_none());
-    assert!(extract_charset("text/plain; boundary=something").is_none());
+fn clean_labeled_or_recovered_body() {
+    let mislabeled =
+        "これはシフトジスでエンコードされた日本語の本文です。誤ったラベルでも復元されます。";
+    let unknown = "この本文は未知のラベルが付いていますが、検知によって正しく復元されます。日本語の文章です。";
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(mislabeled);
+    let (euc, _, _) = encoding_rs::EUC_JP.encode(unknown);
+    let escape_text = "\x1b$B%F%9%H\x1b(B";
+    let cases: &[(&[u8], Option<&str>, &str)] = &[
+        ("こんにちは".as_bytes(), Some("utf-8"), "こんにちは"),
+        ("こんにちは".as_bytes(), None, "こんにちは"),
+        (b"\x83\x65\x83\x58\x83\x67", Some("shift_jis"), "テスト"),
+        (b"\xc6\xfc\xcb\xdc\xb8\xec", Some("euc-jp"), "日本語"),
+        (b"caf\xe9 ou\xf9", Some("iso-8859-1"), "café ouù"),
+        (b"hello", Some("unknown-encoding"), "hello"),
+        (&sjis, Some("utf-8"), mislabeled),
+        (&euc, Some("x-unknown-charset"), unknown),
+        (b"\xfe\xff\0A", Some("utf-8"), "A"),
+        (escape_text.as_bytes(), None, escape_text),
+    ];
+    for &(bytes, label, expected) in cases {
+        let decoded = decode_body(bytes, label);
+        assert_eq!(decoded.text, expected, "{label:?}");
+        assert!(!decoded.uncertain, "{label:?}");
+    }
 }
 
-/// [T-F003]
+/// [T-F063][T-F064]
 #[test]
-fn decode_body_handles_utf8() {
-    let labeled = decode_body("こんにちは".as_bytes(), Some("utf-8"));
-    assert_eq!(labeled.text, "こんにちは");
-    assert!(!labeled.uncertain);
-
-    let unlabeled = decode_body("こんにちは".as_bytes(), None);
-    assert_eq!(unlabeled.text, "こんにちは");
-    assert!(!unlabeled.uncertain);
-}
-
-/// [T-F004]
-#[test]
-fn decode_body_handles_shift_jis() {
-    let encoding = encoding_rs::SHIFT_JIS;
-    let (bytes, _, _) = encoding.encode("テスト");
-    let decoded = decode_body(&bytes, Some("shift_jis"));
-    assert_eq!(decoded.text, "テスト");
-    assert!(!decoded.uncertain);
-}
-
-/// [T-F005]
-#[test]
-fn decode_body_handles_euc_jp() {
-    let encoding = encoding_rs::EUC_JP;
-    let (bytes, _, _) = encoding.encode("日本語");
-    let decoded = decode_body(&bytes, Some("euc-jp"));
-    assert_eq!(decoded.text, "日本語");
-    assert!(!decoded.uncertain);
-}
-
-/// [T-F006]
-#[test]
-fn decode_body_falls_back_to_utf8_for_unknown() {
-    let decoded = decode_body(b"hello", Some("unknown-encoding"));
-    assert_eq!(decoded.text, "hello");
-    assert!(!decoded.uncertain);
-}
-
-/// [T-F068] shift_jis body mislabeled as utf-8 is recovered by detection and not uncertain
-#[test]
-fn decode_body_recovers_shift_jis_mislabeled_as_utf8() {
-    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode(
-        "これはシフトジスでエンコードされた日本語の本文です。誤ったラベルでも復元されます。",
-    );
-    let decoded = decode_body(&bytes, Some("utf-8"));
-    assert_eq!(
-        decoded.text,
-        "これはシフトジスでエンコードされた日本語の本文です。誤ったラベルでも復元されます。"
-    );
-    assert!(!decoded.uncertain);
-}
-
-/// [T-F061] correctly labeled single-byte iso-8859-1 decodes without regression
-#[test]
-fn decode_body_decodes_correctly_labeled_iso_8859_1() {
-    // In ISO-8859-1 each byte maps to the same Unicode scalar: 0xE9 to e-acute, 0xF9 to u-grave.
-    let bytes = [b'c', b'a', b'f', 0xE9, b' ', b'o', b'u', 0xF9];
-    let decoded = decode_body(&bytes, Some("iso-8859-1"));
-    assert_eq!(decoded.text, "caf\u{E9} ou\u{F9}");
-    assert!(!decoded.uncertain);
-}
-
-/// [T-F063] windows-1252 single-byte content mislabeled utf-8 returns lossy body and is uncertain
-#[test]
-fn decode_body_marks_undecodable_bytes_uncertain() {
-    // Windows-1252 smart quotes/dashes (0x92/0x93/0x94/0x97) are invalid UTF-8 and
-    // carry no BOM, so the labeled decode fails. chardetng then guesses a single-byte
-    // encoding, which the reliability gate refuses, so the body is flagged uncertain
-    // rather than silently trusted as mojibake.
-    let bytes =
-        b"It\x92s a nice day, isn\x92t it? \x93quoted\x94 and an \x97 em dash, plus more text.";
-    let decoded = decode_body(bytes, Some("utf-8"));
-    assert!(decoded.uncertain);
-    assert_eq!(
-        decoded.text,
-        "It\u{FFFD}s a nice day, isn\u{FFFD}t it? \u{FFFD}quoted\u{FFFD} and an \u{FFFD} em dash, plus more text."
-    );
-}
-
-/// [T-F064] mostly-valid UTF-8 with a few corrupt bytes returns a lossy body, uncertain, no hard fail
-#[test]
-fn decode_body_incidental_corruption_is_lossy_not_fatal() {
-    let mut bytes = "valid prefix text that is mostly fine ".as_bytes().to_vec();
-    bytes.push(0xFF); // a single torn byte
-    bytes.extend_from_slice(" and a valid suffix".as_bytes());
-    let decoded = decode_body(&bytes, Some("utf-8"));
-    assert!(decoded.uncertain);
-    assert!(decoded.text.contains("valid prefix text"));
-    assert!(decoded.text.contains("and a valid suffix"));
-}
-
-/// [T-F065] unknown charset label with recoverable multi-byte body is detected and not uncertain
-#[test]
-fn decode_body_recovers_multibyte_under_unknown_label() {
-    let (bytes, _, _) = encoding_rs::EUC_JP
-        .encode("この本文は未知のラベルが付いていますが、検知によって正しく復元されます。日本語の文章です。");
-    let decoded = decode_body(&bytes, Some("x-unknown-charset"));
-    assert_eq!(
-        decoded.text,
-        "この本文は未知のラベルが付いていますが、検知によって正しく復元されます。日本語の文章です。"
-    );
-    assert!(!decoded.uncertain);
+fn failed_detection_returns_lossy_utf8_and_marks_uncertainty() {
+    let cases: &[&[u8]] = &[
+        b"It\x92s a nice day, isn\x92t it? \x93quoted\x94 and an \x97 em dash, plus more text.",
+        b"valid prefix text that is mostly fine \xff and a valid suffix",
+    ];
+    for bytes in cases {
+        let decoded = decode_body(bytes, Some("utf-8"));
+        assert!(decoded.uncertain);
+        assert_eq!(decoded.text, String::from_utf8_lossy(bytes));
+    }
 }

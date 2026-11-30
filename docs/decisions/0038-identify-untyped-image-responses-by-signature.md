@@ -41,6 +41,12 @@ Chosen option: 「本文の先頭 12 バイトだけを読み、4 形式のシ�
 
 Content-Type が 4 種の画像を名乗る応答の経路は変わらない。`open_image` は本文を読まず、`ImageResponse::read` が本文全体を読んでから `ImageFormat::matches_signature` で照合する。`--output` の無い fetch の挙動も、`image/jpg` の hint を除いて変わらない。
 
+### 2026-11-30 時点の実装
+
+採用時の表は、シグネチャが一致しなかった場合に `--output` を外す案内が出るのは「ヘッダが無い応答にだけ」としている。現在の `NotAnImage` はヘッダの状態を `DeclaredType` で区別する。ヘッダが無い場合も媒体型が空の場合も `Missing` として先頭バイトを調べ、4 形式のどのシグネチャにも一致しなければこの案内を出す。ASCII として読めないヘッダは `NotAscii` として本文を読む前に拒否し、同じ案内を出す。媒体型を持つ `Media` でこの案内が出るのは、テキスト取得で `PageFormat::from_content_type` が受け付ける型に限る。`application/octet-stream` でシグネチャが一致しない場合は、対応する媒体の一覧を表示する。
+
+`tests/fetch_image.rs` は T-C061 から T-C077 の入力と期待値を保ち、共通する検査をまとめた。Unix では 13 個のテストで CLI を 61 回起動する。[画像保存の検証結果](../audit/2026-11-30-image-save-contracts.md)
+
 ### Consequences
 
 - Good, because Content-Type を付けない配信や `application/octet-stream` で配る画像も、変換せずに保存できる。

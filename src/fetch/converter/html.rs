@@ -11,7 +11,7 @@ use html5ever::tendril::TendrilSink;
 use html5ever::tree_builder::TreeBuilderOpts;
 use html5ever::{ParseOpts, parse_document};
 
-use crate::markdown::{escape_md_inline, fence_delimiter};
+use crate::markdown::{backtick_runs, escape_md_inline, fence_delimiter};
 
 /// Convert the extracted article HTML to the Markdown body. Self-closed
 /// raw-text tags are closed first, so XHTML input converts like HTML.
@@ -82,10 +82,7 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
             escape_text(&collapse(&text))
         };
     }
-    if suppressed(node) {
-        return String::new();
-    }
-    if !node.is_element() {
+    if !node.is_element() || suppressed(node) {
         return String::new();
     }
     let name = tag(node);
@@ -93,7 +90,7 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
         "pre" => render_pre(node),
         "span" => render_span(node, preformatted),
         "table" => table::render(node),
-        "code" => render_code(node),
+        "code" => inline_code(&children(node, true).replace('\n', " "), true),
         "a" => render_link(node, preformatted),
         "img" => {
             let Some(src) = node.attr("src") else {
@@ -103,11 +100,7 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
                 .attr("alt")
                 .map(|alt| escape_text(&collapse(&alt)))
                 .unwrap_or_default();
-            let title = node
-                .attr("title")
-                .map(|title| format!(" \"{}\"", normalize_title(&title)))
-                .unwrap_or_default();
-            format!("![{alt}]({}{title})", destination(&src))
+            format!("![{alt}]({}{})", destination(&src), normalize_title(node))
         }
         "ul" | "ol" => render_list(node),
         "blockquote" => {
@@ -212,49 +205,30 @@ fn render_pre(node: NodeRef<'_>) -> String {
     {
         return inline_code(raw_text(node).trim_matches('\n'), false);
     }
-    let code_children = node
-        .children_it(false)
-        .filter(|child| tag(*child) == "code")
-        .count();
-    if code_children == 0 {
+    if !node.children_it(false).any(|child| tag(child) == "code") {
         return block(&fenced(children(node, true).trim_matches('\n'), ""));
     }
-    // `render_code` fences each `code` child. Sibling content (a filename
-    // label, a line-number gutter, a copy button) would otherwise sit on the
-    // fence lines and leave a fence open for the rest of the page, so each
-    // sibling becomes its own escaped paragraph.
+    // Keep sibling text outside each code fence, including filename labels and copy buttons.
     let parts: Vec<String> = node
         .children_it(false)
         .map(|child| {
-            if tag(child) == "code" {
-                render(child, true)
-            } else {
-                escape_text(trim(&collapse(&raw_text(child))))
+            if tag(child) != "code" {
+                return escape_text(trim(&collapse(&raw_text(child))));
             }
+            let classes = child.attr("class").or_else(|| node.attr("class"));
+            let language = classes.as_deref().and_then(|classes| {
+                classes
+                    .split(' ')
+                    .find_map(|class| class.strip_prefix("language-"))
+            });
+            fenced(
+                children(child, true).trim_suffix('\n'),
+                language.unwrap_or_default(),
+            )
         })
         .filter(|part| !part.is_empty())
         .collect();
     block(&parts.join("\n\n"))
-}
-
-fn render_code(node: NodeRef<'_>) -> String {
-    let content = children(node, true);
-    if let Some(parent) = node.parent()
-        && tag(parent) == "pre"
-    {
-        let language = node
-            .attr("class")
-            .or_else(|| parent.attr("class"))
-            .and_then(|classes| {
-                classes
-                    .split(' ')
-                    .find_map(|class| class.strip_prefix("language-"))
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
-        return fenced(content.trim_suffix('\n'), &language);
-    }
-    inline_code(&content.replace('\n', " "), true)
 }
 
 fn fenced(content: &str, language: &str) -> String {
@@ -263,11 +237,7 @@ fn fenced(content: &str, language: &str) -> String {
 }
 
 fn inline_code(content: &str, ordinary_inline: bool) -> String {
-    let runs: Vec<usize> = content
-        .split(|ch| ch != '`')
-        .filter(|run| !run.is_empty())
-        .map(str::len)
-        .collect();
+    let runs: Vec<_> = backtick_runs(content).collect();
     let longest = runs.iter().copied().max().unwrap_or(0);
     let edge_backtick = content.starts_with('`') || content.ends_with('`');
     let length = if ordinary_inline && !edge_backtick {
@@ -294,16 +264,11 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
     let Some(href) = node.attr("href") else {
         return content;
     };
-    let empty = trim(&content).is_empty();
+    let label = trim(&content);
+    let empty = label.is_empty();
     if empty && (href.is_empty() || href.starts_with('#')) {
         return String::new();
     }
-    let title = if empty {
-        node.attr("title")
-            .map(|title| format!(" \"{}\"", normalize_title(&title)))
-    } else {
-        None
-    };
     let trailing = &content[content.trim_end_matches([' ', '\n', '\t', '\r']).len()..];
     if let Some(href) = non_http_scheme_href(&href) {
         return if empty {
@@ -315,15 +280,15 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
                 .replace('<', "%3C")
                 .replace('>', "%3E")
                 .replace('`', "%60");
-            format!("{} ({inert}){trailing}", trim(&content))
+            format!("{label} ({inert}){trailing}")
         };
     }
-    let destination = destination(&href);
-    format!(
-        "[{}]({destination}{}){trailing}",
-        trim(&content),
-        title.unwrap_or_default()
-    )
+    let title = if empty {
+        normalize_title(node)
+    } else {
+        String::new()
+    };
+    format!("[{label}]({}{title}){trailing}", destination(&href))
 }
 
 /// Returns the href with ASCII whitespace and control characters removed when
@@ -351,15 +316,19 @@ fn non_http_scheme_href(href: &str) -> Option<String> {
 ///
 /// `\` is escaped before `"` so a trailing backslash cannot escape the closing
 /// quote.
-fn normalize_title(title: &str) -> String {
-    title
+fn normalize_title(node: NodeRef<'_>) -> String {
+    let Some(title) = node.attr("title") else {
+        return String::new();
+    };
+    let escaped = title
         .split(['\n', '\r'])
         .map(trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
         .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+        .replace('"', "\\\"");
+    format!(" \"{escaped}\"")
 }
 
 fn destination(value: &str) -> String {

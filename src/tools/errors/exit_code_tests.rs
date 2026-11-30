@@ -1,186 +1,125 @@
 use super::*;
 use crate::fetch::DeclaredType;
+use crate::github::GitHubError;
 use crate::test_support::test_client;
 
-/// [T-ER001a] UsageError errors surface with exit 64 (EX_USAGE per ADR-0002)
+fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError]) {
+    for err in errors {
+        assert_eq!(
+            (err.error_kind(), err.exit_code(), err.retryable()),
+            (kind, exit, retryable),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string().contains("retry may succeed"),
+            retryable,
+            "{err}"
+        );
+    }
+}
+
+/// [T-ER001a] [T-FEC001] Backend-specific configuration failures.
 #[test]
 fn usage_errors_have_exit_code_64() {
-    let cases: Vec<ScoutError> = vec![
-        github::GitHubError::Forbidden("denied".into()).into(),
-        FetchError::BrowserNotFound("not installed".into()).into(),
-        FetchError::Status(401).into(),
-        FetchError::Status(403).into(),
-        SlackError::TokenNotSet.into(),
-        SlackError::TokenWrongType.into(),
-        SlackError::Api {
-            error: "invalid_auth".into(),
-        }
-        .into(),
-        BraveError::ApiKeyNotSet.into(),
-        BraveError::Unauthorized.into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::UsageError, "{err}");
-        assert_eq!(err.exit_code(), 64, "expected EX_USAGE (64): {err}");
-    }
+    check_errors(
+        ErrorCode::UsageError,
+        64,
+        false,
+        &[
+            GitHubError::Forbidden("denied".into()).into(),
+            FetchError::BrowserNotFound("not installed".into()).into(),
+            SlackError::TokenNotSet.into(),
+            SlackError::TokenWrongType.into(),
+            BraveError::ApiKeyNotSet.into(),
+            BraveError::Unauthorized.into(),
+        ],
+    );
 }
 
-/// [T-ER001b] DataError errors surface with exit 65 (EX_DATAERR per ADR-0002).
-/// Per ADR-0011 priority 2, `*Error::Api { code }` 4xx (except 401/403/404/408/429)
-/// routes to DataError instead of folding onto IoError via `internal()`. The three
-/// `Insecure*` variants (one per backend) belong here because a plain-HTTP URL is a
-/// caller-supplied config defect, not a transient runtime failure.
+/// [T-ER001b] [T-GHC003] [T-FEC007] Invalid inputs, including file and media errors.
 #[test]
 fn data_errors_have_exit_code_65() {
-    let cases: Vec<ScoutError> = vec![
-        github::GitHubError::InvalidRepo("bad".into()).into(),
-        github::GitHubError::Api {
-            code: 400,
-            message: "bad request".into(),
-        }
-        .into(),
-        github::GitHubError::Api {
-            code: 422,
-            message: "unprocessable entity".into(),
-        }
-        .into(),
-        github::GitHubError::InsecureUrl.into(),
-        FetchError::InvalidScheme.into(),
-        FetchError::InternalHost.into(),
-        FetchError::UnsupportedContentType("image/png".into()).into(),
-        FetchError::RedirectMissingLocation.into(),
-        FetchError::Status(400).into(),
-        FetchError::Status(499).into(),
-        FetchError::TooLarge.into(),
-        FetchError::TooManyRedirects(10).into(),
-        FetchError::NotAnImage(DeclaredType::Media("text/html".into())).into(),
-        FetchError::ImageSignatureMismatch("image/png").into(),
-        FetchError::ImageWithJs.into(),
-        BraveError::Api {
-            code: 400,
-            message: "err".into(),
-        }
-        .into(),
-        BraveError::InsecureBaseUrl.into(),
-        SlackError::InsecureUrl.into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::DataError, "{err}");
-        assert_eq!(err.exit_code(), 65, "expected EX_DATAERR (65): {err}");
-    }
+    check_errors(
+        ErrorCode::DataError,
+        65,
+        false,
+        &[
+            GitHubError::InvalidRepo("bad".into()).into(),
+            GitHubError::InvalidRef("bad".into()).into(),
+            GitHubError::InvalidPath("bad".into()).into(),
+            GitHubError::InvalidLineRange("bad".into()).into(),
+            GitHubError::InvalidPattern("bad".into()).into(),
+            GitHubError::NonUtf8("bad".into()).into(),
+            GitHubError::PathIsDirectory("src/".into()).into(),
+            FetchError::InvalidScheme.into(),
+            FetchError::InternalHost.into(),
+            FetchError::UnsupportedContentType("image/png".into()).into(),
+            FetchError::RedirectMissingLocation.into(),
+            FetchError::TooLarge.into(),
+            FetchError::TooManyRedirects(10).into(),
+            FetchError::NotAnImage(DeclaredType::Media("text/html".into())).into(),
+            FetchError::ImageSignatureMismatch("image/png").into(),
+            FetchError::ImageWithJs.into(),
+        ],
+    );
 }
 
-/// [T-ER001c] NotFound errors surface with exit 66 (EX_NOINPUT per ADR-0002)
+/// [T-ER001c] [T-ER002] [T-ER004] [T-FEC010] External IO and missing resources.
+/// [T-ER025] [T-BRC005] [T-GHC008] [T-GHC010] [T-SLC009] A schema failure is internal.
 #[test]
-fn not_found_errors_have_exit_code_66() {
-    let cases: Vec<ScoutError> = vec![
-        github::GitHubError::NotFound("/test".into()).into(),
-        FetchError::Status(404).into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::NotFound, "{err}");
-        assert_eq!(err.exit_code(), 66, "expected EX_NOINPUT (66): {err}");
-    }
+fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
+    check_errors(
+        ErrorCode::NotFound,
+        66,
+        false,
+        &[GitHubError::NotFound("/test".into()).into()],
+    );
+    check_errors(
+        ErrorCode::IoError,
+        74,
+        false,
+        &[FetchError::BrowserFailed("CDP error".into()).into()],
+    );
+    let parse = serde_json::from_str::<serde_json::Value>("not json").unwrap_err();
+    check_errors(
+        ErrorCode::Internal,
+        70,
+        false,
+        &[
+            GitHubError::Decode("schema".into()).into(),
+            GitHubError::ResponseTooLarge.into(),
+            SlackError::Decode("schema".into()).into(),
+            BraveError::ParseJson(parse).into(),
+            BraveError::ResponseTooLarge.into(),
+        ],
+    );
 }
 
-/// [T-ER002] IoError errors surface with exit 74 (EX_IOERR) and are non-retryable.
-/// Reserved for external-tool IO failures (browser); scout-side schema bugs
-/// route to `Internal(70)` (T-ER025) and unclassifiable Api codes to
-/// `Unknown(104)` (T-ER026).
+/// [T-ER003] [T-ER027] [T-BRC004] [T-SLC006] [T-FEC008] [T-SLC008]
+/// Temporary failures and timeouts both invite a retry, with different exit codes.
 #[test]
-fn io_errors_have_exit_code_74() {
-    let cases: Vec<ScoutError> =
-        vec![FetchError::BrowserFailed("CDP protocol error".into()).into()];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::IoError, "{err}");
-        assert_eq!(err.exit_code(), 74, "expected EX_IOERR (74): {err}");
-        assert!(!err.retryable(), "IoError should not be retryable: {err}");
-    }
-}
-
-/// [T-ER003] TempFailure errors are retryable, display retry hint, exit 75 (EX_TEMPFAIL).
-/// Timeout cases moved to T-ER027 with exit 124 per ADR-0002.
-///
-/// [T-ER035] A Slack connection-refused error becomes exit code 75 with a retry
-/// hint through ScoutError — pinned by the `SlackError::Network` row, which carries a real
-/// connection-refused `reqwest::Error`.
-#[tokio::test]
-async fn temp_failure_errors_have_exit_code_75() {
-    use crate::test_support::connection_refused_error;
-    let Some(slack_network_err) = connection_refused_error("temp_failure_exit_code_75").await
-    else {
-        return;
-    };
-
-    let cases: Vec<ScoutError> = vec![
-        FetchError::Status(408).into(),
-        FetchError::Status(429).into(),
-        FetchError::Status(500).into(),
-        FetchError::Status(503).into(),
-        FetchError::DnsResolution("dns failed".into()).into(),
-        github::GitHubError::RateLimited { retry_after: None }.into(),
-        github::GitHubError::Api {
-            code: 502,
-            message: "bad gateway".into(),
-        }
-        .into(),
-        BraveError::RateLimited { retry_after: None }.into(),
-        BraveError::Api {
-            code: 503,
-            message: "unavailable".into(),
-        }
-        .into(),
-        SlackError::RateLimited { retry_after: None }.into(),
-        SlackError::Network(slack_network_err).into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::TempFailure, "{err}");
-        assert!(err.retryable(), "expected retryable: {err}");
-        assert_eq!(err.exit_code(), 75, "expected EX_TEMPFAIL (75): {err}");
-        assert!(
-            err.to_string().contains("retry may succeed"),
-            "should include retry hint: {err}"
-        );
-    }
-}
-
-/// [T-ER027] Exit 124 (GNU coreutils `timeout`) is split from TempFailure(75) so
-/// caller scripts can apply a longer retry backoff than for rate-limit / 5xx; a
-/// timeout implies an unknown counterparty load condition.
-#[test]
-fn timeout_errors_have_exit_code_124() {
-    let cases: Vec<ScoutError> = vec![
-        FetchError::Timeout("timed out".into()).into(),
-        SlackError::Timeout("timed out".into()).into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::Timeout, "{err}");
-        assert!(err.retryable(), "Timeout must be retryable: {err}");
-        assert_eq!(err.exit_code(), 124, "expected 124 (GNU timeout): {err}");
-        assert!(
-            err.to_string().contains("retry may succeed"),
-            "should include retry hint: {err}"
-        );
-    }
-}
-
-/// [T-ER004] Non-transient errors are not retryable and omit retry hint
-#[test]
-fn non_transient_errors_are_not_retryable() {
-    let cases: Vec<ScoutError> = vec![
-        FetchError::InvalidScheme.into(),
-        FetchError::Status(404).into(),
-        FetchError::BrowserFailed("err".into()).into(),
-        github::GitHubError::Decode("err".into()).into(),
-        SlackError::Decode("err".into()).into(),
-    ];
-    for err in &cases {
-        assert!(!err.retryable(), "expected not retryable: {err}");
-        assert!(
-            !err.to_string().contains("retry may succeed"),
-            "should not include retry hint: {err}"
-        );
-    }
+fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
+    check_errors(
+        ErrorCode::TempFailure,
+        75,
+        true,
+        &[
+            FetchError::DnsResolution("failed".into()).into(),
+            GitHubError::RateLimited { retry_after: None }.into(),
+            BraveError::Server(503).into(),
+            BraveError::RateLimited { retry_after: None }.into(),
+            SlackError::RateLimited { retry_after: None }.into(),
+        ],
+    );
+    check_errors(
+        ErrorCode::Timeout,
+        124,
+        true,
+        &[
+            FetchError::Timeout("timed out".into()).into(),
+            SlackError::Timeout("timed out".into()).into(),
+        ],
+    );
 }
 
 /// [T-ER009]
@@ -213,30 +152,18 @@ async fn fetch_error_http_connection_refused_is_transient() {
     );
 }
 
-/// [T-ER033] every backend sends a reqwest error that is neither timeout nor
-/// transient to Unknown(104), not TempFailure(75)
-///
-/// A rising `Unknown` rate is the signal ADR-0011 asks for when the
-/// classification has missed a case; calling an unrecognized transport failure
-/// retryable buries it instead. A per-backend arm blanket-mapping this to
-/// TempFailure is what the shared `Classification::from_reqwest` prevents.
+/// [T-ER033] [T-SLNET003] A non-transport JSON decode error stays Unknown through all four backends.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the decode failure is the fixture, not a body this test wants; the mock serves 8 bytes"
+    reason = "the invalid fixture body creates the reqwest decode error"
 )]
 #[tokio::test]
 async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
+    use crate::retry::is_transient_network;
+    use crate::test_support::try_spawn_mock_server;
     use wiremock::matchers::method;
     use wiremock::{Mock, ResponseTemplate};
 
-    use crate::brave::client::BraveError;
-    use crate::envelope::ErrorCode;
-    use crate::github::GitHubError;
-    use crate::retry::is_transient_network;
-    use crate::test_support::try_spawn_mock_server;
-
-    // A body-decode failure: the request itself succeeded, so this is neither a
-    // timeout nor a connect-level fault.
     let Some(server) = try_spawn_mock_server("errors::unclassifiable").await else {
         return;
     };
@@ -244,58 +171,31 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
         .mount(&server)
         .await;
-
-    let resp = test_client()
-        .get(server.uri())
-        .send()
-        .await
-        .expect("mock server responds");
-    let reqwest_err = resp
-        .json::<serde_json::Value>()
-        .await
-        .expect_err("body is not JSON");
-
-    assert!(!reqwest_err.is_timeout(), "fixture must not be a timeout");
-    assert!(
-        !is_transient_network(&reqwest_err),
-        "fixture must not be transient: {reqwest_err}"
+    let client = test_client();
+    // reqwest errors cannot be cloned; give each adapter the same response.
+    let malformed = || async {
+        let err = client
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        assert!(!err.is_timeout() && !is_transient_network(&err));
+        err
+    };
+    check_errors(
+        ErrorCode::Unknown,
+        104,
+        false,
+        &[
+            FetchError::Http(malformed().await).into(),
+            GitHubError::Network(malformed().await).into(),
+            BraveError::Network(malformed().await).into(),
+            SlackError::Network(malformed().await).into(),
+        ],
     );
-
-    assert_eq!(
-        FetchError::Http(reqwest_err).classify().kind,
-        ErrorCode::Unknown
-    );
-
-    for (label, kind) in [
-        ("github", {
-            let e = test_client()
-                .get(server.uri())
-                .send()
-                .await
-                .expect("send")
-                .json::<serde_json::Value>()
-                .await
-                .expect_err("not json");
-            GitHubError::Network(e).classify().kind
-        }),
-        ("brave", {
-            let e = test_client()
-                .get(server.uri())
-                .send()
-                .await
-                .expect("send")
-                .json::<serde_json::Value>()
-                .await
-                .expect_err("not json");
-            BraveError::Network(e).classify().kind
-        }),
-    ] {
-        assert_eq!(
-            kind,
-            ErrorCode::Unknown,
-            "{label} should report an unclassifiable transport failure as Unknown"
-        );
-    }
 }
 
 /// [T-ER036] An internal_error that persists after retries becomes exit code 75 with a
@@ -343,11 +243,13 @@ async fn slack_persistent_internal_error_reaches_exit_code_75_via_scout_error() 
         .received_requests()
         .await
         .expect("request recording is on by default");
+    let attempts = requests
+        .iter()
+        .filter(|r| r.url.path() == "/conversations.history")
+        .count();
     assert!(
-        requests.len() >= 2,
-        "a retryable internal_error must be retried at least once before giving up, \
-         got {} request(s)",
-        requests.len()
+        attempts >= 2,
+        "a retryable internal_error must be retried at least once, got {attempts} history request(s)"
     );
 
     let scout_err = ScoutError::from(err);

@@ -256,16 +256,11 @@ where
     use tokio::io::AsyncBufReadExt;
 
     let mut lines = reader.lines();
-    loop {
-        let line = lines
-            .next_line()
-            .await
-            .map_err(|e| BrowserError::ProcessFailed(format!("stderr read: {e}")))?;
-        let Some(line) = line else {
-            return Err(BrowserError::ProcessFailed(
-                "chromium exited before announcing DevTools URL".into(),
-            ));
-        };
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|e| BrowserError::ProcessFailed(format!("stderr read: {e}")))?
+    {
         if let Some((_, ws)) = line.rsplit_once("listening on ")
             && ws.starts_with("ws")
             && ws.contains("devtools/browser")
@@ -273,6 +268,9 @@ where
             return Ok(ws.trim().to_owned());
         }
     }
+    Err(BrowserError::ProcessFailed(
+        "chromium exited before announcing DevTools URL".into(),
+    ))
 }
 
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]

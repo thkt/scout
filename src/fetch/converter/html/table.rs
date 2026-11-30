@@ -2,104 +2,79 @@
 
 use super::{block, children, render as render_node, tag, trim};
 use dom_query::NodeRef;
+use std::iter::repeat;
 
 pub(super) fn render(table: NodeRef<'_>) -> String {
-    let mut captions = Vec::new();
-    let mut headers = Vec::new();
+    let mut output = String::new();
     let mut rows = Vec::new();
-    let mut decided = false;
-    for child in table.children_it(false) {
-        match tag(child).as_str() {
-            "caption" => captions.push(trim(&children(child, false)).to_owned()),
-            "thead" => {
-                let mut thead = child.children_it(false).filter(|node| tag(*node) == "tr");
-                if let Some(row) = thead.next() {
-                    headers = cells(row);
-                    decided = true;
-                }
-                for row in thead {
-                    let row = cells(row);
-                    if !row.is_empty() {
-                        rows.push(row);
-                    }
-                }
+    let mut first_thead = None;
+    let mut first_row_all_th = false;
+    let mut add_row = |row: NodeRef<'_>, in_thead: bool| {
+        let mut values = Vec::new();
+        let mut all_th = true;
+        for cell in row.children_it(false) {
+            match tag(cell).as_str() {
+                "th" => {}
+                "td" => all_th = false,
+                _ => continue,
             }
-            "tbody" | "tfoot" => {
-                for row in child.children_it(false).filter(|node| tag(*node) == "tr") {
-                    add_row(row, &mut decided, &mut headers, &mut rows);
-                }
-            }
-            "tr" => add_row(child, &mut decided, &mut headers, &mut rows),
-            _ => {}
-        }
-    }
-    let width = headers
-        .len()
-        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-    if width == 0 {
-        return block(trim(&children(table, false)));
-    }
-    let mut out = String::new();
-    for caption in captions {
-        out.push_str(&caption);
-        out.push('\n');
-    }
-    out.push_str(&format_row(&headers, width));
-    out.push('|');
-    for _ in 0..width {
-        out.push_str(" --- |");
-    }
-    out.push('\n');
-    for row in rows {
-        out.push_str(&format_row(&row, width));
-    }
-    block(out.trim_end_matches('\n'))
-}
-
-fn add_row(
-    row: NodeRef<'_>,
-    decided: &mut bool,
-    headers: &mut Vec<String>,
-    rows: &mut Vec<Vec<String>>,
-) {
-    let values = cells(row);
-    if values.is_empty() {
-        return;
-    }
-    if !*decided {
-        *decided = true;
-        let all_headers = row
-            .children_it(false)
-            .filter(|node| matches!(tag(*node).as_str(), "th" | "td"))
-            .all(|node| tag(node) == "th");
-        if all_headers {
-            *headers = values;
-            return;
-        }
-    }
-    rows.push(values);
-}
-
-fn cells(row: NodeRef<'_>) -> Vec<String> {
-    row.children_it(false)
-        .filter(|cell| matches!(tag(*cell).as_str(), "th" | "td"))
-        .map(|cell| {
-            let content = render_node(cell, false)
+            let value = render_node(cell, false)
                 .replace('\n', " ")
                 .replace('\r', "")
                 .replace('|', "\\|");
-            trim(&content).to_owned()
-        })
-        .collect()
+            values.push(trim(&value).to_owned());
+        }
+        if values.is_empty() {
+            return;
+        }
+        if rows.is_empty() {
+            first_row_all_th = all_th;
+        }
+        if in_thead {
+            first_thead.get_or_insert(rows.len());
+        }
+        rows.push(values);
+    };
+    for group in table.children_it(false) {
+        let name = tag(group);
+        match name.as_str() {
+            "caption" => {
+                output.push_str(trim(&children(group, false)));
+                output.push('\n');
+            }
+            "thead" | "tbody" | "tfoot" => {
+                let rows = group.children_it(false).filter(|node| tag(*node) == "tr");
+                for row in rows {
+                    add_row(row, name == "thead");
+                }
+            }
+            "tr" => add_row(group, false),
+            _ => {}
+        }
+    }
+    // Only the chosen row leaves the body. A late thead keeps earlier rows in order.
+    let header = first_thead
+        .or(first_row_all_th.then_some(0))
+        .map(|index| rows.remove(index))
+        .unwrap_or_default();
+    let width = rows.iter().map(Vec::len).fold(header.len(), usize::max);
+    if width == 0 {
+        return block(trim(&children(table, false)));
+    }
+    write_row(&mut output, header.iter().map(String::as_str), width);
+    write_row(&mut output, repeat("---"), width);
+    for row in rows {
+        write_row(&mut output, row.iter().map(String::as_str), width);
+    }
+    block(output.trim_end_matches('\n'))
 }
 
-fn format_row(values: &[String], width: usize) -> String {
-    let mut out = String::from("|");
-    for index in 0..width {
-        out.push(' ');
-        out.push_str(values.get(index).map(String::as_str).unwrap_or(""));
-        out.push_str(" |");
+fn write_row<'a>(output: &mut String, cells: impl Iterator<Item = &'a str>, width: usize) {
+    output.push('|');
+    for cell in cells.chain(repeat("")).take(width) {
+        output.push(' ');
+        output.push_str(cell);
+        output.push_str(" |");
     }
-    out.push('\n');
-    out
+    output.push('\n');
 }

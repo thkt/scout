@@ -8,44 +8,41 @@ use std::path::Path;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
-use crate::fetch::converter::FetchResult;
 use crate::fetch::{FetchError, FetchOptions, RedactedLogUrl, fetch_image, fetch_page};
-use crate::search::engine;
+use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
 use super::params::{FetchParams, ResearchParams, SearchParams};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
-use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, resolve_stdin_arg};
+use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, input};
 
 impl Scout {
     pub(super) async fn search(&self, params: SearchParams) -> Result<CommandOutput, ScoutError> {
-        let query = resolve_stdin_arg(params.query, "query", "<QUERY>").await?;
+        let [query] = input::resolve([(params.query, "query", "<QUERY>")]).await?;
 
         info!(query = %query, "search");
 
         let brave = self.brave().await?;
-        let search_lang = params.lang.to_brave_param();
-        let sources = brave.search(&query, search_lang).await?;
+        let results = SearchResults::lookup(brave, &query, params.lang).await?;
 
-        info!(sources = sources.len(), "search complete");
+        info!(sources = results.sources.len(), "search complete");
 
-        let markdown = sources
+        let markdown = results
+            .sources
             .iter()
             .map(|s| s.url.as_str())
             .collect::<Vec<_>>()
             .join("\n");
 
-        let data = serde_json::json!({
-            "query": query,
-            "sources": sources,
-        });
+        let data = to_data_value(&results, "search results")?;
         Ok(CommandOutput::ok(markdown, data))
     }
 
     pub(super) async fn fetch(&self, params: FetchParams) -> Result<CommandOutput, ScoutError> {
-        let url = resolve_stdin_arg(params.url, "url", "<URL>").await?;
+        let [url] = input::resolve([(params.url, "url", "<URL>")]).await?;
 
         if let Some(slack_url) = parse_slack_url(&url) {
             // A Slack permalink is read through the Slack API, so there is no
@@ -199,24 +196,14 @@ impl Scout {
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
         let output_truncated = matches!(truncated, Cow::Owned(_));
 
-        let mut degradation = Degradation::default();
-        let mut preamble_notes: Vec<&str> = Vec::new();
-        if outcome.thread_truncated {
-            let note = "Thread truncated: reply page cap reached, some replies are omitted.";
-            preamble_notes.push(note);
-            degradation.push(note.to_owned(), DegradedReason::SlackThreadTruncated);
-        }
-        if outcome.users_capped {
-            let note = "User lookups were capped, so some authors and mentions show raw IDs.";
-            preamble_notes.push(note);
-            degradation.push(note.to_owned(), DegradedReason::SlackUsersCapped);
-        }
-        if outcome.lookups_failed {
-            let note =
-                "Some user or channel lookups failed, so those authors and mentions show raw IDs.";
-            preamble_notes.push(note);
-            degradation.push(note.to_owned(), DegradedReason::SlackLookupFailed);
-        }
+        let mut degradation = outcome.degradation;
+        let body = match truncated {
+            Cow::Owned(s) => s,
+            Cow::Borrowed(_) => outcome.markdown,
+        };
+        let markdown = insert_preamble_notes(body, degradation.notes());
+
+        // Truncation already has a marker at the end of the Markdown body.
         if output_truncated {
             degradation.push(
                 "Output truncated at the size cap; trailing content is omitted.".to_owned(),
@@ -224,11 +211,6 @@ impl Scout {
             );
         }
 
-        let body = match truncated {
-            Cow::Owned(s) => s,
-            Cow::Borrowed(_) => outcome.markdown,
-        };
-        let markdown = insert_preamble_notes(body, &preamble_notes);
         let data = serde_json::json!({
             "url": slack_url.raw_url(),
             "markdown": markdown,
@@ -240,88 +222,57 @@ impl Scout {
         &self,
         params: ResearchParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let query = resolve_stdin_arg(params.query, "query", "<QUERY>").await?;
+        let [query] = input::resolve([(params.query, "query", "<QUERY>")]).await?;
 
         info!(query = %query, depth = params.depth, "research");
 
         let brave = self.brave().await?;
-        let req = engine::ResearchRequest {
-            query: &query,
-            depth: params.depth,
-            lang: params.lang,
-            egress: self.egress.clone(),
+        let research = async {
+            let results = SearchResults::lookup(brave, &query, params.lang).await?;
+            let report = results
+                .fetch_pages(
+                    &self.fetch_http,
+                    params.depth,
+                    &self.egress,
+                    self.dns.clone(),
+                    &self.cancel,
+                    FETCH_TIMEOUT,
+                )
+                .await;
+            Ok(report)
         };
-
-        let mut degradation = Degradation::default();
-
         let research_timeout = self.config.research_timeout;
-        let report = match timeout(
-            research_timeout,
-            engine::research(
-                brave,
-                &self.fetch_http,
-                &req,
-                self.dns.clone(),
-                &self.cancel,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) if e.is_degradable() => {
-                warn!(error = %e, "Brave search failed; returning degraded report");
-                degradation.push(
-                    format!("Brave search failed: {e}"),
-                    DegradedReason::BraveSearchFailed,
-                );
-                engine::ResearchReport::default()
-            }
-            Ok(Err(e)) => return Err(e.into()),
-            Err(_) => {
+        let result: Result<_, BraveError> =
+            timeout(research_timeout, research).await.map_err(|_| {
                 warn!(
                     query = %query,
                     depth = params.depth,
                     timeout_secs = research_timeout.as_secs(),
                     "research timed out"
                 );
-                return Err(ScoutError::timeout(format!(
+                ScoutError::timeout(format!(
                     "research timed out after {}s",
                     research_timeout.as_secs()
-                )));
+                ))
+            })?;
+        let report = match result {
+            Ok(report) => report,
+            Err(e) if e.is_degradable() => {
+                warn!(error = %e, "Brave search failed; returning degraded report");
+                ResearchReport::search_failed(&query, e)
             }
+            Err(e) => return Err(e.into()),
         };
 
         info!(
             pages = report.fetched_pages.len(),
             failed = report.failed_urls.len(),
-            sources = report.sources.len(),
+            sources = report.search.sources.len(),
             "research complete"
         );
 
-        let markdown = engine::format_report(&report, &query);
-        // Only a Brave search failure has populated degradation at this point.
-        // Use fixed text so backend error details cannot inject Markdown here.
-        let markdown = if degradation.is_empty() {
-            markdown
-        } else {
-            format!(
-                "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n{markdown}"
-            )
-        };
-        #[derive(serde::Serialize)]
-        struct ResearchData<'a> {
-            query: &'a str,
-            #[serde(flatten)]
-            report: &'a engine::ResearchReport,
-        }
-        let data = to_data_value(
-            &ResearchData {
-                query: &query,
-                report: &report,
-            },
-            "research report",
-        )?;
-        collect_research_degradations(&report, &mut degradation);
+        let (markdown, degradation) = report.render();
+        let data = to_data_value(&report, "research report")?;
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }
 }
@@ -339,63 +290,15 @@ pub(super) fn to_data_value<T: serde::Serialize>(
 /// Place Slack cap notes after frontmatter. Its first `---\n\n` terminates
 /// frontmatter; later occurrences are reply separators. Call after truncation
 /// so notes survive the cap.
-pub(super) fn insert_preamble_notes(markdown: String, notes: &[&str]) -> String {
+pub(super) fn insert_preamble_notes(mut markdown: String, notes: &[String]) -> String {
     const FRONTMATTER_END: &str = "---\n\n";
     if notes.is_empty() {
         return markdown;
     }
     let preamble = format!("> Note: {}\n\n", notes.join(" "));
-    match markdown.find(FRONTMATTER_END) {
-        Some(idx) => {
-            let insert_at = idx + FRONTMATTER_END.len();
-            let mut out = String::with_capacity(markdown.len() + preamble.len());
-            out.push_str(&markdown[..insert_at]);
-            out.push_str(&preamble);
-            out.push_str(&markdown[insert_at..]);
-            out
-        }
-        None => format!("{preamble}{markdown}"),
-    }
-}
-
-pub(super) fn collect_research_degradations(
-    report: &engine::ResearchReport,
-    degradation: &mut Degradation,
-) {
-    for f in &report.failed_urls {
-        degradation.push(
-            format!("Failed to fetch {}: {}", f.url, f.reason),
-            DegradedReason::UrlFetchFailed,
-        );
-    }
-    let raw_fallback_pages: Vec<&str> = report
-        .fetched_pages
-        .iter()
-        .filter(|p| p.used_raw_fallback())
-        .map(FetchResult::url)
-        .collect();
-    if !raw_fallback_pages.is_empty() {
-        degradation.push(
-            format!(
-                "Readability extraction failed for: {}",
-                raw_fallback_pages.join(", ")
-            ),
-            DegradedReason::ReadabilityFallback,
-        );
-    }
-    let decode_uncertain_pages: Vec<&str> = report
-        .fetched_pages
-        .iter()
-        .filter(|p| p.decode_uncertain())
-        .map(FetchResult::url)
-        .collect();
-    if !decode_uncertain_pages.is_empty() {
-        degradation.push(
-            format!(
-                "Character encoding could not be determined for: {}. The body is a best-effort decode and may be garbled.",
-                decode_uncertain_pages.join(", ")
-            ),
-            DegradedReason::DecodeUncertain,
-        );
-    }
+    let insert_at = markdown
+        .find(FRONTMATTER_END)
+        .map_or(0, |idx| idx + FRONTMATTER_END.len());
+    markdown.insert_str(insert_at, &preamble);
+    markdown
 }

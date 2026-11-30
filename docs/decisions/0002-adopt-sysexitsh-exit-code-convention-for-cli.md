@@ -44,17 +44,27 @@ Chosen option: Option A (sysexits.h), because POSIX 慣習として浸透して�
 
 - Good, because retry 判断 (EX_TEMPFAIL) が CLI script で `[ $? -eq 75 ] && retry` のように書ける
 - Good, because `sysexits.h` という公開ドキュメントで規約意図が共有される
-- Good, because lib.rs T-H000 test が --help に exit code 一覧と sysexits.h ref を含めることを enforce
+- Good, because 実際の `scout --help` に終了コード表と `sysexits.h` の表記があることを T-H000 で検査できる
 - Bad, because Windows/非 POSIX 環境では命名が馴染まない
 
 ### Confirmation
 
-`src/lib.rs` の `[T-H000]` (`root_help_contains_exit_codes_and_environment`) が以下を check:
+[表示の契約テスト](../../tests/cli_integration/display.rs)（T-H000、T-H014）は、実際の `scout --help` の標準出力から終了コード表を読み、番号・意味・順序を英語 README と照合する。0、sysexits 等の 8 種類、シグナルによる終了の 130 と 143 の計 11 行を扱う。[README のテスト](../../src/envelope/tests.rs)（T-EN017）は、英語版・日本語版それぞれの番号を実装と照合する。
 
-- `--help` 出力に "Exit codes" section が存在
-- "sysexits.h" の文字列を含む
-- 採用した全 non-zero code (64, 65, 66, 70, 74, 75, 104, 124) が `--help` に列挙
-- "Usage error", "Temporary failure", "Internal", "Timeout", "Unknown" 等の説明文字列を含む
+```mermaid
+flowchart TD
+    A[ログを初期化] --> P{clap の解析結果}
+    P -->|コマンドが確定| C{Scout の初期化}
+    C -->|成功| D[コマンドを実行]
+    C -->|失敗| F[エラーを返して終了]
+    P -->|ヘルプ| H[標準出力にヘルプを表示し終了 0]
+    P -->|バージョン| V[標準出力にバージョン、標準エラーにヘルプへの案内を出して終了 0]
+    P -->|引数不足・不正な引数| J{元の引数に --json があるか}
+    J -->|ある| E[標準エラーに JSON を出して終了 64]
+    J -->|ない| U[標準エラーに clap の案内を出して終了 64]
+```
+
+[引数の解析](../../src/cli.rs)は、コマンドが確定したときだけ [run](../../src/lib.rs) にコマンドを渡す。ヘルプ、バージョン、使用エラーでは `Scout` を初期化しない。引数が空なら使用エラーになり、ルートのヘルプを標準エラーに出す。使用エラーの形式は元の OS 引数全体に `--json` と完全一致する要素があるかで決まり、引数の解析に成功したときは clap が解釈したフラグに従う。
 
 新規 exit code 追加時は本 test を update する。test 削除は本 ADR を supersede してから行う。
 
@@ -118,8 +128,7 @@ The **JSON output schema portion** of ADR-0065 (`error.code` field, `--json` mod
 ### 参照
 
 - `<sysexits.h>` man page: https://man.openbsd.org/sysexits
-- `src/lib.rs` の `[T-H000]` `root_help_contains_exit_codes_and_environment` (enforcement test)
-- `README.ja.md` の "sysexits.h 規約に準拠" の節
+- [日本語 README の終了コード表](../../README.ja.md#終了コード)
 - `docs/audit/2026-05-13-undocumented-decisions.md` (本 ADR の根拠 audit)
 - `docs/audit/2026-05-14-adr-drift.md` (PR #94 後の追従 audit)
 

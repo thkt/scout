@@ -80,6 +80,15 @@ fn split_frontmatter<'a>(markdown: &'a str, context: &str) -> (&'a str, &'a str)
     })
 }
 
+const ARTICLE_INTRO: &str =
+    "This article body demonstrates why untrusted page content must never be
+trusted to define its own document structure, since a hostile page could
+otherwise smuggle a forged YAML boundary into the rendered output.";
+const ARTICLE_OUTRO: &str =
+    "The paragraph above closes out the demonstration with more genuine prose
+so that Readability keeps scoring this block as the main content region
+rather than discarding it as boilerplate noise.";
+
 /// Article prose, byline and surrounding chrome make Readability select the
 /// injected region. Title fixtures must survive its title cleanup unchanged
 /// to exercise write_yaml_str; see the module-level fixture constraints.
@@ -93,13 +102,9 @@ fn article_html_with_title(title: &str, injected: &str) -> String {
 <article>
 <h1>Marker Injection Post</h1>
 <p class="author">By Jane Doe</p>
-<p>This article body demonstrates why untrusted page content must never be
-trusted to define its own document structure, since a hostile page could
-otherwise smuggle a forged YAML boundary into the rendered output.</p>
+<p>{ARTICLE_INTRO}</p>
 {injected}
-<p>The paragraph above closes out the demonstration with more genuine prose
-so that Readability keeps scoring this block as the main content region
-rather than discarding it as boilerplate noise.</p>
+<p>{ARTICLE_OUTRO}</p>
 </article>
 <footer>Site footer</footer>
 </body>
@@ -110,6 +115,21 @@ rather than discarding it as boilerplate noise.</p>
 /// `article_html_with_title` with the fixed title `T-C029`-`T-C032` share.
 fn article_html(injected: &str) -> String {
     article_html_with_title("Marker Injection Post", injected)
+}
+
+/// Compare all body bytes from the same rich article, including the prose around the fixture.
+fn assert_rendered_article(html: &str, expected: &str, context: &str) {
+    let Some(markdown) = fetch_markdown(&article_html(html), context) else {
+        return;
+    };
+    let (_, body) = split_frontmatter(&markdown, context);
+    let intro = ARTICLE_INTRO.replace('\n', " ");
+    let outro = ARTICLE_OUTRO.replace('\n', " ");
+    assert_eq!(
+        body,
+        format!("{intro}\n\n{expected}\n\n{outro}\n"),
+        "{context}"
+    );
 }
 
 /// [T-C029] body_originated_bare_dash_line_does_not_appear_after_frontmatter_close
@@ -258,46 +278,10 @@ fn row_heading_label_survives_and_column_alignment_padding_is_absent() {
         <tr><th>Name</th><td>Alice</td></tr>\
         <tr><th>Occupation</th><td>Renowned Software Engineer</td></tr>\
         </tbody></table>";
-    let Some(markdown) = fetch_markdown(&article_html(table), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    let name_row = body
-        .lines()
-        .find(|l| l.contains("Name") && l.contains("Alice"))
-        .unwrap_or_else(|| {
-            panic!(
-                "{context}: the Name row heading and its Alice value must land in the same \
-                 row, got body:\n{body}"
-            )
-        });
-    let occupation_row = body
-        .lines()
-        .find(|l| l.contains("Occupation") && l.contains("Renowned Software Engineer"))
-        .unwrap_or_else(|| {
-            panic!(
-                "{context}: the Occupation row heading and its value must land in the same \
-                 row, got body:\n{body}"
-            )
-        });
-
-    assert!(
-        !name_row.contains("  ") && !occupation_row.contains("  "),
-        "{context}: no table row should carry a run of two or more consecutive spaces \
-         (no column-width alignment padding), got body:\n{body}"
-    );
-
-    let separator_line = body
-        .lines()
-        .find(|l| l.starts_with('|') && l.contains('-'))
-        .unwrap_or_else(|| {
-            panic!("{context}: a dash separator row must be present, got body:\n{body}")
-        });
-    assert_eq!(
-        separator_line, "| --- | --- |",
-        "{context}: the separator row must carry exactly three dashes per cell, unpadded to \
-         column width, got body:\n{body}"
+    assert_rendered_article(
+        table,
+        "|  |  |\n| --- | --- |\n| Name | Alice |\n| Occupation | Renowned Software Engineer |",
+        context,
     );
 }
 
@@ -385,21 +369,10 @@ fn pre_with_one_span_per_line_produces_no_backslash_in_fetch_output() {
     let injected = "<pre><span data-line=\"1\">~/project$ ls -la\n</span>\
                      <span data-line=\"2\">`echo hello`\n</span>\
                      <span data-line=\"3\">plain trailing line</span></pre>";
-    let Some(markdown) = fetch_markdown(&article_html(injected), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.contains("```\n~/project$ ls -la\n`echo hello`\nplain trailing line\n```"),
-        "{context}: each line-span's content must land on its own output line, in order, and \
-         match the source text verbatim, got body:\n{body}"
-    );
-    assert!(
-        !body.lines().any(|l| l.contains('\\')),
-        "{context}: no line of fetch output should contain a backslash, since neither a \
-         direct text child nor a per-line <span> of the pre may gain a leading `~`/`` ` `` \
-         escape once that structure survives Readability extraction intact, got body:\n{body}"
+    assert_rendered_article(
+        injected,
+        "```\n~/project$ ls -la\n`echo hello`\nplain trailing line\n```",
+        context,
     );
 }
 
@@ -470,57 +443,15 @@ fn paragraph_fold_hard_break_and_table_and_list_counter_examples_converge_in_one
         </tbody></table>";
     let list = "<ul><li>lighthouse item line one<br>lighthouse item line two</li></ul>";
     let injected = format!("{fold_paragraph}{hard_break_paragraph}{table}{list}");
-    let Some(markdown) = fetch_markdown(&article_html(&injected), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    // Contract form 1 (T-FC041): the paragraph's own wrapped newline folds
-    // to a single space.
-    assert!(
-        body.contains("river bank line one river bank line two"),
-        "{context}: a newline inside a paragraph's text must fold to a single space, got \
-         body:\n{body}"
-    );
-    assert!(
-        !body.contains("river bank line one\nriver bank line two"),
-        "{context}: the source newline must not survive as a literal line break, got \
-         body:\n{body}"
-    );
-
-    // Contract form 2 (T-FC042): the paragraph's own <br> survives as a hard
-    // break (two trailing spaces then a newline).
-    assert!(
-        body.contains("bridge deck line one  \nbridge deck line two"),
-        "{context}: a <br> inside a paragraph must leave two trailing spaces before the \
-         newline it introduces, got body:\n{body}"
-    );
-
-    // Counter-example (T-FC045): the table cell's <br> loses the hard break
-    // and collapses to a run of spaces instead.
-    assert!(
-        body.contains("| Harbor | harbor cell line one   harbor cell line two |"),
-        "{context}: a <br> inside a table cell must collapse to a run of spaces, not survive \
-         as a line break, got body:\n{body}"
-    );
-    assert!(
-        !body.contains("harbor cell line one  \nharbor cell line two"),
-        "{context}: the paragraph's hard-break form must not survive inside a table cell, got \
-         body:\n{body}"
-    );
-
-    // Counter-example (T-FC046): the list item's <br> loses its trailing
-    // spaces and becomes an indented newline instead.
-    assert!(
-        body.contains("lighthouse item line one\n    lighthouse item line two"),
-        "{context}: a <br> inside a list item must leave no trailing spaces on the line \
-         before it, and the text after it must reappear indented on its own line, got \
-         body:\n{body}"
-    );
-    assert!(
-        !body.contains("lighthouse item line one  \n"),
-        "{context}: the paragraph's hard-break form must not survive inside a list item, got \
-         body:\n{body}"
+    assert_rendered_article(
+        &injected,
+        concat!(
+            "river bank line one river bank line two\n\n",
+            "bridge deck line one  \nbridge deck line two\n\n",
+            "|  |  |\n| --- | --- |\n| Harbor | harbor cell line one   harbor cell line two |\n| Note | second row keeps this a genuine data table |\n\n",
+            "*   lighthouse item line one\n    lighthouse item line two",
+        ),
+        context,
     );
 }
 
@@ -537,35 +468,10 @@ fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output
     let titled_link = "<p>See <a href=\"https://example.com/target\" title=\"My Title\">link text</a> \
          for details.</p>";
     let injected = format!("{code_with_line_anchors}{titled_link}");
-    let Some(markdown) = fetch_markdown(&article_html(&injected), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        !body.contains("__codelineno"),
-        "an empty anchor pointing only at a fragment must leave no trace of its href, \
-         got body:\n{body}"
-    );
-    assert!(
-        body.lines().any(|l| l == "    def foo():"),
-        "the first original code line and its indentation must survive with the anchor \
-         removed, got body:\n{body}"
-    );
-    assert!(
-        body.lines().any(|l| l == "        return 1"),
-        "the second original code line and its indentation must survive with the anchor \
-         removed, got body:\n{body}"
-    );
-
-    assert!(
-        body.contains("[link text](https://example.com/target)"),
-        "a titled link with link text must lose its title, leaving a bare [text](url), \
-         got body:\n{body}"
-    );
-    assert!(
-        !body.contains("My Title"),
-        "the title text must not survive anywhere in the output, got body:\n{body}"
+    assert_rendered_article(
+        &injected,
+        "```\n    def foo():\n        return 1\n```\n\nSee [link text](https://example.com/target) for details.",
+        context,
     );
 }
 

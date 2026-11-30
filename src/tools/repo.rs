@@ -1,17 +1,17 @@
 //! `Scout` repository commands: tree listing, file read, and overview.
 
-use std::io::{IsTerminal, stdin};
 use std::time::Duration;
 
 use tokio::time::timeout;
 use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
+use crate::github::format::Overview;
 use crate::github::{self, GitHubClient, PerPage, RepoRef};
 
-use super::errors::unwrap_or_degraded;
+use super::errors::OverviewList;
 use super::params::{RepoOverviewParams, RepoReadParams, RepoTreeParams};
-use super::{Scout, ScoutError, StdinResolver, read_stdin, resolve_stdin_arg, typo};
+use super::{Scout, ScoutError, input, typo};
 
 const OVERVIEW_ITEMS: PerPage = PerPage::new(5);
 const OVERVIEW_RELEASES: PerPage = PerPage::new(3);
@@ -21,13 +21,14 @@ impl Scout {
         &self,
         params: RepoTreeParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let repository = resolve_stdin_arg(params.repository, "repository", "<OWNER/REPO>").await?;
+        let [repository] =
+            input::resolve([(params.repository, "repository", "<OWNER/REPO>")]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
         info!(repository = %repository, "repo_tree");
 
-        // Reject invalid arguments before token resolution or network requests.
+        // Reject invalid paths and refs before token resolution or network requests.
         if let Some(ref p) = params.path {
             github::validate_path(p)?;
         }
@@ -67,16 +68,11 @@ impl Scout {
         &self,
         params: RepoReadParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let is_terminal = stdin().is_terminal();
-        let content = read_stdin(
-            params.repository.as_deref() == Some("-")
-                || params.path.as_deref() == Some("-")
-                || (!is_terminal && (params.repository.is_none() || params.path.is_none())),
-        )
+        let [repository, path] = input::resolve([
+            (params.repository, "repository", "<OWNER/REPO>"),
+            (params.path, "path", "<FILE_PATH>"),
+        ])
         .await?;
-        let mut resolver = StdinResolver::with_content(is_terminal, content);
-        let repository = resolver.resolve(params.repository, "repository", "<OWNER/REPO>")?;
-        let path = resolver.resolve(params.path, "path", "<FILE_PATH>")?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -130,9 +126,8 @@ impl Scout {
         };
         let raw = decode_result.text;
 
-        let total = raw.lines().count();
         let (start, end) = line_range.unwrap_or((1, None));
-        let content = github::apply_line_range(&raw, start, end);
+        let (total, content) = github::apply_line_range(&raw, start, end);
 
         let markdown =
             github::format::format_file_content(&path, total, &content, encoding_label.as_deref());
@@ -151,7 +146,8 @@ impl Scout {
         &self,
         params: RepoOverviewParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let repository = resolve_stdin_arg(params.repository, "repository", "<OWNER/REPO>").await?;
+        let [repository] =
+            input::resolve([(params.repository, "repository", "<OWNER/REPO>")]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -160,54 +156,37 @@ impl Scout {
         let github = self.github().await;
 
         // Verify repo exists first: a 404 here avoids 4 wasted parallel API calls.
-        let repo_info = github.get_repo(repo).await?;
+        let repository = github.get_repo(repo).await?;
 
-        let ((readme_content, mut degradation), issues, pulls, releases) = tokio::join!(
-            fetch_readme(github, repo),
+        let mut degradation = Degradation::default();
+        let (readme, issues, pulls, releases) = tokio::join!(
+            fetch_readme(github, repo, &mut degradation),
             github.get_issues(repo, OVERVIEW_ITEMS),
             github.get_pulls(repo, OVERVIEW_ITEMS),
             github.get_releases(repo, OVERVIEW_RELEASES),
         );
-
-        let issues =
-            unwrap_or_degraded(issues, DegradedReason::IssuesFetchFailed, &mut degradation);
-        let pulls = unwrap_or_degraded(pulls, DegradedReason::PullsFetchFailed, &mut degradation);
-        let releases = unwrap_or_degraded(
-            releases,
-            DegradedReason::ReleasesFetchFailed,
-            &mut degradation,
-        );
-
-        let mut markdown = github::format::format_overview(
-            &repo_info,
-            readme_content.as_deref(),
-            &issues,
-            &pulls,
-            &releases,
-        );
-
-        if !degradation.is_empty() {
-            markdown.push_str("\n> Note: ");
-            markdown.push_str(&degradation.notes().join(". "));
-            markdown.push_str(".\n");
-        }
-
-        let data = serde_json::json!({
-            "repository": repo_info,
-            "readme": readme_content,
-            "issues": issues,
-            "pulls": pulls,
-            "releases": releases,
-        });
-
+        let overview = Overview {
+            repository,
+            readme,
+            issues: OverviewList::Issues.items(issues, &mut degradation),
+            pulls: OverviewList::Pulls.items(pulls, &mut degradation),
+            releases: OverviewList::Releases.items(releases, &mut degradation),
+            degradation,
+        };
+        let markdown = overview.markdown();
+        let data = super::query::to_data_value(&overview, "repository overview")?;
         info!(
-            issues = issues.len(),
-            pulls = pulls.len(),
-            releases = releases.len(),
-            has_readme = readme_content.is_some(),
+            issues = overview.issues.len(),
+            pulls = overview.pulls.len(),
+            releases = overview.releases.len(),
+            has_readme = overview.readme.is_some(),
             "repo_overview complete"
         );
-        Ok(CommandOutput::with_degradation(markdown, data, degradation))
+        Ok(CommandOutput::with_degradation(
+            markdown,
+            data,
+            overview.degradation,
+        ))
     }
 }
 
@@ -265,58 +244,56 @@ async fn collect_path_candidates(
 }
 
 /// Fetch, recover the blob body and decode in one branch of the overview join.
-async fn fetch_readme(github: &GitHubClient, repo: RepoRef<'_>) -> (Option<String>, Degradation) {
-    let mut degradation = Degradation::default();
+async fn fetch_readme(
+    github: &GitHubClient,
+    repo: RepoRef<'_>,
+    degradation: &mut Degradation,
+) -> Option<String> {
+    let mut failed = |note: &str, reason| {
+        degradation.push(note.to_owned(), reason);
+        None
+    };
     let entry = match github.get_readme(repo).await {
-        Ok(r) => Some(r),
+        Ok(entry) => entry,
+        Err(github::GitHubError::NotFound(_)) => return None,
         Err(e) => {
-            if !matches!(e, github::GitHubError::NotFound(_)) {
-                warn!(%e, "failed to fetch README");
-                degradation.push(
-                    "Could not fetch README".to_owned(),
-                    DegradedReason::ReadmeFetchFailed,
-                );
-            }
-            None
+            warn!(%e, "failed to fetch README");
+            return failed("Could not fetch README", DegradedReason::ReadmeFetchFailed);
         }
     };
-
-    let encoded = match entry {
-        None => None,
-        Some(r) if r.content.as_ref().is_some_and(|c| !c.is_empty()) => r.content,
-        Some(r) => match github.get_blob(repo, &r.sha).await {
-            Ok(blob) => Some(blob.content).filter(|c| !c.is_empty()),
+    let encoded = match entry.content.filter(|body| !body.is_empty()) {
+        Some(content) => content,
+        None => match github.get_blob(repo, &entry.sha).await {
+            Ok(blob) if blob.content.is_empty() => return None,
+            Ok(blob) => blob.content,
             Err(e) => {
                 warn!(%e, "failed to fetch README blob");
-                degradation.push(
-                    "README could not be fetched".to_owned(),
+                return failed(
+                    "README could not be fetched",
                     DegradedReason::ReadmeBlobFetchFailed,
                 );
-                None
             }
         },
     };
-
-    let content = encoded.and_then(|c| match github::decode_content(&c, None) {
+    match github::decode_content(&encoded, None) {
         Ok(result) => Some(result.text),
         Err(e) => {
             warn!(%e, "failed to decode README");
-            degradation.push(
-                "README could not be decoded".to_owned(),
+            failed(
+                "README could not be decoded",
                 DegradedReason::ReadmeDecodeFailed,
-            );
-            None
+            )
         }
-    });
-    (content, degradation)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::try_spawn_mock_server;
-    use crate::tools::ScoutBuilder;
     use crate::tools::test_helpers::{mount_repo_info, scout_with_github};
+    use crate::tools::{Command, ScoutBuilder};
+    use std::array;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
 
@@ -458,170 +435,156 @@ mod tests {
         assert!(err.candidates().is_empty(), "{:?}", err.candidates());
     }
 
-    /// [T-TS032] Repo-overview excludes the PR-backed fixture from Markdown and JSON.
-    #[tokio::test]
-    async fn repo_overview_markdown_and_json_agree_on_pr_backed_issue_exclusion() {
-        let Some(server) = try_spawn_mock_server("tools::repo::t_seam_004").await else {
-            return;
-        };
-
+    /// Exercise the public command with fixed GitHub responses. Match every
+    /// query and count every request, including any unexpected blob lookup.
+    async fn run_overview(
+        readme: ResponseTemplate,
+        blob: Option<ResponseTemplate>,
+        lists: [ResponseTemplate; 3],
+    ) -> Option<CommandOutput> {
+        let server = try_spawn_mock_server("tools::repo::overview").await?;
         mount_repo_info(&server).await;
-
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo/readme"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/issues"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                {
-                    "number": 1,
-                    "title": "Real issue",
-                    "html_url": "https://github.com/owner/repo/issues/1",
-                    "labels": [],
-                    "user": null,
-                    "pull_request": null
-                },
-                {
-                    "number": 2,
-                    "title": "PR as issue",
-                    "html_url": "https://github.com/owner/repo/issues/2",
-                    "labels": [],
-                    "user": null,
-                    "pull_request": {}
-                }
-            ])))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/pulls"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/releases"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-
-        let s = scout_with_github(&server.uri(), &server.uri());
-        let params = RepoOverviewParams {
-            repository: Some("owner/repo".into()),
-        };
-
-        let result = s
-            .repo_overview(params)
-            .await
-            .expect("repo_overview should succeed against the mocked GitHub API");
-
-        assert!(result.markdown().contains("Real issue"));
-        assert!(!result.markdown().contains("PR as issue"));
-
-        let issues_json = result.data()["issues"]
-            .as_array()
-            .expect("data.issues should be a JSON array");
-        assert_eq!(
-            issues_json.len(),
-            1,
-            "JSON issues array should exclude the same PR-backed entry the Markdown \
-             Recent Issues section excludes"
-        );
-        assert_eq!(issues_json[0]["number"], 1);
-    }
-
-    /// Mock a failed issues endpoint and a missing README; return None if binding fails.
-    async fn overview_with_failed_issues(label: &str) -> Option<CommandOutput> {
-        let server = try_spawn_mock_server(label).await?;
-
-        mount_repo_info(&server).await;
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo/readme"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        // 422 rather than 500: it classifies as a data error, so the retry loop
-        // does not run and the test does not wait out two backoffs.
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/issues"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
-                "message": "boom\n\n## Injected [x](http://evil.example)"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/pulls"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/releases"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-
-        let s = scout_with_github(&server.uri(), &server.uri());
-        Some(
-            s.repo_overview(RepoOverviewParams {
+        let [issues, pulls, releases] = lists;
+        let expected_requests = 5 + usize::from(blob.is_some());
+        for (endpoint, response) in [
+            ("readme", Some(readme)),
+            ("git/blobs/readme", blob),
+            (
+                "issues?state=open&sort=updated&direction=desc&per_page=5",
+                Some(issues),
+            ),
+            (
+                "pulls?state=open&sort=updated&direction=desc&per_page=5",
+                Some(pulls),
+            ),
+            ("releases?per_page=3", Some(releases)),
+        ] {
+            if let Some(response) = response {
+                let (section, query) = endpoint
+                    .split_once('?')
+                    .map_or((endpoint, None), |(section, q)| (section, Some(q)));
+                Mock::given(method("GET"))
+                    .and(path(format!("/repos/owner/repo/{section}")))
+                    .and(move |req: &wiremock::Request| req.url.query() == query)
+                    .respond_with(response)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+        }
+        let output = scout_with_github(&server.uri(), &server.uri())
+            .run(Command::RepoOverview(RepoOverviewParams {
                 repository: Some("owner/repo".into()),
-            })
+            }))
             .await
-            .expect("a failed section degrades the overview rather than failing it"),
-        )
+            .unwrap();
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            expected_requests
+        );
+        Some(output)
     }
 
-    /// [T-TS037] Failed issues produce a fixed Markdown note, without the
-    /// backend's error text, and a typed degradation reason.
+    /// [T-TS032] [T-TS037] [T-TS038] The command returns the same filtered
+    /// issues and fixed failure notes in both output modes.
     #[tokio::test]
-    async fn repo_overview_states_a_failed_section_in_the_body() {
-        let Some(result) = overview_with_failed_issues("tools::repo::degraded_note").await else {
-            return;
-        };
-
-        assert!(
-            result
-                .markdown()
-                .lines()
-                .any(|line| line == "> Note: Could not fetch issues."),
-            "the failed section must be stated in the body, got: {}",
-            result.markdown()
-        );
-        assert!(
-            !result.markdown().contains("Injected"),
-            "the backend's error text must stay out of the body, got: {}",
-            result.markdown()
-        );
-        assert!(
-            result
-                .degraded_reasons()
-                .contains(&DegradedReason::IssuesFetchFailed),
-            "the envelope must carry the typed reason, got: {:?}",
-            result.degraded_reasons()
-        );
+    async fn repo_overview_sections_match_in_markdown_and_json() {
+        use serde_json::json;
+        let real = json!({"number":1,"title":"Real issue","html_url":"https://github.com/owner/repo/issues/1","labels":[],"user":null});
+        let mut issue = real.clone();
+        issue["pull_request"] = json!(null);
+        let pr = json!({"number":2,"title":"PR as issue","html_url":"https://github.com/owner/repo/issues/2","labels":[],"user":null,"pull_request":{}});
+        let failure = ResponseTemplate::new(422)
+            .set_body_json(json!({"message":"boom\n\n## Injected [x](http://evil.example)"}));
+        let empty = ResponseTemplate::new(200).set_body_json(json!([]));
+        let issues = ResponseTemplate::new(200).set_body_json(json!([issue, pr]));
+        let cases = [
+            (404, [issues, empty.clone(), empty.clone()], &[][..]),
+            (
+                404,
+                [failure.clone(), empty.clone(), empty],
+                &[("Could not fetch issues", "ISSUES_FETCH_FAILED")],
+            ),
+            (
+                422,
+                [failure.clone(), failure.clone(), failure],
+                &[
+                    ("Could not fetch README", "README_FETCH_FAILED"),
+                    ("Could not fetch issues", "ISSUES_FETCH_FAILED"),
+                    ("Could not fetch pull requests", "PULLS_FETCH_FAILED"),
+                    ("Could not fetch releases", "RELEASES_FETCH_FAILED"),
+                ],
+            ),
+        ];
+        for (status, lists, expected) in cases {
+            let Some(output) = run_overview(ResponseTemplate::new(status), None, lists).await
+            else {
+                return;
+            };
+            let markdown = output.markdown().to_owned();
+            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            let (notes, reasons): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
+            let healthy = notes.is_empty();
+            assert_eq!(wire["degraded"], !healthy);
+            assert_eq!(wire["notes"], json!(notes));
+            assert_eq!(
+                wire.get("degraded_reasons").cloned(),
+                (!healthy).then(|| json!(reasons))
+            );
+            assert_eq!(
+                wire["data"]["issues"],
+                if healthy { json!([real]) } else { json!([]) }
+            );
+            assert_eq!(wire["data"]["pulls"], json!([]));
+            assert_eq!(wire["data"]["releases"], json!([]));
+            assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
+            assert_eq!(markdown.contains("Real issue"), healthy);
+            assert!(!markdown.contains("PR as issue") && !markdown.contains("Injected"));
+            if healthy {
+                assert!(!markdown.contains("> Note:"));
+            } else {
+                assert!(
+                    markdown.ends_with(&format!("\n> Note: {}.\n", notes.join(". "))),
+                    "{markdown}"
+                );
+            }
+        }
     }
 
-    /// [T-TS038] Serialize repo-overview's issues failure as degraded with its reason.
     #[tokio::test]
-    async fn a_partial_failure_reaches_the_json_output_as_degraded() {
-        let Some(result) = overview_with_failed_issues("tools::repo::degraded_json").await else {
-            return;
+    async fn repo_overview_distinguishes_missing_empty_and_invalid_readme_bodies() {
+        use serde_json::json;
+        let body = |content| {
+            ResponseTemplate::new(200).set_body_json(json!({"sha":"readme","content":content}))
         };
-
-        let json = serde_json::to_value(result.into_envelope())
-            .expect("the success envelope must serialize");
-
-        assert_eq!(
-            json["degraded"],
-            serde_json::json!(true),
-            "a partial failure must set the degraded flag, got: {json}"
-        );
-        assert_eq!(
-            json["degraded_reasons"],
-            serde_json::json!(["ISSUES_FETCH_FAILED"]),
-            "the typed reason must reach the wire format, got: {json}"
-        );
+        for (entry, blob, expected) in [
+            (
+                body(None),
+                Some(ResponseTemplate::new(422)),
+                Some(("README could not be fetched", "README_BLOB_FETCH_FAILED")),
+            ),
+            (
+                body(Some("%%%")),
+                None,
+                Some(("README could not be decoded", "README_DECODE_FAILED")),
+            ),
+            (body(Some("")), Some(body(Some(""))), None),
+        ] {
+            let lists = array::from_fn(|_| ResponseTemplate::new(200).set_body_json(json!([])));
+            let Some(output) = run_overview(entry, blob, lists).await else {
+                return;
+            };
+            assert!(!output.markdown().contains("## README"));
+            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
+            assert_eq!(wire["degraded"], expected.is_some());
+            if let Some((note, reason)) = expected {
+                assert_eq!(wire["notes"], json!([note]));
+                assert_eq!(wire["degraded_reasons"], json!([reason]));
+            } else {
+                assert_eq!(wire["notes"], json!([]));
+                assert!(wire.get("degraded_reasons").is_none());
+            }
+        }
     }
 }

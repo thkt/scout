@@ -1,6 +1,6 @@
 //! Slack `<@UID>` mention parsing and display-name substitution.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A `<@UID>` or `<@UID|label>` mention span within a text.
 struct MentionSpan<'a> {
@@ -46,19 +46,9 @@ fn parse_mentions(text: &str) -> Vec<MentionSpan<'_>> {
     spans
 }
 
-/// Append mention IDs from `text` to `out` in first-occurrence order, skipping
-/// any already in `seen`. Sharing `seen` across calls (and with an author pass)
-/// dedupes a dual-role ID so it consumes a single lookup slot.
-pub(in crate::slack) fn collect_mention_ids_ordered(
-    text: &str,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<String>,
-) {
-    for span in parse_mentions(text) {
-        if seen.insert(span.user_id.to_owned()) {
-            out.push(span.user_id.to_owned());
-        }
-    }
+/// User IDs in the order their mention tokens appear in this message.
+pub(in crate::slack) fn mention_ids(text: &str) -> impl Iterator<Item = &str> {
+    parse_mentions(text).into_iter().map(|span| span.user_id)
 }
 
 /// Look up a display name for `user_id`, treating an empty value as a failed

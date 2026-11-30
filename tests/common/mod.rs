@@ -7,49 +7,19 @@
 #![allow(dead_code)]
 
 use std::env;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::io::{Read, Write};
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Keep unavailable-loopback policy consistent with `src/test_support.rs`: warn
-/// and skip, or panic when SCOUT_NETWORK_TESTS requires actual assertions.
-/// Use stderr because integration tests install no tracing subscriber.
-/// Explicit parameters allow testing the guard without a real bind failure.
-pub(crate) fn guard_loopback_bind(
-    test_name: &str,
-    bind_result: io::Result<TcpListener>,
-    force: bool,
-) -> Option<TcpListener> {
-    match bind_result {
-        Ok(listener) => Some(listener),
-        Err(e) => {
-            if force {
-                panic!(
-                    "[network-guard] {test_name}: bind failed and SCOUT_NETWORK_TESTS is set: {e}"
-                );
-            }
-            eprintln!("[network-guard] {test_name}: loopback bind unavailable, early return");
-            None
-        }
-    }
-}
+#[path = "../../src/test_support/loopback.rs"]
+mod loopback;
 
-fn bind_loopback(test_name: &str) -> Option<TcpListener> {
-    let force = env::var("SCOUT_NETWORK_TESTS").is_ok();
-    guard_loopback_bind(test_name, TcpListener::bind("127.0.0.1:0"), force)
-}
-
-/// After binding, address lookup failure must panic even under
-/// SCOUT_NETWORK_TESTS; it is not an unavailable-bind skip.
-fn addr_and_counter(listener: &TcpListener) -> (SocketAddr, Arc<AtomicUsize>) {
-    let addr = listener
-        .local_addr()
-        .expect("a bound listener reports its address");
-    (addr, Arc::new(AtomicUsize::new(0)))
+// Integration binaries install no tracing subscriber.
+fn warn_loopback_skip(test_name: &str) {
+    eprintln!("[network-guard] {test_name}: loopback bind unavailable, early return");
 }
 
 pub(crate) fn scout() -> Command {
@@ -78,32 +48,13 @@ pub(crate) fn spawn_mock_proxy(
     delay: Duration,
     body: &[u8],
 ) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
-    let listener = bind_loopback("spawn_mock_proxy")?;
-    let (addr, connection_count) = addr_and_counter(&listener);
-    let counter = Arc::clone(&connection_count);
-    let body = body.to_vec();
-    let handle = thread::spawn(move || {
-        loop {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            counter.fetch_add(1, Ordering::SeqCst);
-            // Read once to wait for request data before replying; unread bytes may remain.
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            if !delay.is_zero() {
-                thread::sleep(delay);
-            }
-            let mut response = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            )
-            .into_bytes();
-            response.extend_from_slice(&body);
-            let _ = stream.write_all(&response);
-        }
-    });
-    Some((format!("http://{addr}"), connection_count, handle))
+    let mut response = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend_from_slice(body);
+    serve_proxy("spawn_mock_proxy", response, delay, true)
 }
 
 /// One-shot proxy writing response bytes verbatim, including framing or
@@ -112,21 +63,41 @@ pub(crate) fn spawn_mock_proxy(
 pub(crate) fn spawn_mock_proxy_raw_response(
     raw_response: &[u8],
 ) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
-    let listener = bind_loopback("spawn_mock_proxy_raw_response")?;
-    let (addr, connection_count) = addr_and_counter(&listener);
-    let counter = Arc::clone(&connection_count);
-    let raw_response = raw_response.to_vec();
+    serve_proxy(
+        "spawn_mock_proxy_raw_response",
+        raw_response.to_vec(),
+        Duration::ZERO,
+        false,
+    )
+}
+
+fn serve_proxy(
+    name: &str,
+    response: Vec<u8>,
+    delay: Duration,
+    repeat: bool,
+) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
+    let listener = loopback::bind_loopback(name)?;
+    let addr = listener
+        .local_addr()
+        .expect("a bound listener reports its address");
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&count);
     let handle = thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        counter.fetch_add(1, Ordering::SeqCst);
-        // Read once to wait for request data before replying; unread bytes may remain.
-        let mut buf = [0u8; 4096];
-        let _ = stream.read(&mut buf);
-        let _ = stream.write_all(&raw_response);
+        while let Ok((mut stream, _)) = listener.accept() {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf);
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            let _ = stream.write_all(&response);
+            if !repeat {
+                break;
+            }
+        }
     });
-    Some((format!("http://{addr}"), connection_count, handle))
+    Some((format!("http://{addr}"), count, handle))
 }
 
 /// Restore PATH for OS proxy lookup and forward coverage; other shell state stays cleared.

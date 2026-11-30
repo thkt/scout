@@ -1,7 +1,6 @@
 //! SSRF defense-in-depth: URL validation and DNS pre-check.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -35,8 +34,7 @@ pub(crate) enum EgressMode {
     Proxied(String),
 }
 
-/// Detect the egress mode from an environment map (data in, data out — never
-/// reads process env, so callers control the inputs and tests stay pure).
+/// Look up just the proxy settings so startup leaves unrelated credentials unread.
 ///
 /// Reads the same proxy vars reqwest users set. Precedence as pinned by the
 /// egress test scenarios: `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`,
@@ -49,7 +47,7 @@ pub(crate) enum EgressMode {
 /// A present-but-empty value counts as unset, matching reqwest: `Proxy::all("")`
 /// is a relative-URL parse error, so treating it as `Proxied("")` would fail
 /// client construction and take down every command, not just proxied fetches.
-pub(crate) fn detect_egress_mode(env: &HashMap<String, String>) -> EgressMode {
+pub(crate) fn detect_egress_mode(mut lookup: impl FnMut(&str) -> Option<String>) -> EgressMode {
     for key in [
         "HTTPS_PROXY",
         "https_proxy",
@@ -58,8 +56,8 @@ pub(crate) fn detect_egress_mode(env: &HashMap<String, String>) -> EgressMode {
         "ALL_PROXY",
         "all_proxy",
     ] {
-        if let Some(url) = env.get(key).filter(|u| !u.trim().is_empty()) {
-            return EgressMode::Proxied(url.clone());
+        if let Some(url) = lookup(key).filter(|u| !u.trim().is_empty()) {
+            return EgressMode::Proxied(url);
         }
     }
     EgressMode::Direct

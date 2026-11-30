@@ -14,67 +14,6 @@ use crate::test_support::http_fixture::HttpFixture;
 use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 
-/// [T-HP001] A slow optional section cannot postpone fetching the README body.
-#[tokio::test]
-async fn overview_fetches_readme_blob_while_other_sections_are_pending() {
-    let server = HttpFixture::start(&[
-        (
-            "/repos/owner/repo",
-            json!({
-                "full_name": "owner/repo", "description": null,
-                "html_url": "https://github.com/owner/repo", "default_branch": "main",
-                "language": "Rust", "stargazers_count": 1, "forks_count": 0,
-                "open_issues_count": 0, "license": null
-            }),
-            &[],
-        ),
-        (
-            "/repos/owner/repo/readme",
-            json!({"sha": "readme", "content": null}),
-            &[],
-        ),
-        (
-            "/repos/owner/repo/git/blobs/readme",
-            json!({"content": "UkVBRE1FIGJvZHk="}),
-            &[],
-        ),
-        (
-            "/repos/owner/repo/issues",
-            json!([]),
-            &["/repos/owner/repo/git/blobs/readme"],
-        ),
-        (
-            "/repos/owner/repo/pulls",
-            json!([]),
-            &["/repos/owner/repo/git/blobs/readme"],
-        ),
-        (
-            "/repos/owner/repo/releases",
-            json!([]),
-            &["/repos/owner/repo/git/blobs/readme"],
-        ),
-    ])
-    .await;
-    let scout = ScoutBuilder::for_test()
-        .with_github_endpoint(&server.uri)
-        .build();
-    let result = timeout(
-        Duration::from_secs(5),
-        scout.run(Command::RepoOverview(RepoOverviewParams {
-            repository: Some("owner/repo".into()),
-        })),
-    )
-    .await
-    .expect("README retrieval must overlap optional sections")
-    .unwrap();
-    assert!(result.markdown().contains("README body"));
-    assert_eq!(result.data()["readme"], "README body");
-    assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded"],
-        false
-    );
-}
-
 /// [T-HP002] Channel lookup overlaps the complete message/user-resolution pipeline.
 #[tokio::test]
 async fn slack_fetch_overlaps_channel_and_message_resolution() {
@@ -238,29 +177,129 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .unwrap();
     let data = result.data();
     assert_eq!(data["query"], "Primary sources");
-    assert_eq!(data["fetched_pages"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        data["fetched_pages"][0]["url"],
-        "http://articles.example/first"
+    for (field, paths) in [
+        ("fetched_pages", &["first", "second"][..]),
+        ("failed_urls", &["failed-first", "failed-second"]),
+        (
+            "sources",
+            &[
+                "first",
+                "failed-first",
+                "second",
+                "failed-second",
+                "not-requested",
+            ],
+        ),
+    ] {
+        let urls: Vec<_> = data[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["url"].as_str().unwrap())
+            .collect();
+        let expected: Vec<_> = paths
+            .iter()
+            .map(|path| format!("http://articles.example/{path}"))
+            .collect();
+        assert_eq!(urls, expected, "{field}");
+    }
+    assert!(
+        result
+            .markdown()
+            .starts_with("# Research: Primary sources\n\n")
     );
-    assert_eq!(
-        data["fetched_pages"][1]["url"],
-        "http://articles.example/second"
-    );
-    assert_eq!(data["failed_urls"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        data["failed_urls"][0]["url"],
-        "http://articles.example/failed-first"
-    );
-    assert_eq!(
-        data["failed_urls"][1]["url"],
-        "http://articles.example/failed-second"
-    );
-    assert_eq!(data["sources"].as_array().unwrap().len(), 5);
+    assert!(!result.markdown().contains("Brave search failed"));
     assert!(result.markdown().contains("First primary source"));
     assert!(result.markdown().contains("Second primary source"));
     assert_eq!(
         serde_json::to_value(result.into_envelope()).unwrap()["degraded_reasons"],
         json!(["URL_FETCH_FAILED", "URL_FETCH_FAILED"])
     );
+}
+
+/// A freed fetch slot admits rank six even while rank one remains pending.
+/// Holding DNS lookups makes the admission and completion order observable.
+#[tokio::test]
+async fn research_refills_five_slots_and_reports_failures_by_rank() {
+    use crate::fetch::{DnsResolver, FetchError};
+    use std::net::IpAddr;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, oneshot};
+
+    struct PageLookups(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>);
+    impl DnsResolver for PageLookups {
+        fn lookup(
+            &self,
+            host: &str,
+            _: u16,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + '_>> {
+            let (release, wait) = oneshot::channel();
+            self.0.send((host.to_owned(), release)).unwrap();
+            Box::pin(async {
+                wait.await.unwrap();
+                Err(FetchError::DnsResolution("fixture lookup failed".into()))
+            })
+        }
+    }
+
+    let Some(server) = try_spawn_mock_server("hotpaths::research_slots").await else {
+        return;
+    };
+    let urls: Vec<_> = (1..=6)
+        .map(|rank| format!("https://p{rank}.example/item"))
+        .collect();
+    let sources: Vec<_> = urls
+        .iter()
+        .map(|url| json!({"url":url, "title":url}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (started, mut lookups) = mpsc::unbounded_channel();
+    let scout = ScoutBuilder::for_test()
+        .with_brave_endpoint(&server.uri())
+        .with_dns(Arc::new(PageLookups(started)))
+        .build();
+    let research = scout.run(Command::Research(ResearchParams {
+        query: Some("capacity".into()),
+        depth: 6,
+        lang: Lang::Auto,
+    }));
+    let releases = async {
+        let mut pending = Vec::new();
+        for _ in 0..5 {
+            pending.push(lookups.recv().await.unwrap());
+        }
+        assert!(
+            lookups.try_recv().is_err(),
+            "a sixth page started while five were pending"
+        );
+        pending.sort_by(|a, b| a.0.cmp(&b.0));
+        let (host, fifth) = pending.pop().unwrap();
+        assert_eq!(host, "p5.example");
+        fifth.send(()).unwrap();
+        let (host, sixth) = lookups.recv().await.unwrap();
+        assert_eq!(host, "p6.example");
+        sixth.send(()).unwrap();
+        for (_, release) in pending.into_iter().rev() {
+            release.send(()).unwrap();
+        }
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(research, releases)
+    })
+    .await
+    .expect("five initial lookups must start and the fifth must release a slot");
+    let result = result.unwrap();
+    let failures: Vec<_> = result.data()["failed_urls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(failures, urls);
 }

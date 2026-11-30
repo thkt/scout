@@ -72,6 +72,12 @@ Chosen option: Option A, because public CLI contract として一貫した class
 >
 > **README 404 silent の意図的選択**: 「README が存在しない repo」は scout として degraded ではない (overview は他フィールドだけで成立)。404 を silent にすることで、README 不在が `degraded` を立てないようにする。代わりに JSON consumer は `data.readme` が null か否かで「README の有無」を直接判別可能 (404 と fetch error の区別は `degraded_reasons` の `ReadmeFetchFailed` の有無で行う)。403 等の non-404 4xx は `ReadmeFetchFailed` で集約しており、status code 別の細分は当面 scope 外。
 
+### Slack パーマリンクの通知（2026-11-30）
+
+上の8月7日の記録は当時の実装を示す。現在は Slack クライアントが、返信のページ上限、ユーザーの検索件数の上限、名前解決の失敗の順に、該当する理由と注記を `Degradation` に追加する。ユーザーとチャンネルの両方で名前解決に失敗しても `SlackLookupFailed` は1件である。この結果を `SlackFetchOutcome` が Markdown とともに返す。[Slack クライアント](../../src/slack/client.rs)
+
+`fetch_slack` は本文をサイズ上限で切ってから、上の注記を frontmatter の直後に挿入する。本文を切った場合は、末尾に打ち切り位置を表示し、JSON の注記と理由の末尾に `SlackOutputTruncated` に対応する項目を加える。JSON の `data.markdown` と通常出力の Markdown は同じ本文になる。[取得結果の組み立て](../../src/tools/query.rs)・[旧版との比較](../audit/2026-11-30-slack-permalink-contracts.md)
+
 ### Consequences
 
 - Good, because CLI script が exit code で retry/fail-fast 判断可能、ADR-0002 contract が enforced される
@@ -159,4 +165,4 @@ README 404 の項が `degraded` を「abnormal なときだけ立てる」契約
 
 - `DegradedReason` は 14 variants (`src/envelope.rs`)。本文の「実装後 12 variants」はそれより前の数である
 - 本文が挙げる 3 つの sibling constructor のうち `unknown()` は存在しない。`ErrorCode::Unknown` は `src/classify.rs` の `Classification::new(ErrorCode::Unknown)` から作られ、`ScoutError` 側の constructor は `internal_bug()` と `io_error()` の 2 つである
-- `degraded` を算出するのは `src/envelope.rs` の `CommandOutput::into_envelope` で、`with_degradation` は notes と reasons を積むだけである
+- 2026-11-30 の統合後は、`CommandOutput::with_degradation` が notes と reasons から `degraded` を決め、完成した `SuccessEnvelope` を保持する。`into_envelope` はそれを返す。

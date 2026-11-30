@@ -7,12 +7,11 @@ use std::fmt::Write;
 use std::iter::repeat_n;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde::Deserialize;
 use tracing::{debug, warn};
 
 use super::{SlackUrl, resolved_display_name, substitute_mentions};
-use crate::markdown::{report_parser_input, truncation_note};
+use crate::markdown::{observe_report_fences, truncation_note};
 use crate::yaml::{neutralize_yaml_markers, write_yaml_str};
 
 #[derive(Deserialize)]
@@ -149,53 +148,13 @@ struct SlackFences {
 /// Observe closes and the dangling opener together on the normalized input.
 /// Offsets remain valid when lone CR and closing tabs are emitted as spaces/LF.
 fn observe_slack_fences(body: &str) -> SlackFences {
-    let parsed = report_parser_input(body);
-    let mut fences = SlackFences {
-        closes: Vec::new(),
-        dangling: None,
-    };
-    let mut depth = 0;
-    for (event, range) in Parser::new(&parsed).into_offset_iter() {
-        match event {
-            Event::Start(tag) => {
-                if depth == 0 && matches!(tag, Tag::CodeBlock(CodeBlockKind::Fenced(_))) {
-                    let block = &parsed[range.clone()];
-                    let opener = block.trim_start_matches(' ');
-                    let marker = opener.as_bytes()[0];
-                    let width = opener.bytes().take_while(|&b| b == marker).count();
-                    let close = block.split_once('\n').and_then(|(_, rest)| {
-                        let line = rest.lines().last()?;
-                        let indent = line.bytes().take_while(|&b| b == b' ').count();
-                        let trimmed = &line[indent..];
-                        let close_width = trimmed.bytes().take_while(|&b| b == marker).count();
-                        if indent > 3
-                            || close_width < width
-                            || !trimmed[close_width..].trim_matches([' ', '\r']).is_empty()
-                        {
-                            return None;
-                        }
-                        let end = range.end
-                            - usize::from(block.ends_with('\n'))
-                            - usize::from(block.ends_with("\r\n"));
-                        Some(end - line.len()..end)
-                    });
-                    if let Some(close) = close {
-                        if body[close.clone()].contains('\t') {
-                            fences.closes.push(close);
-                        }
-                    } else {
-                        let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                        fences.dangling = Some((start, char::from(marker), width));
-                        break;
-                    }
-                }
-                depth += 1;
-            }
-            Event::End(_) => depth -= 1,
-            _ => {}
+    let mut closes = Vec::new();
+    let dangling = observe_report_fences(body, |close| {
+        if body[close.clone()].contains('\t') {
+            closes.push(close);
         }
-    }
-    fences
+    });
+    SlackFences { closes, dangling }
 }
 
 /// Rewrite observed closing delimiters only, preserving code and prose tabs.
