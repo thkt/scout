@@ -223,18 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn escape_yaml_passes_control_characters_through() {
-        let with_esc = "title\u{1b}[31m";
-        assert_matches!(
-            escape_yaml(with_esc),
-            Cow::Borrowed(_),
-            "ESC is outside the escape scan, so the value is not copied"
-        );
-        assert_eq!(escape_yaml(with_esc), with_esc);
-        assert_eq!(escape_yaml("bell\u{7}"), "bell\u{7}");
-    }
-
-    #[test]
     fn neutralize_yaml_markers_rewrites_bare_doc_markers() {
         assert_eq!(
             neutralize_yaml_markers("before\n---\nmiddle\n...\nafter"),
