@@ -75,7 +75,7 @@ pub(crate) struct SlackClient {
     rng: Arc<dyn Rng>,
     /// Test-only escape hatch for wiremock servers on `http://127.0.0.1`.
     /// Production constructors leave this `false` so `api_get_once` always
-    /// runs `validate_https`; only `with_base_url` opts in.
+    /// runs `validate_https`; only `with_base_url` and `at_base_url` opt in.
     #[cfg(test)]
     skip_https_check: bool,
 }
@@ -154,6 +154,13 @@ impl SlackClient {
             rng: Arc::new(FastrandRng),
             skip_https_check: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.to_owned();
+        self.skip_https_check = true;
+        self
     }
 
     pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {

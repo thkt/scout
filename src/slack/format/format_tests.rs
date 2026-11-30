@@ -127,22 +127,118 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
 fn message_fences_preserve_reply_boundaries() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
+    struct FenceCase {
+        text: &'static str,
+        code_contains: &'static [&'static str],
+        code_excludes: &'static [&'static str],
+        prose_contains: &'static [&'static str],
+        body_contains: &'static [&'static str],
+        source_kept_verbatim: bool,
+    }
+    const NONE: &[&str] = &[];
+    const TABBED_CODE_EXCLUDES: &[&str] = &["```\t", "~~~~~\t"];
+    let cases = [
+        FenceCase {
+            text: "```rust\nlet x = 1;",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "~~~~\nlet x = 1;\n~~~",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "`````rust\nlet x = 1;\n```",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: true,
+        },
+        FenceCase {
+            text: "```rust\nlet x = 1;\n```",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: true,
+        },
+        FenceCase {
+            text: "~~~rust\nlet x = 1;\n~~~",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: true,
+        },
+        FenceCase {
+            text: "```rust\nlet x = 1;\n\tdata\t\n```\t",
+            code_contains: &["\tdata\t\n"],
+            code_excludes: TABBED_CODE_EXCLUDES,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "```rust\nlet x = 1;\r```\t",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: NONE,
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "~~~rust\rlet x = 1;\r---\r...\r~~~\t\rafter close",
+            code_contains: &["***"],
+            code_excludes: &["---"],
+            prose_contains: &["after close"],
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "```rust\r\nlet x = 1;\r\n```\t\r\nafter close",
+            code_contains: NONE,
+            code_excludes: NONE,
+            prose_contains: &["after close"],
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "````rust\nlet x = 1;\n```\t\n````\t\nafter close\t",
+            code_contains: &["```\t\n"],
+            code_excludes: NONE,
+            prose_contains: &["after close"],
+            body_contains: &["after close\t"],
+            source_kept_verbatim: false,
+        },
+        FenceCase {
+            text: "~~~~rust\nlet x = 1;\n\tdata\t\n ~~~~~\t \t\nafter close",
+            code_contains: &["\tdata\t\n"],
+            code_excludes: TABBED_CODE_EXCLUDES,
+            prose_contains: &["after close"],
+            body_contains: NONE,
+            source_kept_verbatim: false,
+        },
+    ];
+    let authors = [
+        ("reply-author", "reply-author"),
+        ("```", "```"),
+        ("~~~", "~~~"),
+        ("evil\n```\n---", "evil ``` ***"),
+    ];
+
     let url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
         .expect("URL fixture should parse");
-    for text in [
-        "```rust\nlet x = 1;",
-        "~~~~\nlet x = 1;\n~~~",
-        "`````rust\nlet x = 1;\n```",
-        "```rust\nlet x = 1;\n```",
-        "~~~rust\nlet x = 1;\n~~~",
-        "```rust\nlet x = 1;\n\tdata\t\n```\t",
-        "```rust\nlet x = 1;\r```\t",
-        "~~~rust\rlet x = 1;\r---\r...\r~~~\t\rafter close",
-        "```rust\r\nlet x = 1;\r\n```\t\r\nafter close",
-        "````rust\nlet x = 1;\n```\t\n````\t\nafter close\t",
-        "~~~~rust\nlet x = 1;\n\tdata\t\n ~~~~~\t \t\nafter close",
-    ] {
-        for author in ["reply-author", "```", "~~~", "evil\n```\n---"] {
+    for case in &cases {
+        let text = case.text;
+        for (author, visible_author) in authors {
             let first = ResolvedMessage {
                 author: "parent".into(),
                 text: text.into(),
@@ -174,59 +270,65 @@ fn message_fences_preserve_reply_boundaries() {
                     _ => {}
                 }
             }
+
             assert!(
                 prose.contains("reply body"),
-                "reply body must be outside code: {author:?}, {text:?}"
+                "reply body must be outside code: {text:?} {author:?}"
             );
-            assert!(prose.contains("last-author (3.000001):") && prose.contains("last body"));
+            assert!(
+                prose.contains("last-author (3.000001):") && prose.contains("last body"),
+                "last reply label and body must be outside code: {text:?} {author:?}"
+            );
             assert!(
                 prose.contains("(2.000001):"),
-                "timestamp must remain outside code"
+                "timestamp must remain outside code: {text:?} {author:?}"
             );
-            let expected_author = if author == "evil\n```\n---" {
-                "evil ``` ***"
-            } else {
-                author
-            };
             assert!(
-                prose.contains(expected_author),
-                "display name must remain visible"
+                prose.contains(visible_author),
+                "display name {visible_author:?} must remain visible: {text:?} {author:?}"
             );
-            assert!(code.contains("let x = 1;"));
-            if text.contains("data") {
-                assert!(code.contains("\tdata\t\n"), "code tabs must be preserved");
-                assert!(!code.contains("```\t") && !code.contains("~~~~~\t"));
-            }
-            if text.starts_with("````rust\n") {
-                assert!(
-                    code.contains("```\t\n"),
-                    "a short decoy close must retain its tab"
-                );
-                assert!(
-                    body.contains("after close\t"),
-                    "prose tabs must be preserved"
-                );
-            }
-            if text.contains("after close") {
-                assert!(
-                    prose.contains("after close"),
-                    "prose after a close must stay prose"
-                );
-            }
+            assert!(
+                code.contains("let x = 1;"),
+                "message code must stay inside code: {text:?} {author:?}"
+            );
             assert!(
                 !body.lines().any(|line| line == "..."),
-                "normalization must not expose YAML end markers"
+                "normalization must not expose YAML end markers: {text:?} {author:?}"
             );
-            if text.contains("\r---\r") {
+            assert!(
+                !code.contains("reply body") && !code.contains("last-author"),
+                "replies must not be absorbed into code: {text:?} {author:?}"
+            );
+
+            for fragment in case.code_contains {
                 assert!(
-                    code.contains("***"),
-                    "CR-delimited YAML markers must be neutralized"
+                    code.contains(fragment),
+                    "code must contain {fragment:?}: {text:?} {author:?}"
                 );
-                assert!(!code.contains("---"));
             }
-            assert!(!code.contains("reply body") && !code.contains("last-author"));
-            if text.ends_with("```") || text.ends_with("~~~rust\nlet x = 1;\n~~~") {
-                assert!(body.starts_with(text), "closed source must be preserved");
+            for fragment in case.code_excludes {
+                assert!(
+                    !code.contains(fragment),
+                    "code must not contain {fragment:?}: {text:?} {author:?}"
+                );
+            }
+            for fragment in case.prose_contains {
+                assert!(
+                    prose.contains(fragment),
+                    "prose must contain {fragment:?}: {text:?} {author:?}"
+                );
+            }
+            for fragment in case.body_contains {
+                assert!(
+                    body.contains(fragment),
+                    "body must contain {fragment:?}: {text:?} {author:?}"
+                );
+            }
+            if case.source_kept_verbatim {
+                assert!(
+                    body.starts_with(text),
+                    "closed source must be preserved: {text:?} {author:?}"
+                );
             }
         }
     }
@@ -243,7 +345,12 @@ fn truncated_slack_fences_keep_note_outside_code_and_bound_closure() {
         Cow::Borrowed(_)
     ));
     assert_eq!(truncate_slack_output(closed, closed.len()), closed);
-    for (marker, width) in [('`', 3), ('~', 5), ('`', 90_000), ('~', 100_001)] {
+    for (marker, width, expect_closed) in [
+        ('`', 3, true),
+        ('~', 5, true),
+        ('`', 90_000, false),
+        ('~', 100_001, false),
+    ] {
         let fence = marker.to_string().repeat(width);
         for source in [
             format!("metadata\n\n{fence}\n{}\n{fence}\n", "éé\n".repeat(32_000)),
@@ -279,13 +386,13 @@ fn truncated_slack_fences_keep_note_outside_code_and_bound_closure() {
                 }
             }
             assert!(note_in_prose);
-            if width < 10 && source.contains("let x = 1;") {
+            if expect_closed && source.contains("let x = 1;") {
                 assert_eq!(
                     code, "\tlet x = 1;\t\n",
                     "only source code belongs in the block"
                 );
             }
-            if width < 10 {
+            if expect_closed {
                 assert!(
                     retained.contains("éé") || retained.contains("let x = 1;"),
                     "retain primary-source code when closure fits"

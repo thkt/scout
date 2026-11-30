@@ -307,27 +307,76 @@ async fn slack_client_resolves_its_token_through_the_secret_source() {
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
 }
 
-/// [T-SB011] `repo-overview` and a non-Slack `fetch` never ask for a secret, so
-/// they never run the Keychain lookup.
+/// [T-SB011] `repo-overview` and a non-Slack `fetch` that both succeed never
+/// ask for a secret, so they never run the Keychain lookup.
 #[tokio::test]
 async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
+    let Some(server) = try_spawn_mock_server("tools::builder_no_secret").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "text/html")
+                .set_body_string(
+                    "<html><body><h1>Plain Article</h1><p>plain page body long enough to \
+                     clear the thin-body and thin-extract thresholds so the JS rendering \
+                     fallback path is never taken in this fetch test.</p></body></html>",
+                ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    super::test_helpers::mount_repo_info(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/repos/owner/repo/readme"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    for endpoint in [
+        "/repos/owner/repo/issues",
+        "/repos/owner/repo/pulls",
+        "/repos/owner/repo/releases",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+    }
+
+    let fetch_http = test_client_builder()
+        .redirect(Policy::none())
+        .proxy(Proxy::all(server.uri()).expect("proxy url"))
+        .build()
+        .unwrap();
     let (source, asked) = RecordingSecretSource::new(Some("unused"));
     let scout = ScoutBuilder::for_test()
         .with_secret_source(source)
-        .with_dns(Arc::new(StaticDnsResolver::single("10.0.0.1")))
-        .with_github_endpoint("http://127.0.0.1:1")
+        .with_fetch_http(fetch_http)
+        .with_egress(EgressMode::Proxied(server.uri()))
+        .with_github_endpoint(&server.uri())
         .build();
 
-    let _ = scout
+    let fetched = scout
         .run(Command::Fetch(FetchParams::for_test(
-            "https://example.com/page",
+            "http://example.com/page",
         )))
-        .await;
-    let _ = scout
+        .await
+        .expect("a non-Slack fetch must succeed without a secret");
+    assert!(
+        fetched.markdown().contains("plain page body"),
+        "fetch must return the page body, got: {}",
+        fetched.markdown()
+    );
+    let overview = scout
         .run(Command::RepoOverview(RepoOverviewParams {
             repository: Some("owner/repo".into()),
         }))
-        .await;
+        .await
+        .expect("repo-overview must succeed without a secret");
+    assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");
 
     assert!(
         asked_names(&asked).is_empty(),

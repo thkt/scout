@@ -183,7 +183,22 @@ mod tests {
 
         assert!(!result.used_raw_fallback);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
-        assert!(result.byline.is_some());
+        assert_eq!(result.byline.as_deref(), Some("By John Doe"));
+        assert!(
+            result.content_html.contains("ownership system"),
+            "article text must be extracted, got: {}",
+            result.content_html
+        );
+        assert!(
+            !result.content_html.contains("Navigation links here"),
+            "nav text must be dropped, got: {}",
+            result.content_html
+        );
+        assert!(
+            !result.content_html.contains("Site footer"),
+            "footer text must be dropped, got: {}",
+            result.content_html
+        );
     }
 
     /// [T-FX002]

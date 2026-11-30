@@ -122,7 +122,7 @@ pub(crate) struct BraveClient {
     rng: Arc<dyn Rng>,
     /// Test-only escape hatch for wiremock servers on `http://127.0.0.1`.
     /// Production constructors leave this `false` so `send_request` always
-    /// runs `validate_https`; only `with_base_url` opts in.
+    /// runs `validate_https`; only `with_base_url` and `at_base_url` opt in.
     #[cfg(test)]
     skip_https_check: bool,
 }
@@ -173,6 +173,19 @@ impl BraveClient {
             rng: Arc::new(FastrandRng),
             skip_https_check: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_base_url(self, base_url: &str) -> Self {
+        let mut client = self.at_base_url_enforcing_https(base_url);
+        client.skip_https_check = true;
+        client
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_base_url_enforcing_https(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.to_owned();
+        self
     }
 
     pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
