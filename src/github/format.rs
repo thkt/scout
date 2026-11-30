@@ -72,7 +72,7 @@ pub(crate) fn format_file_content(
 }
 
 /// Fence API-provided paths without escaping: escaped paths would break repo-read.
-/// `parse_repo` and `validate_ref` reject link syntax in header inputs.
+/// `parse_repo` and `GitRef::parse` reject link syntax in header inputs.
 pub(crate) fn format_tree(
     repo: RepoRef<'_>,
     ref_: &str,

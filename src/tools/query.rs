@@ -10,6 +10,7 @@ use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
+use crate::fetch::converter::PageDegradation;
 use crate::fetch::{FetchError, FetchOptions, RedactedLogUrl, fetch_image, fetch_page};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
@@ -83,21 +84,16 @@ impl Scout {
         let markdown = format_fetch_output(&result);
         let data = to_data_value(&result, "fetch result")?;
         let mut degradation = Degradation::default();
-        if result.used_raw_fallback() {
-            degradation.push(
-                String::from(
-                    "Readability extraction failed; raw page conversion was used instead.",
-                ),
-                DegradedReason::ReadabilityFallback,
-            );
-        }
-        if result.decode_uncertain() {
-            degradation.push(
-                String::from(
-                    "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source.",
-                ),
-                DegradedReason::DecodeUncertain,
-            );
+        for page_degradation in result.degradations() {
+            let note = match page_degradation {
+                PageDegradation::RawFallback => {
+                    "Readability extraction failed; raw page conversion was used instead."
+                }
+                PageDegradation::DecodeUncertain => {
+                    "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source."
+                }
+            };
+            degradation.push(String::from(note), page_degradation.reason());
         }
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }
@@ -162,10 +158,7 @@ impl Scout {
                 timeout_secs = fetch_timeout.as_secs(),
                 "fetch timed out"
             );
-            Err(FetchError::Timeout(format!(
-                "no response within {}s",
-                fetch_timeout.as_secs()
-            )))
+            Err(FetchError::no_response_within(fetch_timeout))
         })
     }
 
@@ -250,10 +243,7 @@ impl Scout {
                     timeout_secs = research_timeout.as_secs(),
                     "research timed out"
                 );
-                ScoutError::timeout(format!(
-                    "research timed out after {}s",
-                    research_timeout.as_secs()
-                ))
+                ScoutError::timeout("research", research_timeout)
             })?;
         let report = match result {
             Ok(report) => report,

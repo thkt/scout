@@ -1,8 +1,6 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use reqwest::Proxy;
-use reqwest::redirect::Policy;
 use serde::ser::Error as _;
 
 use super::query::to_data_value;
@@ -11,7 +9,7 @@ use super::*;
 use crate::envelope::ErrorCode;
 use crate::fetch::converter::plain_text_result;
 use crate::search::Lang;
-use crate::test_support::{mount_get, test_client_builder, try_spawn_mock_server};
+use crate::test_support::{mount_get, try_spawn_mock_server};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -315,15 +313,9 @@ async fn fetch_and_research_handle_the_same_announced_search_endpoint() {
         1,
     )
     .await;
-    let client = test_client_builder()
-        .redirect(Policy::none())
-        .proxy(Proxy::all(server.uri()).unwrap())
-        .build()
-        .unwrap();
     let scout = ScoutBuilder::for_test()
         .with_brave_endpoint(&server.uri())
         .with_egress(EgressMode::Proxied(server.uri()))
-        .with_fetch_http(client)
         .build();
 
     let title = "---\ntitle: \"Scout Test\"\n";

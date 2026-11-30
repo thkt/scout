@@ -33,7 +33,11 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
 
     let client = GitHubClient::with_base_url(test_client(), &server.uri());
     let err = client
-        .get_contents(parse_repo("owner/repo").unwrap(), "src", None)
+        .get_contents(
+            parse_repo("owner/repo").unwrap(),
+            &RepoPath::parse("src").unwrap(),
+            None,
+        )
         .await
         .expect_err("a directory path cannot yield file contents");
 

@@ -45,15 +45,18 @@ fn parse_repo_rejects_invalid() {
     }
 }
 
-/// [T-GHH003] validate_ref accepts a normal branch-like ref
+/// [T-GHH003] GitRef::parse accepts a normal branch-like ref
 #[test]
-fn validate_ref_valid() {
-    assert!(validate_ref("feature/my-branch").is_ok());
+fn branch_like_ref_is_accepted() {
+    assert_eq!(
+        GitRef::parse("feature/my-branch").unwrap().as_str(),
+        "feature/my-branch"
+    );
 }
 
-/// [T-GHH004] validate_ref rejects refs violating git-check-ref-format rules
+/// [T-GHH004] GitRef::parse rejects refs violating git-check-ref-format rules
 #[test]
-fn validate_ref_invalid() {
+fn ref_violating_check_ref_format_is_rejected() {
     for input in [
         "",
         "main\0",
@@ -70,25 +73,32 @@ fn validate_ref_invalid() {
         "branch.",
         "refs/heads/main.lock",
     ] {
-        assert!(validate_ref(input).is_err(), "should reject ref: {input}");
+        assert!(
+            matches!(GitRef::parse(input), Err(GitHubError::InvalidRef(ref r)) if r == input),
+            "should reject ref: {input}"
+        );
     }
 }
 
-/// [T-GHH005] validate_path accepts relative paths and embedded ".." inside filenames
+/// [T-GHH005] RepoPath::parse accepts relative paths and embedded ".." inside filenames
 #[test]
-fn validate_path_valid() {
+fn relative_repo_paths_are_accepted() {
     for input in [
         "src/lib.rs",
         ".github/workflows/ci.yml",
         "path/to/file..name",
     ] {
-        assert!(validate_path(input).is_ok(), "should accept path: {input}");
+        assert_eq!(
+            RepoPath::parse(input).map(|p| p.as_str().to_owned()).ok(),
+            Some(input.to_owned()),
+            "should accept path: {input}"
+        );
     }
 }
 
-/// [T-GHH006] validate_path rejects absolute paths and ".." traversal segments
+/// [T-GHH006] RepoPath::parse rejects absolute paths and ".." traversal segments
 #[test]
-fn validate_path_invalid() {
+fn absolute_and_traversal_repo_paths_are_rejected() {
     for input in [
         "",
         "/etc/passwd",
@@ -96,7 +106,10 @@ fn validate_path_invalid() {
         "src/../../secret",
         "a/..",
     ] {
-        assert!(validate_path(input).is_err(), "should reject path: {input}");
+        assert!(
+            matches!(RepoPath::parse(input), Err(GitHubError::InvalidPath(ref p)) if p == input),
+            "should reject path: {input}"
+        );
     }
 }
 
@@ -223,7 +236,8 @@ fn filter_tree_paths_and_types() {
         (Some("missing"), None, &[]),
     ];
     for &(path, glob, expected) in cases {
-        let filtered = filter_tree_entries(&entries, path, glob).unwrap();
+        let path = path.map(|p| RepoPath::parse(p).unwrap());
+        let filtered = filter_tree_entries(&entries, path.as_ref(), glob).unwrap();
         let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, expected, "{path:?} {glob:?}");
     }

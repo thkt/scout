@@ -151,10 +151,7 @@ impl Scout {
                 timeout_secs = budget.as_secs(),
                 "command timed out"
             );
-            Err(ScoutError::timeout(format!(
-                "{label} timed out after {}s",
-                budget.as_secs()
-            )))
+            Err(ScoutError::timeout(label, budget))
         })
     }
 
@@ -195,7 +192,6 @@ impl Scout {
 }
 
 /// Put degradation notes in the body so non-JSON callers also see them.
-/// Match research ordering: raw fallback before decoding uncertainty.
 fn format_fetch_output(result: &FetchResult) -> String {
     let body = result.with_heading_offset(2);
     let mut output = String::new();

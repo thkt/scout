@@ -21,8 +21,8 @@ use crate::retry::{parse_retry_after, retry_with_rate_limit};
 
 use helpers::encode_path;
 pub(crate) use helpers::{
-    RepoRef, apply_line_range, decode_content, filter_tree_entries, parse_line_range, parse_repo,
-    validate_path, validate_ref,
+    GitRef, RepoPath, RepoRef, apply_line_range, decode_content, filter_tree_entries,
+    parse_line_range, parse_repo,
 };
 use types::{
     BlobResponse, ContentsPayload, ContentsResponse, IssueInfo, PullInfo, ReleaseInfo, RepoInfo,
@@ -189,12 +189,25 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}")).await
     }
 
+    /// The ref a command reads: `ref_` when the caller gave one, otherwise the
+    /// repository's default branch from `get_repo`.
+    pub(crate) async fn resolve_ref(
+        &self,
+        repo: RepoRef<'_>,
+        ref_: Option<&GitRef>,
+    ) -> Result<GitRef, GitHubError> {
+        match ref_ {
+            Some(r) => Ok(r.clone()),
+            None => Ok(GitRef::from_api(self.get_repo(repo).await?.default_branch)),
+        }
+    }
+
     pub(crate) async fn get_tree(
         &self,
         repo: RepoRef<'_>,
-        ref_: &str,
+        ref_: &GitRef,
     ) -> Result<TreeResponse, GitHubError> {
-        let ref_ = encode_path(ref_);
+        let ref_ = encode_path(ref_.as_str());
         self.get_json(&format!("/repos/{repo}/git/trees/{ref_}?recursive=1"))
             .await
     }
@@ -208,27 +221,39 @@ impl GitHubClient {
     pub(crate) async fn get_contents(
         &self,
         repo: RepoRef<'_>,
-        path: &str,
-        ref_: Option<&str>,
+        path: &RepoPath,
+        ref_: Option<&GitRef>,
     ) -> Result<ContentsResponse, GitHubError> {
-        let encoded = encode_path(path);
+        let encoded = encode_path(path.as_str());
         let query = ref_
-            .map(|r| format!("?ref={}", encode_path(r)))
+            .map(|r| format!("?ref={}", encode_path(r.as_str())))
             .unwrap_or_default();
         match self
             .get_json(&format!("/repos/{repo}/contents/{encoded}{query}"))
             .await?
         {
             ContentsPayload::File(contents) => Ok(contents),
-            ContentsPayload::Directory(_) => Err(GitHubError::PathIsDirectory(path.to_owned())),
+            ContentsPayload::Directory(_) => {
+                Err(GitHubError::PathIsDirectory(path.as_str().to_owned()))
+            }
         }
     }
 
-    pub(crate) async fn get_blob(
+    /// The still-encoded body of a file. The contents endpoint leaves `content`
+    /// empty or absent for large files, so the body then comes from the blob
+    /// endpoint by `sha`; an error can only come from that blob request.
+    pub(crate) async fn file_body(
         &self,
         repo: RepoRef<'_>,
-        sha: &str,
-    ) -> Result<BlobResponse, GitHubError> {
+        contents: &ContentsResponse,
+    ) -> Result<String, GitHubError> {
+        match contents.content.as_ref().filter(|c| !c.is_empty()) {
+            Some(encoded) => Ok(encoded.clone()),
+            None => Ok(self.get_blob(repo, &contents.sha).await?.content),
+        }
+    }
+
+    async fn get_blob(&self, repo: RepoRef<'_>, sha: &str) -> Result<BlobResponse, GitHubError> {
         self.get_json(&format!("/repos/{repo}/git/blobs/{sha}"))
             .await
     }

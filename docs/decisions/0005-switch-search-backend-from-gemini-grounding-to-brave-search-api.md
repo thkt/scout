@@ -240,3 +240,7 @@ Decision Outcome の JSON schema block が `data.fetched_pages[]` の各要素�
 `jq '.data.fetched_pages[].used_raw_fallback'` と書いた consumer は `null` を受け取る。`degraded_reasons` に `READABILITY_FALLBACK` があるかで判定する。schema block を実装へ揃えたが、`data.fetched_pages[i]` の要素形を assert するテストは無い。`[T-TS029]` は `fetched_pages` が配列であることまでしか見ないため、この drift はテストでは検出できなかった。
 
 Design Refinements の research 出力セクション一覧に `Failed URLs` を足した。`format_report` は `format_failed_urls` を無条件に呼び、失敗した source があれば `## Failed URLs` を出す (`[T-SE003]`)。このセクションは Gemini から Brave への切り替えより前からあり、本 ADR の「2 セクションのみ」という書き方が引き写しの取りこぼしだった。
+
+### Amended 2026-11-30
+
+The 2026-08-17 addendum names `collect_research_degradations` in `src/tools/query.rs` as the code that reports the two flags. The flags now leave `FetchResult` only through `FetchResult::degradations` (`src/fetch/converter.rs`), which yields `PageDegradation` values in `PageDegradation::ORDER`: raw fallback before decoding uncertainty. `ResearchReport` (`src/search/engine.rs`) groups the page URLs per `PageDegradation` and pushes them to `degraded_reasons` and `notes` in that order. The `used_raw_fallback` and `decode_uncertain` fields and their `#[serde(skip_serializing)]` are unchanged, so `data.fetched_pages[i]` is still `{url, markdown}`.
