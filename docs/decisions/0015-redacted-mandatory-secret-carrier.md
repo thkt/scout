@@ -90,4 +90,4 @@ secret を境界で newtype に包み、Debug マスク + 構築時検証 + expo
 
 - `src/redacted.rs` の `Redacted` と `mod tests` (型定義 + テスト)
 - GitHub token 解決の詳細は別 ADR (token precedence + stderr drop)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 #3。`xoxp-` prefix の error 文言不一致は横流し BUG 事項)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #3。`xoxp-` prefix の error 文言不一致は横流し BUG 事項)

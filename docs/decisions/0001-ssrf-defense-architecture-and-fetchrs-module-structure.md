@@ -99,11 +99,11 @@ ADR 制定時の行参照は `fetch.rs` 分割 (commit `a7a7a4f`、後述 Addend
 - `src/tools.rs` の `Scout` の `http` / `fetch_http` field 定義、`src/tools/builder.rs` の `build_default_clients` (`fetch_http` に `Policy::none()`)
 - `src/fetch/download.rs` の `download` (per-hop SSRF check を伴う manual redirect 経路)
 - `src/fetch/cdp/connection.rs` の `navigate` が受ける `Fetch.requestPaused` event、`src/fetch/cdp/launch.rs` の `check_browser_request` (subrequest 判定)
-- `docs/audit/2026-05-13-undocumented-decisions.md` (本 ADR の根拠 audit)
+- [`docs/audit/2026-05-13-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions.md) (本 ADR の根拠 audit)
 
 ## Addendum (2026-06-24): blocklist 構成と CDP subrequest scheme の列挙
 
-ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、downgrade 候補 20/21) で、本 ADR の SSRF 境界を構成する 2 つの具体テーブル (blocked-host の合成と browser subrequest の scheme 判定) が docstring とテストにのみ pin され ADR 化されていないと判定された。ADR-0012 の Addendum 方針に倣い、決定本文は変えず以下を一次ソースの列挙として追記する。判定ロジックは `src/fetch/ssrf.rs` と `src/fetch/cdp/launch.rs` が真実源で、本節はその転記である。
+ADR ギャップ監査 ([`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md)、downgrade 候補 20/21) で、本 ADR の SSRF 境界を構成する 2 つの具体テーブル (blocked-host の合成と browser subrequest の scheme 判定) が docstring とテストにのみ pin され ADR 化されていないと判定された。ADR-0012 の Addendum 方針に倣い、決定本文は変えず以下を一次ソースの列挙として追記する。判定ロジックは `src/fetch/ssrf.rs` と `src/fetch/cdp/launch.rs` が真実源で、本節はその転記である。
 
 ### blocked-host 合成 (downgrade 21、一次ソース `src/fetch/ssrf.rs` の `validate_url_sync` / `is_blocked_host` / `is_private_ip`)
 
@@ -135,11 +135,11 @@ IPv6 の IPv4 埋め込みは `to_ipv4` (`to_ipv4_mapped` ではない) で unwr
 
 ## Addendum (2026-06-24): Decision Outcome ドリフト (module split 実施済み + URL 軸型強制の追加)
 
-ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、DRIFT 側流し #260) で、本 ADR の Decision Outcome「Newtype 化と split は trigger 条件 (incident or 規模超過) まで保留する」が現状コードと乖離していると判定された。決定本文 (Option B 採用) は当時の lightweight な判断として保持し、保留としていた 2 点が trigger 発火ではない要因で先行実施された事実を以下に記録する。
+ADR ギャップ監査 ([`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md)、DRIFT 側流し #260) で、本 ADR の Decision Outcome「Newtype 化と split は trigger 条件 (incident or 規模超過) まで保留する」が現状コードと乖離していると判定された。決定本文 (Option B 採用) は当時の lightweight な判断として保持し、保留としていた 2 点が trigger 発火ではない要因で先行実施された事実を以下に記録する。
 
 ### module split は可読性要因で実施済み (trigger 未発火)
 
-`fetch.rs` は commit `a7a7a4f` (`refactor(fetch): split fetch.rs below 400 lines`) で `src/fetch/{ssrf,cdp,download,converter,extractor}.rs` 等へ分割され、本体は ADR 制定時の 1456 行から 384 行へ縮小した。Reassessment Triggers の「`fetch.rs` 行数 > 2000」「`#[cfg(feature = "js-rendering")]` 累積行数 > plain path」のいずれも発火していない。分割の動機は trigger 条件ではなく可読性で、commit message (`split fetch.rs below 400 lines`) が本体行数の削減を主目的として明示する。さらに `cdp` サブツリーは testability/coverage invariant に従い `cdp/proxy.rs` と `cdp/proxy/transport.rs` へ 4-way split されている (`docs/audit/2026-06-24-020601-adr-gaps.md` finding #11、stream-generic ロジックを offline 100% でテストし OS-I/O を transport tier に隔離して diff-coverage gate から除外)。Option B の「現状構造維持」は incident や規模超過ではなく可読性主導の選択で上書きされたと読み替える。この分割では、抽出した記事の本文が短いときに JS 描画を試すかどうかの判定は、呼び出し元と同じ `src/fetch.rs` に残った。
+`fetch.rs` は commit `a7a7a4f` (`refactor(fetch): split fetch.rs below 400 lines`) で `src/fetch/{ssrf,cdp,download,converter,extractor}.rs` 等へ分割され、本体は ADR 制定時の 1456 行から 384 行へ縮小した。Reassessment Triggers の「`fetch.rs` 行数 > 2000」「`#[cfg(feature = "js-rendering")]` 累積行数 > plain path」のいずれも発火していない。分割の動機は trigger 条件ではなく可読性で、commit message (`split fetch.rs below 400 lines`) が本体行数の削減を主目的として明示する。さらに `cdp` サブツリーは testability/coverage invariant に従い `cdp/proxy.rs` と `cdp/proxy/transport.rs` へ 4-way split されている ([`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) finding #11、stream-generic ロジックを offline 100% でテストし OS-I/O を transport tier に隔離して diff-coverage gate から除外)。Option B の「現状構造維持」は incident や規模超過ではなく可読性主導の選択で上書きされたと読み替える。この分割では、抽出した記事の本文が短いときに JS 描画を試すかどうかの判定は、呼び出し元と同じ `src/fetch.rs` に残った。
 
 2026-11-30 に、取得した HTML と抽出した記事のそれぞれについて、描画が必要かを判定する関数と境界値テストを [rendering_heuristics.rs](../../src/fetch/rendering_heuristics.rs) にまとめた。描画を試す順序と、描画に失敗したときに返す内容は引き続き [fetch_page](../../src/fetch.rs) が決める。
 

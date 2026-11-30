@@ -148,8 +148,8 @@ secondary rate limit が `Retry-After` を返すという前提は GitHub の ra
 
 ### 参照
 
-- `docs/audit/2026-05-13-undocumented-decisions-part2.md` (Rule 1-3 の根拠 audit、Candidate #14, #15, #16)
-- `docs/audit/2026-05-19-undocumented-decisions.md` (Rule 4-5 の根拠 audit、Candidate GH-04, GH-05)
+- [`docs/audit/2026-05-13-undocumented-decisions-part2.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions-part2.md) (Rule 1-3 の根拠 audit、Candidate #14, #15, #16)
+- [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) (Rule 4-5 の根拠 audit、Candidate GH-04, GH-05)
 - `src/github.rs` の `get_json_once` の 403 arm (403 header fallback の現実装、Rule 1)
 - `src/github.rs` の `PerPage` と `PerPage::new` (validation、Rule 2)
 - `src/github/helpers.rs` の `filter_tree_entries` (glob scope の現実装、Rule 3)

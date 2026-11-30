@@ -150,7 +150,7 @@ ADR-0065 の他 portion は以下で scout-local 化済:
 >
 > Slack 自身が「service down 等の予期しない要因で他の error 文字列も返しうる」と明記する通り、列挙は非閉鎖集合。ゆえにこの列挙を最新化し続ける仕組みは置かず、`_ => Classification::new(ErrorCode::Unknown)` という退避そのものを陳腐化 (Slack 側の文字列追加) の検知機構として使う。live docs を fetch して列挙と突き合わせる CI テストは意図的に置かない。
 >
-> `docs/audit/2026-05-19-undocumented-decisions.md` TE-01 (transient allowlist の spec citation 欠如、`pending_spec_check`) は上記 research がその citation を与えたことで閉じる。TE-02 (`Api` 未認識 string の `UsageError` 既定が HTTP-based `Unknown(104)` 退避と非対称) は本変更で解消する。
+> [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) TE-01 (transient allowlist の spec citation 欠如、`pending_spec_check`) は上記 research がその citation を与えたことで閉じる。TE-02 (`Api` 未認識 string の `UsageError` 既定が HTTP-based `Unknown(104)` 退避と非対称) は本変更で解消する。
 >
 > transient arm (`internal_error`/`service_unavailable`/`fatal_error`/`team_added_to_org`/`org_login_required`/`invalid_cursor`) を再試行してよい前提は、scout が 4 メソッドいずれも `api_get_once` の `.get()` (read-only GET) しか発行しないこと。Slack は `fatal_error`/`internal_error` の説明で「操作の一部が成功済みの可能性がある」再実行 hazard を警告しており、write method (POST 系の状態変更 API) を scout に追加する場合はこの transient arm の再試行安全性を再検討する。
 

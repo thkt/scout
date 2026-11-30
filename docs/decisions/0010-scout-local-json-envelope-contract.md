@@ -15,7 +15,7 @@ scout の `--json` 出力は 2 layer の policy で governed:
 
 ADR-0002 §"More Information" は "until a scout-local ADR is promoted to capture it" と書き、JSON schema portion の scout-local 化を 2026-05-13 時点で伏線として残していた。
 
-2026-05-19 audit (`docs/audit/2026-05-19-undocumented-decisions.md` Candidate A) で `src/envelope.rs` + README の research 節と Migration to v2 節 に **scout-local の field-level rule** が 4 つ存在することが判明した:
+2026-05-19 audit ([`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) Candidate A) で `src/envelope.rs` + README の research 節と Migration to v2 節 に **scout-local の field-level rule** が 4 つ存在することが判明した:
 
 1. `ErrorCode::is_retryable()` mapping (`ErrorCode::is_retryable` (`src/envelope.rs`)): `TempFailure | Timeout` のみ true、`Internal`/`Unknown` は false 固定。
 2. `ErrorPayload` field omit policy (`ErrorPayload` (`src/envelope.rs`)): `code`/`message`/`retryable` は常時出力、`next_step`/`candidates` は `skip_serializing_if`。
@@ -177,13 +177,13 @@ code-side migration (`per ADR-0065` → 各 scout-local ADR ref 更新) は foll
 - `docs/decisions/0003-error-classification-contract-for-sysexits-and-json-output.md` (error mapping は本 ADR Rule 1 `is_retryable` の前提)
 - `docs/decisions/0011-scout-local-classification-priority-policy.md` (本 ADR と並ぶ ADR-0065 supersede portion: Classification Priority)
 - `~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md` (本 ADR が JSON schema portion を supersede する meta ADR)
-- `docs/audit/2026-05-19-undocumented-decisions.md` (本 ADR の根拠 audit、Candidate A = envelope E-03/E-04/E-05 + README P-A/P-D)
+- [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) (本 ADR の根拠 audit、Candidate A = envelope E-03/E-04/E-05 + README P-A/P-D)
 - `src/envelope.rs` (`ErrorCode` / `ErrorPayload` / `SuccessEnvelope` の実装 site)
 - `README.md` の research 節と Migration to v2 節 (公開契約の declared form)
 
 ## Addendum (2026-06-24): research の `sources` と `fetched_pages` の cardinality 非対称
 
-ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、downgrade 候補 16) で、research の `data` 配下 array 間の cardinality 関係がコードにのみ pin され、Rule 4 (`[]`-never-`null`) では語られていないと判定された。Rule 4 を補う転記として追記する。現在は `src/search/engine.rs` の `SearchResults::fetch_pages` が取得対象を選び、`ResearchReport::render` が結果を表示する。
+ADR ギャップ監査 ([`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md)、downgrade 候補 16) で、research の `data` 配下 array 間の cardinality 関係がコードにのみ pin され、Rule 4 (`[]`-never-`null`) では語られていないと判定された。Rule 4 を補う転記として追記する。現在は `src/search/engine.rs` の `SearchResults::fetch_pages` が取得対象を選び、`ResearchReport::render` が結果を表示する。
 
 `research` の envelope は同じ `data` に 3 つの array を載せるが、要素数は同数ではない。
 

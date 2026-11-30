@@ -54,7 +54,7 @@ Chosen option: 「呼び出し側が `--output <path>` で指定したファイ�
 
 上の表は採用時の実装を記録したものだ。現在は `download_image`（`src/fetch/download.rs`）が、当時の `open_image` と `ImageResponse::read` が担っていた取得処理と `--js` の判定を行う。`ImageFormat::from_mime` がヘッダから画像の形式を特定できれば、本文を読む前に `--js` を拒否する。ヘッダが無い場合、媒体型が空の場合、または `application/octet-stream` の場合は、先頭 12 バイトがそろうか EOF に達するまで chunk を読む。そこで画像と判定できれば、残りの本文を読む前に `--js` を拒否する。保存する場合は読み済みの chunk 全体をサイズ上限に含める。
 
-Unix では T-TS049 が `sync_all` の失敗を起こし、その実行が作ったファイルを削除したことを確かめる。[画像保存の判定順序と検証結果](../audit/2026-11-30-image-save-contracts.md)
+Unix では T-TS049 が `sync_all` の失敗を起こし、その実行が作ったファイルを削除したことを確かめる。[画像保存の判定順序と検証結果](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-11-30-image-save-contracts.md)
 
 ### Consequences
 

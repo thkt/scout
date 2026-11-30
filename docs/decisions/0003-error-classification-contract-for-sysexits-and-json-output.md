@@ -8,7 +8,7 @@ decision-makers: thkt (project owner)
 
 ## Context and Problem Statement
 
-ADR-0002 は sysexits.h exit code の値 (64/65/66/74/75) を採用したが、各 domain error (SlackError, GitHubError, FetchError, GeminiError) を `ErrorCode` に mapping するルールは未明示。Part 2 audit (`docs/audit/2026-05-13-undocumented-decisions-part2.md`) で 2 つの contract gap が露出した。
+ADR-0002 は sysexits.h exit code の値 (64/65/66/74/75) を採用したが、各 domain error (SlackError, GitHubError, FetchError, GeminiError) を `ErrorCode` に mapping するルールは未明示。Part 2 audit ([`docs/audit/2026-05-13-undocumented-decisions-part2.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions-part2.md)) で 2 つの contract gap が露出した。
 
 1. `SlackError::Api` が全 HTTP status を `user_error` (exit 64) に mapping。Slack 5xx も exit 64 を返し、ADR-0002 の sysexits 規約に反する (Slack 5xx は本来 EX_TEMPFAIL = 75)
 2. `unwrap_or_note` 関数が GitHub error を log warning + prose note に silent 格下げ。`--json` 出力で partial failure を caller が programmatic 検出できない
@@ -56,7 +56,7 @@ Chosen option: Option A, because public CLI contract として一貫した class
 >
 > **Note (2026-05-13, follow-up implementation)**: 残り scope を additive route で実装完了。実装した variants は callsite から逆算した 8 種類 (`IssuesFetchFailed`, `PullsFetchFailed`, `ReleasesFetchFailed`, `ReadmeFetchFailed`, `ReadmeBlobFetchFailed`, `ReadmeDecodeFailed`, `UrlFetchFailed`, `ReadabilityFallback`)。当初挙げた `ReadmeMissing` は `resolve_readme` 実装が 404 を silent 扱い (notes 追加なし) としていたため variant 化せず、README 系は failure mode で 3 種に分割。JSON schema 変更は additive (`degraded_reasons` field を `skip_serializing_if = "Vec::is_empty"` で追加) なので Cargo `version = "1.0.0"` → `"1.1.0"` の minor bump。既存 caller (`notes` の `Vec<String>` 構造を見る) は無影響。
 >
-> **Note (2026-05-19, post-ADR-0005 update)**: ADR-0005 (Brave Search switch, 2026-05-15) に伴い `BraveSearchFailed` variant 追加で**計 9 variants**。`unwrap_or_degraded` 経由で meaningful label を持つのは `*FetchFailed` の 3 つに加えて `BraveSearchFailed` の合計 4 variants。命名規約 (`*FetchFailed`) の例外として `BraveSearchFailed` は Brave API endpoint 機能名 (search) に倣う。発見元 audit: `docs/audit/2026-05-19-undocumented-decisions.md` E-06。
+> **Note (2026-05-19, post-ADR-0005 update)**: ADR-0005 (Brave Search switch, 2026-05-15) に伴い `BraveSearchFailed` variant 追加で**計 9 variants**。`unwrap_or_degraded` 経由で meaningful label を持つのは `*FetchFailed` の 3 つに加えて `BraveSearchFailed` の合計 4 variants。命名規約 (`*FetchFailed`) の例外として `BraveSearchFailed` は Brave API endpoint 機能名 (search) に倣う。発見元 audit: [`docs/audit/2026-05-19-undocumented-decisions.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-19-undocumented-decisions.md) E-06。
 >
 > **Note (2026-06-17, post-issue-#222 update)**: `fetch_slack` の cap/truncate を degradation channel に接続するため Slack 用 3 variant 追加 (`SlackThreadTruncated`, `SlackUsersCapped`, `SlackOutputTruncated`) で**計 12 variants**。この 3 つは `fetch_slack` が callsite で note text を直接構築するため `unwrap_or_degraded` を経由せず、`label()` は exhaustive match 用の placeholder。よって `unwrap_or_degraded` 経由で meaningful label を持つのは引き続き 4 variants で不変。追加は serde additive (新 variant は `degraded_reasons` の skip-if-empty で feature-detect 可能) のため既存 JSON consumer に無影響。発見元: issue #222 実装時の docs drift 確認。
 >
@@ -76,7 +76,7 @@ Chosen option: Option A, because public CLI contract として一貫した class
 
 上の8月7日の記録は当時の実装を示す。現在は Slack クライアントが、返信のページ上限、ユーザーの検索件数の上限、名前解決の失敗の順に、該当する理由と注記を `Degradation` に追加する。ユーザーとチャンネルの両方で名前解決に失敗しても `SlackLookupFailed` は1件である。この結果を `SlackFetchOutcome` が Markdown とともに返す。[Slack クライアント](../../src/slack/client.rs)
 
-`fetch_slack` は本文をサイズ上限で切ってから、上の注記を frontmatter の直後に挿入する。本文を切った場合は、末尾に打ち切り位置を表示し、JSON の注記と理由の末尾に `SlackOutputTruncated` に対応する項目を加える。JSON の `data.markdown` と通常出力の Markdown は同じ本文になる。[取得結果の組み立て](../../src/tools/query.rs)・[旧版との比較](../audit/2026-11-30-slack-permalink-contracts.md)
+`fetch_slack` は本文をサイズ上限で切ってから、上の注記を frontmatter の直後に挿入する。本文を切った場合は、末尾に打ち切り位置を表示し、JSON の注記と理由の末尾に `SlackOutputTruncated` に対応する項目を加える。JSON の `data.markdown` と通常出力の Markdown は同じ本文になる。[取得結果の組み立て](../../src/tools/query.rs)・[旧版との比較](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-11-30-slack-permalink-contracts.md)
 
 ### Consequences
 
@@ -137,9 +137,9 @@ Chosen option: Option A, because public CLI contract として一貫した class
 - `docs/decisions/0010-scout-local-json-envelope-contract.md` (JSON schema portion を scout-local 化、本 ADR の Degradation field omit policy も Rule 2-3 で governed)
 - `docs/decisions/0011-scout-local-classification-priority-policy.md` (Classification Priority portion を scout-local 化、本 ADR が参照する 5 段 ranking の現行 source of truth)
 - `~/.claude/docs/decisions/0065-scout-json-output-schema-and-sysexits-exit-code-policy.md` (全 portion supersede 済 meta ADR、historical reference)
-- `docs/audit/2026-05-13-undocumented-decisions-part2.md` (本 ADR の根拠 audit、Candidate #7 + #8)
-- `src/tools/errors.rs` (`From<SlackError>` priority-2 集約 + `unwrap_or_degraded` 実装), `src/envelope.rs` (`Degradation`/`DegradedReason` typed enum) — implementation sites (audit 時点の違反は resolved 済み、historical record は `docs/audit/2026-05-13-undocumented-decisions-part2.md` を参照)
-- `docs/audit/2026-05-14-adr-drift.md` (PR #94 後の追従 audit)
+- [`docs/audit/2026-05-13-undocumented-decisions-part2.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions-part2.md) (本 ADR の根拠 audit、Candidate #7 + #8)
+- `src/tools/errors.rs` (`From<SlackError>` priority-2 集約 + `unwrap_or_degraded` 実装), `src/envelope.rs` (`Degradation`/`DegradedReason` typed enum) — implementation sites (audit 時点の違反は resolved 済み、historical record は [`docs/audit/2026-05-13-undocumented-decisions-part2.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-13-undocumented-decisions-part2.md) を参照)
+- [`docs/audit/2026-05-14-adr-drift.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-05-14-adr-drift.md) (PR #94 後の追従 audit)
 
 ## Addendum (2026-08-17): 現行の error source は Slack / GitHub / Fetch / Brave
 

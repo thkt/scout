@@ -10,7 +10,7 @@ decision-makers: thkt (project owner)
 
 scout は Slack URL の解決に `SLACK_TOKEN` を使う。`TokenNotSet` のヒントは User OAuth token (`xoxp-…`) を要求すると約束していたが、トークンを運ぶ `Redacted::new` は空・空白のみを弾くだけで prefix を検証しない (ADR-0015)。このため bot token (`xoxb-…`)、app-level token (`xapp-…`)、workflow token (`xwfp-…`)、あるいは任意の文字列が `SlackClient::from_env_with` の構築を通過し、最初の API 呼び出しまで失敗が遅延する。そこで返るのは `invalid_auth` 等の不透明な Slack API エラーで、エージェントは「自分が `SLACK_TOKEN` に渡した値が User token ではない」という根本原因に到達しにくい。エラー文の契約 (xoxp- を要求) と実装 (任意の非空文字列を受理) が乖離していた (issue #261)。
 
-`docs/audit/2026-06-24-020601-adr-gaps.md` の candidate 7 はこれを「契約ではなくバグ」と分類し ADR を drop した。本 ADR は、その修正で選んだ「どこで検証し・どの prefix を要求し・どの exit code を返すか」という、修正後に残る挙動契約を記録する。
+[`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) の candidate 7 はこれを「契約ではなくバグ」と分類し ADR を drop した。本 ADR は、その修正で選んだ「どこで検証し・どの prefix を要求し・どの exit code を返すか」という、修正後に残る挙動契約を記録する。
 
 ## Decision Drivers
 
@@ -85,7 +85,7 @@ service/config token は長命の user token として `xoxp-` を共有する�
 
 ### candidate 7 (gap audit) の吸収
 
-`docs/audit/2026-06-24-020601-adr-gaps.md` は本件を「bug → fix prefix check or correct error text」として ADR を drop した。fix で Option 1 を選んだ結果、検証箇所・許可 prefix・exit code の組が修正後も残る挙動契約となったため、本 ADR に記録して candidate 7 を解決済みとする。
+[`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) は本件を「bug → fix prefix check or correct error text」として ADR を drop した。fix で Option 1 を選んだ結果、検証箇所・許可 prefix・exit code の組が修正後も残る挙動契約となったため、本 ADR に記録して candidate 7 を解決済みとする。
 
 ### 参照
 
@@ -97,7 +97,7 @@ service/config token は長命の user token として `xoxp-` を共有する�
 - ADR-0007 (`from_env_with` 注入 factory。Brave と同型)
 - ADR-0015 (Redacted secret carrier。prefix 未検証の sibling)
 - ADR-0019 (env 検証の fail-fast 方針)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (candidate 7、本 ADR が解決)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (candidate 7、本 ADR が解決)
 
 ### DR-0039 による変更
 

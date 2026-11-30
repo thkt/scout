@@ -99,4 +99,4 @@ ADR-0001 / ADR-0012 は scout HTTP 経路の SSRF を connect-time IP guard で�
 - `src/fetch/cdp/launch.rs` の `build_launch_args`、`check_browser_request` (subrequest scheme 判定)
 - `src/fetch/cdp/proxy.rs` (loopback SOCKS5 proxy 実装)
 - ADR-0001 / ADR-0012 (scout HTTP 経路の SSRF 境界。chromium は proxy 経由で同じ guard を継承)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 keep #9 / #18)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 keep #9 / #18)

@@ -113,5 +113,5 @@ GitHub 経路 `decode_bytes` (`src/github/encoding.rs`):
 - `src/charset.rs` の `detect`（候補の推定、信頼できる文字コードの判定、復号）
 - `src/fetch/download.rs` の `extract_charset` / `decode_body` (fetch 経路)
 - `src/github/encoding.rs` の `decode_bytes` 一式 (GitHub 経路)
-- `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 #1)
+- [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #1)
 - GitHub 経路コメントの `BR-001/002/003`・`FR-007/008` コードは本 ADR が決定根拠を提供する。source コメントの参照差し替えは別タスクで追跡する
