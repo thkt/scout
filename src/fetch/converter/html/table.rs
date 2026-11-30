@@ -55,8 +55,7 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
     // Only the chosen row leaves the body. A late thead keeps earlier rows in order.
     let header = first_thead
         .or(first_row_all_th.then_some(0))
-        .map(|index| rows.remove(index))
-        .unwrap_or_default();
+        .map_or_default(|index| rows.remove(index));
     let width = rows.iter().map(Vec::len).fold(header.len(), usize::max);
     if width == 0 {
         return block(trim(&children(table, false)));

@@ -1,12 +1,14 @@
 use super::*;
+use std::assert_matches;
 use std::env;
 
 /// [T-F041]
 #[test]
 fn no_browser_in_env_or_known_paths_returns_not_found() {
     let result = resolve_browser_binary_from(&[], &[]);
-    assert!(
-        matches!(result, Err(BrowserError::NotFound)),
+    assert_matches!(
+        result,
+        Err(BrowserError::NotFound),
         "expected NotFound, got: {result:?}"
     );
 }

@@ -372,7 +372,7 @@ fn stderr_of_invalid_fetch(extra_env: &[(&str, &str)]) -> String {
         .args(["fetch", "not-a-valid-url"])
         .output()
         .expect("scout fetch failed to run");
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    String::from_utf8_lossy_owned(output.stderr)
 }
 
 /// [T-C054] A piped stderr receives log lines without ANSI escapes.

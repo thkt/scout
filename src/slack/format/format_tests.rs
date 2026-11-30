@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use crate::slack::parse_slack_url;
 
@@ -292,10 +294,10 @@ fn truncated_slack_fences_keep_note_outside_code_and_bound_closure() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     let closed = "```rust\nlet x = 1;\n```\n";
-    assert!(matches!(
+    assert_matches!(
         truncate_slack_output(closed, closed.len()),
         Cow::Borrowed(_)
-    ));
+    );
     assert_eq!(truncate_slack_output(closed, closed.len()), closed);
     for (marker, width, expect_closed) in [
         ('`', 3, true),

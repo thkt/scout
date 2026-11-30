@@ -38,6 +38,7 @@ use tracing_subscriber::filter::{Directive, LevelFilter};
 /// Allow CDP close (5s) and subprocess cleanup, with a bounded interrupt delay.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
 
+#[cfg_attr(test, derive(Debug))]
 enum Outcome<T> {
     Completed(T),
     Interrupted(InterruptSignal),
@@ -242,6 +243,7 @@ fn emit_error(err: &ScoutError, json_mode: bool) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::future::{pending, ready};
     use std::io::{self, Write};
     use std::process::ExitCode;
@@ -265,10 +267,7 @@ mod tests {
             &cancel,
         )
         .await;
-        assert!(matches!(
-            outcome,
-            Outcome::Interrupted(InterruptSignal::Sigint)
-        ));
+        assert_matches!(outcome, Outcome::Interrupted(InterruptSignal::Sigint));
     }
 
     /// [T-DRV002] Interrupting a pending command sets the cancellation flag.
@@ -298,7 +297,7 @@ mod tests {
             &cancel,
         )
         .await;
-        assert!(matches!(outcome, Outcome::Completed(Ok(_))));
+        assert_matches!(outcome, Outcome::Completed(Ok(_)));
         assert!(
             !*rx.borrow(),
             "cancel must not fire when the command completes normally"

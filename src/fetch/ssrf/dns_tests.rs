@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 /// [T-FS004]
@@ -5,7 +7,7 @@ use super::*;
 async fn ssrf_blocks_dns_resolving_to_private_ip() {
     let resolver = StaticDnsResolver::single("127.0.0.1");
     let result = ssrf_check("https://evil.com/secret", &resolver, &EgressMode::Direct).await;
-    assert!(matches!(result, Err(FetchError::InternalHost)));
+    assert_matches!(result, Err(FetchError::InternalHost));
 }
 
 /// [T-FS005]
@@ -22,7 +24,7 @@ async fn ssrf_allows_dns_resolving_to_public_ip() {
 async fn ssrf_returns_error_on_dns_failure() {
     let resolver = FailingDnsResolver("lookup failed".into());
     let result = ssrf_check("https://example.com/page", &resolver, &EgressMode::Direct).await;
-    assert!(matches!(result, Err(FetchError::DnsResolution(_))));
+    assert_matches!(result, Err(FetchError::DnsResolution(_)));
 }
 
 /// [T-FS007]
@@ -43,8 +45,9 @@ async fn ssrf_skips_dns_for_ip_literals() {
 async fn ssrf_rejects_empty_dns_response() {
     let resolver = StaticDnsResolver(vec![]);
     let result = ssrf_check("https://evil.com/secret", &resolver, &EgressMode::Direct).await;
-    assert!(
-        matches!(result, Err(FetchError::DnsResolution(_))),
+    assert_matches!(
+        result,
+        Err(FetchError::DnsResolution(_)),
         "empty DNS response must fail closed, got: {result:?}"
     );
 }
@@ -150,8 +153,9 @@ fn redact_falls_back_when_unparseable() {
 #[test]
 fn redact_preserves_at_sign_outside_userinfo() {
     let url = "https://example.com/feed@v2";
-    assert!(
-        matches!(redact_url_credentials(url), Cow::Borrowed(s) if s == url),
+    assert_matches!(
+        redact_url_credentials(url),
+        Cow::Borrowed(s) if s == url,
         "URL without userinfo must be returned verbatim"
     );
 }

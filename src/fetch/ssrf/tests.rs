@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 /// [T-FS001]
@@ -56,8 +58,9 @@ fn validate_url_rejects_internal_hosts() {
         "http://printer.local./status",
         "http://evil.in-addr.arpa./ptr",
     ] {
-        assert!(
-            matches!(validate_url_sync(url), Err(FetchError::InternalHost)),
+        assert_matches!(
+            validate_url_sync(url),
+            Err(FetchError::InternalHost),
             "should block as InternalHost: {url}"
         );
     }
@@ -109,8 +112,9 @@ async fn proxied_mode_rejects_a_literal_private_ip_url_with_internalhost() {
         &EgressMode::Proxied("http://proxy.example:8080".to_owned()),
     )
     .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "proxied mode must still reject a literal private IP, got: {result:?}"
     );
 }
@@ -125,8 +129,9 @@ async fn proxied_mode_rejects_a_localhost_domain_url_with_internalhost() {
         &EgressMode::Proxied("http://proxy.example:8080".to_owned()),
     )
     .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "proxied mode must still reject a localhost domain, got: {result:?}"
     );
 }
@@ -142,8 +147,9 @@ fn validate_url_rechecks_ipv4_embedded_in_nat64_and_6to4() {
         "http://[2002:a00:1::1]/",      // 6to4 10.0.0.1
         "http://[2002:c0a8:101::]/",    // 6to4 192.168.1.1
     ] {
-        assert!(
-            matches!(validate_url_sync(url), Err(FetchError::InternalHost)),
+        assert_matches!(
+            validate_url_sync(url),
+            Err(FetchError::InternalHost),
             "should block as InternalHost: {url}"
         );
     }
@@ -161,11 +167,9 @@ fn validate_url_rechecks_ipv4_embedded_in_nat64_and_6to4() {
 /// well-known prefix.
 #[test]
 fn validate_url_rechecks_ipv4_embedded_in_local_use_nat64() {
-    assert!(
-        matches!(
-            validate_url_sync("http://[64:ff9b:1::a9fe:a9fe]/"),
-            Err(FetchError::InternalHost)
-        ),
+    assert_matches!(
+        validate_url_sync("http://[64:ff9b:1::a9fe:a9fe]/"),
+        Err(FetchError::InternalHost),
         "169.254.169.254 behind the local-use prefix must be blocked"
     );
     assert!(validate_url_sync("http://[64:ff9b:1::808:808]/").is_ok());

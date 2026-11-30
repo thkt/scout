@@ -15,7 +15,7 @@ pub(super) fn ensure_new_file_can_be_created(path: &Path) -> Result<(), ScoutErr
         return Err(already_exists(path));
     }
     let directory = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(parent) if !parent.is_empty() => parent,
         _ => Path::new("."),
     };
     if !directory.is_dir() {

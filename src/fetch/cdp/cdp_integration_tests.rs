@@ -4,6 +4,7 @@ use crate::fetch::TokioDnsResolver;
 use crate::signals::InterruptSignal;
 use crate::test_support::browser_fixture::FakeBrowser;
 use crate::{Outcome, drive};
+use std::assert_matches;
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -41,7 +42,7 @@ async fn signal_drain_completion_cleans_browser_group_and_profile() {
             signal
         };
         let outcome = drive(command, interrupt, &cancel).await;
-        assert!(matches!(outcome, Outcome::Interrupted(sig) if sig == signal));
+        assert_matches!(outcome, Outcome::Interrupted(sig) if sig == signal);
         assert!(
             completed.get(),
             "command must finish reap within drain, not be cut off"
@@ -72,7 +73,7 @@ async fn internal_devtools_timeout_cleans_browser_group_and_profile() {
     // Only virtualize time after OS resources are demonstrably ready.
     pause();
     advance(CDP_TIMEOUT).await;
-    assert!(matches!(fetch.await, Err(BrowserError::TimedOut)));
+    assert_matches!(fetch.await, Err(BrowserError::TimedOut));
     browser.assert_clean();
 }
 
@@ -89,7 +90,7 @@ async fn devtools_eof_cleans_browser_group_and_profile() {
     )
     .await
     .expect_err("no DevTools URL");
-    assert!(matches!(error, BrowserError::ProcessFailed(_)));
+    assert_matches!(error, BrowserError::ProcessFailed(_));
     browser.assert_clean();
 }
 
@@ -181,8 +182,9 @@ async fn devtools_connect_failure_cleans_browser_group_and_profile() {
     )
     .await
     .expect_err("port zero cannot serve a DevTools endpoint");
-    assert!(
-        matches!(error, BrowserError::ProcessFailed(ref message) if message.contains("browser connect:"))
+    assert_matches!(
+        error,
+        BrowserError::ProcessFailed(ref message) if message.contains("browser connect:")
     );
     browser.assert_clean();
 }

@@ -23,6 +23,7 @@ use super::launch::check_browser_request;
 use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl};
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(untagged)]
 enum Envelope {
     Reply(Reply),
@@ -30,6 +31,7 @@ enum Envelope {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "camelCase")]
 struct Reply {
     id: u64,
@@ -39,6 +41,7 @@ struct Reply {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(try_from = "WireEvent")]
 struct EventEnvelope {
     session_id: Option<String>,
@@ -54,6 +57,7 @@ struct WireEvent {
     params: Value,
 }
 
+#[cfg_attr(test, derive(Debug))]
 enum Event {
     Paused(PausedRequest),
     Lifecycle(Lifecycle),
@@ -79,6 +83,7 @@ impl TryFrom<WireEvent> for EventEnvelope {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "camelCase")]
 struct PausedRequest {
     request_id: String,
@@ -86,11 +91,13 @@ struct PausedRequest {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 struct RequestUrl {
     url: String,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "camelCase")]
 struct Lifecycle {
     name: String,

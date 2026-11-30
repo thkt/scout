@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use crate::test_support::test_client;
 use crate::test_support::try_spawn_mock_server;
@@ -160,8 +162,9 @@ async fn search_oversized_body_returns_too_large() {
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", Lang::Auto).await;
-    assert!(
-        matches!(result, Err(BraveError::ResponseTooLarge)),
+    assert_matches!(
+        result,
+        Err(BraveError::ResponseTooLarge),
         "expected ResponseTooLarge, got: {result:?}"
     );
 }

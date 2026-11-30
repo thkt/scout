@@ -16,8 +16,7 @@ impl Clock for SystemClock {
     fn now_secs(&self) -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+            .map_or_default(|d| d.as_secs())
     }
 }
 

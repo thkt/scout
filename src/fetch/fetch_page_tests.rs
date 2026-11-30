@@ -6,6 +6,7 @@ use crate::test_support::{
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
+use std::assert_matches;
 use std::io;
 use std::thread::JoinHandle;
 
@@ -21,7 +22,7 @@ async fn blocks_ssrf_to_localhost() {
     let result = fetcher
         .page("http://127.0.0.1/secret", PageOptions::default())
         .await;
-    assert!(matches!(result, Err(FetchError::InternalHost)));
+    assert_matches!(result, Err(FetchError::InternalHost));
 }
 
 /// [T-F076] SSRF refusal must still redact credentials from the warning.
@@ -40,8 +41,9 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
             PageOptions::default(),
         )
         .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "should be blocked as InternalHost, got: {result:?}"
     );
     // Positive anchor: a future refactor that drops the warn! line
@@ -109,8 +111,9 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
     };
     let result = fetcher.page("https://example.com/page", opts).await;
 
-    assert!(
-        matches!(&result, Err(FetchError::BrowserNotFound(msg)) if msg.contains("js-rendering")),
+    assert_matches!(
+        &result,
+        Err(FetchError::BrowserNotFound(msg)) if msg.contains("js-rendering"),
         "expected BrowserNotFound error with feature hint, got: {result:?}"
     );
 }
@@ -333,8 +336,9 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
     let result = fetcher
         .page("http://127.0.0.1/secret", PageOptions::default())
         .await;
-    assert!(
-        matches!(result, Err(FetchError::InternalHost)),
+    assert_matches!(
+        result,
+        Err(FetchError::InternalHost),
         "loopback URL must be blocked before reaching the proxy, got: {result:?}"
     );
 }

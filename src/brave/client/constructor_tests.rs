@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method};
@@ -8,8 +10,9 @@ use wiremock::{Mock, ResponseTemplate};
 #[test]
 fn from_secret_returns_api_key_not_set_without_a_key() {
     let result = BraveClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None);
-    assert!(
-        matches!(result, Err(BraveError::ApiKeyNotSet)),
+    assert_matches!(
+        result,
+        Err(BraveError::ApiKeyNotSet),
         "expected ApiKeyNotSet, got: {result:?}"
     );
 }
