@@ -73,7 +73,7 @@ pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
 
 /// Count leading `---`-delimited frontmatter lines; return 0 if unclosed.
 /// Skipping this block prevents a closing `---` from becoming the setext
-/// underline of a metadata field (DR-0014).
+/// underline of a metadata field.
 fn frontmatter_len(markdown: &str) -> usize {
     let mut lines = markdown.lines();
     if lines.next() == Some("---") {

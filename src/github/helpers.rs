@@ -233,7 +233,7 @@ pub(crate) fn filter_tree_entries<'a>(
                 })
             })
         })
-        // The glob matches the full repo-relative path (ADR-0004 Rule 3).
+        // The glob matches the full repo-relative path.
         .filter(|e| matcher.as_ref().is_none_or(|m| m.is_match(&e.path)))
         .collect())
 }

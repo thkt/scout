@@ -1,4 +1,4 @@
-//! Typo correction utilities for the `error.candidates` JSON envelope field (ADR-0010).
+//! Typo correction utilities for the `error.candidates` JSON envelope field.
 //!
 //! Uses Optimal String Alignment (OSA) distance — Levenshtein extended with
 //! adjacent transpositions, so "REDAME" matches "README" at distance 1.

@@ -68,7 +68,7 @@ impl ScoutError {
     }
 
     /// Timeout (request-level or transport-level). Maps to `ErrorCode::Timeout`
-    /// (exit 124, GNU coreutils `timeout`) per ADR-0002. Retryable like
+    /// (exit 124, GNU coreutils `timeout`). Retryable like
     /// `transient`, but separated so caller scripts/agents can apply a longer
     /// backoff than for rate-limit / 5xx temp failures.
     ///
@@ -89,7 +89,7 @@ impl ScoutError {
         err
     }
 
-    /// Attach correction candidates per ADR-0010 `error.candidates` (e.g., typo suggestions).
+    /// Attach correction candidates as the JSON envelope's `error.candidates` (e.g., typo suggestions).
     pub(super) fn with_candidates(mut self, candidates: Vec<String>) -> Self {
         self.candidates = candidates;
         self
@@ -123,7 +123,7 @@ impl ScoutError {
 }
 
 // `From<XxxError>` impls delegate to each backend's `classify()` so the
-// ADR-0011 priority decision stays exhaustiveness-checked next to the variant.
+// priority decision stays exhaustiveness-checked next to the variant.
 impl From<github::GitHubError> for ScoutError {
     fn from(e: github::GitHubError) -> Self {
         let msg = e.to_string();

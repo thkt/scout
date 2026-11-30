@@ -49,7 +49,7 @@ pub(crate) struct Scout {
     /// flag shared with `lib::run`.
     fetcher: Fetcher,
     /// Lazy-initialized on first search or research. Other commands never read
-    /// the Brave key, so they never run the Keychain lookup (DR-0039). Tests
+    /// the Brave key, so they never run the Keychain lookup. Tests
     /// pre-set the cell via `ScoutBuilder::with_brave_endpoint`.
     brave: OnceCell<BraveClient>,
     /// Lazy-initialized on first GitHub API call. Non-GitHub commands
@@ -68,7 +68,7 @@ pub(crate) struct Scout {
     /// Read inside the selected client's OnceCell initializer.
     secret_source: Arc<dyn SecretSource>,
     /// Whether a repo-read 404 looks up path candidates. Only the JSON envelope
-    /// renders them (DR-0010), so Markdown runs skip the repo and tree requests.
+    /// renders them, so Markdown runs skip the repo and tree requests.
     not_found_candidates: bool,
 }
 

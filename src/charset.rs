@@ -51,7 +51,7 @@ mod tests {
         UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, WINDOWS_1252,
     };
 
-    /// [T-CS001][T-CS002][T-CS003] Only the eight trusted guesses pass ADR-0013.
+    /// [T-CS001][T-CS002][T-CS003] Only the eight trusted guesses pass the reliability gate.
     #[test]
     fn reliability_gate() {
         for encoding in [

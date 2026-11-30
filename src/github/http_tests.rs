@@ -170,14 +170,14 @@ fn per_page_new_preserves_boundary_values() {
     assert_eq!(super::PerPage::new(100).to_string(), "100");
 }
 
-/// [T-GH011b] ADR-0004 Rule 2; GitHub API's per_page=0 behavior is implementation-defined (empty array or default)
+/// [T-GH011b] PerPage rejects 0; GitHub API's per_page=0 behavior is implementation-defined (empty array or default)
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
 fn per_page_new_panics_on_zero() {
     let _ = super::PerPage::new(0);
 }
 
-/// [T-GH011c] ADR-0004 Rule 2
+/// [T-GH011c] PerPage rejects values over 100
 #[test]
 #[should_panic(expected = "PerPage must be 1..=100")]
 fn per_page_new_panics_on_over_100() {

@@ -425,7 +425,7 @@ fn closed_fence_and_paragraph_and_unclosed_fence_in_one_page_converge_to_one_out
 
 /// [T-C044] a page mixing paragraphs, a table and a list shows folding, hard breaks and the counter-examples in one output
 ///
-/// Compose DR-0027's line-break cases through Readability and the CLI:
+/// Compose the line-break cases through Readability and the CLI:
 /// paragraph folding/hard breaks (T-FC041/T-FC042), and table/list exceptions
 /// (T-FC045/T-FC046). Direct converter tests do not exercise this seam.
 #[test]

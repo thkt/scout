@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    /// [T-TS041] Only the JSON envelope renders not-found candidates (DR-0010),
+    /// [T-TS041] Only the JSON envelope renders not-found candidates,
     /// so a run that cannot show them must not spend the repo and tree requests.
     #[tokio::test]
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {

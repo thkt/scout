@@ -56,7 +56,7 @@ impl From<BrowserError> for FetchError {
     }
 }
 
-/// Each DevTools URL wait and navigation has a separate 60s cap (DR-0019).
+/// Each DevTools URL wait and navigation has a separate 60s cap.
 /// Their combined budget can exceed the default 95s outer fetch timeout.
 /// Exposed within the crate for the timeout hierarchy check.
 #[cfg(feature = "js-rendering")]

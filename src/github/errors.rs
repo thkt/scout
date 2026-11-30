@@ -58,7 +58,7 @@ impl From<reqwest::Error> for GitHubError {
 }
 
 impl GitHubError {
-    /// Map each variant to its ADR-0011 priority-table [`Classification`].
+    /// Map each variant to its priority-table [`Classification`].
     ///
     /// The dedicated `Api { code: 401 }` arm precedes shared HTTP status
     /// mapping to preserve the GitHub authentication hint. Both paths

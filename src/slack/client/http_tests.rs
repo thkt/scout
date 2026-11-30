@@ -839,7 +839,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
 ///
 /// The seam from a real HTTP timeout through to the process exit code:
 /// a `SlackClient::api_get_once` call whose request timeout fires must reach
-/// `ScoutError` as exit 124 (GNU coreutils `timeout` convention, ADR-0002),
+/// `ScoutError` as exit 124 (GNU coreutils `timeout` convention),
 /// not TempFailure(75).
 #[tokio::test]
 async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {

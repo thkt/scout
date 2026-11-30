@@ -48,7 +48,7 @@ pub(crate) enum SlackError {
     /// produced — a gateway's HTML error page, say — so it is never a Slack
     /// API envelope and must not reach the JSON parse.
     ///
-    /// ADR-0003 requires an API-specific reclassification to say so here: this
+    /// An API-specific reclassification must say so here: this
     /// variant does NOT follow the shared HTTP-status table. Slack reports its
     /// own failures as `ok: false` inside a 200 body, so any non-2xx came from
     /// something between scout and Slack. Reading such a status as Slack's
@@ -80,7 +80,7 @@ impl From<reqwest::Error> for SlackError {
 }
 
 impl SlackError {
-    /// Map each variant to its ADR-0011 priority-table [`Classification`].
+    /// Map each variant to its priority-table [`Classification`].
     ///
     /// Slack surfaces failures as `error` strings inside `Api` instead of HTTP
     /// status codes, so the string-table arm replaces the HTTP-status arm used
@@ -98,7 +98,7 @@ impl SlackError {
                 "Replace SLACK_TOKEN (env var, or the macOS Keychain item of that service name) with a User OAuth token (xoxp-…)",
             ),
             Self::Api { error } => match error.as_str() {
-                // Priority 1: USAGE_ERROR — closed auth list from ADR-0011 (T-SLC012).
+                // Priority 1: USAGE_ERROR — closed auth list (T-SLC012).
                 "access_denied"
                 | "accesslimited"
                 | "account_inactive"
@@ -138,7 +138,7 @@ impl SlackError {
                     Classification::new(ErrorCode::Internal)
                 }
                 // POST-only and array-argument errors cannot arise from api_get_once.
-                // Unknown strings expose classification gaps (ADR-0011).
+                // Unknown strings expose classification gaps.
                 _ => Classification::new(ErrorCode::Unknown),
             },
             // Priority 4: TEMP_FAILURE

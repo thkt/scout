@@ -29,7 +29,7 @@ fn partial_output_preserves_ordered_notes_and_reasons() {
     );
 }
 
-/// [T-EN011] DegradedReason serializes per ADR-0003 SCREAMING_SNAKE_CASE
+/// [T-EN011] DegradedReason serializes as SCREAMING_SNAKE_CASE
 #[test]
 fn degraded_reason_serializes_screaming_snake_case() {
     let pairs = [

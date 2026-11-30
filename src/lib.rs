@@ -214,7 +214,7 @@ fn write_failure_line(err: &io::Error, json_mode: bool) -> String {
     }
 }
 
-/// ADR-0017's caller retry on exit 130 is a strategy, not a claim of transient
+/// A caller's retry on exit 130 is a strategy, not a claim of transient
 /// failure; the JSON retryable flag remains false.
 fn interruption_output(sig: InterruptSignal, json_mode: bool) -> (ExitCode, String) {
     let code = match sig {

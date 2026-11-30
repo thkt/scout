@@ -2,7 +2,6 @@
 .claude/
 /.venv/
 docs/*
-!docs/decisions/
 target/
 workspace/
 *.profraw

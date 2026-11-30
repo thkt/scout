@@ -73,10 +73,10 @@ impl BraveError {
         self.classify().kind.is_retryable()
     }
 
-    /// Map each variant to its ADR-0011 priority-table [`Classification`].
+    /// Map each variant to its priority-table [`Classification`].
     ///
     /// `Api` and `Server` delegate HTTP status mapping to the shared
-    /// ADR-0003 table, including its `Unknown` fallback.
+    /// HTTP-status table, including its `Unknown` fallback.
     pub(crate) fn classify(&self) -> Classification {
         match self {
             // Priority 1: USAGE_ERROR / config

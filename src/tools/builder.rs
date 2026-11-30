@@ -79,7 +79,7 @@ pub(super) struct ScoutBuilder {
 ///
 /// `egress` shapes only `fetch_http`; the redirect-limited `http` client (Brave,
 /// GitHub, Slack) is identical in both modes. In `Direct` mode `fetch_http`
-/// carries the ADR-0012 connect-time `SsrfResolver` guard. In `Proxied` mode it
+/// carries the connect-time `SsrfResolver` guard. In `Proxied` mode it
 /// instead routes every request through `Proxy::all` and drops that guard: the
 /// proxy (not scout) resolves and dials, and the guard would block the
 /// loopback/private proxy address itself. `ssrf_check` still rejects literal
@@ -108,8 +108,8 @@ fn build_clients_from(
         .build()
         .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))?;
 
-    // Automatic redirects would bypass download's per-hop SSRF validation
-    // (ADR-0001); the client must leave redirect handling to scout.
+    // Automatic redirects would bypass download's per-hop SSRF validation;
+    // the client must leave redirect handling to scout.
     let fetch_builder = base()
         .user_agent(crate::USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
@@ -225,7 +225,7 @@ impl ScoutBuilder {
 
     /// Replace the fetch HTTP client so a test can point `fetch` at a loopback
     /// wiremock server. Production `fetch_http` carries the connect-time
-    /// `SsrfResolver` guard (ADR-0012), which by design blocks loopback; a test
+    /// `SsrfResolver` guard, which by design blocks loopback; a test
     /// supplies a guard-free client (e.g. via reqwest `.resolve()`) paired with
     /// a public-IP `with_dns` so the pre-flight `ssrf_check` still passes. This
     /// seam is test-only and never weakens the production guard — `from_env`

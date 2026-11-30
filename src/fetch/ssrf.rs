@@ -207,7 +207,7 @@ pub(super) async fn ssrf_check(
 
 /// Fail-closed check over a resolved address set: if any address is private, the
 /// whole connection is refused — the public members are never dialed, because a
-/// host that answers with both is exactly the rebind shape ADR-0012 blocks.
+/// host that answers with both is exactly the DNS-rebind shape.
 ///
 /// Returns the offending address so callers that name it in an error can, and
 /// logs the block here so all three stages report it identically. `stage`
@@ -302,7 +302,7 @@ fn translated_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
 }
 
 /// reqwest [`Resolve`] implementation that re-validates resolved IPs at connect
-/// time, closing the SSRF DNS-rebind TOCTOU gap (ADR-0012).
+/// time, closing the SSRF DNS-rebind TOCTOU gap.
 ///
 /// [`ssrf_check`] validates the IPs resolved during the pre-flight lookup, but
 /// reqwest re-resolves the host when it opens the connection. A name server that

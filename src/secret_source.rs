@@ -1,4 +1,4 @@
-//! Resolve a credential when its client is first needed (DR-0039).
+//! Resolve a credential when its client is first needed.
 
 use std::env;
 use std::future::Future;
