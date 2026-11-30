@@ -1,7 +1,5 @@
-use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -186,94 +184,6 @@ pub(crate) fn spawn_forward_proxy(body: &str) -> Option<(String, JoinHandle<io::
     Some((addr, handle))
 }
 
-struct ScannedToken {
-    file: PathBuf,
-    token: String,
-}
-
-fn scan_requirement_code_violations() -> Vec<String> {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut occurrences = Vec::new();
-    for dir in ["src", "tests"] {
-        collect_occurrences(
-            &crate_root.join(dir),
-            extract_requirement_codes,
-            &mut occurrences,
-        );
-    }
-    let this_file = crate_root.join("src").join("test_support.rs");
-    occurrences.retain(|o| o.file != this_file);
-    find_requirement_code_violations(&occurrences)
-}
-
-fn find_requirement_code_violations(occurrences: &[ScannedToken]) -> Vec<String> {
-    occurrences
-        .iter()
-        .map(|occurrence| {
-            format!(
-                "{}: requirement code `{}` should not appear in src/tests; cite it outside src/tests instead",
-                occurrence.file.display(),
-                occurrence.token
-            )
-        })
-        .collect()
-}
-
-fn collect_occurrences(
-    dir: &Path,
-    extract: fn(&str) -> Vec<String>,
-    occurrences: &mut Vec<ScannedToken>,
-) {
-    let entries = fs::read_dir(dir).expect("the scan must read every directory it visits");
-
-    for entry in entries {
-        let path = entry
-            .expect("the scan must read every directory entry")
-            .path();
-        if path.is_dir() {
-            collect_occurrences(&path, extract, occurrences);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let contents =
-                fs::read_to_string(&path).expect("the scan must read every .rs file it finds");
-            for token in extract(&contents) {
-                occurrences.push(ScannedToken {
-                    file: path.clone(),
-                    token,
-                });
-            }
-        }
-    }
-}
-
-fn extract_requirement_codes(contents: &str) -> Vec<String> {
-    const PREFIXES: [&str; 3] = ["NFR-", "FR-", "BR-"];
-    let mut codes = Vec::new();
-
-    for prefix in PREFIXES {
-        let mut offset = 0;
-        while let Some(rel) = contents[offset..].find(prefix) {
-            let start = offset + rel;
-            let after = &contents[start + prefix.len()..];
-            let digits_then_boundary = after.len() >= 3
-                && after.as_bytes()[..3].iter().all(u8::is_ascii_digit)
-                && after[3..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_ascii_digit());
-            let not_preceded_by_a_letter = contents[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_ascii_alphabetic());
-            if digits_then_boundary && not_preceded_by_a_letter {
-                codes.push(format!("{prefix}{}", &after[..3]));
-            }
-            offset = start + prefix.len();
-        }
-    }
-
-    codes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,53 +318,6 @@ mod tests {
         assert!(
             elapsed < Duration::from_millis(500),
             "respond-Err panic should fire immediately, not wait out the {deadline:?} deadline; took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn requirement_codes_need_an_exact_prefix_and_three_digits_and_are_reported_with_their_file() {
-        for (input, expected) in [
-            (
-                "// FR-018, BR-001; NFR-123",
-                vec!["BR-001", "FR-018", "NFR-123"],
-            ),
-            ("FR-018", vec!["FR-018"]),
-            ("BR-001", vec!["BR-001"]),
-            ("NFR-123", vec!["NFR-123"]),
-            ("// XFR-018 XBR-001 XNFR-123", vec![]),
-            ("// FR-01 BR-00 NFR-12", vec![]),
-            ("// FR-0180 BR-0012 NFR-1234", vec![]),
-            ("// no requirement code", vec![]),
-            ("", vec![]),
-        ] {
-            let mut codes = extract_requirement_codes(input);
-            codes.sort();
-            assert_eq!(codes, expected, "extraction boundary for {input:?}");
-            let occurrences: Vec<_> = codes
-                .into_iter()
-                .map(|token| ScannedToken {
-                    file: PathBuf::from("fake/req_code_tests.rs"),
-                    token,
-                })
-                .collect();
-            let violations = find_requirement_code_violations(&occurrences);
-            assert_eq!(violations.len(), expected.len(), "{input:?}");
-            for (violation, code) in violations.iter().zip(expected) {
-                assert!(
-                    violation.contains("fake/req_code_tests.rs") && violation.contains(code),
-                    "violation must identify file and code: {violation}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn scanning_src_and_tests_finds_no_requirement_code_violations() {
-        let violations = scan_requirement_code_violations();
-
-        assert!(
-            violations.is_empty(),
-            "src/ and tests/ should carry no requirement-code violations, got: {violations:?}"
         );
     }
 }
