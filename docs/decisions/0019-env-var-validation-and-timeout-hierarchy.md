@@ -45,7 +45,7 @@ Option B は silent clamp でエージェントの観測と実挙動を乖離さ
 
 ### Confirmation
 
-`src/tools/config.rs` のテストが境界と階層を pin する。`[T-CFG001]` は未設定で既定 (95/45/60/180s, retries 2) になること、`[T-CFG010]` は非数値が exit 64 で変数名を含むこと、`[T-CFG011]` は空文字列、`[T-CFG012/013]` は timeout の下限未満 (0) / 上限超 (601)、`[T-CFG014]` は retries 上限超 (11)、`[T-CFG015]` は負数がいずれも usage error になることを assert する。`[T-CFG021]` は `github_timeout` 既定が `HTTP_TIMEOUT` と `CANDIDATE_FETCH_TIMEOUT` を上回る階層を assert し、内側定数を縮めた将来の変更が不等式を壊したら検出する (issue #185)。`[T-CFG-LOG001/002/003]` は override 時のみ `info!` が出ることを assert する。
+`src/tools/config.rs` のテストが境界と階層を pin する。`[T-CFG001]` は未設定で既定 (95/45/45/60/180s, retries 2) になること、`[T-CFG010]` は非数値が exit 64 で変数名を含むこと、`[T-CFG011]` は空文字列、`[T-CFG012/013]` は timeout の下限未満 (0) / 上限超 (601)、`[T-CFG014]` は retries 上限超 (11)、`[T-CFG015]` は負数がいずれも usage error になることを assert する。`[T-CFG021]` は `github_timeout` 既定が `HTTP_TIMEOUT` と `CANDIDATE_FETCH_TIMEOUT` を上回る階層を assert し、内側定数を縮めた将来の変更が不等式を壊したら検出する (issue #185)。`[T-CFG-LOG001/002/003]` は override 時のみ `info!` が出ることを assert する。
 
 ## Pros and Cons of the Options
 
@@ -78,6 +78,7 @@ Option B は silent clamp でエージェントの観測と実挙動を乖離さ
 | env                           | 既定                      | 範囲    | 範囲外時 |
 | ----------------------------- | ------------------------- | ------- | -------- |
 | `SCOUT_FETCH_TIMEOUT_SECS`    | 95                        | 1..=600 | exit 64  |
+| `SCOUT_SEARCH_TIMEOUT_SECS`   | 45                        | 1..=600 | exit 64  |
 | `SCOUT_RESEARCH_TIMEOUT_SECS` | 45                        | 1..=600 | exit 64  |
 | `SCOUT_SLACK_TIMEOUT_SECS`    | 60                        | 1..=600 | exit 64  |
 | `SCOUT_GITHUB_TIMEOUT_SECS`   | 180                       | 1..=600 | exit 64  |
@@ -85,9 +86,11 @@ Option B は silent clamp でエージェントの観測と実挙動を乖離さ
 
 `NotPresent` は既定、`NotUnicode` は usage error。parse 失敗 (非数値・空・負数) も usage error。
 
-### timeout 階層 (T-CFG021, issue #185)
+### timeout 階層 (T-CFG021, T-CFG028, issue #185)
 
 外側 `github_timeout` (180s) は GitHub コマンド全体 (`repo-tree` / `repo-read` / `repo-overview`) を縛り、内側の per-request `HTTP_TIMEOUT` (src/tools/builder.rs) と `CANDIDATE_FETCH_TIMEOUT` (src/tools/repo.rs) を上回る。180s は最複雑コマンド `repo-overview` の happy path を通し、全リクエストが retry を尽くす all-timeouts budget (~279s) は下回る fail-fast 寄りの値。
+
+外側 `search_timeout` (45s) は `search` 全体を縛り、超えると `Scout::run` の `with_command_timeout` (`src/tools.rs`) が `TIMEOUT` (exit 124) を返す。Brave の 1 回の要求は `REQUEST_TIMEOUT` (20s、`src/brave/client.rs`) で切れるが、既定の 2 回の再試行と rate limit の `Retry-After` (1 回あたり最大 300s) の待ちが重なると、全体では約 660s まで待つ。scout を呼ぶ AI エージェントのシェル実行はそれより先に打ち切ることが多く、打ち切られた scout は envelope を出さずに終わるため、呼び出し側は時間切れだったのか再試行してよいのかを判断できない。45s は Brave の要求 2 回分 (40s) を上回り、3 回目以降の再試行と長い rate limit の待ちは切る。`[T-CFG028]` がこの関係を、`src/tools/query_tests.rs` の `[T-TS047]` が `run` での打ち切りを確かめる。
 
 ### downgrade #14 の吸収
 
@@ -102,8 +105,3 @@ audit の downgrade 候補 (env 検証の散在) は本 ADR に統合した。�
 - ADR-0018 (token resolve timeout)
 - [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、downgrade を統合)
 
-## Addendum (2026-11-28): `SCOUT_SEARCH_TIMEOUT_SECS` を足し、`search` にも外側の上限を置く
-
-`search` だけがコマンド全体の上限を持たなかった。Brave の 1 回の要求は `REQUEST_TIMEOUT` (20s、`src/brave/client.rs`) で切れるが、既定の 2 回の再試行と、rate limit の `Retry-After` (1 回あたり最大 300s) の待ちが重なると、全体では約 660s まで待つ。scout を呼ぶ AI エージェントのシェル実行は、それより先に打ち切ることが多い。打ち切られた scout は envelope を出さずに終わり、呼び出し側は時間切れだったのか再試行してよいのかを判断できない。
-
-`SCOUT_SEARCH_TIMEOUT_SECS` (既定 45、範囲 1..=600、範囲外は exit 64) を足した。`Scout::run` の `with_command_timeout` が、GitHub の 3 コマンドと同じく `search` 全体を縛り、超えると `TIMEOUT` (exit 124) を返す。既定の 45s は `research` と同じで、Brave の要求 2 回分 (40s) を上回り、3 回目以降の再試行と長い rate limit の待ちは切る。`[T-CFG028]` がこの関係を、`[T-TS047]` が `run` での打ち切りを確かめる。

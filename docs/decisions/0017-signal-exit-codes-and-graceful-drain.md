@@ -31,6 +31,8 @@ scout は SIGINT→130/SIGTERM→143 (POSIX 128+signo) を返し、`SHUTDOWN_DRA
 
 Chosen option: Option A。SIGINT は 130、SIGTERM は 143 (128+signo の POSIX 規約) へ写像する。中断を受けると cancel handle を通知し、in-flight command を `SHUTDOWN_DRAIN_TIMEOUT = 7s` まで await してから signal 写像の終了コードを返す。7s は scout 自身が `browser.close()` に掛ける 5s の timeout (`src/fetch/cdp.rs` の `fetch_with_cdp_with`) に chromium subprocess cleanup の余白を足した値で、graceful path には十分かつ呼び出し側が hang と感じない範囲に収める。最悪経路はこの 5s に `PGROUP_SIGTERM_GRACE` の 50ms と `child.wait()` の 2s を足した 7.05s で、7s をわずかに超える。超えた場合の扱いは下の Consequences が受容している。signal-vs-command の配線は signal source を注入する `drive` 関数に切り出し、実 OS signal を起動せずユニットテスト可能にする (issue #228)。
 
+中断の報告は `--json` の有無で分ける。`--json` 無しでは stderr へ `error: interrupted (SIGINT)` の 1 行を出す。`--json` 下では stderr の error を全て JSON envelope にする約束 (ADR-0010) を守り、`error.code` に `INTERRUPTED_SIGINT` / `INTERRUPTED_SIGTERM` を載せた envelope を出す。bare line のままだと、stderr を JSON 前提で parse する caller は中断を検知できない。exit code はどちらも 130 / 143 のまま変えない。`error.retryable` は両方 false にする。Decision Drivers の「130 で retry」は shell が exit code を見て決める戦略であり、scout が再実行すれば成功すると判定したという意味ではない。
+
 Option B は chromium subprocess を ppid=1 へ orphan させ OS reaper に cleanup を委ねるため却下。Option C は subtask が stuck した場合に無限 hang するため却下。
 
 ### Consequences
@@ -40,12 +42,12 @@ Option B は chromium subprocess を ppid=1 へ orphan させ OS reaper に clea
 - Good, because 上限付き drain が無限 hang を防ぎつつ cleanup の時間を与える
 - Good, because signal source 注入により実 OS signal 無しで `drive` をユニットテストできる
 - Bad, because 非 Unix (Windows) は SIGINT→130 のみで SIGTERM は `#[cfg(unix)]` 限定
-- Bad, because 7s はヒューリスティックで、cleanup が 7s を超えると command future が drop され subprocess は OS reaper に残りうる (2026-11-10 追記: [DR-0032](0032-browser-group-cleanup-on-future-drop.md) 以降、Future の drop 時に browser の process group へ SIGKILL を送り profile を削除する)
+- Bad, because 7s はヒューリスティックで、cleanup が 7s を超えると command future が drop される。drop 時は browser の process group へ SIGKILL を送り profile を削除する ([DR-0032](0032-browser-group-cleanup-on-future-drop.md))
 - Bad, because command 内の subtask が I/O で hang すると、drain timeout までは待つが handler 側 cancel check に到達していない場合がある
 
 ### Confirmation
 
-`src/signals.rs` の `[T-SIG001]`/`[T-SIG002]` が `Sigint.exit_code() == 130`/`Sigterm.exit_code() == 143` を assert する。`src/lib.rs` の `[T-DRV001]` は `start_paused` で 7s を自動進行させ、`drive(pending, ready(SIGINT))` が `Interrupted(Sigint)` (exit 130) を返すこと、`[T-DRV002]` は中断で cancel handle が通知されること、`[T-DRV003]` は command 先行完了時に cancel が通知されないことを検証する。[表示の契約テスト](../../tests/cli_integration/display.rs) の T-H000 は `--help` が sysexits + 130/143 と "Interrupted by SIGINT/SIGTERM" を含むことを assert し、コード追加時の更新漏れを検出する。
+`src/lib.rs` の `[T-W007]` `[T-W008]` `[T-W009]` が、`interruption_output` が SIGINT で 130、SIGTERM で 143 を返し、`--json` の有無に応じた行を出すことを assert する。`src/lib.rs` の `[T-DRV001]` は `start_paused` で 7s を自動進行させ、`drive(pending, ready(SIGINT))` が `Interrupted(Sigint)` (exit 130) を返すこと、`[T-DRV002]` は中断で cancel handle が通知されること、`[T-DRV003]` は command 先行完了時に cancel が通知されないことを検証する。[表示の契約テスト](../../tests/cli_integration/display.rs) の T-H000 は `--help` が sysexits + 130/143 と "Interrupted by SIGINT/SIGTERM" を含むことを assert し、コード追加時の更新漏れを検出する。
 
 ## Pros and Cons of the Options
 
@@ -73,14 +75,14 @@ cancel 通知後、command を無制限に await。
 
 ## More Information
 
-### signal → exit code (一次ソース `src/signals.rs` の `InterruptSignal` と `InterruptSignal::exit_code`)
+### signal → exit code (一次ソース `src/lib.rs` の `interruption_output` と `src/envelope.rs` の `ErrorCode`)
 
 | signal  | signo | exit code | 算出                      |
 | ------- | ----- | --------- | ------------------------- |
 | SIGINT  | 2     | 130       | 128 + 2                   |
 | SIGTERM | 15    | 143       | 128 + 15 (`#[cfg(unix)]`) |
 
-`wait_for_signal` は Unix で `ctrl_c()` (SIGINT) と `signal(SignalKind::terminate())` (SIGTERM) を race し、SIGTERM install 失敗時は warn して SIGINT のみで継続する。
+`src/signals.rs` の `InterruptSignal` を、`interruption_output` が `ErrorCode::InterruptedSigint` / `ErrorCode::InterruptedSigterm` へ写す。`wait_for_signal` は Unix で `ctrl_c()` (SIGINT) と `signal(SignalKind::terminate())` (SIGTERM) を race し、SIGTERM install 失敗時は warn して SIGINT のみで継続する。
 
 ### drain (`src/lib.rs` の `drive`)
 
@@ -90,15 +92,9 @@ drain 対象は主に CDP browser 操作 (`fetch_with_cdp`: cancel で navigate 
 
 ### 参照
 
-- `src/signals.rs` の `InterruptSignal` / `wait_for_signal` と `mod tests` (signal 写像 + テスト)
-- `src/lib.rs` の `drive` (drain orchestration) と `mod tests` (テスト)
+- `src/signals.rs` の `InterruptSignal` / `wait_for_signal` (signal の受信)
+- `src/lib.rs` の `interruption_output` (signal 写像と中断の報告)、`drive` (drain orchestration) と `mod tests` (テスト)
+- `src/envelope.rs` の `ErrorCode` (130/143 の値)
 - ADR-0002 (sysexits.h 終了コード規約。130/143 はその POSIX 拡張)
 - [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #9)
 
-## Addendum (2026-08-17): `--json` 下の中断は envelope で報告する
-
-`--json` を付けた実行で SIGINT / SIGTERM を受けたとき、stderr へ `error: interrupted (SIGINT)` という bare line を書いていた。`--json` は「stderr の error は全て JSON envelope」を約束するため、stderr を JSON 前提で parse する caller はこの 1 行を落とし、中断を検知できない。
-
-`src/lib.rs` の `interrupted_line` が `--json` の有無で出し分け、JSON 側は `error.code` に `INTERRUPTED_SIGINT` / `INTERRUPTED_SIGTERM` を載せた envelope を出す。exit code は本 ADR の 130 / 143 のまま変えない。`error.code` の値集合追加は ADR-0010 の Addendum (2026-08-17) が管轄する。
-
-`error.retryable` は両方 false にした。本 ADR の Decision Drivers が書く「130 で retry」は shell が exit code を見て決める戦略であり、scout が「再実行すれば成功する」と判定したという意味ではない。

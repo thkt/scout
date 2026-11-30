@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "superseded by DR-0039"
 date: 2026-06-24
 decision-makers: thkt (project owner)
 ---
 
 # GitHub Token Resolution Precedence and Leak Containment
+
+本記録の決定 (GitHub の token を `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth token` の順に読み、`gh` の stderr を log に出さないこと) は [DR-0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) に移した。解決順は変わらず、実装は `src/secret_source.rs` の `resolve` が Brave と Slack の秘密と共に持つ。本文が名指す `src/token_source.rs`、`GhCliSource`、`spawn_gh`、`TOKEN_RESOLVE_TIMEOUT`、`resolve_from_env_or_gh`、`StaticTokenSource`、`with_token_source` はもう無い。以下は履歴として残す。
 
 ## Context and Problem Statement
 

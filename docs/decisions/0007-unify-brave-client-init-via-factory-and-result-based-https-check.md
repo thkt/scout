@@ -1,10 +1,12 @@
 ---
-status: "accepted"
+status: "superseded by DR-0039"
 date: 2026-05-17
 decision-makers: thkt (project owner)
 ---
 
 # Unify Brave client init via factory and Result-based https check
+
+Neither half of this decision is in the code any more. [DR-0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) replaced `from_env` and `from_env_with<F>` with `BraveClient::from_secret` (`src/brave/client.rs`), which takes the key that `resolve` in `src/secret_source.rs` read from the env var or the macOS Keychain; `resolve` takes the env reader as an argument, so the test seam this record chose still holds. On 2026-11-30 the per-request HTTPS check was replaced by a check at construction: `BraveClient` (`src/brave/client.rs`), `GitHubClient` (`src/github.rs`), and `SlackClient` (`src/slack/client.rs`) parse their base URL into a `url::Url` once when built, and the test constructor `BraveClient::at_base_url_enforcing_https` refuses a base that is not `https`. `validate_https`, `should_check_https`, `skip_https_check`, and `BraveError::InsecureBaseUrl` no longer exist. The "Amended 2026-11-30" section lists the current construction-time check in detail; the rest of this record is kept as history.
 
 ## Context and Problem Statement
 
@@ -86,10 +88,6 @@ rustls + self-signed cert across `brave/client.rs` (~8), `slack.rs` (~4), `githu
 - `BraveError::InsecureBaseUrl` proves to be dead code over six months. Re-evaluate whether the validation belongs at construction time instead of request time.
 - The generalization the original trigger anticipated already happened on the check side, not the flag side: `validate_https<E>` (`src/redacted.rs`) is generic over the caller's error type and all three clients call it. What remains per client is a `#[cfg(test)]` bool.
 - The `#[cfg(test)]` bool that each of the three clients carries grows past a single flag, or a fourth client needs the same shape. Approach A was rejected because `for_wiremock` renames the bypass and `InsecureBaseUrl` stays dead in production; neither reason moves with the client count, so the count alone is not the trigger.
-
-### Amended by DR-0039
-
-[DR-0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) replaces `BraveClient::from_env` and `from_env_with<F>` with `BraveClient::from_secret`, which takes the key that `src/secret_source.rs` resolved from the env var or the macOS Keychain. The env reader stays injectable there, so the test seam this record chose still holds. The HTTPS check is unchanged.
 
 ### Amended 2026-11-30
 

@@ -26,7 +26,7 @@ scout の GitHub repo 探索 (`repo-overview` 等) は結果を AI エージェ�
 
 ## Decision Outcome
 
-Chosen option: Option A。`format_overview` がタイトル・メタデータ表・README・Recent Issues・Recent Pull Requests・Recent Releases を決定的な順序で出す。空の section は省く。README は `MAX_README_BYTES = 24_000` を超えた場合のみ `floor_char_boundary` で UTF-8 文字境界へ丸め、その範囲内の最後の改行へ snap し、`shift_headings` で見出し level を下げた後に `(truncated: showing {end} / {total} bytes)` マーカーを付ける。byte cap は ASCII/CJK を跨いで正規化できるため行数 cap より予測可能である。
+Chosen option: Option A。`src/github/format.rs` の `Overview::markdown` がタイトル・メタデータ表・README・Recent Issues・Recent Pull Requests・Recent Releases を決定的な順序で出す。空の section は省く。README は `MAX_README_BYTES = 24_000` を超えた場合のみ `line_bounded_prefix` (`src/markdown.rs`) が `floor_char_boundary` で UTF-8 文字境界へ丸め、その範囲内の最後の改行へ snap し、`shift_headings` で見出し level を下げた後に `(truncated: showing {end} / {total} bytes)` マーカーを付ける。byte cap は ASCII/CJK を跨いで正規化できるため行数 cap より予測可能である。
 
 Option B は token 予算を無制限にし、agent context overrun のリスクを残すため却下。Option C は byte サイズが本文の文字種で変動し ASCII/CJK 間で予測不能なため却下。
 
@@ -39,7 +39,7 @@ Option B は token 予算を無制限にし、agent context overrun のリスク
 - Bad, because 24KB を超える README の後半 (API ドキュメント等) は失われる
 - Bad, because cap は固定でエージェントから設定できない (at-a-glance outcome に固定)
 - Bad, because 切り詰めは schema 上の silent truncation で、エージェントがマーカーを確認しないと欠落に気づかない
-- Bad, because 切り詰めの位置が code fence の内側に落ちると、残した前半のフェンスが閉じないまま残る。`src/github/format.rs` の `format_readme_section` は切り詰めの後に `neutralize_yaml_markers_outside_fences` を通すので、閉じないフェンスを見た fail-closed 分岐が、切り詰め前の部分にある行頭 `---` / `...` まで `***` へ書き換える。失われるのは後半だけではない。`[T-GF045]` と `[T-GF046]` がこの挙動を固定する
+- Bad, because 切り詰めの位置が code fence の内側に落ちると、`src/github/format.rs` の `format_readme_section` が通す `finish_report_body` (`src/yaml.rs`) の fail-closed 分岐が、切り詰め前の部分にある行頭 `---` / `...` まで `***` へ書き換える。失われるのは後半だけではない。開いたままのフェンスは中和の後に閉じる ([DR-0031](0031-close-report-body-code-fences.md))。`[T-GF045]` と `[T-GF046]` がこの挙動を固定する
 
 ### Confirmation
 
@@ -71,11 +71,11 @@ N 行で切る。
 
 ## More Information
 
-### `format_overview` のセクション順
+### `Overview::markdown` のセクション順
 
 | 順  | section                               | 関数                                        | 省略条件       |
 | --- | ------------------------------------- | ------------------------------------------- | -------------- |
-| 1   | タイトル (escape 済み) + メタデータ表 | `format_overview` / `format_metadata_table` | —              |
+| 1   | タイトル (escape 済み) + メタデータ表 | `Overview::markdown` / `format_metadata_table` | —              |
 | 2   | `## README`                           | `format_readme_section`                     | README が None |
 | 3   | `## Recent Issues`                    | `format_list` / `write_issue`                     | 空             |
 | 4   | `## Recent Pull Requests`             | `format_list` / `write_pull`                      | 空             |
@@ -85,7 +85,7 @@ N 行で切る。
 
 ### `repo-tree` の出力 (`format_tree`)
 
-`format_overview` とは中和の方法が異なる。ヘッダ (`owner/repo (ref: X)` と `files: N`) は escape せず素で出す。`owner`/`repo` は `parse_repo` が `[A-Za-z0-9._-]` のみを通し、`ref_` は `validate_ref` が `[` を含む文字群を弾くため、いずれも link 記法を組み立てられない。
+`Overview::markdown` とは中和の方法が異なる。ヘッダ (`owner/repo (ref: X)` と `files: N`) は escape せず素で出す。`owner`/`repo` は `src/github/helpers.rs` の `parse_repo` が `[A-Za-z0-9._-]` のみを通し、利用者が渡した ref は同ファイルの `GitRef::parse` が `[` を含む文字群を `GitHubError::InvalidRef` で弾くため、いずれも link 記法を組み立てられない。`GitHubClient::get_tree` (`src/github.rs`) は `GitRef` を受け取るので、呼び出し側は検査を飛ばせない。検査を通らない ref は 1 つだけで、ref の指定が無いときに `GitHubClient::resolve_ref` が `GitRef::from_api` で包む、API 由来のリポジトリの `default_branch` である。
 
 パス一覧は fence で囲む。パスは GitHub API 由来で検証を通っておらず、`docs/[draft](old).md` のような名前が markdown 上で link として解釈される。ここで `escape_md_inline` を使わないのは、この一覧を読んだエージェントがパスをそのまま `repo-read` の引数に渡すため。escape すると `docs/\[draft\]\(old\).md` が渡り、表示の問題が 404 に変わる。fence はバイトを変えずに block 全体を中和する。fence の長さは `fence_delimiter` がパス中の最長バックティック連から決める。
 
@@ -93,13 +93,7 @@ N 行で切る。
 
 ### 切り詰めロジック (`src/github/format.rs` の `format_readme_section`)
 
-```
-const MAX_README_BYTES: usize = 24_000;
-let boundary = content.floor_char_boundary(MAX_README_BYTES); // UTF-8 安全
-let end = content[..boundary].rfind('\n').map(|p| p + 1).unwrap_or(boundary); // 改行 snap
-out.push_str(&shift_headings(&content[..end], 2)); // 見出し level を 2 下げる
-// その後にマーカー付与 (マーカー自体は shift 対象外)
-```
+`line_bounded_prefix` で切り詰めた前半に `shift_headings` で見出し level を 2 下げ、その後に `truncation_note` のマーカーを付ける (マーカー自体は shift 対象外)。最後に `finish_report_body` を通す。
 
 `truncate_with_note` を再利用しないのは、切り詰めとマーカー付与の間に `shift_headings` を挟む必要があるため。
 
@@ -113,17 +107,9 @@ out.push_str(&shift_headings(&content[..end], 2)); // 見出し level を 2 下�
 
 ### 参照
 
-- `src/github/format.rs` の `MAX_README_BYTES` (24,000)、`format_overview` から `write_release` までの整形一式
+- `src/github/format.rs` の `MAX_README_BYTES` (24,000)、`Overview::markdown` から `write_release` までの整形一式
 - `src/github/format/overview_tests.rs` (T-GF006..025, T-GF036)
 - `src/github/format/file_content_tests.rs` (T-GF026..028, T-GF032..035)
 - ADR-0010 (JSON envelope 契約。本 ADR はテキスト整形契約で別レイヤ)
-- `src/github/types.rs` の `IssueInfo` の `pull_request` field の doc comment は `ADR-0010` を参照する (旧 `ADR-0065` 不在参照は差し替え済み)。JSON 出力契約は ADR-0010 が担う
 - [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #8)
 
-## Addendum (2026-11-10): 切り詰めで開いたままになるフェンス
-
-Consequences の「残した前半のフェンスが閉じないまま残る」は、[DR-0031](0031-close-report-body-code-fences.md) で変わった。`src/yaml.rs` の `finish_report_body` が切り詰めた README の末尾に閉じフェンスを足す。
-
-### Amended 2026-11-30
-
-The `repo-tree` section names `validate_ref` as the check that keeps `[` out of the ref in the header. That function is now `GitRef::parse` in `src/github/helpers.rs`, with the same rules and the same `GitHubError::InvalidRef`. `GitHubClient::get_tree` (`src/github.rs`) takes a `GitRef`, so a caller cannot skip the check. The one ref that does not pass it is the repository's `default_branch` when the caller gives no ref. `GitHubClient::resolve_ref` wraps that value with `GitRef::from_api`, as the code passed it through unchecked before this change.
