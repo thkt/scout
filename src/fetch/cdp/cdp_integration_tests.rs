@@ -14,10 +14,7 @@ use tokio::time::{Instant, advance, pause, sleep};
 /// [T-BGC004] Injected reap command completes signal drain and cleans its group/profile.
 #[tokio::test]
 async fn signal_drain_completion_cleans_browser_group_and_profile() {
-    for (signal, code) in [
-        (InterruptSignal::Sigint, 130),
-        (InterruptSignal::Sigterm, 143),
-    ] {
+    for signal in [InterruptSignal::Sigint, InterruptSignal::Sigterm] {
         let browser = FakeBrowser::new(false);
         let (cancel, mut rx) = watch::channel(false);
         let completed = Cell::new(false);
@@ -44,7 +41,7 @@ async fn signal_drain_completion_cleans_browser_group_and_profile() {
             signal
         };
         let outcome = drive(command, interrupt, &cancel).await;
-        assert!(matches!(outcome, Outcome::Interrupted(sig) if sig.exit_code() == code));
+        assert!(matches!(outcome, Outcome::Interrupted(sig) if sig == signal));
         assert!(
             completed.get(),
             "command must finish reap within drain, not be cut off"

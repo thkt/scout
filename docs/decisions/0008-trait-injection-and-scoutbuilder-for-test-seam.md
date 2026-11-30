@@ -111,22 +111,16 @@ Skip `ScoutBuilder` entirely; add `#[cfg(test)] fn for_test()` and `#[cfg(test)]
 
 ## Addendum (2026-06-24): arg-vs-stdin 解決順と stdin の単一消費
 
-ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、downgrade 候補 12) で、CLI positional の値解決 (引数優先・stdin fallback・stdin の単一消費) が `resolve_input` / `StdinResolver` の docstring とテストにのみ pin され ADR 化されていないと判定された。本 ADR が扱う Scout 構築層の入力 seam に隣接するため、ADR-0012 の Addendum 方針に倣い決定本文は変えずここに転記する。実装は `src/tools/params.rs` の `resolve_input` と `src/tools.rs` の `StdinResolver` が真実源。
+引数の値と標準入力の優先順は、`src/tools/input.rs` の `resolve` が全コマンドで管理する。
 
-### per-arg 解決順 (`resolve_input`)
+| 引数の状態 | 採用する値 |
+| --- | --- |
+| 明示した値が `-` 以外 | 引数をそのまま使う。空白も残す |
+| `-` を指定、またはパイプで引数を省略 | 標準入力の前後の空白を除いて使う |
+| 端末で引数を省略 | 必要な引数名と入力方法を表示し、64で終了する |
+| 読み取った内容が空 | 必要な引数名と入力方法を表示し、64で終了する |
 
-各 positional は次の優先で確定する。
-
-| 入力                             | 結果                                                       |
-| -------------------------------- | ---------------------------------------------------------- |
-| 明示引数 (値が `-` 以外)         | その引数値を採用 (stdin は読まない)                        |
-| 引数省略 または `-` + stdin あり | stdin を trim して採用 (空・whitespace のみは「無し」扱い) |
-| 引数省略 + stdin が TTY          | `Missing {label}` の usage error (exit 64、ADR-0002)       |
-| `-` または引数省略 + stdin が空  | `No {label} provided` の usage error                       |
-
-### stdin の単一消費 (`StdinResolver`)
-
-stdin は 1 回だけ読み、最初に stdin を要する引数が内容を消費する (`StdinState`: `NotPiped` / `Available` / `Consumed`)。消費後に別の引数が stdin を要求すると `Consumed` 分岐で usage error にする (例: `repo-read - README.md` で repository を stdin から取った後に path も `-` を要求するケース)。これにより「1 つの pipe 入力が複数引数へ二重供給される」曖昧さを排し、どの引数が stdin を受けたかを決定的にする。テストは `[T-S002]` (引数が stdin に優先)、`[T-S003]` (引数省略で stdin 採用)、`[T-S004]` (`-` は TTY でも stdin)、`[T-S005]` (TTY + 引数無しで fail-fast)、`[T-S006]`/`[T-S007]` (空 stdin で error)、`[T-S008]` (stdin は trim) が pin する。
+どれかの引数が標準入力を必要とするときだけ、値を割り当てる前に一度読む。その後、左から順に値を決める。`repo-read - README.md` は repository を読み、path に `README.md` を使う。`repo-read - -` は repository に内容を渡した時点で使い切るため、path の解決で終了コード64を返す。
 
 ## Addendum (2026-11-10): 現行の入口と setter
 

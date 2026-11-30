@@ -1,5 +1,4 @@
 use super::*;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// [T-GHH001] parse_repo accepts slug, HTTPS URL, subpath URL, and .git-suffixed variants
 #[test]
@@ -141,136 +140,97 @@ fn parse_line_range_invalid() {
     }
 }
 
-/// [T-GHH011] apply_line_range selects the inclusive line subset bounded by start and end
+/// [T-GHH011][T-GHH012][T-GHH013][T-GHH027][T-GHH028][T-GHH030]
 #[test]
-fn apply_line_range_subset() {
-    let result = apply_line_range("line1\nline2\nline3\nline4\nline5", 2, Some(4));
-    assert!(result.contains("line2") && result.contains("line4"));
-    assert!(!result.contains("line1") && !result.contains("line5"));
-}
-
-/// [T-GHH012] apply_line_range extends from start to end of file when end is None
-#[test]
-fn apply_line_range_open_end() {
-    let result = apply_line_range("line1\nline2\nline3", 2, None);
-    assert!(result.contains("line2") && !result.contains("line1"));
-}
-
-/// [T-GHH013] apply_line_range reports total lines when start exceeds file length
-#[test]
-fn apply_line_range_beyond_file() {
-    assert!(apply_line_range("line1\nline2", 5, None).contains("2 lines"));
-}
-
-/// [T-GHH014] decode_content decodes base64 payloads with and without embedded newlines
-#[test]
-fn decode_content_handles_base64() {
-    assert_eq!(
-        decode_content(&STANDARD.encode("hello world"), None)
-            .unwrap()
-            .text,
-        "hello world"
-    );
-    assert_eq!(
-        decode_content("aGVs\nbG8g\nd29y\nbGQ=\n", None)
-            .unwrap()
-            .text,
-        "hello world"
-    );
-}
-
-fn blob(path: &str) -> TreeEntry {
-    TreeEntry {
-        path: path.into(),
-        entry_type: EntryType::Blob,
-        size: Some(100),
+fn numbered_range_and_total() {
+    let content = "a\nb\nc\nd\ne";
+    for (start, end, expected) in [
+        (2, Some(4), "    2\tb\n    3\tc\n    4\td"),
+        (3, None, "    3\tc\n    4\td\n    5\te"),
+        (2, Some(2), "    2\tb"),
+        (5, Some(99), "    5\te"),
+        (4, Some(1), ""),
+        (8, None, "(file has 5 lines, requested start at 8)"),
+    ] {
+        let (total, text) = apply_line_range(content, start, end);
+        assert_eq!((total, text.as_str()), (5, expected), "{start} {end:?}");
     }
 }
 
-/// An entry of the given git object type, read from the JSON GitHub sends.
-fn entry_of_type(path: &str, git_type: &str) -> TreeEntry {
-    serde_json::from_value(serde_json::json!({ "path": path, "type": git_type }))
-        .expect("tree entry JSON")
-}
-
-fn tree(path: &str) -> TreeEntry {
-    entry_of_type(path, "tree")
-}
-
-/// [T-GHH017] filter_tree_entries keeps entries matching a directory path prefix
+/// [T-GHH029] All rows use the width of the file's largest line number.
 #[test]
-fn filter_by_path_prefix() {
-    let entries = vec![blob("src/main.rs"), blob("tests/test.rs"), tree("src")];
-    let filtered = filter_tree_entries(&entries, Some("src/"), None).unwrap();
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].path, "src/main.rs");
+fn numbered_range_crosses_six_figures() {
+    let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999, Some(100_001));
+    assert_eq!(total, 100_001);
+    assert_eq!(text, " 99999\tx\n100000\tx\n100001\tx");
 }
 
-/// [T-GHH018] filter_tree_entries treats bare prefixes as directory boundaries
+/// [T-GHH014][T-GE012][T-GE013] GitHub content accepts plain and wrapped base64.
 #[test]
-fn filter_by_path_prefix_respects_directory_boundary() {
-    let entries = vec![
-        blob("src/main.rs"),
-        blob("src-old/legacy.rs"),
-        blob("src2/other.rs"),
+fn decode_content_handles_base64() {
+    for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
+        assert_eq!(decode_content(encoded, None).unwrap().text, "hello world");
+    }
+}
+
+/// [T-GHH017][T-GHH018][T-GHH019][T-GHH020][T-GHH021][T-GHH022][T-GHH023]
+#[test]
+fn filter_tree_paths_and_types() {
+    let entries = [
+        ("src", "tree"),
+        ("src/main.rs", "blob"),
+        ("src/lib.ts", "blob"),
+        ("src/lib.rs", "blob"),
+        ("src2/other.rs", "blob"),
+        ("src-old/legacy.rs", "blob"),
+        ("README.md", "blob"),
+        ("README.md.bak", "blob"),
+        ("submodule", "commit"),
+    ]
+    .map(|(path, kind)| {
+        serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
+    });
+    let src = ["src/main.rs", "src/lib.ts", "src/lib.rs"];
+    let cases: &[(Option<&str>, Option<&str>, &[&str])] = &[
+        (
+            None,
+            None,
+            &[
+                "src/main.rs",
+                "src/lib.ts",
+                "src/lib.rs",
+                "src2/other.rs",
+                "src-old/legacy.rs",
+                "README.md",
+                "README.md.bak",
+            ],
+        ),
+        (Some("src/"), None, &src),
+        (Some("src"), None, &src),
+        (Some("README.md"), None, &["README.md"]),
+        (
+            None,
+            Some("*.rs"),
+            &[
+                "src/main.rs",
+                "src/lib.rs",
+                "src2/other.rs",
+                "src-old/legacy.rs",
+            ],
+        ),
+        (None, Some("src/*.rs"), &["src/main.rs", "src/lib.rs"]),
+        (Some("src"), Some("*.rs"), &["src/main.rs", "src/lib.rs"]),
+        (Some("missing"), None, &[]),
     ];
-    let filtered = filter_tree_entries(&entries, Some("src"), None).unwrap();
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].path, "src/main.rs");
-}
-
-/// [T-GHH019] filter_tree_entries matches an exact file path without prefix overreach
-#[test]
-fn filter_by_path_exact_file() {
-    let entries = vec![
-        blob("README.md"),
-        blob("README.md.bak"),
-        blob("src/main.rs"),
-    ];
-    let filtered = filter_tree_entries(&entries, Some("README.md"), None).unwrap();
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].path, "README.md");
-}
-
-/// [T-GHH020] filter_tree_entries keeps only entries the glob matches
-#[test]
-fn filter_by_glob_pattern() {
-    let entries = vec![blob("src/main.rs"), blob("src/lib.ts"), blob("README.md")];
-    let filtered = filter_tree_entries(&entries, None, Some("*.rs")).unwrap();
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].path, "src/main.rs");
-}
-
-/// [T-GHH023] filter_tree_entries glob matches against full repo-relative path (ADR-0004 Rule 3)
-#[test]
-fn filter_by_glob_matches_full_path() {
-    let entries = vec![
-        blob("src/main.rs"),
-        blob("tests/integration.rs"),
-        blob("src/lib.rs"),
-    ];
-    let filtered = filter_tree_entries(&entries, None, Some("src/*.rs")).unwrap();
-    assert_eq!(filtered.len(), 2);
-    let paths: Vec<&str> = filtered.iter().map(|e| e.path.as_str()).collect();
-    assert!(paths.contains(&"src/main.rs"));
-    assert!(paths.contains(&"src/lib.rs"));
-}
-
-/// [T-GHH021] filter_tree_entries excludes directory tree entries
-#[test]
-fn filter_excludes_tree_entries() {
-    let entries = vec![tree("src"), blob("src/main.rs")];
-    let filtered = filter_tree_entries(&entries, None, None).unwrap();
-    assert_eq!(filtered.len(), 1);
-}
-
-/// [T-GHH022] filter_tree_entries excludes submodule commit entries
-#[test]
-fn filter_excludes_commit_entries() {
-    let entries = vec![blob("src/main.rs"), entry_of_type("submodule", "commit")];
-    let filtered = filter_tree_entries(&entries, None, None).unwrap();
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].path, "src/main.rs");
+    for &(path, glob, expected) in cases {
+        let filtered = filter_tree_entries(&entries, path, glob).unwrap();
+        let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, expected, "{path:?} {glob:?}");
+    }
+    assert!(matches!(
+        filter_tree_entries(&entries, None, Some("[")),
+        Err(GitHubError::InvalidPattern(_))
+    ));
 }
 
 /// [T-GHH024] is_valid_github_name accepts alphanumerics, hyphens, underscores, and dots
@@ -287,60 +247,6 @@ fn is_valid_github_name_rejects_special() {
     for name in ["", "..", "repo?q", "repo#frag", "a/b"] {
         assert!(!is_valid_github_name(name), "should reject: {name}");
     }
-}
-
-/// [T-GHH027] a backwards range yields nothing instead of panicking
-///
-/// `parse_line_range` rejects `end < start`, so production never assembles this
-/// pair — but `apply_line_range` is `pub(crate)` and took the two numbers
-/// separately, and `lines[start_idx..end_idx]` panics rather than returning
-/// empty when they run backwards. The guard costs one `max` call.
-#[test]
-fn apply_line_range_backwards_is_empty_not_a_panic() {
-    let content = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl";
-
-    assert_eq!(apply_line_range(content, 10, Some(5)), "");
-}
-
-/// [T-GHH028] a single-line range still returns that line
-///
-/// The companion to T-GHH027: clamping the end must not swallow `start == end`.
-#[test]
-fn apply_line_range_single_line_survives_the_clamp() {
-    let content = "a\nb\nc\nd";
-
-    assert_eq!(apply_line_range(content, 3, Some(3)), "    3\tc");
-}
-
-/// [T-GHH029] the line gutter widens with the file instead of breaking at 100k
-///
-/// The width was a fixed 5, which stops lining up at line 100,000 — reachable
-/// well inside `MAX_GITHUB_RESPONSE_BYTES`, since 100k short lines are about
-/// 1 MB against a 10 MB cap.
-#[test]
-fn apply_line_range_gutter_widens_past_five_digits() {
-    let content: String = (1..=100_001).map(|i| format!("line {i}\n")).collect();
-
-    let out = apply_line_range(&content, 99_999, Some(100_001));
-    let widths: Vec<usize> = out
-        .lines()
-        .map(|l| l.split('\t').next().expect("gutter").len())
-        .collect();
-
-    assert_eq!(
-        widths,
-        vec![6, 6, 6],
-        "every gutter in one response must be the same width, got: {out}"
-    );
-}
-
-/// [T-GHH030] a file under 100k lines keeps the 5-wide gutter
-///
-/// The width is derived, so this pins that deriving it did not change the shape
-/// every existing repo-read response already has.
-#[test]
-fn apply_line_range_gutter_stays_five_wide_for_small_files() {
-    assert_eq!(apply_line_range("a\nb\nc", 2, Some(2)), "    2\tb");
 }
 
 /// [T-GHH031] `..` and `.` are refused as whole owner or repo segments

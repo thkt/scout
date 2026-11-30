@@ -10,7 +10,7 @@ decision-makers: thkt (project owner)
 
 scout は timeout と retry 回数を `SCOUT_*` 環境変数で受ける。AI エージェントがこれらを動的に組み立てて起動するため、不正値 (負数、巨大値、非数値、空文字列) が容易に紛れ込む。値を黙って clamp したり既定へ落とすと、エージェントは「自分が指定した値で動いている」と誤認し観測と挙動が乖離する。一方で巨大 timeout は GitHub コマンドの外側 timeout を内側 per-request timeout より下に潜り込ませ、1 リクエストの正常完了前に外側が切れる階層崩れを生む。
 
-scout は `src/tools/config.rs` の `RuntimeConfig::from_env_with` で各 env を起動時に parse + 範囲検証し、範囲外は usage error (exit 64) で fail-fast する。timeout 下限 `TIMEOUT_MIN_SECS = 1`・上限 `TIMEOUT_MAX_SECS = 600`、retry 上限 `RETRIES_CAP = 10`。さらに外側 GitHub コマンド timeout が内側 per-request timeout を上回る階層不変条件を持つ。この検証方針と階層不変条件が ADR として記録されていない。
+scout は `src/tools/config.rs` の `RuntimeConfig::from_env_with` で各 env を起動時に parse + 範囲検証し、範囲外は usage error (exit 64) で fail-fast する。timeout 下限 `TIMEOUT_MIN_SECS = 1`・上限 `TIMEOUT_MAX_SECS = 600`、retry 上限 `RETRIES_CAP = 10`。GitHub コマンドの外側のタイムアウトは、既定では個々のリクエストの上限より長い。この検証方針と階層不変条件が ADR として記録されていない。
 
 ## Decision Drivers
 
@@ -27,16 +27,16 @@ scout は `src/tools/config.rs` の `RuntimeConfig::from_env_with` で各 env �
 
 ## Decision Outcome
 
-Chosen option: Option A。`RuntimeConfig::from_env_with` が各 `SCOUT_*` を読み、未設定 (`VarError::NotPresent`) は hard-coded 既定へ、設定済みは parse + 範囲検証する。timeout は `TIMEOUT_MIN_SECS..=TIMEOUT_MAX_SECS` (1..=600 秒) 外、retry は `RETRIES_CAP` (10) 超で `ScoutError::user_error` (exit 64, ADR-0002) を返し、メッセージに変数名・与値・許容範囲を含める。非数値・負数・空文字列は parse 失敗として、非 UTF-8 (`VarError::NotUnicode`) は「設定されたが読めない」として、いずれも usage error にする (既定への素通しを禁ずる)。境界定数とデフォルトは `src/tools/config.rs` に集約し、`--help` (`after_help`) のレンジ表記と同じ真実源を指す。github コマンドの外側 timeout 既定 (180s) は内側 per-request timeout (`HTTP_TIMEOUT`, `CANDIDATE_FETCH_TIMEOUT`) を上回る値に選び、`SCOUT_*` override 時もこの大小を崩さない値域 (≤600s) に収める。override が効いたフィールドは`info!` で 1 件ずつ surface し、operator が active な tuning を既定ログレベルで確認できる。
+Chosen option: Option A。`RuntimeConfig::from_env_with` が各 `SCOUT_*` を読み、未設定 (`VarError::NotPresent`) は hard-coded 既定へ、設定済みは parse + 範囲検証する。timeout は `TIMEOUT_MIN_SECS..=TIMEOUT_MAX_SECS` (1..=600 秒) 外、retry は `RETRIES_CAP` (10) 超で `ScoutError::user_error` (exit 64, ADR-0002) を返し、メッセージに変数名・与値・許容範囲を含める。非数値・負数・空文字列は parse 失敗として、非 UTF-8 (`VarError::NotUnicode`) は「設定されたが読めない」として、いずれも usage error にする (既定への素通しを禁ずる)。既定値と許容範囲は `src/tools/config.rs` に定義し、`--help` の Tuning 節には同じ値を手書きする。GitHub コマンドの外側のタイムアウトは既定で 180 秒とし、個々のリクエストの上限（`HTTP_TIMEOUT`、`CANDIDATE_FETCH_TIMEOUT`）より長いことをテストする。利用者は 1〜600 秒の範囲で外側の上限を上書きできる。override が効いたフィールドは`info!` で 1 件ずつ surface し、operator が active な tuning を既定ログレベルで確認できる。
 
 Option B は silent clamp でエージェントの観測と実挙動を乖離させデバッグを困難にするため却下。Option C は不正値を network I/O 後の遠い場所で失敗させ原因特定を遅らせるため却下。
 
 ### Consequences
 
 - Good, because 不正な env は実行前に変数名つき exit 64 で失敗し、エージェントが即自己修正できる (T-CFG010..015)
-- Good, because 範囲上限が極端な値を弾き、外側 > 内側の timeout 階層 (T-CFG021) を守る
+- Good, because 範囲上限が極端な値を弾き、既定タイムアウトの大小関係を検査する (T-CFG021)
 - Good, because 境界定数とデフォルトが `src/tools/config.rs` の 1 箇所に集約され、実装とテストはそこを読む
-- Bad, because `src/lib.rs` の `Cli` の `after_help` は範囲と既定を文字列に手で書いており、定数を参照しない。`TIMEOUT_MIN_SECS` などを変えても help は黙って古くなる。`[T-H010]` は `SCOUT_*` の名前が出ることだけを assert し、値は見ない
+- Bad, because `src/cli.rs` の `Cli` の `after_help` は範囲と既定を文字列に手で書いており、定数を参照しない。`TIMEOUT_MIN_SECS` などを変えても help は黙って古くなる。`[T-H010]` は `SCOUT_*` の名前が出ることだけを assert し、値は見ない
 - Good, because 非 UTF-8 を「設定されたが無効」として失敗させ、既定への意図せぬ素通しを防ぐ
 - Good, because override の `info!` surface で active な tuning が既定ログレベルで見える (T-CFG-LOG001/003)
 - Bad, because 正当だが範囲外の極端な値 (例: 意図的な 1200s) も拒否され、上限変更にはコード修正が要る
@@ -96,7 +96,7 @@ audit の downgrade 候補 (env 検証の散在) は本 ADR に統合した。�
 ### 参照
 
 - `src/tools/config.rs` の module 冒頭の定数群と `RuntimeConfig::from_env_with` / `parse_timeout` / `parse_max_retries` (定数・parse・範囲検証)、同ファイルの `mod tests`
-- `src/lib.rs` の `Cli` の `after_help` の Tuning 節 (レンジ表記)
+- `src/cli.rs` の `Cli` の `after_help` の Tuning 節 (レンジ表記)
 - ADR-0002 (sysexits。範囲外は `EX_USAGE` = 64)
 - ADR-0017 (drain timeout。中断時の別系統の上限)
 - ADR-0018 (token resolve timeout)

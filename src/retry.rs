@@ -2,6 +2,7 @@ use std::error::Error as _;
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::ops::RangeTo;
 use std::time::{Duration, UNIX_EPOCH};
 
 use reqwest::Error;
@@ -9,8 +10,8 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::time::sleep;
 use tracing::warn;
 
+use crate::classify::Classification;
 use crate::clock::Clock;
-use crate::rng::Rng;
 
 const INITIAL_BACKOFF_MS: u64 = 1000;
 /// 5-min cap matches interactive CLI patience (a user waiting at a terminal
@@ -23,10 +24,10 @@ const MAX_RETRY_AFTER_SECS: u64 = 300;
 /// so `2` yields the 3-attempt budget that backends are tuned against.
 pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
 
-fn jittered_backoff(attempt: u32, rng: &dyn Rng) -> u64 {
+fn jittered_backoff(attempt: u32, sample: impl FnOnce(RangeTo<u64>) -> u64) -> u64 {
     let base = INITIAL_BACKOFF_MS.saturating_mul(2u64.saturating_pow(attempt));
     let half = base / 2;
-    half + rng.u64_below(half.max(1))
+    half + sample(..half)
 }
 
 pub(crate) fn is_transient_network(e: &Error) -> bool {
@@ -52,16 +53,29 @@ fn is_transient_decode(e: &Error) -> bool {
     false
 }
 
+impl Classification {
+    fn delay(&self, attempt: u32) -> Option<Duration> {
+        if !self.kind.is_retryable() {
+            return None;
+        }
+        if let Some(secs) = self.retry_after {
+            // A shorter wait than the server requested would retry too soon.
+            return (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs));
+        }
+        let backoff = Duration::from_millis(jittered_backoff(attempt, fastrand::u64));
+        Some(backoff.min(Duration::from_secs(MAX_RETRY_AFTER_SECS)))
+    }
+}
+
 /// Run `operation` up to `max_retries + 1` times: one initial attempt
 /// plus `max_retries` retries on retriable failures. Names follow the
 /// user-facing contract — `SCOUT_MAX_RETRIES=N` means "N retries on top
 /// of the original attempt", so `=0` runs once (no retry), `=2` runs at
 /// most three times.
-async fn retry_with<T, E, F, Fut>(
+pub(crate) async fn retry_with_rate_limit<T, E, F, Fut>(
     operation: F,
     max_retries: u32,
-    is_retriable: impl Fn(&E) -> bool,
-    delay_for: impl Fn(&E, u32) -> Duration,
+    classify: impl Fn(&E) -> Classification,
 ) -> Result<T, E>
 where
     F: Fn() -> Fut,
@@ -71,23 +85,21 @@ where
     // The last attempt returns its own error rather than stashing it, so there
     // is no path out of the loop that has to invent one.
     for attempt in 0..max_retries {
-        match operation().await {
-            Ok(v) => return Ok(v),
-            Err(e) if is_retriable(&e) => {
-                let delay = delay_for(&e, attempt);
-                // warn (not debug) because retries are recoverable anomalies;
-                // the error field surfaces the underlying failure without
-                // requiring RUST_LOG=debug.
-                warn!(
-                    attempt = attempt + 1,
-                    delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                    error = %e,
-                    "retrying after transient error"
-                );
-                sleep(delay).await;
-            }
-            Err(e) => return Err(e),
-        }
+        let error = match operation().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let Some(delay) = classify(&error).delay(attempt) else {
+            return Err(error);
+        };
+        // Retries surface at the default log level with their cause.
+        warn!(
+            attempt = attempt + 1,
+            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            error = %error,
+            "retrying after transient error"
+        );
+        sleep(delay).await;
     }
     operation().await
 }
@@ -115,47 +127,6 @@ pub(crate) fn parse_retry_after(headers: &HeaderMap, clock: &dyn Clock) -> Optio
             None
         }
     }
-}
-
-/// Returns true when it makes sense to retry: the server-supplied delay fits
-/// within the cap, so we will actually sleep the full duration and succeed.
-/// When retry_after exceeds the cap the delay would be truncated, meaning
-/// we would sleep, retry, and still hit the limit — fail fast instead.
-pub(crate) fn retry_after_within_cap(retry_after: Option<u64>) -> bool {
-    retry_after.is_none_or(|s| s <= MAX_RETRY_AFTER_SECS)
-}
-
-fn retry_after_or_backoff(retry_after: Option<u64>, attempt: u32, rng: &dyn Rng) -> Duration {
-    match retry_after {
-        Some(secs) => Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)),
-        // Cap the exponential backoff at the same ceiling as the server-supplied
-        // `Retry-After`. Without this, a high `SCOUT_MAX_RETRIES` lets the
-        // `2^attempt` growth produce a single multi-minute sleep (e.g. attempt 9
-        // → 512s) that overruns the surrounding tool timeout.
-        None => Duration::from_millis(jittered_backoff(attempt, rng))
-            .min(Duration::from_secs(MAX_RETRY_AFTER_SECS)),
-    }
-}
-
-/// Retry with the rate-limit-aware delay formula. The cap policy (refuse
-/// retry when retry-after exceeds `MAX_RETRY_AFTER_SECS`) is the caller's
-/// `is_retriable` responsibility, typically via `retry_after_within_cap`.
-pub(crate) async fn retry_with_rate_limit<T, E, F, Fut>(
-    operation: F,
-    max_retries: u32,
-    is_retriable: impl Fn(&E) -> bool,
-    extract_retry_after: impl Fn(&E) -> Option<u64>,
-    rng: &dyn Rng,
-) -> Result<T, E>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: fmt::Display,
-{
-    retry_with(operation, max_retries, is_retriable, |e, attempt| {
-        retry_after_or_backoff(extract_retry_after(e), attempt, rng)
-    })
-    .await
 }
 
 #[cfg(test)]

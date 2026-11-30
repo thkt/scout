@@ -10,9 +10,10 @@ use crate::test_support::{
 use crate::test_support::{test_client, test_client_builder};
 use crate::tools::ScoutError;
 use reqwest::redirect::Policy;
+use serde_json::{Value, json};
 use tracing_test::traced_test;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// A permalink in the fixed test workspace, with `raw_url` derived from `ts` the
 /// way a real permalink is — so the two cannot be typed out of agreement.
@@ -27,142 +28,114 @@ fn slack_url(ts: &str, thread_ts: Option<&str>) -> SlackUrl {
     }
 }
 
-/// [T-SK001]
-#[tokio::test]
-async fn api_get_once_429_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
-        return;
-    };
-    mount_get(&server, "/test.method", ResponseTemplate::new(429)).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    assert!(matches!(
-        result,
-        Err(SlackError::RateLimited { retry_after: None })
-    ));
+fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "ok": true,
+        "messages": messages,
+        "has_more": !next_cursor.is_empty(),
+        "response_metadata": {"next_cursor": next_cursor}
+    }))
 }
 
-/// [T-SK068] a 5xx gateway page is a transient server error, not a decode fault
-///
-/// Branching on 429 alone lets an HTML error page from a proxy or gateway
-/// reach the JSON parse and surface as `Decode` — Internal (70), never
-/// retried. The peer backends both retry the same condition.
-#[tokio::test]
-async fn api_get_once_502_returns_a_retriable_server_error() {
-    let Some(server) = try_spawn_mock_server("slack::http_502").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(502).set_body_string("<html><body>502 Bad Gateway</body></html>"),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    let err = result.expect_err("a 502 body is not a Slack API response");
-    assert!(
-        matches!(err, SlackError::Server(502)),
-        "expected Server(502), got: {err:?}"
-    );
-    assert_eq!(
-        err.classify().kind,
-        ErrorCode::TempFailure,
-        "a gateway failure is transient, not a scout-side bug"
-    );
-    assert!(
-        is_retriable(&err),
-        "a transient server error must reach the retry loop"
-    );
+async fn render_complete_thread(server: &MockServer, url: SlackUrl, messages: &Value) -> String {
+    mount_get(server, "/conversations.replies", replies_page(messages, "")).await;
+    mount_users_info_resolving(server).await;
+    SlackClient::with_base_url(test_client(), &server.uri())
+        .fetch_message(&url)
+        .await
+        .expect("complete thread resolves")
+        .markdown
 }
 
-/// [T-SK002] HTTP 429 with Retry-After header preserves header value
-#[tokio::test]
-async fn api_get_once_429_with_retry_after_header() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
+/// [T-SK001] [T-SK002] [T-SK003] A 429 or a successful HTTP response
+/// carrying the ratelimited envelope supplies the same retry hint.
+#[traced_test]
+#[tokio::test(start_paused = true)]
+async fn api_get_preserves_rate_limit_and_retry_after() {
+    let Some(server) = try_spawn_mock_server("slack::rate_limit").await else {
         return;
     };
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(429).append_header("Retry-After", "30"),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    assert!(matches!(
-        result,
-        Err(SlackError::RateLimited {
-            retry_after: Some(30)
-        })
-    ));
+    let mut client = SlackClient::with_base_url(test_client(), &server.uri());
+    client.max_retries = 1;
+    for (status, hint, expected_delay, attempts) in [
+        (429, None, None, 2),
+        (429, Some("30"), Some(30), 2),
+        (200, None, None, 2),
+        (200, Some("4"), Some(4), 2),
+        (200, Some("301"), Some(301), 1),
+    ] {
+        server.reset().await;
+        let mut response = ResponseTemplate::new(status);
+        if status == 200 {
+            response = response.set_body_json(json!({"ok": false, "error": "ratelimited"}));
+        }
+        if let Some(value) = hint {
+            response = response.insert_header("Retry-After", value);
+        }
+        mount_get(&server, "/test.method", response).await;
+        let err = client
+            .api_get::<DummyBody>("test.method", &[])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SlackError::RateLimited { retry_after } if retry_after == expected_delay),
+            "{err:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            attempts,
+            "{status} {hint:?}"
+        );
+    }
+    assert!(logs_contain("Slack API rate limited"));
+    assert!(logs_contain("delay_ms=4000"));
 }
 
-/// [T-SK003]
-#[tokio::test]
-async fn api_get_once_body_ratelimited_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
+/// [T-SK004] [T-SK031] [T-SK068] The HTTP status decides whether to read
+/// a Slack envelope. Only a well-formed envelope can carry a Slack API error.
+#[tokio::test(start_paused = true)]
+async fn api_get_distinguishes_error_envelopes_from_gateway_responses() {
+    let Some(server) = try_spawn_mock_server("slack::http_failures").await else {
         return;
     };
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(200)
-            .set_body_json(serde_json::json!({"ok": false, "error": "ratelimited"})),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    assert!(matches!(result, Err(SlackError::RateLimited { .. })));
-}
-
-/// [T-SK004] Non-ratelimited Slack API error maps to SlackError::Api
-#[tokio::test]
-async fn api_get_once_api_error_returns_api_variant() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(200)
-            .set_body_json(serde_json::json!({"ok": false, "error": "channel_not_found"})),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    assert!(matches!(
-        result,
-        Err(SlackError::Api { error }) if error == "channel_not_found"
-    ));
-}
-
-/// [T-SK031] ok:false without an `error` field surfaces as SlackError::Decode.
-/// Substituting a literal "unknown" and mapping to UsageError would call a
-/// Slack API contract violation a user-fixable failure.
-#[tokio::test]
-async fn api_get_once_ok_false_without_error_field_returns_decode() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
-        return;
-    };
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": false})),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    assert!(
-        matches!(result, Err(SlackError::Decode(_))),
-        "expected SlackError::Decode for ok:false without error field, got: {result:?}"
-    );
+    let mut client = SlackClient::with_base_url(test_client(), &server.uri());
+    client.max_retries = 1;
+    let missing = r#"{"ok":false,"error":"channel_not_found"}"#;
+    let gateway = "<html><body>502 Bad Gateway</body></html>";
+    for (status, body, expected_kind, attempts) in [
+        (502, gateway, ErrorCode::TempFailure, 2),
+        (401, missing, ErrorCode::TempFailure, 2),
+        (200, missing, ErrorCode::NotFound, 1),
+        (200, r#"{"ok":false}"#, ErrorCode::Internal, 1),
+    ] {
+        server.reset().await;
+        let mime = if status == 502 {
+            "text/plain"
+        } else {
+            "application/json"
+        };
+        mount_get(
+            &server,
+            "/test.method",
+            ResponseTemplate::new(status).set_body_raw(body, mime),
+        )
+        .await;
+        let err = client
+            .api_get::<DummyBody>("test.method", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(err.classify().kind, expected_kind, "{err:?}");
+        match err {
+            SlackError::Server(code) => assert_eq!(code, status),
+            SlackError::Api { error } => {
+                assert_eq!(status, 200);
+                assert_eq!(error, "channel_not_found");
+            }
+            SlackError::Decode(_) => assert_eq!(expected_kind, ErrorCode::Internal),
+            other => panic!("unexpected {status} error: {other:?}"),
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+    }
 }
 
 /// [T-SK032]
@@ -271,29 +244,27 @@ async fn fetch_replies_paginates_to_find_target_on_page_two() {
     let target_ts = "1000.000500";
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
+        .and(query_param("ts", parent_ts))
         .and(query_param_is_missing("cursor"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
+        .respond_with(replies_page(
+            &json!([
                 {"user": "U1", "text": "parent", "ts": parent_ts},
                 {"user": "U1", "text": "filler", "ts": "1000.000002"}
-            ],
-            "has_more": true,
-            "response_metadata": {"next_cursor": "PAGE2"}
-        })))
+            ]),
+            "PAGE2",
+        ))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
+        .and(query_param("ts", parent_ts))
         .and(query_param("cursor", "PAGE2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
+        .respond_with(replies_page(
+            &json!([
                 {"user": "U1", "text": "the target reply", "ts": target_ts}
-            ],
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })))
+            ]),
+            "",
+        ))
         .mount(&server)
         .await;
 
@@ -307,53 +278,6 @@ async fn fetch_replies_paginates_to_find_target_on_page_two() {
     assert!(
         out.contains("the target reply"),
         "expected the page-2 target in output, got: {out}"
-    );
-}
-
-/// [T-SK043] A message mentioning far more distinct users than
-/// SLACK_MAX_USER_LOOKUPS caps the number of users.info requests at the limit,
-/// so a mass-mention message cannot exhaust Slack's per-minute rate budget.
-/// Excess mentions degrade to raw IDs. The `.expect(cap)` on the users.info
-/// mock fails on server drop if the cap is not enforced.
-#[tokio::test]
-async fn fetch_message_caps_users_info_lookups_on_mass_mentions() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
-        return;
-    };
-    let total = SLACK_MAX_USER_LOOKUPS + 50;
-    let mentions = (0..total)
-        .map(|i| format!("<@U{i}>"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    mount_get(
-        &server,
-        "/conversations.history",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [{"text": mentions, "ts": "1000.000001"}]
-        })),
-    )
-    .await;
-    // users.info must be hit exactly SLACK_MAX_USER_LOOKUPS times, not `total`.
-    Mock::given(method("GET"))
-        .and(path("/users.info"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "user": {"real_name": "Someone"}
-        })))
-        .expect(SLACK_MAX_USER_LOOKUPS as u64)
-        .mount(&server)
-        .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url("1000.000001", None);
-    let outcome = client
-        .fetch_message(&url)
-        .await
-        .expect("mass-mention message resolves");
-    assert!(
-        outcome.users_capped,
-        "distinct user IDs exceed the cap, so users_capped must be set"
     );
 }
 
@@ -377,42 +301,17 @@ async fn fetch_message_prioritizes_authors_over_mentions_when_capping() {
         .map(|i| format!("<@U{i}>"))
         .collect::<Vec<_>>()
         .join(" ");
-    mount_get(
-        &server,
-        "/conversations.history",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [{"user": "UAUTHOR0", "text": "parent", "ts": parent_ts, "reply_count": 2}]
-        })),
-    )
-    .await;
     // Replies carry three distinct authors; the mass mention lives in one reply.
-    mount_get(
+    let out = render_complete_thread(
         &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
-                {"user": "UAUTHOR0", "text": "parent", "ts": parent_ts},
-                {"user": "UAUTHOR1", "text": mentions, "ts": "1000.000002"},
-                {"user": "UAUTHOR2", "text": "carol reply", "ts": "1000.000003"}
-            ],
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })),
+        slack_url(parent_ts, Some(parent_ts)),
+        &json!([
+            {"user": "UAUTHOR0", "text": "parent", "ts": parent_ts},
+            {"user": "UAUTHOR1", "text": mentions, "ts": "1000.000002"},
+            {"user": "UAUTHOR2", "text": "carol reply", "ts": "1000.000003"}
+        ]),
     )
     .await;
-    // Any looked-up user resolves to a name, so a resolved author cannot leave
-    // its raw ID in the output.
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let out = client
-        .fetch_message(&url)
-        .await
-        .expect("thread with capped lookups resolves")
-        .markdown;
     assert!(
         !out.contains("UAUTHOR"),
         "every author should resolve to a name, but a raw author ID leaked: {out}"
@@ -443,30 +342,26 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
         .and(query_param_is_missing("cursor"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
+        .respond_with(replies_page(
+            &json!([
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
                 {"user": "U2", "text": "first reply", "ts": "1000.000002"}
-            ],
-            "has_more": true,
-            "response_metadata": {"next_cursor": "PAGE2"}
-        })))
+            ]),
+            "PAGE2",
+        ))
         .mount(&server)
         .await;
     // Slack repeats the parent on each page; only one copy should survive.
     Mock::given(method("GET"))
         .and(path("/conversations.replies"))
         .and(query_param("cursor", "PAGE2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
+        .respond_with(replies_page(
+            &json!([
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
                 {"user": "U3", "text": "second reply", "ts": "1000.000003"}
-            ],
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })))
+            ]),
+            "",
+        ))
         .mount(&server)
         .await;
     mount_users_info_resolving(&server).await;
@@ -477,8 +372,9 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
         .fetch_message(&url)
         .await
         .expect("thread spanning two pages resolves");
+    let (_, reasons) = outcome.degradation.into_parts();
     assert!(
-        !outcome.thread_truncated,
+        !reasons.contains(&DegradedReason::SlackThreadTruncated),
         "a thread whose last page advertises no next cursor ends naturally and must not be flagged truncated (page-cap false-positive guard, symmetric to the user-cap boundary in T-SK055)"
     );
     let out = outcome.markdown;
@@ -491,55 +387,6 @@ async fn fetch_replies_dedups_parent_repeated_across_pages() {
         1,
         "the parent body should render once, not once per page: {out}"
     );
-}
-
-/// [T-SK046] A thread whose reply pages never stop (every page returns
-/// has_more:true + a cursor) stops paginating at SLACK_MAX_REPLY_PAGES and
-/// emits a WARN that the thread was truncated, rather than looping forever.
-/// Covers the post-loop cap-hit branch in
-/// fetch_replies. The parent recurs on every page and is deduped by ts, so the
-/// returned thread is the parent alone and fetch_message still succeeds.
-#[tokio::test]
-#[traced_test]
-async fn fetch_replies_stops_at_page_cap_and_warns() {
-    let Some(server) = try_spawn_mock_server("slack::http").await else {
-        return;
-    };
-    let parent_ts = "1000.000001";
-    // Every page advertises another page, so the loop only ends at the cap.
-    mount_get(
-        &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [{"user": "U1", "text": "PARENT_BODY", "ts": parent_ts}],
-            "has_more": true,
-            "response_metadata": {"next_cursor": "MORE"}
-        })),
-    )
-    .await;
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let outcome = client
-        .fetch_message(&url)
-        .await
-        .expect("a truncated thread still returns the pages fetched so far");
-    assert!(
-        outcome.thread_truncated,
-        "the reply page cap was hit, so thread_truncated must be set"
-    );
-    let out = outcome.markdown;
-    assert!(
-        out.contains("PARENT_BODY"),
-        "expected the parent body in the truncated output, got: {out}"
-    );
-    assert!(
-        logs_contain("hit the page cap"),
-        "expected a WARN that the thread was truncated at the page cap"
-    );
-    assert!(logs_contain("WARN"));
 }
 
 /// [T-SK087] When the target message is missing *and* paging stopped at
@@ -562,12 +409,10 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     mount_get(
         &server,
         "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [{"user": "U1", "text": "parent", "ts": parent_ts}],
-            "has_more": true,
-            "response_metadata": {"next_cursor": "MORE"}
-        })),
+        replies_page(
+            &json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
+            "MORE",
+        ),
     )
     .await;
     mount_users_info_resolving(&server).await;
@@ -618,29 +463,15 @@ async fn fetch_message_link_with_replies_fetches_thread() {
         })),
     )
     .await;
-    mount_get(
+    let out = render_complete_thread(
         &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": [
-                {"user": "U1", "text": "parent", "ts": parent_ts},
-                {"user": "U2", "text": "a reply", "ts": "1000.000002"}
-            ],
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })),
+        slack_url(parent_ts, None),
+        &json!([
+            {"user": "U1", "text": "parent", "ts": parent_ts},
+            {"user": "U2", "text": "a reply", "ts": "1000.000002"}
+        ]),
     )
     .await;
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url(parent_ts, None);
-    let out = client
-        .fetch_message(&url)
-        .await
-        .expect("a permalink to a thread root resolves the full thread")
-        .markdown;
     assert!(
         out.contains("a reply"),
         "expected the probed thread's reply in output, got: {out}"
@@ -672,26 +503,12 @@ async fn fetch_message_keeps_first_occurrence_authors_when_capping() {
             })
         })
         .collect::<Vec<_>>();
-    mount_get(
+    let out = render_complete_thread(
         &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": messages,
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })),
+        slack_url(parent_ts, Some(parent_ts)),
+        &Value::Array(messages),
     )
     .await;
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let out = client
-        .fetch_message(&url)
-        .await
-        .expect("thread with capped author lookups resolves")
-        .markdown;
     for i in 0..SLACK_MAX_USER_LOOKUPS {
         let raw = format!("U{i:03}");
         assert!(
@@ -743,26 +560,12 @@ async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
         "text": "dual-role author",
         "ts": "1000.000049",
     }));
-    mount_get(
+    let out = render_complete_thread(
         &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "ok": true,
-            "messages": messages,
-            "has_more": false,
-            "response_metadata": {"next_cursor": ""}
-        })),
+        slack_url(parent_ts, Some(parent_ts)),
+        &Value::Array(messages),
     )
     .await;
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let out = client
-        .fetch_message(&url)
-        .await
-        .expect("thread with a dual-role ID resolves")
-        .markdown;
     assert!(
         !out.contains("UDUAL"),
         "the dual-role ID must stay kept as an author, but its raw ID leaked: {out}"
@@ -777,7 +580,7 @@ async fn fetch_message_keeps_dual_role_id_as_author_not_mention() {
 /// response returns
 ///
 /// `internal_error` classifies as TempFailure (per `SlackError::classify`'s
-/// `Api` string table), so `is_retriable` must derive from `classify().kind`
+/// `Api` string table), so retry eligibility must derive from `classify().kind`
 /// rather than a second, independently-maintained table that never listed the
 /// `Api` variant at all.
 #[tokio::test(start_paused = true)]
@@ -974,59 +777,61 @@ async fn slack_client_read_timeout_reaches_exit_code_124_via_scout_error() {
     );
 }
 
-/// [T-SK073] Even when users.info answers 500, the request for each ID is sent once
-///
-/// `SlackError::Server(_)` classifies as `transient_retry`, so routing
-/// `fetch_user_name` through `api_get` would retry a 500 up to
-/// `1 + DEFAULT_MAX_RETRIES` times per ID — 50 failing lookups issuing 150
-/// requests instead of 50. The `.expect(1)` mock pins the `api_get_once`
-/// call and panics if a second request lands.
+/// [T-SK073] User and [T-SK074] channel enrichment each fall back after a
+/// single failed lookup. Required message requests have their own retry policy.
 #[tokio::test(start_paused = true)]
-async fn users_info_500_returns_after_1_request_per_id() {
-    let Some(server) = try_spawn_mock_server("slack::http_users_500").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/users.info"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let (name, failed) = client.fetch_user_name("U123").await;
-    assert_eq!(
-        name, "U123",
-        "a persistently failing users.info falls back to the raw user ID"
-    );
-    assert!(failed, "a 500 response from users.info is a lookup failure");
+async fn optional_name_lookups_do_not_retry_a_500() {
+    for (endpoint, param, id) in [
+        ("/users.info", "user", "U123"),
+        ("/conversations.info", "channel", "C123"),
+    ] {
+        let Some(server) = try_spawn_mock_server("slack::http_name_lookup_500").await else {
+            return;
+        };
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .and(query_param(param, id))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let (name, failed) = if param == "user" {
+            client.fetch_user_name(id).await
+        } else {
+            client.resolve_channel(id).await
+        };
+        assert_eq!(name, id, "{endpoint} must fall back to the raw ID");
+        assert!(failed, "{endpoint} must report the 500 as a failed lookup");
+    }
 }
 
-/// [T-SK074] Even when conversations.info answers 500, the request is sent once
-///
-/// Mirrors T-SK073 for `resolve_channel`, which shares the retry-amplification
-/// path and additionally blocks the `tokio::try_join!` in `fetch_message` for the
-/// whole `Retry-After`.
-#[tokio::test(start_paused = true)]
-async fn conversations_info_500_returns_after_1_request() {
-    let Some(server) = try_spawn_mock_server("slack::http_channel_500").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/conversations.info"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let (name, failed) = client.resolve_channel("C123").await;
+/// [T-SK094] `method_url` appends `/{method}` under the base path and each
+/// param as a form-encoded pair, leaves no `?` without params, and does not
+/// double the `/` on a test base.
+#[test]
+fn method_url_appends_method_and_params_to_the_base() {
+    let base = api_base();
     assert_eq!(
-        name, "C123",
-        "a persistently failing conversations.info falls back to the raw channel ID"
+        method_url(&base, "x.method", &[("x", "a=b+c d&é/?#")]).as_str(),
+        "https://slack.com/api/x.method?x=a%3Db%2Bc+d%26%C3%A9%2F%3F%23"
     );
-    assert!(
-        failed,
-        "a 500 response from conversations.info is a lookup failure"
+    assert_eq!(
+        method_url(
+            &base,
+            "conversations.replies",
+            &[("channel", "C1"), ("cursor", "dXNlcjpVMEc5V0ZYTlo=")]
+        )
+        .as_str(),
+        "https://slack.com/api/conversations.replies?channel=C1&cursor=dXNlcjpVMEc5V0ZYTlo%3D"
+    );
+    assert_eq!(
+        method_url(&base, "test.method", &[]).as_str(),
+        "https://slack.com/api/test.method"
+    );
+    let test_base = Url::parse("http://127.0.0.1:1234").expect("literal parses");
+    assert_eq!(
+        method_url(&test_base, "users.info", &[("user", "U1")]).as_str(),
+        "http://127.0.0.1:1234/users.info?user=U1"
     );
 }

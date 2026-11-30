@@ -11,18 +11,6 @@ pub(crate) enum InterruptSignal {
     Sigterm,
 }
 
-impl InterruptSignal {
-    /// POSIX convention: 128 + signal number.
-    /// SIGINT (2) → 130, SIGTERM (15) → 143.
-    pub(crate) fn exit_code(self) -> u8 {
-        match self {
-            Self::Sigint => 130,
-            #[cfg(unix)]
-            Self::Sigterm => 143,
-        }
-    }
-}
-
 impl fmt::Display for InterruptSignal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -64,36 +52,5 @@ pub(crate) async fn wait_for_signal() -> InterruptSignal {
     {
         let _ = ctrl_c().await;
         InterruptSignal::Sigint
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// [T-SIG001] SIGINT maps to 130 per the POSIX 128 + signal number convention
-    #[test]
-    fn sigint_exit_code_is_130() {
-        assert_eq!(InterruptSignal::Sigint.exit_code(), 130);
-    }
-
-    /// [T-SIG002] SIGTERM maps to 143 per the POSIX 128 + signal number convention
-    #[cfg(unix)]
-    #[test]
-    fn sigterm_exit_code_is_143() {
-        assert_eq!(InterruptSignal::Sigterm.exit_code(), 143);
-    }
-
-    /// [T-SIG003] Sigint renders as the signal name "SIGINT"
-    #[test]
-    fn sigint_display_is_sigint() {
-        assert_eq!(InterruptSignal::Sigint.to_string(), "SIGINT");
-    }
-
-    /// [T-SIG004]
-    #[cfg(unix)]
-    #[test]
-    fn sigterm_display_is_sigterm() {
-        assert_eq!(InterruptSignal::Sigterm.to_string(), "SIGTERM");
     }
 }

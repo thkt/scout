@@ -29,13 +29,13 @@ scout は外部バイト列を 2 つの経路で Unicode テキストへ復号�
 
 ## Decision Outcome
 
-Chosen option: Option A。両経路とも宣言エンコーディング (fetch は HTTP `Content-Type` charset、GitHub は `--encoding` hint または BOM) を起点に復号する。宣言が無いときは信頼ゲート付き chardetng 検出へ落とす。宣言があって復号に失敗したときの扱いは経路で分かれ、fetch は検出へ落とすが、GitHub は落とさずエラーを返す (`src/github/encoding.rs` の `decode_explicit` と `decode_bom`)。利用者が `--encoding` を指定した、あるいは BOM が宣言している以上、別の候補を推測するより指定の誤りを伝える方が短く済む。検出ゲートは `src/charset.rs:is_reliable_detection` に共有し、多バイト 8 種 (UTF-8, Shift_JIS, EUC-JP, ISO-2022-JP, Big5, GBK, GB18030, EUC-KR) のみ信頼する。最終手段は経路で分岐する。fetch は lossy UTF-8 + `uncertain = true` を返し exit 0、GitHub は `NonUtf8` error + 再試行ヒントで fail する。
+Chosen option: Option A。両経路とも宣言エンコーディング (fetch は HTTP `Content-Type` charset、GitHub は `--encoding` hint または BOM) を起点に復号する。宣言が無いときは信頼ゲート付き chardetng 検出へ落とす。宣言があって復号に失敗したときの扱いは経路で分かれ、fetch は検出へ落とすが、GitHub は落とさずエラーを返す (`src/github/encoding.rs` の `decode_bytes`)。利用者が `--encoding` を指定した、あるいは BOM が宣言している以上、別の候補を推測するより指定の誤りを伝える方が短く済む。検出ゲートは `src/charset.rs:is_reliable_detection` に共有し、多バイト 8 種 (UTF-8, Shift_JIS, EUC-JP, ISO-2022-JP, Big5, GBK, GB18030, EUC-KR) のみ信頼する。最終手段は経路で分岐する。fetch は lossy UTF-8 + `uncertain = true` を返し exit 0、GitHub は `NonUtf8` error + 再試行ヒントで fail する。
 
 Option B は server/user の宣言意図を捨て、正しい label を無視するため却下。Option C は誤ラベルされた多バイト本文 (例: Shift_JIS を UTF-8 と宣言) を常に失敗させ、fetch のリカバリを潰すため却下。単バイト誤ラベルで偶然 valid UTF-8 になるバイト列は検出不能であり、これは既知の non-goal として受容する。
 
 ### Consequences
 
-- Good, because 正しい label は尊重され、誤ラベルの多バイト本文は検出で自動リカバリされる (test T-F068, T-GE004)
+- fetch はラベルで復号できない多バイト本文を再検出する（T-F068）。GitHub の T-GE004 はラベルを省略したときの Shift_JIS 検出を確かめる。
 - Good, because 単バイト mojibake (windows-1252 smart quotes を UTF-8 と宣言) は信頼ゲートで弾かれ、fetch は `uncertain`、GitHub は error になる (test T-F063)
 - Good, because 検出ゲートが 1 箇所に集約され、2 経路の重複を排除する
 - Bad, because 単バイト誤ラベルで偶然 valid UTF-8 になる本文は検出できず silent に誤グリフを返す (既知 non-goal)
@@ -81,21 +81,21 @@ fetch 経路 `decode_body` (`src/fetch/download.rs`):
 | ステップ | 処理                                                       | 結果                                                     |
 | -------- | ---------------------------------------------------------- | -------------------------------------------------------- |
 | 1        | `Content-Type` charset (既定 `utf-8`) で `encoding.decode` | `had_errors == false` なら `uncertain: false` で返す     |
-| 2        | lossy または unknown label なら `detect_decode`            | 多バイト且つ clean decode なら `uncertain: false` で返す |
+| 2        | lossy または unknown label なら `charset::detect`            | 多バイト且つ clean decode なら `uncertain: false` で返す |
 | 3        | どちらも失敗                                               | `String::from_utf8_lossy` + `uncertain: true`、exit 0    |
 
 GitHub 経路 `decode_bytes` (`src/github/encoding.rs`):
 
 | 優先 | 処理                                                                 | source      |
 | ---- | -------------------------------------------------------------------- | ----------- |
-| 1    | `--encoding` hint があれば `decode_explicit`、失敗は `NonUtf8` error | Explicit    |
-| 2    | BOM があれば `decode_bom`、失敗は `NonUtf8` error                     | Bom         |
+| 1    | `--encoding` hint があればそのラベルで復号、失敗は `NonUtf8` error | Explicit    |
+| 2    | BOM があれば対応する文字コードで復号、失敗は `NonUtf8` error                     | Bom         |
 | 3    | null byte を含めば binary として `NonUtf8` error                     | —           |
 | 4    | 信頼ゲート通過の chardetng が clean decode                           | Detected    |
 | 5    | strict UTF-8 検証 (実質到達不能の defensive backstop)                | AssumedUtf8 |
 | 6    | 全失敗で `NonUtf8` error + best-guess 再試行ヒント                   | —           |
 
-追補 (2026-11-10): 優先 5 の strict UTF-8 検証と `DetectionSource::AssumedUtf8` を削除した。chardetng は `Utf8Detection::Allow` のもとで有効な UTF-8 を必ず UTF-8 と推定し、UTF-8 は信頼ゲートを通るため、優先 4 で必ず返る。空・ASCII・多バイト UTF-8 が `Detected` の `utf-8` で返ることは `[T-GE019]` が検証する。優先 6 のヒントは、推定が信頼ゲートで試されずに捨てられた場合だけ推定値を名指しする (`[T-GE017]`、`[T-GE018]`)。
+追補 (2026-11-10): 優先 5 の strict UTF-8 検証と `DetectionSource::AssumedUtf8` を削除した。UTF-8 の本文は優先 4 で復号できる。ASCII の範囲内でも、ISO-2022-JP のエスケープ列を含む本文は ISO-2022-JP と推定できる。空・ASCII・多バイト UTF-8 が `Detected` の `utf-8` で返ることは `[T-GE019]` が検証する。優先 6 のヒントは、推定が信頼ゲートで試されずに捨てられた場合だけ推定値を名指しする (`[T-GE017]`、`[T-GE018]`)。
 
 共有ゲート `is_reliable_detection` (`src/charset.rs`): UTF-8, Shift_JIS, EUC-JP, ISO-2022-JP, Big5, GBK, GB18030, EUC-KR の 8 種のみ `true`。
 
@@ -110,8 +110,8 @@ GitHub 経路 `decode_bytes` (`src/github/encoding.rs`):
 
 ### 参照
 
-- `src/charset.rs` の `is_reliable_detection` (共有検出ゲート)
-- `src/fetch/download.rs` の `extract_charset` / `decode_body` / `detect_decode` (fetch 経路)
+- `src/charset.rs` の `detect`（候補の推定、信頼できる文字コードの判定、復号）
+- `src/fetch/download.rs` の `extract_charset` / `decode_body` (fetch 経路)
 - `src/github/encoding.rs` の `decode_bytes` 一式 (GitHub 経路)
 - `docs/audit/2026-06-24-020601-adr-gaps.md` (本 ADR の根拠 audit、候補 #1)
 - GitHub 経路コメントの `BR-001/002/003`・`FR-007/008` コードは本 ADR が決定根拠を提供する。source コメントの参照差し替えは別タスクで追跡する

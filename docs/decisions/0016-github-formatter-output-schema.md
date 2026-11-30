@@ -71,15 +71,15 @@ N 行で切る。
 
 ## More Information
 
-### 出力 section 順序 (一次ソース `src/github/format.rs` の `format_overview` / `format_metadata_table` / `format_readme_section` / `format_issues_section` / `format_pulls_section` / `format_releases_section`)
+### `format_overview` のセクション順
 
 | 順  | section                               | 関数                                        | 省略条件       |
 | --- | ------------------------------------- | ------------------------------------------- | -------------- |
 | 1   | タイトル (escape 済み) + メタデータ表 | `format_overview` / `format_metadata_table` | —              |
 | 2   | `## README`                           | `format_readme_section`                     | README が None |
-| 3   | `## Recent Issues`                    | `format_issues_section`                     | 空             |
-| 4   | `## Recent Pull Requests`             | `format_pulls_section`                      | 空             |
-| 5   | `## Recent Releases`                  | `format_releases_section`                   | 空             |
+| 3   | `## Recent Issues`                    | `format_list` / `write_issue`                     | 空             |
+| 4   | `## Recent Pull Requests`             | `format_list` / `write_pull`                      | 空             |
+| 5   | `## Recent Releases`                  | `format_list` / `write_release`                   | 空             |
 
 メタデータ表: Language, Stars, Forks, Open Issues, License, Default Branch, Topics, URL。
 
@@ -113,7 +113,7 @@ out.push_str(&shift_headings(&content[..end], 2)); // 見出し level を 2 下�
 
 ### 参照
 
-- `src/github/format.rs` の `MAX_README_BYTES` (24,000)、`format_overview` から `format_releases_section` までの整形一式
+- `src/github/format.rs` の `MAX_README_BYTES` (24,000)、`format_overview` から `write_release` までの整形一式
 - `src/github/format/overview_tests.rs` (T-GF006..025, T-GF036)
 - `src/github/format/file_content_tests.rs` (T-GF026..028, T-GF032..035)
 - ADR-0010 (JSON envelope 契約。本 ADR はテキスト整形契約で別レイヤ)

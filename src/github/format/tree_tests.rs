@@ -1,85 +1,40 @@
 use super::*;
-use crate::github::parse_repo;
-use crate::github::types::EntryType;
+use crate::github::{parse_repo, types::EntryType};
 
-/// [T-GF004] format_tree renders owner/repo header and entry sizes
+/// [T-GF004] [T-GF042] [T-GF043] Sizes are optional and paths are verbatim. A longer
+/// backtick run in any path lengthens the fence around the whole list.
 #[test]
-fn format_tree_basic() {
-    let entries = [
-        TreeEntry {
-            path: "src/main.rs".into(),
-            entry_type: EntryType::Blob,
-            size: Some(1024),
-        },
-        TreeEntry {
-            path: "README.md".into(),
-            entry_type: EntryType::Blob,
-            size: Some(256),
-        },
-    ];
-    let refs: Vec<&TreeEntry> = entries.iter().collect();
-    let output = format_tree(parse_repo("owner/repo").unwrap(), "main", &refs, false);
-    assert!(output.contains("owner/repo (ref: main)"));
-    assert!(output.contains("files: 2"));
-    assert!(output.contains("src/main.rs (1.0 KB)"));
-    assert!(output.contains("README.md (256 B)"));
+fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
+    let repo = parse_repo("owner/repo").unwrap();
+    let entry = |path: &str, size| TreeEntry {
+        path: path.into(),
+        entry_type: EntryType::Blob,
+        size,
+    };
+    let main = entry("src/main.rs", Some(1024));
+    let readme = entry("README.md", Some(256));
+    let draft = entry("docs/[draft](old).md", None);
+    let backticks = entry("weird/```name.md", None);
+    for (entries, expected) in [
+        (
+            [&main, &readme],
+            "```\nsrc/main.rs (1.0 KB)\nREADME.md (256 B)\n```\n",
+        ),
+        (
+            [&backticks, &draft],
+            "````\nweird/```name.md\ndocs/[draft](old).md\n````\n",
+        ),
+    ] {
+        assert_eq!(
+            format_tree(repo, "main", &entries, false),
+            format!("owner/repo (ref: main)\nfiles: 2\n\n{expected}")
+        );
+    }
 }
 
-/// [T-GF005] format_tree emits truncation notice when GitHub marks tree truncated
+/// [T-GF005] An empty, truncated tree still reports GitHub's limit.
 #[test]
 fn format_tree_truncated() {
     let output = format_tree(parse_repo("o/r").unwrap(), "main", &[], true);
     assert!(output.contains("truncated"));
-}
-
-/// [T-GF042] A path carrying link syntax stays byte-identical inside the fence
-///
-/// GitHub admits `[`, `]`, `(`, `)` in a filename, so an unfenced list would
-/// render `docs/[draft](old).md` as a link. The fix is the fence, not
-/// `escape_md_inline`: the agent feeds these paths straight back to `repo-read`,
-/// where a `\[` would 404. Both halves are asserted — the path is untouched, and
-/// it sits inside a fence.
-#[test]
-fn format_tree_keeps_link_syntax_in_paths_verbatim() {
-    let entries = [TreeEntry {
-        path: "docs/[draft](old).md".into(),
-        entry_type: EntryType::Blob,
-        size: None,
-    }];
-    let refs: Vec<&TreeEntry> = entries.iter().collect();
-    let output = format_tree(parse_repo("owner/repo").unwrap(), "main", &refs, false);
-
-    assert!(
-        output.contains("docs/[draft](old).md"),
-        "path must survive byte-for-byte, got: {output}"
-    );
-    assert!(
-        !output.contains(r"\["),
-        "path must not be escaped — it is passed back to repo-read: {output}"
-    );
-    let after_header = output.split("\n\n").nth(1).expect("body after header");
-    assert!(
-        after_header.starts_with("```"),
-        "paths must open a fence, got: {after_header}"
-    );
-}
-
-/// [T-GF043] A path containing a backtick run gets a longer fence
-///
-/// `fence_delimiter` already does this for file contents; the tree list needs it
-/// for the same reason — a path may not close the block it sits in.
-#[test]
-fn format_tree_fence_outgrows_backticks_in_a_path() {
-    let entries = [TreeEntry {
-        path: "weird/```name.md".into(),
-        entry_type: EntryType::Blob,
-        size: None,
-    }];
-    let refs: Vec<&TreeEntry> = entries.iter().collect();
-    let output = format_tree(parse_repo("owner/repo").unwrap(), "main", &refs, false);
-
-    assert!(
-        output.contains("````\nweird/```name.md"),
-        "fence must be longer than the run inside it, got: {output}"
-    );
 }

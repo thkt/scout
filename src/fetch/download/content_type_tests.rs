@@ -1,78 +1,53 @@
 use super::*;
 
-/// [T-F007]
+/// [T-F007] Each accepted media type selects the extraction path.
+/// [T-F079] Application feeds with a +xml suffix are source text.
+/// [T-F086] ASCII case and parameters do not change that path.
 #[test]
 fn accepts_textual_content_types() {
-    for (ct, expected) in [
-        ("text/html; charset=utf-8", MediaType::Html),
-        ("text/plain", MediaType::PlainText),
-        ("application/xhtml+xml", MediaType::Html),
-        ("application/xml", MediaType::OtherText),
-        ("text/markdown", MediaType::OtherText),
-        ("text/xml", MediaType::OtherText),
-        ("; charset=utf-8", MediaType::Unknown),
+    use PageFormat::{Html, SourceText};
+    for (header, expected) in [
+        ("; charset=utf-8", Html),
+        ("text/html; charset=utf-8", Html),
+        ("Text/HTML; charset=UTF-8", Html),
+        ("application/xhtml+xml", Html),
+        ("Application/Xhtml+Xml", Html),
+        ("text/plain", SourceText),
+        ("TEXT/PLAIN", SourceText),
+        ("application/xml", SourceText),
+        ("APPLICATION/XML", SourceText),
+        ("text/markdown", SourceText),
+        ("text/xml", SourceText),
+        ("application/rss+xml; charset=UTF-8", SourceText),
+        ("Application/Rss+Xml", SourceText),
+        ("application/atom+xml", SourceText),
+        ("APPLICATION/ATOM+XML", SourceText),
     ] {
-        assert_eq!(check_content_type(ct).unwrap(), expected, "{ct}");
-    }
-}
-
-/// [T-F079] Registered feed types must work as well as generic XML labels.
-#[test]
-fn accepts_the_xml_structured_syntax_suffix() {
-    for ct in [
-        "application/rss+xml; charset=UTF-8",
-        "application/atom+xml",
-        "application/xhtml+xml",
-    ] {
-        assert!(check_content_type(ct).is_ok(), "should accept: {ct}");
-    }
-}
-
-/// [T-F080] Reject image serialization even when its suffix is `+xml`.
-#[test]
-fn rejects_the_xml_suffix_outside_application() {
-    assert!(matches!(
-        check_content_type("image/svg+xml"),
-        Err(FetchError::UnsupportedContentType(_))
-    ));
-}
-
-/// [T-F008]
-#[test]
-fn rejects_non_textual_content_types() {
-    for ct in ["application/pdf", "image/png", "application/json"] {
-        assert!(
-            matches!(
-                check_content_type(ct),
-                Err(FetchError::UnsupportedContentType(ref m)) if m == ct
-            ),
-            "should reject: {ct}"
+        assert_eq!(
+            PageFormat::from_content_type(header).unwrap(),
+            expected,
+            "{header}"
         );
     }
 }
 
-/// [T-F086] RFC 9110 section 8.3.1 makes media types case-insensitive.
+/// [T-F008] Reject unsupported media types.
+/// [T-F080] A +xml suffix is accepted only in the application family.
+/// [T-F087] Report the original spelling when rejecting a type.
 #[test]
-fn accepts_textual_content_types_regardless_of_ascii_case() {
-    for ct in [
-        "Text/HTML; charset=UTF-8",
-        "TEXT/PLAIN",
-        "APPLICATION/XML",
-        "Application/Rss+Xml",
-        "APPLICATION/ATOM+XML",
-        "Application/Xhtml+Xml",
+fn rejects_non_textual_content_types() {
+    for header in [
+        "application/pdf",
+        "image/png",
+        "application/json",
+        "image/svg+xml",
+        "IMAGE/SVG+XML",
+        "Application/Pdf",
+        "APPLICATION/JSON",
     ] {
-        assert!(check_content_type(ct).is_ok(), "should accept: {ct}");
-    }
-}
-
-/// [T-F087] Case folding does not broaden the allowed media-type families.
-#[test]
-fn rejects_mixed_case_non_textual_types_with_original_spelling() {
-    for ct in ["IMAGE/SVG+XML", "Application/Pdf", "APPLICATION/JSON"] {
         assert!(
-            matches!(check_content_type(ct), Err(FetchError::UnsupportedContentType(mime)) if mime == ct),
-            "should reject and preserve the original type: {ct}"
+            matches!(PageFormat::from_content_type(header), Err(FetchError::UnsupportedContentType(mime)) if mime == header),
+            "expected rejection of {header} with its original spelling"
         );
     }
 }

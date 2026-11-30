@@ -2,17 +2,19 @@ use super::*;
 use crate::clock::FixedClock;
 use crate::envelope::ErrorCode;
 use crate::fetch::{EgressMode, FailingDnsResolver, StaticDnsResolver};
+use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::search::Lang;
-use crate::secret_source::SecretSource;
-use crate::test_support::test_client_builder;
-use crate::test_support::{join_server_thread, spawn_forward_proxy, try_spawn_mock_server};
+use crate::secret_source::SecretFuture;
+use crate::test_support::{
+    join_server_thread, spawn_forward_proxy, test_client_builder, try_spawn_mock_server,
+};
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
-use std::future::Future;
-use std::pin::Pin;
+use std::collections::VecDeque;
+use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::task::yield_now;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -195,88 +197,104 @@ async fn scout_builder_with_egress_routes_proxied_fetch_through_proxy() {
     join_server_thread(handle);
 }
 
-struct CountingTokenSource(Arc<AtomicUsize>);
+struct ScriptedSource(Mutex<VecDeque<(Credential, Option<&'static str>)>>);
 
-impl TokenSource for CountingTokenSource {
-    fn fetch(&self) -> Pin<Box<dyn Future<Output = Option<Redacted>> + Send + '_>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { None })
+impl ScriptedSource {
+    fn new(answers: impl IntoIterator<Item = (Credential, Option<&'static str>)>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(answers.into_iter().collect())))
     }
 }
 
-/// [T-SB007] The first GitHub call resolves the token through the injected
-/// source, and later calls reuse that client without resolving again.
+impl SecretSource for ScriptedSource {
+    fn fetch(&self, provider: Credential) -> SecretFuture<'_> {
+        let (expected, value) = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected credential lookup");
+        assert_eq!(provider, expected);
+        Box::pin(async move {
+            yield_now().await;
+            value.and_then(Redacted::new)
+        })
+    }
+}
+
+/// [T-SB007] [T-GH018] [T-GH019] The cached GitHub client sends the resolved
+/// token on the wire and also caches an anonymous client when no token exists.
 #[tokio::test]
-async fn github_client_resolves_the_injected_token_source_once() {
-    let fetches = Arc::new(AtomicUsize::new(0));
+async fn github_resolves_once_and_sends_only_the_resolved_bearer() {
+    for (value, expected) in [
+        (Some("injected-token"), Some("Bearer injected-token")),
+        (None, None),
+    ] {
+        let source = ScriptedSource::new([(Credential::GitHub, value)]);
+        let mut scout = ScoutBuilder::for_test()
+            .with_secret_source(source.clone())
+            .build();
+        assert_eq!(source.0.lock().unwrap().len(), 1);
+        let (first, second) = tokio::join!(scout.github(), scout.github());
+        assert!(ptr::eq(first, second));
+        assert!(ptr::eq(first, scout.github().await));
+        assert!(source.0.lock().unwrap().is_empty());
+        let Some(server) = try_spawn_mock_server("github::authorization").await else {
+            continue;
+        };
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = scout.github.take().unwrap().at_base_url(&server.uri());
+        let _ = client.get_repo(parse_repo("owner/repo").unwrap()).await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("authorization")
+                .map(|h| h.to_str().unwrap()),
+            expected
+        );
+    }
+}
+
+/// [T-SB008] [T-SB010] Overlapping first uses share each provider's client.
+#[tokio::test]
+async fn brave_and_slack_resolve_once_on_first_use() {
+    let source = ScriptedSource::new([
+        (Credential::Brave, Some("key-from-source")),
+        (Credential::Slack, Some("xoxp-from-source")),
+    ]);
     let scout = ScoutBuilder::for_test()
-        .with_token_source(Arc::new(CountingTokenSource(fetches.clone())))
+        .with_secret_source(source.clone())
         .build();
-    assert_eq!(fetches.load(Ordering::SeqCst), 0, "resolution must be lazy");
-
-    scout.github().await;
-    scout.github().await;
-
-    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(source.0.lock().unwrap().len(), 2);
+    let (first, second) = tokio::join!(scout.brave(), scout.brave());
+    let first = first.unwrap();
+    assert!(ptr::eq(first, second.unwrap()));
+    assert!(ptr::eq(first, scout.brave().await.unwrap()));
+    let (first, second) = tokio::join!(scout.slack(), scout.slack());
+    let first = first.unwrap();
+    assert!(ptr::eq(first, second.unwrap()));
+    assert!(ptr::eq(first, scout.slack().await.unwrap()));
+    assert!(source.0.lock().unwrap().is_empty());
 }
 
-/// Records every secret name it is asked for and answers each with `value`.
-struct RecordingSecretSource {
-    asked: Arc<Mutex<Vec<String>>>,
-    value: Option<Redacted>,
-}
-
-impl RecordingSecretSource {
-    fn new(value: Option<&str>) -> (Arc<Self>, Arc<Mutex<Vec<String>>>) {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let source = Arc::new(Self {
-            asked: asked.clone(),
-            value: value.and_then(Redacted::new),
-        });
-        (source, asked)
-    }
-}
-
-impl SecretSource for RecordingSecretSource {
-    fn fetch<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Option<Redacted>> + Send + 'a>> {
-        self.asked.lock().expect("asked lock").push(name.to_owned());
-        let value = self.value.clone();
-        Box::pin(async move { value })
-    }
-}
-
-fn asked_names(asked: &Mutex<Vec<String>>) -> Vec<String> {
-    asked.lock().expect("asked lock").clone()
-}
-
-/// [T-SB008] The first search builds the Brave client from the key the
-/// injected source resolves for `BRAVE_SEARCH_API_KEY`, and later calls reuse
-/// that client without resolving again.
+/// [T-SB009] Failed Brave and Slack client construction is retried.
 #[tokio::test]
-async fn brave_client_resolves_its_key_through_the_secret_source_once() {
-    let (source, asked) = RecordingSecretSource::new(Some("key-from-source"));
-    let scout = ScoutBuilder::for_test().with_secret_source(source).build();
-    assert!(asked_names(&asked).is_empty(), "resolution must be lazy");
-
-    scout
-        .brave()
-        .await
-        .expect("a resolved key builds the client");
-    scout.brave().await.expect("the cached client is reused");
-
-    assert_eq!(asked_names(&asked), ["BRAVE_SEARCH_API_KEY"]);
-}
-
-/// [T-SB009] A search whose source resolves no key fails with the usage error
-/// that names `BRAVE_SEARCH_API_KEY`.
-#[tokio::test]
-async fn search_without_a_resolved_key_is_a_usage_error() {
-    let (source, asked) = RecordingSecretSource::new(None);
-    let scout = ScoutBuilder::for_test().with_secret_source(source).build();
-
+async fn required_credentials_are_resolved_again_after_an_error() {
+    let source = ScriptedSource::new([
+        (Credential::Brave, None),
+        (Credential::Brave, Some("key-from-source")),
+        (Credential::Slack, None),
+        (Credential::Slack, Some("xoxb-from-source")),
+        (Credential::Slack, Some("xoxp-from-source")),
+    ]);
+    let scout = ScoutBuilder::for_test()
+        .with_secret_source(source.clone())
+        .build();
     let err = scout
         .run(Command::Search(SearchParams {
             query: Some("rust".into()),
@@ -284,27 +302,14 @@ async fn search_without_a_resolved_key_is_a_usage_error() {
         }))
         .await
         .unwrap_err();
-
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    assert_eq!(asked_names(&asked), ["BRAVE_SEARCH_API_KEY"]);
-}
-
-/// [T-SB010] The first Slack fetch builds the client from the token the
-/// injected source resolves for `SLACK_TOKEN`, and the `xoxp-` check applies
-/// to it.
-#[tokio::test]
-async fn slack_client_resolves_its_token_through_the_secret_source() {
-    let (source, asked) = RecordingSecretSource::new(Some("xoxp-from-source"));
-    let scout = ScoutBuilder::for_test().with_secret_source(source).build();
-    scout.slack().await.expect("a user token builds the client");
-    assert_eq!(asked_names(&asked), ["SLACK_TOKEN"]);
-
-    let (bot_source, _) = RecordingSecretSource::new(Some("xoxb-from-source"));
-    let scout = ScoutBuilder::for_test()
-        .with_secret_source(bot_source)
-        .build();
-    let err = scout.slack().await.map(|_| ()).unwrap_err();
-    assert_eq!(err.error_kind(), ErrorCode::UsageError);
+    scout.brave().await.unwrap();
+    for _ in 0..2 {
+        let err = scout.slack().await.map(|_| ()).unwrap_err();
+        assert_eq!(err.error_kind(), ErrorCode::UsageError);
+    }
+    scout.slack().await.unwrap();
+    assert!(source.0.lock().unwrap().is_empty());
 }
 
 /// [T-SB011] `repo-overview` and a non-Slack `fetch` that both succeed never
@@ -351,9 +356,8 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
         .proxy(Proxy::all(server.uri()).expect("proxy url"))
         .build()
         .unwrap();
-    let (source, asked) = RecordingSecretSource::new(Some("unused"));
     let scout = ScoutBuilder::for_test()
-        .with_secret_source(source)
+        .with_secret_source(ScriptedSource::new([]))
         .with_fetch_http(fetch_http)
         .with_egress(EgressMode::Proxied(server.uri()))
         .with_github_endpoint(&server.uri())
@@ -377,12 +381,6 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
         .await
         .expect("repo-overview must succeed without a secret");
     assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");
-
-    assert!(
-        asked_names(&asked).is_empty(),
-        "asked: {:?}",
-        asked_names(&asked)
-    );
 }
 
 /// [T-SB012] `for_test` resolves no Brave key or Slack token, so a test that

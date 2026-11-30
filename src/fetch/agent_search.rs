@@ -1,0 +1,157 @@
+//! Search templates that an HTML page announces for its own origin.
+
+use dom_query::Document;
+use url::Url;
+
+use super::find_ascii_ci;
+
+const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
+
+pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
+    find_ascii_ci(html.as_bytes(), b"agent:endpoint")?;
+    let document = Document::from(html);
+    let metas = document.select("meta");
+    let first_content = |name: &str| {
+        metas
+            .nodes()
+            .iter()
+            .find(|meta| {
+                meta.attr("name")
+                    .is_some_and(|value| value.eq_ignore_ascii_case(name))
+            })
+            .and_then(|meta| meta.attr("content"))
+    };
+
+    let method = first_content("agent:method")?;
+    if !method.trim().eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    let content = first_content("agent:endpoint")?;
+    let endpoint = content.trim();
+    if endpoint.len() > MAX_AGENT_ENDPOINT_BYTES || !endpoint.contains("{query}") {
+        return None;
+    }
+    if !authority_reads_alike_in_every_parser(endpoint) {
+        return None;
+    }
+    let parsed = Url::parse(endpoint).ok()?;
+    let same_origin =
+        matches!(parsed.scheme(), "http" | "https") && parsed.origin() == page_url.origin();
+    same_origin.then(|| endpoint.to_owned())
+}
+
+fn authority_reads_alike_in_every_parser(endpoint: &str) -> bool {
+    if endpoint.contains('\\') {
+        return false;
+    }
+    let Some((_, rest)) = endpoint.split_once("://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    !authority.is_empty() && !authority.contains(['@', '%', '\t', '\n', '\r'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEMPLATE: &str = "https://developers.example.com/.well-known/search?q={query}";
+
+    fn meta(template: &str, method: &str) -> String {
+        format!(
+            r#"<meta name="agent:endpoint" content="{template}"><meta name="agent:method" content="{method}">"#
+        )
+    }
+
+    fn announced(head: &str) -> Option<String> {
+        let page = Url::parse("https://developers.example.com/docs/page").unwrap();
+        endpoint(&format!("<html><head>{head}</head></html>"), &page)
+    }
+
+    /// [T-FX019] [T-FX020] [T-FX025] [T-FX029] Keep the trimmed, HTML-decoded spelling.
+    #[test]
+    fn accepted_templates_preserve_the_announced_text() {
+        let default_port = "https://developers.example.com:443/search?q={query}";
+        let decoded = "https://developers.example.com/search?q={query}&lang=en";
+        for (head, expected) in [
+            (meta(TEMPLATE, "GET"), TEMPLATE),
+            (
+                format!(
+                    "<META NAME=\"Agent:Endpoint\" CONTENT=\"  {TEMPLATE}\n\"><meta name=\"AGENT:METHOD\" content=\" get \">"
+                ),
+                TEMPLATE,
+            ),
+            (meta(default_port, "GET"), default_port),
+            (meta(&decoded.replace('&', "&amp;"), "GET"), decoded),
+        ] {
+            assert_eq!(announced(&head).as_deref(), Some(expected), "{head}");
+        }
+    }
+
+    /// [T-FX021] [T-FX022] [T-FX028] Only the first tag of each name can supply its value.
+    #[test]
+    fn both_first_meta_tags_must_announce_a_get_search() {
+        let valid = meta(TEMPLATE, "GET");
+        for head in [
+            "",
+            &format!(r#"<meta name="agent:endpoint" content="{TEMPLATE}">"#),
+            r#"<meta name="agent:method" content="GET">"#,
+            r#"<meta name="agent:endpoint"><meta name="agent:method" content="GET">"#,
+            &meta(TEMPLATE, "POST"),
+            &meta(TEMPLATE, "GETX"),
+            &meta(TEMPLATE, ""),
+            &format!(
+                "{}{valid}",
+                meta("https://example.net/search?q={query}", "GET")
+            ),
+            &format!(r#"<meta name="agent:method" content="POST">{valid}"#),
+        ] {
+            assert_eq!(announced(head), None, "{head}");
+        }
+    }
+
+    /// [T-FX023] [T-FX024] [T-FX026] Reject invalid or ambiguous URLs, different origins, and missing placeholders.
+    #[test]
+    fn only_unambiguous_same_origin_query_templates_are_accepted() {
+        for template in [
+            "/.well-known/search?q={query}",
+            "//developers.example.com/s?q={query}",
+            "ftp://developers.example.com/search?q={query}",
+            "javascript:alert('{query}')",
+            "data:text/html,{query}",
+            "https://evil.example.net/search?q={query}",
+            "https://search.developers.example.com/search?q={query}",
+            "http://developers.example.com/search?q={query}",
+            "https://developers.example.com:8443/search?q={query}",
+            "https://developers.example.com\\@evil.example.net/search?q={query}",
+            "https://developers.example.com/search\\?q={query}",
+            "https://evil.example.net@developers.example.com/search?q={query}",
+            "https://developers.exa\tmple.com/search?q={query}",
+            "https://developers.exa\nmple.com/search?q={query}",
+            "https:developers.example.com/search?q={query}",
+            "https:///developers.example.com/search?q={query}",
+            "https://developers%2Eexample.com/search?q={query}",
+            "https://developers.example.com/search?q=",
+        ] {
+            assert_eq!(announced(&meta(template, "GET")), None, "{template:?}");
+        }
+    }
+
+    /// [T-FX027] The 2,048-byte limit also applies to multibyte text.
+    #[test]
+    fn template_size_is_measured_in_bytes() {
+        for suffix in ["x", "é"] {
+            let at_cap = format!(
+                "{TEMPLATE}{}{suffix}",
+                "a".repeat(2_048 - TEMPLATE.len() - suffix.len())
+            );
+            let over_cap = format!("{at_cap}a");
+            assert_eq!(
+                announced(&meta(&at_cap, "GET")).as_deref(),
+                Some(at_cap.as_str())
+            );
+            assert_eq!(announced(&meta(&over_cap, "GET")), None);
+        }
+    }
+}

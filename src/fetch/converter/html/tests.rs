@@ -54,10 +54,57 @@ fn suppresses_inert_content() {
 /// [T-HMD006] Representative tags retain byte-for-byte output from htmd 0.5.6.
 #[test]
 fn matches_the_previous_converter_corpus() {
+    let check = |html: &str, expected: &str| assert_eq!(convert(html), expected, "HTML: {html}");
+    for (tags, marker) in [
+        (&["strong", "b"][..], "**"),
+        (&["em", "i"][..], "*"),
+        (
+            &[
+                "del", "s", "strike", "u", "span", "a", "kbd", "sub", "sup", "mark", "small",
+                "label",
+            ][..],
+            "",
+        ),
+    ] {
+        for tag in tags {
+            for (source, body) in [
+                ("hello", "hello"),
+                (" hello ", "hello"),
+                ("a <em>b</em> c", "a *b* c"),
+            ] {
+                check(
+                    &format!("<p>before <{tag}>{source}</{tag}> after</p>"),
+                    &format!("before {marker}{body}{marker} after"),
+                );
+            }
+        }
+    }
+    for tag in [
+        "div",
+        "section",
+        "article",
+        "main",
+        "header",
+        "footer",
+        "aside",
+        "address",
+        "figure",
+        "figcaption",
+        "dl",
+        "dt",
+        "dd",
+        "details",
+        "summary",
+    ] {
+        check(
+            &format!("<{tag}>one</{tag}><{tag}>two</{tag}>"),
+            "one\n\ntwo",
+        );
+    }
     let cases: Vec<(String, String)> =
         serde_json::from_str(include_str!("compatibility.json")).expect("compatibility fixtures");
     for (html, expected) in cases {
-        assert_eq!(convert(&html), expected, "HTML: {html}");
+        check(&html, &expected);
     }
 }
 

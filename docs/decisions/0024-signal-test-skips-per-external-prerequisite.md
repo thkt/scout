@@ -8,7 +8,7 @@ decision-makers: thkt (project owner)
 
 ## Context and Problem Statement
 
-外部前提を欠く host でテストが静かに緑で終わると、実行されなかった検証が実行されたものとして数えられる。loopback bind についてはこの問題を解決済みで、`guard_loopback_bind` (src/test_support.rs) が env `SCOUT_NETWORK_TESTS` の設定時に panic し、`.github/workflows/ci.yml` が workflow レベルでその env を立てている。
+外部前提を欠く host でテストが静かに緑で終わると、実行されなかった検証が実行されたものとして数えられる。loopback bind についてはこの問題を解決済みで、`guard_loopback_bind` (`src/test_support/loopback.rs`) が env `SCOUT_NETWORK_TESTS` の設定時に panic し、`.github/workflows/ci.yml` が workflow レベルでその env を立てている。
 
 chromium を要求する `chromium_renders_the_page_and_removes_its_profile_dir` (src/fetch/cdp/cdp_integration_tests.rs) には同じ仕組みが無く、`chrome_available()` が false のとき `eprintln!` + 早期 return で終わる。このテストは CDP 経路の SOCKS5 full-tunnel 成功経路を通す唯一の自動テストで、OUTCOME の Constraints が定める防御の成功経路にあたる (ADR-0021)。
 

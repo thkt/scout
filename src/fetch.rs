@@ -2,10 +2,12 @@
 //!
 //! URL validation → DNS pre-check → download → post-redirect recheck → content extraction.
 
+mod agent_search;
 mod cdp;
 pub(crate) mod converter;
 mod download;
 mod extractor;
+mod rendering_heuristics;
 mod ssrf;
 
 /// Test-only re-export for the `tools::config` timeout invariant.
@@ -32,10 +34,10 @@ use crate::envelope::ErrorCode;
 use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::{DownloadedImage, ImageFormat};
-use download::{DownloadedPage, MediaType, download, is_fetchable_as_text, open_image};
-use extractor::{
-    ExtractedArticle, Extraction, agent_search_endpoint, extract_article, extract_raw,
-};
+use download::{DownloadedPage, PageFormat, download, download_image};
+use extractor::{Extraction, extract_article, extract_raw};
+
+use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
 /// Options for [`fetch_page`] that control rendering, output, and egress.
 #[derive(Debug, Clone, Default)]
@@ -148,9 +150,7 @@ impl FetchError {
                 .with_hint("URL must include scheme and host"),
             Self::InternalHost => Classification::new(ErrorCode::DataError)
                 .with_hint("URL must point to an external host (private IPs are blocked)"),
-            Self::UnsupportedContentType(mime)
-                if ImageFormat::from_content_type(mime).is_some() =>
-            {
+            Self::UnsupportedContentType(mime) if ImageFormat::from_mime(mime).is_some() => {
                 Classification::new(ErrorCode::DataError)
                     .with_hint("pass --output <path> (without --js) to save this image")
             }
@@ -162,7 +162,9 @@ impl FetchError {
                 Classification::new(ErrorCode::DataError)
                     .with_hint("remove --output to fetch this URL as text")
             }
-            Self::NotAnImage(DeclaredType::Media(mime)) if is_fetchable_as_text(mime) => {
+            Self::NotAnImage(DeclaredType::Media(mime))
+                if PageFormat::from_content_type(mime).is_ok() =>
+            {
                 Classification::new(ErrorCode::DataError)
                     .with_hint("remove --output to fetch this URL as text")
             }
@@ -210,25 +212,8 @@ pub(crate) async fn fetch_image(
     resolver: Arc<dyn DnsResolver>,
 ) -> Result<DownloadedImage, FetchError> {
     let validated = ssrf_check(url, resolver.as_ref(), &opts.egress).await?;
-    let response = open_image(
-        client,
-        &validated,
-        FETCH_MAX_REDIRECTS,
-        resolver.as_ref(),
-        &opts.egress,
-    )
-    .await?;
-    // Not earlier: `--js` on a page must report the page mismatch. Not later:
-    // a slow or oversized rest of the body would fail first and hide the flag
-    // conflict. An untyped response has its first 12 bytes read by now.
-    if opts.js {
-        return Err(FetchError::ImageWithJs);
-    }
-    response.read().await
+    download_image(client, &validated, resolver.as_ref(), opts).await
 }
-
-/// Visible-text threshold for trying JS fallback on a thin extract.
-const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
 pub(crate) async fn fetch_page(
     client: &Client,
@@ -269,7 +254,7 @@ pub(crate) async fn fetch_page(
         url: final_url,
         text: html,
         decode_uncertain,
-        media_type,
+        format,
     } = download(
         client,
         &validated,
@@ -284,7 +269,7 @@ pub(crate) async fn fetch_page(
 
     // An explicit --js still requests browser output. Otherwise accepted non-HTML
     // text is source content, even when it contains HTML-looking bytes.
-    if matches!(media_type, MediaType::PlainText | MediaType::OtherText) && !opts.js {
+    if format == PageFormat::SourceText && !opts.js {
         return Ok(plain_text_result(
             &html,
             final_url.as_str().to_owned(),
@@ -364,157 +349,29 @@ pub(crate) async fn fetch_page(
     }
 
     debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
-    let article = ExtractedArticle {
-        agent_search_endpoint: opts
-            .agent_search
-            .then(|| agent_search_endpoint(&html, final_url.as_url()))
-            .flatten(),
-        ..article
+    let endpoint = if opts.agent_search {
+        agent_search::endpoint(&html, final_url.as_url())
+    } else {
+        None
     };
     Ok(to_fetch_result(
         &article,
+        endpoint.as_deref(),
         final_url.as_str().to_owned(),
         decode_uncertain,
     ))
 }
 
-/// Raw fallback is always thin because shell text (nav, footer) inflates
-/// the count but the article body is missing.
-fn is_thin_extract(article: &extractor::ExtractedArticle) -> bool {
-    article.extraction == Extraction::RawFallback
-        || visible_text_len(&article.content_html, EXTRACT_TEXT_THRESHOLD) < EXTRACT_TEXT_THRESHOLD
-}
-
-fn visible_text_len(html: &str, limit: usize) -> usize {
-    let mut count = 0usize;
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if in_tag || ch.is_whitespace() => {}
-            _ => {
-                count += 1;
-                if count >= limit {
-                    return count;
-                }
-            }
-        }
-    }
-    count
-}
-
-/// Count characters, not bytes, so CJK and Latin text use the same threshold.
-const BODY_TEXT_THRESHOLD: usize = 100;
-
-/// Double-quoted app-root markers provide evidence for thin, script-free shells
-/// (T-F023). Attribute values remain case-sensitive. Single/unquoted forms are
-/// not detected here; a `<script` tag provides an independent heuristic.
-const SPA_ROOT_IDS: &[&str] = &[
-    r#"id="root""#,
-    r#"id="app""#,
-    r#"id="__next""#,
-    r#"id="__nuxt""#,
-];
-
-/// A thin body with a `<script` tag or an app-root marker needs JS rendering.
-/// The tag is matched case-insensitively over raw bytes because HTML tag names
-/// are case-insensitive, unlike the attribute values in [`SPA_ROOT_IDS`].
-fn is_js_dependent(html: &str) -> bool {
-    if !has_thin_body(html) {
-        return false;
-    }
-    html.as_bytes()
-        .windows(b"<script".len())
-        .any(|window| window.eq_ignore_ascii_case(b"<script"))
-        || SPA_ROOT_IDS.iter().any(|p| html.contains(p))
-}
-
-fn has_thin_body(html: &str) -> bool {
-    let bytes = html.as_bytes();
-    let body_start = bytes
-        .windows(5)
-        .position(|w| w.eq_ignore_ascii_case(b"<body"));
-    let body = if let Some(start) = body_start {
-        let after_tag = html[start..]
-            .find('>')
-            .map(|i| start + i + 1)
-            .unwrap_or(start);
-        let body_end = bytes[after_tag..]
-            .windows(7)
-            .position(|w| w.eq_ignore_ascii_case(b"</body>"))
-            .map(|i| after_tag + i)
-            .unwrap_or(html.len());
-        &html[after_tag..body_end]
-    } else {
-        html
-    };
-
-    let mut visible_chars = 0usize;
-    let mut in_tag = false;
-    let mut skip_text = false;
-    let mut tag_buf = [0u8; 16];
-    let mut tag_len = 0usize;
-    let mut reading_name = false;
-    let mut in_whitespace = true;
-
-    for ch in body.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                tag_len = 0;
-                reading_name = true;
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                reading_name = false;
-                let name = &tag_buf[..tag_len];
-                if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"style") {
-                    skip_text = true;
-                } else if name.eq_ignore_ascii_case(b"/script")
-                    || name.eq_ignore_ascii_case(b"/style")
-                {
-                    skip_text = false;
-                }
-            }
-            _ if in_tag => {
-                if reading_name {
-                    if ch.is_ascii_alphanumeric() || ch == '/' {
-                        if tag_len < tag_buf.len() {
-                            tag_buf[tag_len] = ch as u8;
-                            tag_len += 1;
-                        }
-                    } else {
-                        reading_name = false;
-                    }
-                }
-            }
-            _ if skip_text => {}
-            _ if ch.is_whitespace() => {
-                if !in_whitespace && visible_chars > 0 {
-                    visible_chars += 1;
-                    in_whitespace = true;
-                }
-            }
-            _ => {
-                visible_chars += 1;
-                in_whitespace = false;
-                if visible_chars >= BODY_TEXT_THRESHOLD {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+/// Byte offset of the first case-insensitive (ASCII) match of `needle` in `haystack`,
+/// or `None`. Offsets index into the original bytes, so slicing the source `&str` at
+/// the returned position stays on a char boundary (`needle` is ASCII).
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
 }
 
 #[cfg(test)]
 mod classify_tests;
 #[cfg(test)]
 mod fetch_page_tests;
-#[cfg(test)]
-mod js_dependent_tests;
-#[cfg(test)]
-mod thin_body_tests;
-#[cfg(test)]
-mod thin_extract_tests;

@@ -2,20 +2,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::Client;
+use reqwest::{Client, Url};
 use tracing::{info, warn};
 
-use crate::body_limit::{
-    MAX_API_RESPONSE_BYTES, MAX_ERROR_BODY_BYTES, read_body_capped, read_body_snippet,
-};
+use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped, read_error_text};
 use crate::classify::Classification;
 use crate::clock::{Clock, SystemClock};
 use crate::envelope::ErrorCode;
-use crate::redacted::{Redacted, validate_https};
+use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_after_within_cap, retry_with_rate_limit};
-use crate::rng::{FastrandRng, Rng};
+use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::search::Lang;
 
 use super::types::{SearchResult, WebSearchResponse};
 
@@ -48,17 +46,11 @@ pub(crate) enum BraveError {
     #[error("Brave API response too large (>{} bytes)", MAX_API_RESPONSE_BYTES)]
     ResponseTooLarge,
 
-    #[error("Invalid Brave API URL: {0}")]
-    ParseUrl(#[from] url::ParseError),
-
     #[error("API error ({code}): {message}")]
     Api { code: u16, message: String },
 
     #[error("Network error: {0}")]
     Network(#[source] reqwest::Error),
-
-    #[error("Insecure base URL: HTTPS required")]
-    InsecureBaseUrl,
 }
 
 /// Hand-written (not `#[from]`) so the conversion strips the request URL:
@@ -95,16 +87,13 @@ impl BraveError {
             Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
-            // Priority 2: DATA_ERROR (URL parse failure or insecure base URL)
-            Self::ParseUrl(_) | Self::InsecureBaseUrl => Classification::new(ErrorCode::DataError),
             // Priority 4: TEMP_FAILURE
-            Self::RateLimited { .. } => Classification::transient_retry(),
-            Self::Server(code) => Classification::from_http_status(*code),
+            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
             // Priority 4 (TIMEOUT or TEMP_FAILURE) or the retreat slot, by error kind
             Self::Network(re) => Classification::from_reqwest(re),
             // Priority 5: INTERNAL — schema drift and oversized payloads are terminal.
             Self::ParseJson(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
-            Self::Api { code, .. } => Classification::from_http_status(*code),
         }
     }
 }
@@ -112,28 +101,20 @@ impl BraveError {
 pub(crate) struct BraveClient {
     http: Client,
     api_key: Redacted,
-    base_url: String,
+    /// Parsed once when the client is built; every request starts from a
+    /// clone of it.
+    base_url: Url,
     max_retries: u32,
     /// Wall-clock source for Retry-After arithmetic. Set at construction and read on every retry; defaults to
     /// `SystemClock`. Mirrors `GitHubClient`'s injection seam.
     clock: Arc<dyn Clock>,
-    /// Backoff jitter source handed to `retry_with_rate_limit` per attempt.
-    /// Set at construction; defaults to `FastrandRng`.
-    rng: Arc<dyn Rng>,
-    /// Test-only escape hatch for wiremock servers on `http://127.0.0.1`.
-    /// Production constructors leave this `false` so `send_request` always
-    /// runs `validate_https`; only `with_base_url` and `at_base_url` opt in.
-    #[cfg(test)]
-    skip_https_check: bool,
 }
 
-// Manual Debug because `clock` and `rng` are `dyn Trait` without Debug
-// bounds. `api_key` is intentionally not exposed so accidental `{client:?}`
-// in logs cannot leak the Brave secret.
+// Keep the key redacted when the client is logged.
 impl fmt::Debug for BraveClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BraveClient")
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.base_url.as_str())
             .field("max_retries", &self.max_retries)
             .field("api_key", &"<redacted>")
             .finish_non_exhaustive()
@@ -153,12 +134,9 @@ impl BraveClient {
         Ok(Self {
             http,
             api_key,
-            base_url: API_BASE.to_owned(),
+            base_url: api_base(),
             max_retries,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            #[cfg(test)]
-            skip_https_check: false,
         })
     }
 
@@ -167,25 +145,25 @@ impl BraveClient {
         Self {
             http,
             api_key: Redacted::new("test-key").expect("static literal is non-empty"),
-            base_url: base_url.to_owned(),
+            base_url: Url::parse(base_url).expect("test base URL must parse"),
             max_retries: DEFAULT_MAX_RETRIES,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            skip_https_check: true,
         }
     }
 
+    /// Retargets the client at a test server, whatever its scheme.
     #[cfg(test)]
-    pub(crate) fn at_base_url(self, base_url: &str) -> Self {
-        let mut client = self.at_base_url_enforcing_https(base_url);
-        client.skip_https_check = true;
-        client
+    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = Url::parse(base_url).expect("test base URL must parse");
+        self
     }
 
+    /// Retargets the client like [`Self::at_base_url`], but returns `None`
+    /// when the new base is not `https`.
     #[cfg(test)]
-    pub(crate) fn at_base_url_enforcing_https(mut self, base_url: &str) -> Self {
-        self.base_url = base_url.to_owned();
-        self
+    pub(crate) fn at_base_url_enforcing_https(self, base_url: &str) -> Option<Self> {
+        let client = self.at_base_url(base_url);
+        (client.base_url.scheme() == "https").then_some(client)
     }
 
     pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -193,32 +171,8 @@ impl BraveClient {
         self
     }
 
-    pub(crate) fn with_rng(mut self, rng: Arc<dyn Rng>) -> Self {
-        self.rng = rng;
-        self
-    }
-
-    /// Test-only override of the production HTTPS gate. See [`validate_https`].
-    fn should_check_https(&self) -> bool {
-        #[cfg(test)]
-        {
-            !self.skip_https_check
-        }
-        #[cfg(not(test))]
-        {
-            true
-        }
-    }
-
-    async fn send_request(
-        &self,
-        query: &str,
-        search_lang: Option<&str>,
-    ) -> Result<WebSearchResponse, BraveError> {
-        if self.should_check_https() {
-            validate_https(&self.base_url, || BraveError::InsecureBaseUrl)?;
-        }
-        let url = build_url(&self.base_url, query, search_lang)?;
+    async fn send_request(&self, query: &str, lang: Lang) -> Result<WebSearchResponse, BraveError> {
+        let url = build_url(&self.base_url, query, lang);
         let query_len = query.len();
 
         // Log latency at INFO without exposing the search query.
@@ -256,17 +210,22 @@ impl BraveClient {
     }
 }
 
-fn build_url(
-    base_url: &str,
-    query: &str,
-    search_lang: Option<&str>,
-) -> Result<reqwest::Url, BraveError> {
+/// `API_BASE` parsed. The literal is an `https` URL, which T-RC007 pins.
+fn api_base() -> Url {
+    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
+}
+
+fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
     // Keep Brave defaults (safesearch=moderate, count=20); no caller exposes overrides.
-    let mut params = vec![("q", query)];
-    if let Some(lang) = search_lang {
-        params.push(("search_lang", lang));
-    }
-    Ok(reqwest::Url::parse_with_params(base_url, &params)?)
+    let mut url = base_url.clone();
+    url.query_pairs_mut().append_pair("q", query);
+    let code = match lang {
+        Lang::Ja => "ja",
+        Lang::En => "en",
+        Lang::Auto => return url,
+    };
+    url.query_pairs_mut().append_pair("search_lang", code);
+    url
 }
 
 async fn classify_response(
@@ -274,84 +233,48 @@ async fn classify_response(
     clock: &dyn Clock,
 ) -> Result<reqwest::Response, BraveError> {
     let status = response.status();
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let retry_after = parse_retry_after(response.headers(), clock);
-        warn!(retry_after_secs = retry_after, "Brave API rate limited");
-        return Err(BraveError::RateLimited { retry_after });
-    }
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        warn!(status = %status, "Brave API unauthorized");
-        return Err(BraveError::Unauthorized);
-    }
-    if status.is_server_error() {
-        warn!(status = %status, "Brave API server error");
-        return Err(BraveError::Server(status.as_u16()));
-    }
-    if !status.is_success() {
-        let snippet = read_error_body_snippet(response, status).await;
-        warn!(status = %status, "Brave API error");
-        return Err(BraveError::Api {
-            code: status.as_u16(),
-            message: snippet,
-        });
-    }
-    Ok(response)
-}
-
-/// Read enough of a failed response to say what went wrong, then cut it to the
-/// snippet length.
-///
-/// The read is bounded by [`MAX_ERROR_BODY_BYTES`] rather than taking the whole
-/// body: `Response::text()` has no cap, so an error response could cost memory
-/// the success path is guarded against. The second cut is the display length —
-/// `from_utf8_lossy` can grow the byte count with replacement characters, so it
-/// happens after the conversion, on a char boundary.
-async fn read_error_body_snippet(
-    response: reqwest::Response,
-    status: reqwest::StatusCode,
-) -> String {
-    let bytes = match read_body_snippet(response, MAX_ERROR_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(e) => {
-            warn!(status = %status, error = %e, "Brave API error; body unreadable");
-            return "(body unreadable)".to_owned();
+    let error = match status.as_u16() {
+        200..=299 => return Ok(response),
+        429 => {
+            let retry_after = parse_retry_after(response.headers(), clock);
+            warn!(retry_after_secs = retry_after, "Brave API rate limited");
+            BraveError::RateLimited { retry_after }
+        }
+        401 | 403 => {
+            warn!(status = %status, "Brave API unauthorized");
+            BraveError::Unauthorized
+        }
+        code @ 500..=599 => {
+            warn!(status = %status, "Brave API server error");
+            BraveError::Server(code)
+        }
+        code => {
+            let mut message = read_error_text(response).await.unwrap_or_else(|e| {
+                warn!(status = %status, error = %e, "Brave API error; body unreadable");
+                "(body unreadable)".to_owned()
+            });
+            // Lossy UTF-8 conversion can increase the byte length.
+            message.truncate(message.floor_char_boundary(BODY_SNIPPET_BYTES));
+            warn!(status = %status, "Brave API error");
+            BraveError::Api { code, message }
         }
     };
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.len() > BODY_SNIPPET_BYTES {
-        text.truncate(text.floor_char_boundary(BODY_SNIPPET_BYTES));
-    }
-    text
+    Err(error)
 }
 
 impl BraveClient {
     pub(crate) async fn search(
         &self,
         query: &str,
-        search_lang: Option<&str>,
+        lang: Lang,
     ) -> Result<Vec<SearchResult>, BraveError> {
         let response = retry_with_rate_limit(
-            || self.send_request(query, search_lang),
+            || self.send_request(query, lang),
             self.max_retries,
-            is_retriable,
-            |e| match e {
-                BraveError::RateLimited { retry_after } => *retry_after,
-                _ => None,
-            },
-            self.rng.as_ref(),
+            BraveError::classify,
         )
         .await?;
         Ok(response.into_results())
-    }
-}
-
-/// `RateLimited` keeps its own arm rather than folding into the classify
-/// path: the cap check needs the raw `retry_after` value, which
-/// `classify()` does not carry through.
-fn is_retriable(e: &BraveError) -> bool {
-    match e {
-        BraveError::RateLimited { retry_after } => retry_after_within_cap(*retry_after),
-        _ => e.classify().kind.is_retryable(),
     }
 }
 

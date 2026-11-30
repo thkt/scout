@@ -14,17 +14,13 @@ use crate::clock::{Clock, SystemClock};
 use crate::fetch::{DnsResolver, EgressMode, SsrfResolver, TokioDnsResolver, detect_egress_mode};
 #[cfg(test)]
 use crate::github::GitHubClient;
-use crate::rng::{FastrandRng, Rng};
 #[cfg(test)]
 use crate::secret_source::StaticSecretSource;
-use crate::secret_source::{EnvThenKeychain, SecretSource};
+use crate::secret_source::{SecretSource, SystemSecrets};
 #[cfg(test)]
 use crate::slack::SlackClient;
 #[cfg(test)]
 use crate::test_support::test_client_builder;
-#[cfg(test)]
-use crate::token_source::StaticTokenSource;
-use crate::token_source::{GhCliSource, TokenSource};
 
 use super::{RuntimeConfig, Scout, ScoutError};
 
@@ -44,8 +40,6 @@ pub(super) struct ScoutBuilder {
     http: Client,
     fetch_http: Client,
     clock: Arc<dyn Clock>,
-    rng: Arc<dyn Rng>,
-    token_source: Arc<dyn TokenSource>,
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
     /// Egress mode detected from the environment in `from_env`. Shapes
@@ -56,8 +50,7 @@ pub(super) struct ScoutBuilder {
     config: RuntimeConfig,
     not_found_candidates: bool,
     /// Pre-initialize `Scout.github` (`OnceCell`) with a test client pointed at
-    /// this base URL so `Scout::github()` returns it without ever calling
-    /// `from_env_with_source`. `None` (production) preserves lazy init.
+    /// this base URL so `Scout::github()` returns it without resolving a token.
     #[cfg(test)]
     github_endpoint: Option<String>,
     /// Pre-init `Scout.brave` (`OnceCell`) with a test client pointed at this
@@ -138,20 +131,13 @@ impl ScoutBuilder {
     /// needs them.
     pub(super) fn from_env() -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
-        // `env::vars()` panics on a non-UTF-8 entry; a proxy URL is UTF-8, so
-        // such entries cannot select a proxy and are skipped.
-        let utf8_env = env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect();
-        let egress = detect_egress_mode(&utf8_env);
+        let egress = detect_egress_mode(|name| env::var(name).ok());
         let (http, fetch_http) = build_default_clients(&egress)?;
         Ok(Self {
             http,
             fetch_http,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            token_source: Arc::new(GhCliSource),
-            secret_source: Arc::new(EnvThenKeychain),
+            secret_source: Arc::new(SystemSecrets),
             dns: Arc::new(TokioDnsResolver),
             egress,
             cancel: watch::channel(false).0,
@@ -172,10 +158,7 @@ impl ScoutBuilder {
     /// fails on TLS init, which would be a real bug — `.expect` is
     /// appropriate.
     ///
-    /// `token_source` is not the production `GhCliSource`: a test reaching
-    /// `Scout::github()` would spawn the real `gh auth token`, making the
-    /// branch taken depend on the machine running the suite (ADR-0018). A test
-    /// that wants a token calls `with_token_source`.
+    /// The default secret source returns no credentials for any service.
     #[cfg(test)]
     pub(super) fn for_test() -> Self {
         let (http, fetch_http) =
@@ -184,8 +167,6 @@ impl ScoutBuilder {
             http,
             fetch_http,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            token_source: Arc::new(StaticTokenSource(None)),
             secret_source: Arc::new(StaticSecretSource(None)),
             dns: Arc::new(TokioDnsResolver),
             egress: EgressMode::Direct,
@@ -198,9 +179,7 @@ impl ScoutBuilder {
         }
     }
 
-    /// `for_test` never reads the real env var or Keychain; a test that wants a
-    /// Brave key or Slack token resolved through `Scout::brave()` or
-    /// `Scout::slack()` injects its own source here.
+    /// Observe or supply credentials at the normal lazy client boundary.
     #[cfg(test)]
     pub(super) fn with_secret_source(mut self, secret_source: Arc<dyn SecretSource>) -> Self {
         self.secret_source = secret_source;
@@ -210,12 +189,6 @@ impl ScoutBuilder {
     #[cfg(test)]
     pub(super) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_token_source(mut self, token_source: Arc<dyn TokenSource>) -> Self {
-        self.token_source = token_source;
         self
     }
 
@@ -294,7 +267,7 @@ impl ScoutBuilder {
     }
 
     /// `build()` pre-inits `Scout.github`'s `OnceCell` with a client pointed
-    /// here, so `Scout::github()` never runs `from_env_with_source`.
+    /// here, so `Scout::github()` never resolves credentials.
     #[cfg(test)]
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
         self.github_endpoint = Some(endpoint.to_owned());
@@ -315,8 +288,7 @@ impl ScoutBuilder {
         if let Some(endpoint) = self.github_endpoint.as_deref() {
             let _ = github.set(
                 GitHubClient::with_base_url(self.http.clone(), endpoint)
-                    .with_clock(self.clock.clone())
-                    .with_rng(self.rng.clone()),
+                    .with_clock(self.clock.clone()),
             );
         }
         let slack = OnceCell::new();
@@ -324,8 +296,7 @@ impl ScoutBuilder {
         if let Some(endpoint) = self.slack_endpoint.as_deref() {
             let _ = slack.set(
                 SlackClient::with_base_url(self.http.clone(), endpoint)
-                    .with_clock(self.clock.clone())
-                    .with_rng(self.rng.clone()),
+                    .with_clock(self.clock.clone()),
             );
         }
         let brave = OnceCell::new();
@@ -333,8 +304,7 @@ impl ScoutBuilder {
         if let Some(endpoint) = self.brave_endpoint.as_deref() {
             let _ = brave.set(
                 BraveClient::with_base_url(self.http.clone(), endpoint)
-                    .with_clock(self.clock.clone())
-                    .with_rng(self.rng.clone()),
+                    .with_clock(self.clock.clone()),
             );
         }
         Scout {
@@ -346,8 +316,6 @@ impl ScoutBuilder {
             cancel: self.cancel,
             config: self.config,
             clock: self.clock,
-            rng: self.rng,
-            token_source: self.token_source,
             secret_source: self.secret_source,
             dns: self.dns,
             egress: self.egress,

@@ -6,22 +6,22 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::stream::{self, StreamExt};
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
 use crate::clock::{Clock, SystemClock};
-use crate::redacted::{Redacted, validate_https};
+use crate::envelope::{Degradation, DegradedReason};
+use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_after_within_cap, retry_with_rate_limit};
-use crate::rng::{FastrandRng, Rng};
+use crate::retry::{parse_retry_after, retry_with_rate_limit};
 
 use super::{
-    Message, ResolvedMessage, SlackError, SlackUrl, collect_mention_ids_ordered,
-    format_slack_output, resolve_messages,
+    Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids,
+    resolve_messages,
 };
 
 struct FetchedThread {
@@ -36,48 +36,27 @@ struct FetchedThread {
 struct ResolvedThread {
     target: ResolvedMessage,
     replies: Vec<ResolvedMessage>,
-    truncated: bool,
-    users_capped: bool,
-    lookups_failed: bool,
+    degradation: Degradation,
+    user_lookup_failed: bool,
 }
 
-/// Result of resolving a Slack permalink into rendered Markdown, carrying the
-/// cap-hit signals `fetch_slack` needs to wire into the ADR-0003 degradation
-/// channel. A bare `String` return hides them, leaving caps invisible to callers.
+/// Resolved Markdown and the ordered reasons that identify partial Slack data.
 pub(crate) struct SlackFetchOutcome {
     pub(crate) markdown: String,
-    /// `conversations.replies` hit the page cap; replies past it are omitted.
-    pub(crate) thread_truncated: bool,
-    /// Distinct user IDs exceeded `SLACK_MAX_USER_LOOKUPS`; the excess render
-    /// as raw `<@UID>` instead of resolved names.
-    pub(crate) users_capped: bool,
-    /// The `conversations.info` call or at least one in-cap `users.info` call
-    /// returned an error; that ID renders raw even though the cap did not drop
-    /// it. Kept distinct from `users_capped` so a caller can tell "resolution
-    /// failed" apart from "capped by volume".
-    ///
-    /// A 200 carrying no name does not count: the lookup reached Slack, which
-    /// had no name to give, so there is nothing for the caller to retry.
-    pub(crate) lookups_failed: bool,
+    pub(crate) degradation: Degradation,
 }
 
 pub(crate) struct SlackClient {
     http: Client,
     token: Redacted,
-    base_url: String,
+    /// Parsed once when the client is built; every request starts from a
+    /// clone of it.
+    base_url: Url,
     max_retries: u32,
     /// Wall-clock source for `parse_retry_after`. Set at construction and
     /// read on every Slack 429; defaults to `SystemClock`. Mirrors
     /// `GitHubClient`'s injection seam.
     clock: Arc<dyn Clock>,
-    /// Backoff jitter source handed to `retry_with_rate_limit` per attempt.
-    /// Set at construction; defaults to `FastrandRng`.
-    rng: Arc<dyn Rng>,
-    /// Test-only escape hatch for wiremock servers on `http://127.0.0.1`.
-    /// Production constructors leave this `false` so `api_get_once` always
-    /// runs `validate_https`; only `with_base_url` and `at_base_url` opt in.
-    #[cfg(test)]
-    skip_https_check: bool,
 }
 
 const API_BASE: &str = "https://slack.com/api";
@@ -108,10 +87,9 @@ const SLACK_USERS_CONCURRENCY: usize = 5;
 /// ~10k replies; the cap bounds traffic even if Slack keeps returning cursors.
 const SLACK_MAX_REPLY_PAGES: usize = 50;
 
-/// Upper bound on distinct user IDs resolved via `users.info` per message.
-/// A single message can mention an unbounded number of users; without a cap a
-/// mass-mention burst can exhaust Slack's Tier-4 per-minute budget. IDs beyond
-/// the cap are not looked up and degrade to their raw `<@UID>` form.
+/// Upper bound on distinct users looked up across the fetched messages.
+/// Authors take priority over mentions. Beyond the cap an author keeps its
+/// user ID and a mention renders as `@label` or `@UID`.
 const SLACK_MAX_USER_LOOKUPS: usize = 50;
 
 impl SlackClient {
@@ -119,12 +97,9 @@ impl SlackClient {
         Self {
             http,
             token,
-            base_url: API_BASE.to_owned(),
+            base_url: api_base(),
             max_retries,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            #[cfg(test)]
-            skip_https_check: false,
         }
     }
 
@@ -148,41 +123,21 @@ impl SlackClient {
         Self {
             http,
             token: Redacted::new("xoxp-test").expect("static literal is non-empty"),
-            base_url: base_url.to_owned(),
+            base_url: Url::parse(base_url).expect("test base URL must parse"),
             max_retries: DEFAULT_MAX_RETRIES,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            skip_https_check: true,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.base_url = base_url.to_owned();
-        self.skip_https_check = true;
+        self.base_url = Url::parse(base_url).expect("test base URL must parse");
         self
     }
 
     pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
-    }
-
-    pub(crate) fn with_rng(mut self, rng: Arc<dyn Rng>) -> Self {
-        self.rng = rng;
-        self
-    }
-
-    /// Test-only override of the production HTTPS gate. See [`validate_https`].
-    fn should_check_https(&self) -> bool {
-        #[cfg(test)]
-        {
-            !self.skip_https_check
-        }
-        #[cfg(not(test))]
-        {
-            true
-        }
     }
 
     async fn api_get<T: DeserializeOwned>(
@@ -193,12 +148,7 @@ impl SlackClient {
         retry_with_rate_limit(
             || self.api_get_once(method, params),
             self.max_retries,
-            is_retriable,
-            |e| match e {
-                SlackError::RateLimited { retry_after } => *retry_after,
-                _ => None,
-            },
-            self.rng.as_ref(),
+            SlackError::classify,
         )
         .await
     }
@@ -208,27 +158,20 @@ impl SlackClient {
         method: &str,
         params: &[(&str, &str)],
     ) -> Result<T, SlackError> {
-        let mut url = url::Url::parse(&format!("{}/{method}", self.base_url))?;
-        for (k, v) in params {
-            url.query_pairs_mut().append_pair(k, v);
-        }
-
-        if self.should_check_https() {
-            validate_https(url.as_str(), || SlackError::InsecureUrl)?;
-        }
-
         let resp = self
             .http
-            .get(url)
+            .get(method_url(&self.base_url, method, params))
             .header("Authorization", format!("Bearer {}", self.token.expose()))
             .send()
             .await?;
 
         let retry_after = parse_retry_after(resp.headers(), self.clock.as_ref());
-
-        if resp.status() == 429 {
+        let rate_limited = || {
             warn!(retry_after_secs = retry_after, "Slack API rate limited");
-            return Err(SlackError::RateLimited { retry_after });
+            SlackError::RateLimited { retry_after }
+        };
+        if resp.status() == 429 {
+            return Err(rate_limited());
         }
 
         // Slack reports its own failures as `error` strings inside a 200 body, so
@@ -267,8 +210,7 @@ impl SlackClient {
                 ));
             };
             if error == "ratelimited" {
-                warn!(retry_after_secs = retry_after, "Slack API rate limited");
-                return Err(SlackError::RateLimited { retry_after });
+                return Err(rate_limited());
             }
             return Err(SlackError::Api {
                 error: error.to_owned(),
@@ -277,6 +219,25 @@ impl SlackClient {
 
         serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()))
     }
+}
+
+/// `API_BASE` parsed. The literal is an `https` URL, which T-SK093 pins.
+fn api_base() -> Url {
+    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
+}
+
+/// Appends `/{method}` to the path of `base_url` and each of `params` as a
+/// query pair. With no params the URL carries no `?`.
+fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
+    let mut url = base_url.clone();
+    url.set_path(&format!(
+        "{}/{method}",
+        base_url.path().trim_end_matches('/')
+    ));
+    for (k, v) in params {
+        url.query_pairs_mut().append_pair(k, v);
+    }
+    url
 }
 
 #[derive(Deserialize)]
@@ -366,20 +327,20 @@ impl SlackClient {
 
     /// Bound concurrent lookups with `buffer_unordered`; each completion can
     /// start another lookup, so the cap does not enforce a request rate.
-    async fn prefetch_users(&self, ids: &HashSet<String>) -> (HashMap<String, String>, bool) {
-        let results: Vec<(String, String, bool)> = stream::iter(ids)
+    async fn prefetch_users(&self, ids: HashSet<String>) -> (HashMap<String, String>, bool) {
+        let mut lookups_failed = false;
+        let names = stream::iter(ids)
             .map(|id| async move {
-                let (name, failed) = self.fetch_user_name(id).await;
-                (id.clone(), name, failed)
+                let lookup = self.fetch_user_name(&id).await;
+                (id, lookup)
             })
             .buffer_unordered(SLACK_USERS_CONCURRENCY)
+            .map(|(id, (name, failed))| {
+                lookups_failed |= failed;
+                (id, name)
+            })
             .collect()
             .await;
-        let lookups_failed = results.iter().any(|(_, _, failed)| *failed);
-        let names = results
-            .into_iter()
-            .map(|(id, name, _)| (id, name))
-            .collect();
         (names, lookups_failed)
     }
 }
@@ -467,44 +428,39 @@ impl SlackClient {
 
     async fn fetch_thread(&self, slack_url: &SlackUrl) -> Result<FetchedThread, SlackError> {
         let ch = &slack_url.channel;
-        if let Some(ref thread_ts) = slack_url.thread_ts {
-            let (messages, truncated) = self.fetch_replies(ch, thread_ts).await?;
-            return Ok(FetchedThread {
-                messages,
-                is_thread: true,
-                truncated,
-            });
-        }
-
-        let body: MessagesBody = self
-            .api_get(
-                "conversations.history",
-                &[
-                    ("channel", ch),
-                    ("latest", &slack_url.ts),
-                    ("inclusive", "true"),
-                    ("limit", "1"),
-                ],
-            )
-            .await?;
-        let has_replies = body
-            .messages
-            .first()
-            .is_some_and(|m| m.reply_count.unwrap_or(0) > 0);
-        if has_replies {
-            let (messages, truncated) = self.fetch_replies(ch, &slack_url.ts).await?;
-            Ok(FetchedThread {
-                messages,
-                is_thread: true,
-                truncated,
-            })
+        let thread_ts = if let Some(ts) = &slack_url.thread_ts {
+            ts
         } else {
-            Ok(FetchedThread {
-                messages: body.messages,
-                is_thread: false,
-                truncated: false,
-            })
-        }
+            let history: MessagesBody = self
+                .api_get(
+                    "conversations.history",
+                    &[
+                        ("channel", ch),
+                        ("latest", &slack_url.ts),
+                        ("inclusive", "true"),
+                        ("limit", "1"),
+                    ],
+                )
+                .await?;
+            let has_replies = history
+                .messages
+                .first()
+                .is_some_and(|m| m.reply_count.unwrap_or(0) > 0);
+            if !has_replies {
+                return Ok(FetchedThread {
+                    messages: history.messages,
+                    is_thread: false,
+                    truncated: false,
+                });
+            }
+            &slack_url.ts
+        };
+        let (messages, truncated) = self.fetch_replies(ch, thread_ts).await?;
+        Ok(FetchedThread {
+            messages,
+            is_thread: true,
+            truncated,
+        })
     }
 
     async fn resolve_thread(&self, slack_url: &SlackUrl) -> Result<ResolvedThread, SlackError> {
@@ -534,36 +490,38 @@ impl SlackClient {
         // Authors appear on every message, so preserve them before mentions when
         // capped. First-occurrence order makes selection reproducible; one shared
         // seen set gives dual-role IDs a single author slot.
-        let mut authors: Vec<String> = Vec::new();
-        let mut mentions: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for msg in &fetched.messages {
-            if let Some(uid) = &msg.user
-                && seen.insert(uid.clone())
-            {
-                authors.push(uid.clone());
-            }
-        }
-        for msg in &fetched.messages {
-            collect_mention_ids_ordered(&msg.text, &mut seen, &mut mentions);
-        }
+        let mut seen = HashSet::new();
+        let messages = &fetched.messages;
+        let authors = messages.iter().filter_map(|m| m.user.as_deref());
+        let mentions = messages.iter().flat_map(|m| mention_ids(&m.text));
+        let mut user_ids: Vec<_> = authors
+            .chain(mentions)
+            .filter(|id| seen.insert(*id))
+            .collect();
 
-        let distinct_total = authors.len() + mentions.len();
-        let users_capped = distinct_total > SLACK_MAX_USER_LOOKUPS;
-        if users_capped {
+        let mut degradation = Degradation::default();
+        if fetched.truncated {
+            degradation.push(
+                "Thread truncated: reply page cap reached, some replies are omitted.".into(),
+                DegradedReason::SlackThreadTruncated,
+            );
+        }
+        if user_ids.len() > SLACK_MAX_USER_LOOKUPS {
+            degradation.push(
+                "User lookups were capped, so some authors and mentions show raw IDs.".into(),
+                DegradedReason::SlackUsersCapped,
+            );
             warn!(
-                distinct_users = distinct_total,
+                distinct_users = user_ids.len(),
                 cap = SLACK_MAX_USER_LOOKUPS,
                 "too many distinct user IDs; capping users.info lookups, excess IDs render as raw IDs (authors kept first)"
             );
+            user_ids.truncate(SLACK_MAX_USER_LOOKUPS);
         }
-        let user_ids: HashSet<String> = authors
-            .into_iter()
-            .chain(mentions)
-            .take(SLACK_MAX_USER_LOOKUPS)
-            .collect();
 
-        let (users, lookups_failed) = self.prefetch_users(&user_ids).await;
+        let (users, user_lookup_failed) = self
+            .prefetch_users(user_ids.into_iter().map(str::to_owned).collect())
+            .await;
         let mut resolved = resolve_messages(&fetched.messages, &users);
         let target = resolved.remove(target_index);
         if !fetched.is_thread {
@@ -572,9 +530,8 @@ impl SlackClient {
         Ok(ResolvedThread {
             target,
             replies: resolved,
-            truncated: fetched.truncated,
-            users_capped,
-            lookups_failed,
+            degradation,
+            user_lookup_failed,
         })
     }
 
@@ -595,22 +552,18 @@ impl SlackClient {
             replies = thread.replies.len(),
             "slack fetch complete"
         );
+        let mut degradation = thread.degradation;
+        if thread.user_lookup_failed || channel_failed {
+            degradation.push(
+                "Some user or channel lookups failed, so those authors and mentions show raw IDs."
+                    .into(),
+                DegradedReason::SlackLookupFailed,
+            );
+        }
         Ok(SlackFetchOutcome {
             markdown: output,
-            thread_truncated: thread.truncated,
-            users_capped: thread.users_capped,
-            lookups_failed: thread.lookups_failed || channel_failed,
+            degradation,
         })
-    }
-}
-
-/// `RateLimited` keeps its own arm rather than folding into the classify
-/// path: the cap check needs the raw `retry_after` value, which
-/// `classify()` does not carry through.
-fn is_retriable(e: &SlackError) -> bool {
-    match e {
-        SlackError::RateLimited { retry_after } => retry_after_within_cap(*retry_after),
-        _ => e.classify().kind.is_retryable(),
     }
 }
 

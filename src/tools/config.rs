@@ -7,20 +7,12 @@ use crate::retry::DEFAULT_MAX_RETRIES;
 
 use super::errors::ScoutError;
 
-const DEFAULT_FETCH_TIMEOUT_SECS: u64 = 95;
-const DEFAULT_SEARCH_TIMEOUT_SECS: u64 = 45;
-const DEFAULT_RESEARCH_TIMEOUT_SECS: u64 = 45;
-const DEFAULT_SLACK_TIMEOUT_SECS: u64 = 60;
-/// Outer GitHub-command budget, intentionally shorter than repeated inner
-/// HTTP timeouts and retries. A slow upstream may be cut off before exhausting
-/// all phases; operators can tune SCOUT_GITHUB_TIMEOUT_SECS.
-const DEFAULT_GITHUB_TIMEOUT_SECS: u64 = 180;
-
-const ENV_FETCH_TIMEOUT: &str = "SCOUT_FETCH_TIMEOUT_SECS";
-const ENV_SEARCH_TIMEOUT: &str = "SCOUT_SEARCH_TIMEOUT_SECS";
-const ENV_RESEARCH_TIMEOUT: &str = "SCOUT_RESEARCH_TIMEOUT_SECS";
-const ENV_SLACK_TIMEOUT: &str = "SCOUT_SLACK_TIMEOUT_SECS";
-const ENV_GITHUB_TIMEOUT: &str = "SCOUT_GITHUB_TIMEOUT_SECS";
+const FETCH_TIMEOUT: (&str, u64) = ("SCOUT_FETCH_TIMEOUT_SECS", 95);
+const SEARCH_TIMEOUT: (&str, u64) = ("SCOUT_SEARCH_TIMEOUT_SECS", 45);
+const RESEARCH_TIMEOUT: (&str, u64) = ("SCOUT_RESEARCH_TIMEOUT_SECS", 45);
+const SLACK_TIMEOUT: (&str, u64) = ("SCOUT_SLACK_TIMEOUT_SECS", 60);
+/// Outer command budget; a slow GitHub request may exhaust it before the final retry.
+const GITHUB_TIMEOUT: (&str, u64) = ("SCOUT_GITHUB_TIMEOUT_SECS", 180);
 const ENV_MAX_RETRIES: &str = "SCOUT_MAX_RETRIES";
 
 const TIMEOUT_MIN_SECS: u64 = 1;
@@ -67,24 +59,13 @@ impl RuntimeConfig {
     where
         F: Fn(&str) -> Result<String, env::VarError>,
     {
+        let timeout = |setting| parse_timeout(&get_var, setting);
         let config = Self {
-            fetch_timeout: parse_timeout(&get_var, ENV_FETCH_TIMEOUT, DEFAULT_FETCH_TIMEOUT_SECS)?,
-            search_timeout: parse_timeout(
-                &get_var,
-                ENV_SEARCH_TIMEOUT,
-                DEFAULT_SEARCH_TIMEOUT_SECS,
-            )?,
-            research_timeout: parse_timeout(
-                &get_var,
-                ENV_RESEARCH_TIMEOUT,
-                DEFAULT_RESEARCH_TIMEOUT_SECS,
-            )?,
-            slack_timeout: parse_timeout(&get_var, ENV_SLACK_TIMEOUT, DEFAULT_SLACK_TIMEOUT_SECS)?,
-            github_timeout: parse_timeout(
-                &get_var,
-                ENV_GITHUB_TIMEOUT,
-                DEFAULT_GITHUB_TIMEOUT_SECS,
-            )?,
+            fetch_timeout: timeout(FETCH_TIMEOUT)?,
+            search_timeout: timeout(SEARCH_TIMEOUT)?,
+            research_timeout: timeout(RESEARCH_TIMEOUT)?,
+            slack_timeout: timeout(SLACK_TIMEOUT)?,
+            github_timeout: timeout(GITHUB_TIMEOUT)?,
             max_retries: parse_max_retries(&get_var)?,
         };
         config.surface_overrides();
@@ -96,36 +77,21 @@ impl RuntimeConfig {
     /// at the default log level without scanning the env for `SCOUT_*`.
     /// Silent when every field is on its default (no-op events are noise).
     fn surface_overrides(&self) {
-        if self.fetch_timeout.as_secs() != DEFAULT_FETCH_TIMEOUT_SECS {
-            info!(
-                fetch_timeout_secs = self.fetch_timeout.as_secs(),
-                "{ENV_FETCH_TIMEOUT} override applied"
-            );
+        // Each tracing field keeps its static name so log consumers can select it.
+        macro_rules! log_timeout {
+            ($setting:ident, $value:ident, $field:ident) => {{
+                let (name, default) = $setting;
+                let seconds = self.$value.as_secs();
+                if seconds != default {
+                    info!($field = seconds, "{name} override applied");
+                }
+            }};
         }
-        if self.search_timeout.as_secs() != DEFAULT_SEARCH_TIMEOUT_SECS {
-            info!(
-                search_timeout_secs = self.search_timeout.as_secs(),
-                "{ENV_SEARCH_TIMEOUT} override applied"
-            );
-        }
-        if self.research_timeout.as_secs() != DEFAULT_RESEARCH_TIMEOUT_SECS {
-            info!(
-                research_timeout_secs = self.research_timeout.as_secs(),
-                "{ENV_RESEARCH_TIMEOUT} override applied"
-            );
-        }
-        if self.slack_timeout.as_secs() != DEFAULT_SLACK_TIMEOUT_SECS {
-            info!(
-                slack_timeout_secs = self.slack_timeout.as_secs(),
-                "{ENV_SLACK_TIMEOUT} override applied"
-            );
-        }
-        if self.github_timeout.as_secs() != DEFAULT_GITHUB_TIMEOUT_SECS {
-            info!(
-                github_timeout_secs = self.github_timeout.as_secs(),
-                "{ENV_GITHUB_TIMEOUT} override applied"
-            );
-        }
+        log_timeout!(FETCH_TIMEOUT, fetch_timeout, fetch_timeout_secs);
+        log_timeout!(SEARCH_TIMEOUT, search_timeout, search_timeout_secs);
+        log_timeout!(RESEARCH_TIMEOUT, research_timeout, research_timeout_secs);
+        log_timeout!(SLACK_TIMEOUT, slack_timeout, slack_timeout_secs);
+        log_timeout!(GITHUB_TIMEOUT, github_timeout, github_timeout_secs);
         if self.max_retries != DEFAULT_MAX_RETRIES {
             info!(
                 max_retries = self.max_retries,
@@ -152,7 +118,7 @@ where
     }
 }
 
-fn parse_timeout<F>(get_var: &F, key: &str, default: u64) -> Result<Duration, ScoutError>
+fn parse_timeout<F>(get_var: &F, (key, default): (&str, u64)) -> Result<Duration, ScoutError>
 where
     F: Fn(&str) -> Result<String, env::VarError>,
 {
@@ -217,269 +183,174 @@ mod tests {
         }
     }
 
-    /// [T-CFG001]
+    /// [T-CFG001] Every override changes only its own field.
     #[test]
-    fn defaults_when_no_env_set() {
-        let cfg = RuntimeConfig::from_env_with(empty_env).unwrap();
-        assert_eq!(cfg.fetch_timeout, Duration::from_secs(95));
-        assert_eq!(cfg.search_timeout, Duration::from_secs(45));
-        assert_eq!(cfg.research_timeout, Duration::from_secs(45));
-        assert_eq!(cfg.slack_timeout, Duration::from_secs(60));
-        assert_eq!(cfg.github_timeout, Duration::from_secs(180));
-        assert_eq!(cfg.max_retries, 2);
+    fn defaults_and_individual_overrides() {
+        let defaults = [95, 45, 45, 60, 180];
+        let assert_settings = |cfg: RuntimeConfig, budgets: [u64; 5], retries, key| {
+            let actual = [
+                cfg.fetch_timeout,
+                cfg.search_timeout,
+                cfg.research_timeout,
+                cfg.slack_timeout,
+                cfg.github_timeout,
+            ];
+            assert_eq!(actual, budgets.map(Duration::from_secs), "{key}");
+            assert_eq!(cfg.max_retries, retries, "{key}");
+        };
+        assert_settings(
+            RuntimeConfig::from_env_with(empty_env).unwrap(),
+            defaults,
+            2,
+            "no overrides",
+        );
+        for (key, raw, budgets, retries) in [
+            // [T-CFG002]
+            ("SCOUT_FETCH_TIMEOUT_SECS", "120", [120, 45, 45, 60, 180], 2),
+            // [T-CFG027]
+            (
+                "SCOUT_SEARCH_TIMEOUT_SECS",
+                "120",
+                [95, 120, 45, 60, 180],
+                2,
+            ),
+            // [T-CFG003]
+            (
+                "SCOUT_RESEARCH_TIMEOUT_SECS",
+                "30",
+                [95, 45, 30, 60, 180],
+                2,
+            ),
+            // [T-CFG004]
+            ("SCOUT_SLACK_TIMEOUT_SECS", "10", [95, 45, 45, 10, 180], 2),
+            ("SCOUT_GITHUB_TIMEOUT_SECS", "200", [95, 45, 45, 60, 200], 2),
+            // [T-CFG005]
+            ("SCOUT_MAX_RETRIES", "5", defaults, 5),
+            // [T-CFG006]
+            ("SCOUT_MAX_RETRIES", "0", defaults, 0),
+        ] {
+            let cfg = RuntimeConfig::from_env_with(single_env(key, raw)).unwrap();
+            assert_settings(cfg, budgets, retries, key);
+        }
     }
 
-    /// [T-CFG002]
+    /// Invalid values identify the setting and exit 64.
     #[test]
-    fn fetch_timeout_override_reflects_only_fetch() {
-        let cfg =
-            RuntimeConfig::from_env_with(single_env("SCOUT_FETCH_TIMEOUT_SECS", "120")).unwrap();
-        assert_eq!(cfg.fetch_timeout, Duration::from_secs(120));
-        assert_eq!(cfg.research_timeout, Duration::from_secs(45));
-        assert_eq!(cfg.slack_timeout, Duration::from_secs(60));
-        assert_eq!(cfg.max_retries, 2);
+    fn invalid_tuning_reports_usage_error() {
+        for (key, value, reason) in [
+            // [T-CFG010]
+            ("SCOUT_FETCH_TIMEOUT_SECS", "abc", "an integer"),
+            // [T-CFG011]
+            ("SCOUT_MAX_RETRIES", "", "an integer"),
+            // [T-CFG012]
+            ("SCOUT_FETCH_TIMEOUT_SECS", "0", "between"),
+            // [T-CFG013]
+            ("SCOUT_RESEARCH_TIMEOUT_SECS", "601", "between"),
+            // [T-CFG014]
+            ("SCOUT_MAX_RETRIES", "11", "at most"),
+            // [T-CFG015]
+            ("SCOUT_SLACK_TIMEOUT_SECS", "-5", "an integer"),
+            // [T-CFG022]
+            ("SCOUT_GITHUB_TIMEOUT_SECS", "0", "between"),
+        ] {
+            let err = RuntimeConfig::from_env_with(single_env(key, value)).unwrap_err();
+            assert_eq!(err.error_kind(), ErrorCode::UsageError, "{key}={value}");
+            assert_eq!(err.exit_code(), 64, "{key}={value}");
+            assert!(err.message().contains(key), "{}", err.message());
+            assert!(err.message().contains(reason), "{}", err.message());
+        }
     }
 
-    /// [T-CFG003] The SCOUT_RESEARCH_TIMEOUT_SECS override changes research_timeout and
-    /// leaves the other fields on their defaults
+    #[tracing_test::traced_test]
     #[test]
-    fn research_timeout_override() {
-        let cfg =
-            RuntimeConfig::from_env_with(single_env("SCOUT_RESEARCH_TIMEOUT_SECS", "30")).unwrap();
-        assert_eq!(cfg.research_timeout, Duration::from_secs(30));
-        assert_eq!(cfg.fetch_timeout, Duration::from_secs(95));
-        assert_eq!(cfg.max_retries, 2);
+    fn invalid_config_reports_first_error_and_emits_no_override() {
+        let err = RuntimeConfig::from_env_with(|key| match key {
+            "SCOUT_FETCH_TIMEOUT_SECS" => Ok("120".into()),
+            "SCOUT_RESEARCH_TIMEOUT_SECS" | "SCOUT_MAX_RETRIES" => Ok("invalid".into()),
+            _ => Err(VarError::NotPresent),
+        })
+        .unwrap_err();
+        assert!(err.message().contains("SCOUT_RESEARCH_TIMEOUT_SECS"));
+        assert!(!logs_contain("override applied"));
     }
 
-    /// [T-CFG027] The SCOUT_SEARCH_TIMEOUT_SECS override changes search_timeout and
-    /// leaves research_timeout, the other Brave-backed budget, on its default
+    /// Default command budgets
+    /// cover the inner requests needed to make progress.
     #[test]
-    fn search_timeout_override() {
-        let cfg =
-            RuntimeConfig::from_env_with(single_env("SCOUT_SEARCH_TIMEOUT_SECS", "120")).unwrap();
-        assert_eq!(cfg.search_timeout, Duration::from_secs(120));
-        assert_eq!(cfg.research_timeout, Duration::from_secs(45));
-    }
-
-    /// [T-CFG028] The search_timeout default covers one Brave request and its first
-    /// retry, so a single slow attempt is not cut, while further retries that
-    /// keep hanging are
-    #[test]
-    fn search_timeout_covers_one_brave_request_and_one_retry() {
+    fn default_budgets_cover_inner_requests() {
         use crate::brave::client::REQUEST_TIMEOUT;
-
-        let search = RuntimeConfig::for_test().search_timeout;
-        assert!(
-            search > REQUEST_TIMEOUT * 2,
-            "search_timeout ({search:?}) must cover two Brave requests ({REQUEST_TIMEOUT:?} each)"
-        );
-    }
-
-    /// [T-CFG004] The SCOUT_SLACK_TIMEOUT_SECS override changes slack_timeout and leaves
-    /// the other fields on their defaults
-    #[test]
-    fn slack_timeout_override() {
-        let cfg =
-            RuntimeConfig::from_env_with(single_env("SCOUT_SLACK_TIMEOUT_SECS", "10")).unwrap();
-        assert_eq!(cfg.slack_timeout, Duration::from_secs(10));
-    }
-
-    /// [T-CFG005] SCOUT_MAX_RETRIES=5 lands in max_retries
-    #[test]
-    fn max_retries_override() {
-        let cfg = RuntimeConfig::from_env_with(single_env("SCOUT_MAX_RETRIES", "5")).unwrap();
-        assert_eq!(cfg.max_retries, 5);
-    }
-
-    /// [T-CFG006] SCOUT_MAX_RETRIES=0 (retry disabled) is accepted
-    #[test]
-    fn max_retries_zero_is_allowed() {
-        let cfg = RuntimeConfig::from_env_with(single_env("SCOUT_MAX_RETRIES", "0")).unwrap();
-        assert_eq!(cfg.max_retries, 0);
-    }
-
-    /// [T-CFG010] A parse failure (letters mixed into the value) fails fast with UsageError(64)
-    #[test]
-    fn non_integer_value_fails_fast() {
-        let err = RuntimeConfig::from_env_with(single_env("SCOUT_FETCH_TIMEOUT_SECS", "abc"))
-            .unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-        assert_eq!(err.exit_code(), 64);
-        assert!(
-            err.message().contains("SCOUT_FETCH_TIMEOUT_SECS"),
-            "error should name the offending env var, got: {}",
-            err.message()
-        );
-    }
-
-    /// [T-CFG011] An empty string counts as a parse failure and yields UsageError
-    #[test]
-    fn empty_value_fails_fast() {
-        let err = RuntimeConfig::from_env_with(single_env("SCOUT_MAX_RETRIES", "")).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    }
-
-    /// [T-CFG012] An out-of-range timeout (0) yields UsageError
-    #[test]
-    fn timeout_below_min_fails() {
-        let err =
-            RuntimeConfig::from_env_with(single_env("SCOUT_FETCH_TIMEOUT_SECS", "0")).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-        assert!(
-            err.message().contains("between"),
-            "error should mention the valid range, got: {}",
-            err.message()
-        );
-    }
-
-    /// [T-CFG013]
-    #[test]
-    fn timeout_above_max_fails() {
-        let err = RuntimeConfig::from_env_with(single_env("SCOUT_RESEARCH_TIMEOUT_SECS", "601"))
-            .unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    }
-
-    /// [T-CFG014] An out-of-range retry count (11) yields UsageError
-    #[test]
-    fn max_retries_above_cap_fails() {
-        let err = RuntimeConfig::from_env_with(single_env("SCOUT_MAX_RETRIES", "11")).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-        assert!(
-            err.message().contains("at most"),
-            "error should mention the cap, got: {}",
-            err.message()
-        );
-    }
-
-    /// [T-CFG015] A negative number fails the u64 parse and yields UsageError
-    #[test]
-    fn negative_value_fails() {
-        let err =
-            RuntimeConfig::from_env_with(single_env("SCOUT_SLACK_TIMEOUT_SECS", "-5")).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    }
-
-    /// [T-CFG-LOG001] A fetch-timeout override emits its INFO event and field;
-    /// other fields at default stay silent.
-    #[tracing_test::traced_test]
-    #[test]
-    fn fetch_timeout_override_surfaces_info_event() {
-        let _ =
-            RuntimeConfig::from_env_with(single_env("SCOUT_FETCH_TIMEOUT_SECS", "120")).unwrap();
-        assert!(
-            logs_contain("SCOUT_FETCH_TIMEOUT_SECS override applied"),
-            "expected INFO event for the overridden field"
-        );
-        assert!(
-            logs_contain("fetch_timeout_secs=120"),
-            "expected structured field carrying the active value"
-        );
-        assert!(
-            !logs_contain("SCOUT_RESEARCH_TIMEOUT_SECS override applied"),
-            "unset fields must stay silent"
-        );
-    }
-
-    /// [T-CFG-LOG002] All fields on default → no override events fire.
-    /// Silent path; protects against a future regression that emits noise
-    /// when nothing was overridden.
-    #[tracing_test::traced_test]
-    #[test]
-    fn default_run_emits_no_override_events() {
-        let _ = RuntimeConfig::from_env_with(empty_env).unwrap();
-        assert!(
-            !logs_contain("override applied"),
-            "no-op runs must not emit override events"
-        );
-    }
-
-    /// [T-CFG021] The github_timeout default exceeds the inner HTTP and candidate-fetch timeouts
-    ///
-    /// When the outer GitHub-command timeout is at or below the inner
-    /// per-request timeout, the outer one fires before a single request can
-    /// finish. Pinning the hierarchy (outer > inner) as values catches a future
-    /// change that shrinks an inner constant and breaks the inequality.
-    #[test]
-    fn github_timeout_exceeds_inner_request_timeouts() {
+        #[cfg(feature = "js-rendering")]
+        use crate::fetch::CDP_TIMEOUT;
+        use crate::search::engine::FETCH_TIMEOUT;
         use crate::tools::builder::HTTP_TIMEOUT;
         use crate::tools::repo::CANDIDATE_FETCH_TIMEOUT;
 
-        let github = RuntimeConfig::for_test().github_timeout;
-        assert!(
-            github > HTTP_TIMEOUT,
-            "github_timeout ({github:?}) must exceed per-request HTTP_TIMEOUT"
-        );
-        assert!(
-            github > CANDIDATE_FETCH_TIMEOUT,
-            "github_timeout ({github:?}) must exceed CANDIDATE_FETCH_TIMEOUT"
-        );
+        let cfg = RuntimeConfig::for_test();
+        // [T-CFG028]
+        assert!(cfg.search_timeout > REQUEST_TIMEOUT * 2);
+        // [T-CFG026]
+        assert!(cfg.research_timeout > REQUEST_TIMEOUT + FETCH_TIMEOUT);
+        // [T-CFG021]
+        assert!(cfg.github_timeout > HTTP_TIMEOUT);
+        assert!(cfg.github_timeout > CANDIDATE_FETCH_TIMEOUT);
+        // [T-CFG025]
+        #[cfg(feature = "js-rendering")]
+        assert!(cfg.fetch_timeout > CDP_TIMEOUT);
     }
 
-    /// [T-CFG026] The research_timeout default covers one search plus one fetch
-    ///
-    /// `research` spends a Brave request and then fetches sources, each capped
-    /// separately. Below the sum of one of each, no run could finish even with
-    /// nothing going wrong, and every failure would report the outer timeout
-    /// instead of the stage that stalled.
-    ///
-    /// It deliberately sits below the *retried* budget, as `github_timeout` does
-    /// above: three Brave attempts alone exceed it, so an upstream that keeps
-    /// hanging is cut rather than waited out.
-    #[test]
-    fn research_timeout_covers_one_search_and_one_fetch() {
-        use crate::brave::client::REQUEST_TIMEOUT;
-        use crate::search::engine::FETCH_TIMEOUT;
-
-        let research = RuntimeConfig::for_test().research_timeout;
-        assert!(
-            research > REQUEST_TIMEOUT + FETCH_TIMEOUT,
-            "research_timeout ({research:?}) must cover one Brave request \
-             ({REQUEST_TIMEOUT:?}) plus one page fetch ({FETCH_TIMEOUT:?})"
-        );
-    }
-
-    /// [T-CFG025] The fetch_timeout default exceeds one CDP stage
-    ///
-    /// `fetch_with_cdp` spends `CDP_TIMEOUT` twice in series (waiting for the
-    /// DevTools URL, then navigating), so the outer budget cannot cover both.
-    /// What it must cover is one of them: below this line a `--js` fetch could
-    /// not finish a single stage, and every render would report the outer
-    /// timeout with no indication of where it stopped. The github_timeout
-    /// hierarchy above pins the same relation for the GitHub commands.
-    #[cfg(feature = "js-rendering")]
-    #[test]
-    fn fetch_timeout_exceeds_one_cdp_stage() {
-        use crate::fetch::CDP_TIMEOUT;
-
-        let fetch = RuntimeConfig::for_test().fetch_timeout;
-        assert!(
-            fetch > CDP_TIMEOUT,
-            "fetch_timeout ({fetch:?}) must exceed one CDP stage ({CDP_TIMEOUT:?})"
-        );
-    }
-
-    /// [T-CFG022]
-    #[test]
-    fn github_timeout_out_of_range_fails() {
-        let err =
-            RuntimeConfig::from_env_with(single_env("SCOUT_GITHUB_TIMEOUT_SECS", "0")).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    }
-
-    /// [T-CFG-LOG003]
+    /// [T-CFG-LOG001] [T-CFG-LOG002] [T-CFG-LOG003]
+    /// Observe defaults, each override on its own, then all overrides together.
     #[tracing_test::traced_test]
     #[test]
-    fn github_timeout_override_surfaces_info_event() {
-        let _ =
-            RuntimeConfig::from_env_with(single_env("SCOUT_GITHUB_TIMEOUT_SECS", "200")).unwrap();
-        assert!(
-            logs_contain("SCOUT_GITHUB_TIMEOUT_SECS override applied"),
-            "expected INFO event for the overridden field"
-        );
-        assert!(
-            logs_contain("github_timeout_secs=200"),
-            "expected structured field carrying the active value"
-        );
+    fn override_logs_match_the_configured_fields_in_order() {
+        let settings = [
+            ("SCOUT_FETCH_TIMEOUT_SECS", "120", "fetch_timeout_secs"),
+            ("SCOUT_SEARCH_TIMEOUT_SECS", "102", "search_timeout_secs"),
+            (
+                "SCOUT_RESEARCH_TIMEOUT_SECS",
+                "103",
+                "research_timeout_secs",
+            ),
+            ("SCOUT_SLACK_TIMEOUT_SECS", "104", "slack_timeout_secs"),
+            ("SCOUT_GITHUB_TIMEOUT_SECS", "200", "github_timeout_secs"),
+            ("SCOUT_MAX_RETRIES", "3", "max_retries"),
+        ];
+        let mut seen = 0;
+        for active in [&settings[..0]]
+            .into_iter()
+            .chain(settings.chunks(1))
+            .chain([&settings[..]])
+        {
+            RuntimeConfig::from_env_with(|key| {
+                active
+                    .iter()
+                    .find(|(name, _, _)| *name == key)
+                    .map(|(_, raw, _)| (*raw).to_owned())
+                    .ok_or(VarError::NotPresent)
+            })
+            .unwrap();
+            logs_assert(|lines| {
+                let events: Vec<_> = lines
+                    .iter()
+                    .filter(|line| line.contains("override applied"))
+                    .collect();
+                if events.len() != seen + active.len() {
+                    return Err(format!("unexpected events for {active:?}: {events:?}"));
+                }
+                for (line, (name, value, field)) in events[seen..].iter().zip(active) {
+                    let expected = format!("{field}={value}");
+                    if !line.contains(&format!("{name} override applied"))
+                        || !line.split_whitespace().any(|word| word == "INFO")
+                        || !line.split_whitespace().any(|word| word == expected)
+                    {
+                        return Err(format!(
+                            "expected an INFO event for {name} with {expected}: {line}"
+                        ));
+                    }
+                }
+                Ok(())
+            });
+            seen += active.len();
+        }
     }
 }

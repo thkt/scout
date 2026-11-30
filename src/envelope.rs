@@ -23,30 +23,6 @@ pub(crate) enum DegradedReason {
     DecodeUncertain,
 }
 
-impl DegradedReason {
-    /// Labels for `crate::tools::errors::unwrap_or_degraded`. Only the three
-    /// GitHub list-fetch failures use this helper; other reasons build notes at
-    /// call sites. The generic arm keeps the match exhaustive.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::IssuesFetchFailed => "issues",
-            Self::PullsFetchFailed => "pull requests",
-            Self::ReleasesFetchFailed => "releases",
-            Self::BraveSearchFailed
-            | Self::ReadmeFetchFailed
-            | Self::ReadmeBlobFetchFailed
-            | Self::ReadmeDecodeFailed
-            | Self::UrlFetchFailed
-            | Self::ReadabilityFallback
-            | Self::SlackThreadTruncated
-            | Self::SlackUsersCapped
-            | Self::SlackOutputTruncated
-            | Self::SlackLookupFailed
-            | Self::DecodeUncertain => "resource",
-        }
-    }
-}
-
 /// Private fields and [`Degradation::push`] keep notes paired with reasons.
 #[derive(Debug, Default)]
 pub(crate) struct Degradation {
@@ -68,6 +44,7 @@ impl Degradation {
         &self.notes
     }
 
+    #[cfg(test)]
     pub(crate) fn into_parts(self) -> (Vec<String>, Vec<DegradedReason>) {
         (self.notes, self.reasons)
     }
@@ -79,19 +56,12 @@ impl Degradation {
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct CommandOutput {
     markdown: String,
-    data: serde_json::Value,
-    notes: Vec<String>,
-    degraded_reasons: Vec<DegradedReason>,
+    envelope: SuccessEnvelope,
 }
 
 impl CommandOutput {
     pub(crate) fn ok(markdown: String, data: serde_json::Value) -> Self {
-        Self {
-            markdown,
-            data,
-            notes: Vec::new(),
-            degraded_reasons: Vec::new(),
-        }
+        Self::with_degradation(markdown, data, Degradation::default())
     }
 
     pub(crate) fn with_degradation(
@@ -99,12 +69,14 @@ impl CommandOutput {
         data: serde_json::Value,
         degradation: Degradation,
     ) -> Self {
-        let (notes, degraded_reasons) = degradation.into_parts();
         Self {
             markdown,
-            data,
-            notes,
-            degraded_reasons,
+            envelope: SuccessEnvelope {
+                data,
+                degraded: !degradation.is_empty(),
+                notes: degradation.notes,
+                degraded_reasons: degradation.reasons,
+            },
         }
     }
 
@@ -113,12 +85,7 @@ impl CommandOutput {
     }
 
     pub(crate) fn into_envelope(self) -> SuccessEnvelope {
-        SuccessEnvelope {
-            data: self.data,
-            degraded: !self.notes.is_empty() || !self.degraded_reasons.is_empty(),
-            notes: self.notes,
-            degraded_reasons: self.degraded_reasons,
-        }
+        self.envelope
     }
 }
 
@@ -130,11 +97,11 @@ impl CommandOutput {
     }
 
     pub(crate) fn data(&self) -> &serde_json::Value {
-        &self.data
+        &self.envelope.data
     }
 
     pub(crate) fn degraded_reasons(&self) -> &[DegradedReason] {
-        &self.degraded_reasons
+        &self.envelope.degraded_reasons
     }
 }
 
@@ -144,36 +111,23 @@ impl CommandOutput {
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[repr(u8)]
 pub(crate) enum ErrorCode {
-    UsageError,
-    DataError,
-    NotFound,
-    Internal,
-    IoError,
-    TempFailure,
-    Timeout,
-    Unknown,
-    InterruptedSigint,
-    InterruptedSigterm,
+    UsageError = 64,
+    DataError = 65,
+    NotFound = 66,
+    Internal = 70,
+    IoError = 74,
+    TempFailure = 75,
+    Timeout = 124,
+    Unknown = 104,
+    InterruptedSigint = 130,
+    InterruptedSigterm = 143,
 }
 
 impl ErrorCode {
-    /// Exit codes governed by ADR-0002 and ADR-0017; JSON tags by ADR-0010.
     pub(crate) fn exit_code(self) -> u8 {
-        match self {
-            Self::UsageError => 64,  // EX_USAGE
-            Self::DataError => 65,   // EX_DATAERR
-            Self::NotFound => 66,    // EX_NOINPUT
-            Self::Internal => 70,    // EX_SOFTWARE (scout-side invariant)
-            Self::IoError => 74,     // EX_IOERR
-            Self::TempFailure => 75, // EX_TEMPFAIL
-            Self::Timeout => 124,    // GNU coreutils `timeout` convention
-            Self::Unknown => 104,    // PJ extension per ADR-0002, retreat slot per ADR-0011
-            // Kept separate from the platform-gated InterruptSignal variants:
-            // JSON codes must be platform-independent. T-W009 checks agreement.
-            Self::InterruptedSigint => 130,
-            Self::InterruptedSigterm => 143,
-        }
+        self as u8
     }
 
     /// Derive retryability from the code to keep ScoutError and JSON in sync.
@@ -185,6 +139,7 @@ impl ErrorCode {
 /// Success envelope wrapping command output per ADR-0010. `degraded_reasons`
 /// (ADR-0003) is additive, so it is omitted from JSON when empty.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SuccessEnvelope {
     data: serde_json::Value,
     degraded: bool,
@@ -195,8 +150,8 @@ pub(crate) struct SuccessEnvelope {
 
 /// Error envelope per ADR-0010.
 #[derive(Debug, Serialize)]
-pub(crate) struct ErrorEnvelope {
-    pub(crate) error: ErrorPayload,
+pub(crate) struct ErrorEnvelope<'a> {
+    pub(crate) error: ErrorPayload<'a>,
 }
 
 /// Envelope serialization is infallible for these crate-owned payloads;
@@ -207,13 +162,13 @@ pub(crate) fn to_json_line<T: Serialize>(envelope: &T) -> String {
 
 /// Error payload nested under `ErrorEnvelope::error` per ADR-0010.
 #[derive(Debug, Serialize)]
-pub(crate) struct ErrorPayload {
+pub(crate) struct ErrorPayload<'a> {
     pub(crate) code: ErrorCode,
-    pub(crate) message: String,
+    pub(crate) message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next_step: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) candidates: Vec<String>,
+    pub(crate) next_step: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub(crate) candidates: &'a [String],
     pub(crate) retryable: bool,
 }
 

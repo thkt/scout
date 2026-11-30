@@ -1,6 +1,6 @@
 use super::*;
 
-/// [T-NS001] ApiKeyNotSet sets next_step pointing to the BRAVE_SEARCH_API_KEY
+/// [T-BRC001] [T-NS001] ApiKeyNotSet sets next_step pointing to the BRAVE_SEARCH_API_KEY
 /// env var and to the macOS Keychain item of the same service name
 #[test]
 fn brave_api_key_not_set_has_next_step() {
@@ -16,7 +16,7 @@ fn brave_api_key_not_set_has_next_step() {
     );
 }
 
-/// [T-NS002] GitHubError::Forbidden separates GITHUB_TOKEN hint into next_step (not message)
+/// [T-GHC001] [T-NS002] GitHubError::Forbidden separates GITHUB_TOKEN hint into next_step (not message)
 #[test]
 fn github_forbidden_separates_hint_into_next_step() {
     let err = ScoutError::from(github::GitHubError::Forbidden("denied".into()));
@@ -26,17 +26,7 @@ fn github_forbidden_separates_hint_into_next_step() {
     );
 }
 
-/// [T-NS003] GitHubError::NotFound has actionable next_step
-#[test]
-fn github_not_found_has_next_step() {
-    let err = ScoutError::from(github::GitHubError::NotFound("/test".into()));
-    assert!(
-        err.next_step()
-            .is_some_and(|h| h.contains("Check that the repository or path exists"))
-    );
-}
-
-/// [T-NS004]
+/// [T-FEC003] [T-NS004]
 #[test]
 fn fetch_404_has_next_step() {
     let err = ScoutError::from(FetchError::Status(404));
@@ -46,7 +36,7 @@ fn fetch_404_has_next_step() {
     );
 }
 
-/// [T-NS005]
+/// [T-BRC002] [T-NS005]
 #[test]
 fn brave_unauthorized_separates_dashboard_hint() {
     let err = ScoutError::from(BraveError::Unauthorized);
@@ -98,210 +88,125 @@ fn display_omits_next_step_when_absent() {
     assert_eq!(display, "io failure");
 }
 
-/// [T-ER020] SlackError::Api with internal_error classifies as TempFailure (ADR-0003)
-#[test]
-fn slack_internal_error_classifies_as_temp_failure() {
-    use crate::slack::SlackError;
-    let err = ScoutError::from(SlackError::Api {
-        error: "internal_error".to_owned(),
-    });
-    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-}
-
-/// [T-ER021] ADR-0003 API-specific exception, not its HTTP-status table
-#[test]
-fn slack_channel_not_found_classifies_as_not_found() {
-    use crate::slack::SlackError;
-    let err = ScoutError::from(SlackError::Api {
-        error: "channel_not_found".to_owned(),
-    });
-    assert_eq!(err.error_kind(), ErrorCode::NotFound);
-}
-
-/// [T-ER022]
-#[test]
-fn slack_other_api_error_classifies_as_usage_error() {
-    use crate::slack::SlackError;
-    let err = ScoutError::from(SlackError::Api {
-        error: "invalid_auth".to_owned(),
-    });
-    assert_eq!(err.error_kind(), ErrorCode::UsageError);
-}
-
-/// [T-ER031] scout-internal "message not found" (space form) classifies as NotFound.
-/// scout returns this string from `fetch_message`
-/// when the resolved messages list is empty; it must classify as the same
-/// NotFound(66) class as Slack's native `message_not_found` (underscore form).
-#[test]
-fn slack_space_message_not_found_classifies_as_not_found() {
-    use crate::slack::SlackError;
-    let err = ScoutError::from(SlackError::Api {
-        error: "message not found".to_owned(),
-    });
-    assert_eq!(err.error_kind(), ErrorCode::NotFound);
-    assert_eq!(err.exit_code(), 66, "expected EX_NOINPUT (66)");
-}
-
-/// [T-ER034] GitHub/Brave Api and Fetch Status follow ADR-0003's status table.
-/// Independent expected codes catch backend drift, including 408/404 and the
-/// upper ends of the 4xx and 5xx ranges (499, 599).
+/// [T-ER034] [T-BRC003] HTTP status through each adapter, including 4xx exceptions and range endpoints.
+/// [T-ER023] [T-ER024] [T-ER026] Pin the caller's exit and retry contracts through From.
 #[test]
 fn http_status_table_is_answered_identically_across_backends() {
-    use crate::brave::client::BraveError;
-    use crate::github::GitHubError;
-
-    for (status, expected) in [
-        (500, ErrorCode::TempFailure),
-        (502, ErrorCode::TempFailure),
-        (503, ErrorCode::TempFailure),
-        (599, ErrorCode::TempFailure),
-        (408, ErrorCode::TempFailure),
-        (429, ErrorCode::TempFailure),
-        (404, ErrorCode::NotFound),
-        (401, ErrorCode::UsageError),
-        (403, ErrorCode::UsageError),
-        (400, ErrorCode::DataError),
-        (410, ErrorCode::DataError),
-        (422, ErrorCode::DataError),
-        (499, ErrorCode::DataError),
-        (301, ErrorCode::Unknown),
-        (304, ErrorCode::Unknown),
+    for (statuses, kind, exit, retryable) in [
+        (
+            &[500, 502, 503, 599, 408, 429][..],
+            ErrorCode::TempFailure,
+            75,
+            true,
+        ),
+        (&[404][..], ErrorCode::NotFound, 66, false),
+        (&[401, 403][..], ErrorCode::UsageError, 64, false),
+        (&[400, 410, 422, 499][..], ErrorCode::DataError, 65, false),
+        (&[301, 304][..], ErrorCode::Unknown, 104, false),
     ] {
-        assert_eq!(
-            Classification::from_http_status(status).kind,
-            expected,
-            "ADR-0003 table: HTTP {status}"
-        );
-        assert_eq!(
-            GitHubError::Api {
-                code: status,
-                message: "x".into()
+        for &status in statuses {
+            for (backend, err) in [
+                (
+                    "GitHub",
+                    ScoutError::from(github::GitHubError::Api {
+                        code: status,
+                        message: "fixture".into(),
+                    }),
+                ),
+                (
+                    "Brave",
+                    ScoutError::from(BraveError::Api {
+                        code: status,
+                        message: "fixture".into(),
+                    }),
+                ),
+                ("fetch", ScoutError::from(FetchError::Status(status))),
+            ] {
+                assert_eq!(
+                    (err.error_kind(), err.exit_code(), err.retryable()),
+                    (kind, exit, retryable),
+                    "{backend} HTTP {status}"
+                );
+                assert_eq!(
+                    err.to_string().contains("retry may succeed"),
+                    retryable,
+                    "{backend} HTTP {status}"
+                );
             }
-            .classify()
-            .kind,
-            expected,
-            "github should follow the table for HTTP {status}"
-        );
-        assert_eq!(
-            BraveError::Api {
-                code: status,
-                message: "x".into()
-            }
-            .classify()
-            .kind,
-            expected,
-            "brave should follow the table for HTTP {status}"
-        );
-        assert_eq!(
-            FetchError::Status(status).classify().kind,
-            expected,
-            "fetch should follow the table for HTTP {status}"
-        );
+        }
     }
 }
 
-/// [T-ER023] GitHub/Brave Api 400/422 use ADR-0011 priority 2:
-/// DataError (65), non-retryable, per the shared HTTP status table.
-#[test]
-fn api_4xx_classifies_as_data_error_per_priority_2() {
-    let github_400 = ScoutError::from(github::GitHubError::Api {
-        code: 400,
-        message: "bad request".into(),
-    });
-    let github_422 = ScoutError::from(github::GitHubError::Api {
-        code: 422,
-        message: "unprocessable entity".into(),
-    });
-    let brave_400 = ScoutError::from(BraveError::Api {
-        code: 400,
-        message: "err".into(),
-    });
-    for err in [&github_400, &github_422, &brave_400] {
-        assert_eq!(err.error_kind(), ErrorCode::DataError, "{err}");
-        assert_eq!(err.exit_code(), 65, "{err}");
-        assert!(!err.retryable(), "4xx must not be retryable: {err}");
-    }
-}
-
-/// [T-ER024] GitHub/Brave Api 5xx use the shared HTTP status table:
-/// TempFailure (75), retryable, per ADR-0011 priority 4.
-#[test]
-fn api_5xx_classifies_as_temp_failure_per_priority_4() {
-    let github_502 = ScoutError::from(github::GitHubError::Api {
-        code: 502,
-        message: "bad gateway".into(),
-    });
-    let brave_503 = ScoutError::from(BraveError::Api {
-        code: 503,
-        message: "unavailable".into(),
-    });
-    for err in [&github_502, &brave_503] {
-        assert_eq!(err.error_kind(), ErrorCode::TempFailure, "{err}");
-        assert_eq!(err.exit_code(), 75, "{err}");
-        assert!(err.retryable(), "5xx must be retryable: {err}");
-    }
-}
-
-/// [T-ER025] INTERNAL (70) reserved for scout-side schema bugs.
-/// `Decode` / `ParseJson` variants from GitHub, Slack, and Brave APIs signal
-/// an unexpected response shape — by ADR-0011 priority 5 these are scout's
-/// invariant violation, not external IO failure (which maps to IoError 74).
-#[test]
-fn schema_decode_classifies_as_internal_exit_70() {
-    let serde_err =
-        serde_json::from_str::<serde_json::Value>("{not valid").expect_err("malformed json");
-    let cases: Vec<ScoutError> = vec![
-        github::GitHubError::Decode("decode error".into()).into(),
-        SlackError::Decode("err".into()).into(),
-        BraveError::ParseJson(serde_err).into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::Internal, "{err}");
-        assert_eq!(err.exit_code(), 70, "expected EX_SOFTWARE (70): {err}");
-        assert!(!err.retryable(), "Internal must not be retryable: {err}");
-    }
-}
-
-/// [T-ER030] GitHub Api 401 is UsageError (64) with an auth hint.
-/// The dedicated arm preserves GITHUB_TOKEN / gh auth login guidance;
-/// shared HTTP status mapping supplies the same code without that hint.
+/// [T-ER030] [T-GHC002] GitHub 401 adds an authentication hint to the HTTP status contract.
 #[test]
 fn github_401_classifies_as_usage_error_with_auth_hint() {
     let err = ScoutError::from(github::GitHubError::Api {
         code: 401,
         message: "Bad credentials".into(),
     });
-    assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    assert_eq!(err.exit_code(), 64, "expected EX_USAGE (64)");
-    assert!(
-        err.next_step().is_some_and(|h| h.contains("GITHUB_TOKEN")),
-        "expected auth hint mentioning GITHUB_TOKEN, got: {:?}",
-        err.next_step()
+    assert_eq!(
+        err.next_step(),
+        Some("Set GITHUB_TOKEN or run `gh auth login` to authenticate")
     );
 }
 
-/// [T-ER026] UNKNOWN (104) is the escape hatch for Api codes that match
-/// neither 4xx (priority 2) nor 5xx (priority 4). Exit 104 is the PJ
-/// extension reserved per ADR-0002, populated via ADR-0011 §Classification
-/// Priority Table retreat slot. A rising rate of Unknown signals the
-/// classification design needs revisiting.
+/// [T-NS003] [T-GHC004] GitHub's not-found hint reaches the JSON field intact.
+/// [T-EN001] [T-EN002] [T-EN003] [T-EN004] [T-EN016]
+/// Render actual errors with and without optional fields, including escaped message bytes.
 #[test]
-fn unclassified_api_classifies_as_unknown_exit_104() {
-    let cases: Vec<ScoutError> = vec![
-        github::GitHubError::Api {
-            code: 304,
-            message: "not modified".into(),
+fn render_json_error_preserves_fields_and_escapes_message() {
+    let usage = ScoutError::from_classification(
+        Classification::new(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
+        "did you mean",
+    )
+    .with_candidates(vec!["query".into(), "queries".into()]);
+    let line = crate::render_json_error(&usage);
+    for field in [
+        r#""code":"USAGE_ERROR""#,
+        r#""next_step":"Pass <QUERY>""#,
+        r#""candidates":["query","queries"]"#,
+    ] {
+        assert!(line.contains(field), "{line}");
+    }
+    for message in ["Missing query", "invalid"] {
+        let line = crate::render_json_error(&ScoutError::user_error(message));
+        assert!(line.starts_with(r#"{"error":"#), "{line}");
+        assert!(line.contains(r#""code":"USAGE_ERROR""#), "{line}");
+        assert!(
+            !line.contains("next_step") && !line.contains("candidates"),
+            "{line}"
+        );
+    }
+
+    let missing = ScoutError::from(github::GitHubError::NotFound("/test".into()))
+        .with_candidates(vec!["query".into(), "queries".into()]);
+    let message = "failed to serialize\nfetch \"result\"\r\npath: C:\\tmp";
+    for (err, expected) in [
+        (
+            missing,
+            serde_json::json!({"error": {
+                "code": "NOT_FOUND", "message": "Not found: /test", "retryable": false,
+                "next_step": "Check that the repository or path exists, and that you have access",
+                "candidates": ["query", "queries"]
+            }}),
+        ),
+        (
+            ScoutError::internal_bug(message),
+            serde_json::json!({"error": {
+                "code": "INTERNAL", "message": message, "retryable": false
+            }}),
+        ),
+    ] {
+        let line = crate::render_json_error(&err);
+        assert!(line.starts_with(r#"{"error":"#), "{line}");
+        assert!(!line.contains(['\r', '\n']), "{line}");
+        if err.error_kind() == ErrorCode::Internal {
+            assert!(
+                line.contains(r#"serialize\nfetch \"result\"\r\npath: C:\\tmp"#),
+                "{line}"
+            );
         }
-        .into(),
-        BraveError::Api {
-            code: 304,
-            message: "not modified".into(),
-        }
-        .into(),
-    ];
-    for err in &cases {
-        assert_eq!(err.error_kind(), ErrorCode::Unknown, "{err}");
-        assert_eq!(err.exit_code(), 104, "expected PJ extension (104): {err}");
-        assert!(!err.retryable(), "Unknown must not be retryable: {err}");
+        let actual: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(actual, expected);
     }
 }

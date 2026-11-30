@@ -1,4 +1,6 @@
 mod common;
+#[path = "cli_integration/display.rs"]
+mod display;
 
 use common::{parse_envelope, scout};
 use std::process::Output;
@@ -91,68 +93,6 @@ fn slack_fetch_without_token_reports_usage_error() {
     assert_eq!(envelope["error"]["retryable"], false);
 }
 
-/// [T-C001]
-#[test]
-fn help_exits_zero_and_contains_app_name() {
-    let output = scout().arg("--help").output().expect("scout --help failed");
-    assert_eq!(output.status.code(), Some(0), "help should exit 0");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("scout"),
-        "help output should mention app name, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("Exit codes"),
-        "help output should contain Exit codes section, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("sysexits.h"),
-        "help should reference sysexits.h, got:\n{stdout}"
-    );
-    // DR-0002: Match the help table layout to avoid incidental number substrings.
-    for code in ["64", "65", "66", "70", "74", "75", "104", "124"] {
-        let needle = format!("  {code}  ");
-        assert!(
-            stdout.contains(&needle),
-            "help should advertise exit code {code} as `{needle}` per ADR-0002, got:\n{stdout}"
-        );
-    }
-}
-
-/// [T-C002]
-#[test]
-fn version_exits_zero() {
-    let output = scout()
-        .arg("--version")
-        .output()
-        .expect("scout --version failed");
-    assert_eq!(output.status.code(), Some(0), "version should exit 0");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("scout"),
-        "version output should contain app name, got:\n{stdout}"
-    );
-}
-
-/// [T-C013]
-#[test]
-fn version_points_coding_agents_at_help() {
-    let output = scout()
-        .arg("--version")
-        .output()
-        .expect("scout --version failed");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("coding agent") && stderr.contains("--help"),
-        "version should point a coding agent at help on stderr, got:\n{stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("coding agent"),
-        "the hint must stay off stdout so the version line remains parseable, got:\n{stdout}"
-    );
-}
-
 /// [T-C014]
 #[cfg(unix)]
 #[test]
@@ -194,46 +134,22 @@ fn non_utf8_environment_variable_does_not_panic() {
     );
 }
 
-/// [T-C003]
+/// [T-C003] [T-C038] Missing and whitespace-only Brave keys both yield usage guidance.
 #[test]
-fn search_without_api_key_exits_64() {
-    let output = scout()
-        .args(["search", "test query"])
-        .env_remove("BRAVE_SEARCH_API_KEY")
-        .env("SCOUT_NO_KEYCHAIN", "1")
-        .output()
-        .expect("scout search failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(64),
-        "missing API key should be exit 64 (EX_USAGE per ADR-0002)"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("error:"),
-        "stderr should contain error: prefix, got:\n{stderr}"
-    );
-}
-
-/// [T-C038] A whitespace-only Brave key exits 64 with the key name in stderr.
-#[test]
-fn search_with_whitespace_only_api_key_exits_64() {
-    let output = scout()
-        .args(["search", "test query"])
-        .env("BRAVE_SEARCH_API_KEY", "   ")
-        .env("SCOUT_NO_KEYCHAIN", "1")
-        .output()
-        .expect("scout search failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(64),
-        "whitespace-only API key should be treated as missing (exit 64)"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("BRAVE_SEARCH_API_KEY"),
-        "stderr should mention BRAVE_SEARCH_API_KEY, got:\n{stderr}"
-    );
+fn missing_brave_key_is_a_usage_error() {
+    for key in [None, Some("   ")] {
+        let mut cmd = common::scout_with_clean_env();
+        if let Some(value) = key {
+            cmd.env("BRAVE_SEARCH_API_KEY", value);
+        }
+        let output = cmd.args(["search", "test query"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(64), "{key:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("error:") && stderr.contains("BRAVE_SEARCH_API_KEY"),
+            "{stderr}"
+        );
+    }
 }
 
 /// [T-C004]
@@ -274,18 +190,7 @@ fn repo_tree_bad_format_exits_65() {
     );
 }
 
-/// [T-C006]
-#[test]
-fn help_advertises_json_flag() {
-    let output = scout().arg("--help").output().expect("scout --help failed");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("--json"),
-        "help output should advertise --json flag, got:\n{stdout}"
-    );
-}
-
-/// [T-C007]
+/// [T-C007] [T-C009] Malformed repositories emit exactly one complete error envelope.
 #[test]
 fn json_emits_envelope_on_error() {
     let output = scout()
@@ -296,6 +201,12 @@ fn json_emits_envelope_on_error() {
         output.status.code(),
         Some(65),
         "malformed owner/repo should still exit 65 (EX_DATAERR) in --json mode"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.lines().filter(|line| line.starts_with('{')).count(),
+        1,
+        "{stderr}"
     );
     let value = parse_envelope(&output, "malformed owner/repo");
     assert_eq!(
@@ -348,25 +259,6 @@ fn json_missing_api_key_emits_usage_error_with_next_step() {
             .as_str()
             .is_some_and(|s| s.contains("BRAVE_SEARCH_API_KEY")),
         "next_step should point user to BRAVE_SEARCH_API_KEY, got: {value}"
-    );
-}
-
-/// [T-C010]
-#[test]
-fn json_clap_parse_error_emits_envelope() {
-    let output = scout()
-        .args(["--json", "--definitely-not-a-flag"])
-        .output()
-        .expect("scout failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(64),
-        "clap parse error should exit 64 (EX_USAGE per ADR-0002)"
-    );
-    let value = parse_envelope(&output, "clap parse error");
-    assert_eq!(
-        value["error"]["code"], "USAGE_ERROR",
-        "clap parse error should be USAGE_ERROR per ADR-0011 priority 1, got: {value}"
     );
 }
 
@@ -469,22 +361,6 @@ fn direct_proxied_and_js_launch_forms_return_same_error_code_and_next_step_for_t
     }
 }
 
-/// [T-C009]
-#[test]
-fn json_error_envelope_is_single_line() {
-    let output = scout()
-        .args(["--json", "repo-tree", "no-slash-here"])
-        .output()
-        .expect("scout --json repo-tree failed to run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let json_lines: Vec<&str> = stderr.lines().filter(|l| l.starts_with('{')).collect();
-    assert_eq!(
-        json_lines.len(),
-        1,
-        "expected exactly one JSON envelope line, got: {json_lines:?}"
-    );
-}
-
 fn stderr_of_invalid_fetch(extra_env: &[(&str, &str)]) -> String {
     let mut cmd = scout();
     cmd.env_clear();
@@ -510,35 +386,31 @@ fn piped_stderr_log_lines_carry_no_ansi_escapes() {
     assert!(!stderr.contains('\u{1b}'), "got:\n{stderr:?}");
 }
 
-/// [T-C055] `RUST_LOG` lowers scout's own log level; unset, overrides log at INFO.
+/// [T-C055] [T-C059] [T-C060] Only a matching crate or global directive silences scout.
 #[test]
-fn rust_log_silences_scout_info_lines() {
-    for value in [
-        "scout=error",
-        "off",
-        "warn",
-        "sc=off",
-        "reqwest=debug,scout=error",
-        "reqwest=debug, off",
+fn log_filter_controls_scout_info() {
+    for (directive, visible) in [
+        ("scout=error", false),
+        ("off", false),
+        ("warn", false),
+        ("sc=off", false),
+        ("reqwest=debug,scout=error", false),
+        ("reqwest=debug, off", false),
+        ("reqwest=debug", true),
+        ("hyper", true),
+        ("warning", true),
+        ("scout::fetch::cdp=trace", true),
+        ("scoutx=debug", true),
+        ("scout=garbage", true),
     ] {
-        let stderr = stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3"), ("RUST_LOG", value)]);
-        assert!(
-            !stderr.contains("override applied"),
-            "RUST_LOG={value} must silence INFO, got:\n{stderr}"
+        let stderr =
+            stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3"), ("RUST_LOG", directive)]);
+        assert_eq!(
+            stderr.contains("override applied"),
+            visible,
+            "{directive}: {stderr}"
         );
     }
-}
-
-/// [T-C056] The version hint reaches stderr with logging turned off.
-#[test]
-fn version_hint_does_not_depend_on_the_log_level() {
-    let output = scout()
-        .env("RUST_LOG", "off")
-        .arg("--version")
-        .output()
-        .expect("scout --version failed");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("coding agent"), "got:\n{stderr}");
 }
 
 /// [T-C057] A command that never searches does not report the missing Brave key.
@@ -548,43 +420,34 @@ fn fetch_without_brave_key_logs_nothing_about_brave() {
     assert!(!stderr.contains("Brave"), "got:\n{stderr}");
 }
 
-/// [T-C058] Root help lists every environment variable that selects credentials or egress.
-#[test]
-fn help_lists_github_cli_token_and_proxy_variables() {
-    let output = scout().arg("--help").output().expect("scout --help failed");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for name in ["GH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
-        assert!(
-            stdout.contains(name),
-            "help should name {name}, got:\n{stdout}"
-        );
-    }
-}
+/// [T-C078] A command deadline must exit while an upstream writer still holds the pipe.
+#[tokio::test]
+async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
+    use std::process::Stdio;
+    use std::time::Duration;
 
-/// [T-C059] A `RUST_LOG` that names only another crate leaves scout at INFO.
-#[test]
-fn rust_log_for_another_crate_keeps_scout_info_lines() {
-    let stderr =
-        stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3"), ("RUST_LOG", "reqwest=debug")]);
-    assert!(stderr.contains("override applied"), "got:\n{stderr}");
-}
+    use tokio::process::Command;
+    use tokio::time::timeout;
 
-/// [T-C060] A `RUST_LOG` that sets no level for the whole scout crate leaves scout at INFO.
-/// The values are another crate, a misspelt level, a scout submodule, a crate
-/// named `scoutx`, and an invalid level.
-#[test]
-fn rust_log_without_a_scout_crate_level_keeps_scout_info_lines() {
-    for value in [
-        "hyper",
-        "warning",
-        "scout::fetch::cdp=trace",
-        "scoutx=debug",
-        "scout=garbage",
-    ] {
-        let stderr = stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3"), ("RUST_LOG", value)]);
-        assert!(
-            stderr.contains("override applied"),
-            "RUST_LOG={value} must keep scout at INFO, got:\n{stderr}"
-        );
-    }
+    let mut child = Command::from(common::scout_with_clean_env())
+        .env("SCOUT_GITHUB_TIMEOUT_SECS", "1")
+        .args(["--json", "repo-read", "-", "file"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    // wait_with_output closes an attached stdin. Keep the writer in the parent.
+    let _writer = child.stdin.take().unwrap();
+    let output = timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .expect("the CLI should exit without EOF")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(124));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        parse_envelope(&output, "stalled stdin")["error"]["code"],
+        "TIMEOUT"
+    );
 }

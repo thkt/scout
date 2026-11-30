@@ -33,8 +33,8 @@ pub(super) fn save_new_file(path: &Path, bytes: &[u8]) -> Result<(), ScoutError>
     save_new_file_with(path, |file| file.write_all(bytes))
 }
 
-/// `write` is the seam for a failure after the file exists, which a real
-/// filesystem only produces when it is full.
+/// Tests can fail a write or supply a handle that fails to sync after creation.
+/// Both errors go through the same close-and-remove path.
 fn save_new_file_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,

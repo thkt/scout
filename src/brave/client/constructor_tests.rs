@@ -46,22 +46,34 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
 
     let results = client
         .at_base_url(&server.uri())
-        .search("foo", None)
+        .search("foo", Lang::Auto)
         .await
         .expect("the request carrying the resolved key must be answered");
     assert_eq!(results.len(), 1);
 }
 
-/// [T-RC006] A client built from a resolved key refuses a plain-HTTP base URL
-/// before sending anything.
-#[tokio::test]
-async fn client_from_resolved_key_rejects_http_base_url() {
-    let client = BraveClient::from_secret(test_client(), 0, Redacted::new("k"))
-        .expect("expected Ok(client) from valid key")
-        .at_base_url_enforcing_https("http://127.0.0.1:1/search");
-    let result = client.search("foo", None).await;
+/// [T-RC006] The HTTPS-enforcing test constructor refuses a plain-HTTP base
+/// URL at construction and accepts an `https` one.
+#[test]
+fn client_from_resolved_key_rejects_http_base_url() {
+    let client = || {
+        BraveClient::from_secret(test_client(), 0, Redacted::new("k"))
+            .expect("expected Ok(client) from valid key")
+    };
+    let http = client().at_base_url_enforcing_https("http://127.0.0.1:1/search");
     assert!(
-        matches!(result, Err(BraveError::InsecureBaseUrl)),
-        "expected InsecureBaseUrl, got: {result:?}"
+        http.is_none(),
+        "expected None for an http base, got: {http:?}"
     );
+    let https = client().at_base_url_enforcing_https("https://127.0.0.1:1/search");
+    assert!(https.is_some(), "expected Some for an https base");
+}
+
+/// [T-RC007] `API_BASE` parses to an `https` URL that serializes back to the
+/// literal.
+#[test]
+fn production_base_url_is_https() {
+    let url = api_base();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.as_str(), API_BASE);
 }

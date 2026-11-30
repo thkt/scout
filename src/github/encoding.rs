@@ -1,12 +1,9 @@
-use std::str;
-
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 use tracing::debug;
 
 use super::GitHubError;
-use crate::charset::is_reliable_detection;
+use crate::charset::{Detection, detect};
 
 /// How the encoding was determined.
 #[derive(Debug, Clone, Copy)]
@@ -42,118 +39,66 @@ pub(super) fn decode_base64(encoded: &str) -> Result<Vec<u8>, GitHubError> {
         .map_err(|e| GitHubError::Decode(e.to_string()))
 }
 
-/// Decode raw bytes into Unicode text.
-///
-/// Detection priority (highest first; see ADR-0013 for rationale):
-/// 1. If `hint` is Some, use the explicit encoding
-/// 2. If a BOM is found, use the BOM-identified encoding
-/// 3. Run chardetng; accept a clean decode only through the reliability gate.
-///    Valid UTF-8 always passes here: chardetng guesses UTF-8 for it
-/// 4. If all fail, return NonUtf8 error with retry hint
+/// An explicit label or BOM is authoritative. Only undeclared text is guessed (ADR-0013).
 pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
-    if let Some(label) = hint {
-        return decode_explicit(bytes, label);
-    }
-    if let Some(result) = decode_bom(bytes) {
-        return result;
-    }
-    decode_detect(bytes)
-}
-
-fn decode_explicit(bytes: &[u8], label: &str) -> Result<DecodeResult, GitHubError> {
-    let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
-        GitHubError::NonUtf8(format!(
-            "Unknown encoding: '{}'. Valid examples: utf-8, shift_jis, euc-jp, gbk",
-            label
-        ))
-    })?;
-    let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
-    if had_errors {
-        return Err(GitHubError::NonUtf8(format!(
-            "Could not decode content as '{}'. Retry with --encoding <label>.",
-            label
-        )));
-    }
-    Ok(DecodeResult {
-        text: decoded.into_owned(),
-        encoding: encoding.name().to_ascii_lowercase(),
-        source: DetectionSource::Explicit,
-    })
-}
-
-/// `None` means no BOM was present, so the caller moves on to detection. A BOM
-/// that is present but whose bytes do not decode is a failure, not a miss: it
-/// returns `Some(Err)` so detection cannot paper over a file that declared its
-/// own encoding and then contradicted it.
-///
-/// Failing here matches `decode_explicit` and ADR-0013's split, where the GitHub
-/// path ends in a `NonUtf8` error with a retry hint while only the fetch path
-/// returns a lossy body. Dropping `had_errors` here would hand back replacement
-/// characters under `DetectionSource::Bom`, which reads to the caller as a
-/// settled encoding — and the GitHub path carries no equivalent of fetch's
-/// `decode_uncertain` to say otherwise.
-fn decode_bom(bytes: &[u8]) -> Option<Result<DecodeResult, GitHubError>> {
-    let (encoding, bom_len) = Encoding::for_bom(bytes)?;
-    let (decoded, had_errors) = encoding.decode_without_bom_handling(&bytes[bom_len..]);
-    if had_errors {
-        debug!(
-            encoding = encoding.name(),
-            had_errors, "BOM-identified encoding produced replacement characters during decode"
-        );
-        return Some(Err(GitHubError::NonUtf8(format!(
-            "Content declares a {} BOM but does not decode as it. Retry with --encoding <label>.",
-            encoding.name()
-        ))));
-    }
-    Some(Ok(DecodeResult {
-        text: decoded.into_owned(),
-        encoding: encoding.name().to_ascii_lowercase(),
-        source: DetectionSource::Bom,
-    }))
-}
-
-fn decode_detect(bytes: &[u8]) -> Result<DecodeResult, GitHubError> {
-    // Treat NUL as binary after BOM handling; BOM-less UTF-16 needs an explicit hint.
-    if bytes.contains(&0) {
-        return Err(GitHubError::NonUtf8(
-            "File appears to be binary (contains null bytes). \
-            Use --encoding utf-16le or --encoding utf-16be if this is a UTF-16 file without a BOM."
-                .to_owned(),
-        ));
-    }
-
-    // chardetng runs BEFORE UTF-8 check to prevent silent mojibake (ADR-0013)
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(bytes, true);
-    let encoding = detector.guess(None, Utf8Detection::Allow);
-
-    // Single-byte guesses accept almost any bytes, so a clean decode is not
-    // evidence of correct detection. Share the reliability gate with fetch.
-    if is_reliable_detection(encoding) {
-        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
-        if !had_errors {
-            return Ok(DecodeResult {
-                text: decoded.into_owned(),
-                encoding: encoding.name().to_ascii_lowercase(),
-                source: DetectionSource::Detected,
-            });
+    let (encoding, text, source) = if let Some(label) = hint {
+        let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
+            GitHubError::NonUtf8(format!(
+                "Unknown encoding: '{label}'. Valid examples: utf-8, shift_jis, euc-jp, gbk"
+            ))
+        })?;
+        let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if had_errors {
+            return Err(GitHubError::NonUtf8(format!(
+                "Could not decode content as '{label}'. Retry with --encoding <label>."
+            )));
         }
-    }
-
-    // A reliable guess was decoded above and failed, so naming it would send
-    // the caller into the same failure through `decode_explicit`.
-    let retry = if is_reliable_detection(encoding) {
-        String::new()
+        (encoding, text.into_owned(), DetectionSource::Explicit)
+    } else if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
+        let (text, had_errors) = encoding.decode_without_bom_handling(&bytes[bom_len..]);
+        if had_errors {
+            debug!(
+                encoding = encoding.name(),
+                had_errors, "BOM-identified encoding produced replacement characters during decode"
+            );
+            return Err(GitHubError::NonUtf8(format!(
+                "Content declares a {} BOM but does not decode as it. Retry with --encoding <label>.",
+                encoding.name()
+            )));
+        }
+        (encoding, text.into_owned(), DetectionSource::Bom)
     } else {
-        format!(
-            "Retry with --encoding {}. ",
-            encoding.name().to_ascii_lowercase()
-        )
+        if bytes.contains(&0) {
+            return Err(GitHubError::NonUtf8(
+                "File appears to be binary (contains null bytes). \
+                Use --encoding utf-16le or --encoding utf-16be if this is a UTF-16 file without a BOM."
+                    .to_owned(),
+            ));
+        }
+        match detect(bytes) {
+            Detection::Decoded(encoding, text) => (encoding, text, DetectionSource::Detected),
+            failure => {
+                // Suggest an untried guess, never one that produced replacement characters.
+                let retry = if let Detection::Untrusted(encoding) = failure {
+                    format!(
+                        "Retry with --encoding {}. ",
+                        encoding.name().to_ascii_lowercase()
+                    )
+                } else {
+                    String::new()
+                };
+                return Err(GitHubError::NonUtf8(format!(
+                    "File encoding could not be decoded. {retry}\
+                    Use --encoding to specify the encoding (e.g., --encoding shift_jis, --encoding euc-jp)."
+                )));
+            }
+        }
     };
-    Err(GitHubError::NonUtf8(format!(
-        "File encoding could not be decoded. {retry}\
-        Use --encoding to specify the encoding (e.g., --encoding shift_jis, --encoding euc-jp)."
-    )))
+    Ok(DecodeResult {
+        text,
+        encoding: encoding.name().to_ascii_lowercase(),
+        source,
+    })
 }
 
 #[cfg(test)]

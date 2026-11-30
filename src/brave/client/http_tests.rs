@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::test_client;
 use crate::test_support::try_spawn_mock_server;
-use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 fn ok_body() -> serde_json::Value {
@@ -14,230 +14,133 @@ fn ok_body() -> serde_json::Value {
     })
 }
 
-/// [T-BC-LOG001] INFO dispatch/completion events expose count and latency
-/// at the default log level without requiring RUST_LOG=debug.
+/// [T-BC001] [T-BC002] [T-BC003] [T-BC004] [T-BC005] [T-BC-LOG001]
+/// [T-SL004] [T-SL005] [T-SL006] Observe the language, endpoint, header
+/// and completion metadata on the request that returns the results.
 #[tracing_test::traced_test]
 #[tokio::test]
-async fn search_emits_info_dispatch_and_complete_events() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    client.search("foo", None).await.unwrap();
-
-    assert!(
-        logs_contain("Brave search dispatching"),
-        "expected INFO dispatch event before the HTTP call"
-    );
-    assert!(
-        logs_contain("Brave search complete"),
-        "expected INFO completion event after the HTTP call"
-    );
-    assert!(
-        logs_contain("result_count=1"),
-        "completion event should carry result_count"
-    );
-    assert!(
-        logs_contain("elapsed_ms"),
-        "completion event should carry elapsed_ms for latency attribution"
-    );
-}
-
-/// [T-BC001]
-#[tokio::test]
-async fn search_sends_query_unmodified() {
+async fn search_request_for_each_language() {
     let Some(server) = try_spawn_mock_server("brave::http").await else {
         return;
     };
     Mock::given(method("GET"))
         .and(path("/"))
-        .and(query_param("q", "foo"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await.unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].url, "https://example.com");
-}
-
-/// [T-BC002] BraveClient includes search_lang=ja when Lang::Ja maps to "ja"
-#[tokio::test]
-async fn search_includes_search_lang_ja() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(query_param("q", "foo"))
-        .and(query_param("search_lang", "ja"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", Some("ja")).await;
-    assert!(result.is_ok(), "expected Ok, got: {result:?}");
-}
-
-/// [T-BC003] BraveClient includes search_lang=en when Lang::En maps to "en"
-#[tokio::test]
-async fn search_includes_search_lang_en() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(query_param("q", "foo"))
-        .and(query_param("search_lang", "en"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", Some("en")).await;
-    assert!(result.is_ok(), "expected Ok, got: {result:?}");
-}
-
-/// [T-BC004] BraveClient omits search_lang when None is provided
-#[tokio::test]
-async fn search_omits_search_lang_for_auto() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(query_param("q", "foo"))
-        .and(query_param_is_missing("search_lang"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(result.is_ok(), "expected Ok, got: {result:?}");
-}
-
-/// [T-BC005] BraveClient sends X-Subscription-Token header with api key
-#[tokio::test]
-async fn search_sends_subscription_token_header() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
         .and(header("X-Subscription-Token", "test-key"))
+        .and(query_param("q", "foo"))
         .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+        .expect(3)
         .mount(&server)
         .await;
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    for lang in [Lang::Auto, Lang::Ja, Lang::En] {
+        let result = crate::search::engine::SearchResults::lookup(&client, "foo", lang)
+            .await
+            .unwrap();
+        assert_eq!(result.sources.len(), 1);
+        assert_eq!(result.sources[0].url, "https://example.com");
+        if matches!(lang, Lang::Auto) {
+            for expected in [
+                "Brave search dispatching",
+                "Brave search complete",
+                "result_count=1",
+                "elapsed_ms",
+            ] {
+                assert!(logs_contain(expected), "missing log field: {expected}");
+            }
+        }
+    }
+    let requests = server.received_requests().await.unwrap();
+    let languages: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "search_lang")
+                .map(|(_, value)| value)
+        })
+        .collect();
+    assert_eq!(languages, [None, Some("ja".into()), Some("en".into())]);
 }
 
-/// [T-BC006] search recovers when 429 transient response is followed by 200
+/// [T-BC006] [T-BC027] The first retryable status is followed by actual success.
 #[tokio::test]
-async fn search_retries_after_429_then_succeeds() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
+async fn search_retries_then_reads_the_successful_response() {
+    let Some(server) = try_spawn_mock_server("brave::retry_success").await else {
         return;
     };
-
-    // A short Retry-After keeps the retry test fast.
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
     let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await.unwrap();
-    assert_eq!(result.len(), 1);
+    for response in [
+        ResponseTemplate::new(429).insert_header("Retry-After", "0"),
+        ResponseTemplate::new(408).set_body_string("request timeout"),
+    ] {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+            .mount(&server)
+            .await;
+        assert_eq!(client.search("foo", Lang::Auto).await.unwrap().len(), 1);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 }
 
-/// [T-BC007] search returns RateLimited when 429 persists across retries
+/// [T-BC007] [T-BC008] [T-BC023] [T-BC026] [T-BC029] Error payloads and
+/// diagnostics survive retries; caller errors stop at the first request.
+#[tracing_test::traced_test]
 #[tokio::test]
-async fn search_429_persistent_returns_rate_limited() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
+async fn persistent_status_returns_the_expected_error_and_request_count() {
+    let Some(server) = try_spawn_mock_server("brave::http_failures").await else {
         return;
     };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-        .mount(&server)
-        .await;
-
     let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(
-        matches!(result, Err(BraveError::RateLimited { .. })),
-        "expected RateLimited, got: {result:?}"
-    );
-}
-
-/// [T-BC008] search returns Unauthorized without retry on 401
-#[tokio::test]
-async fn search_401_returns_unauthorized() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(401))
-        .expect(1) // exactly one call, no retries
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(
-        matches!(result, Err(BraveError::Unauthorized)),
-        "expected Unauthorized, got: {result:?}"
-    );
-}
-
-/// [T-BC026] HTTP 403 is Unauthorized with one request and no retry.
-#[tokio::test]
-async fn search_403_returns_unauthorized() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(403))
-        .expect(1) // exactly one call, no retries
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(
-        matches!(result, Err(BraveError::Unauthorized)),
-        "expected Unauthorized for 403, got: {result:?}"
-    );
-}
-
-/// [T-BC023] search returns ServerError(503) after retries on persistent 503
-#[tokio::test]
-async fn search_503_persistent_returns_server_error() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(503))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(
-        matches!(result, Err(BraveError::Server(503))),
-        "expected ServerError(503), got: {result:?}"
-    );
+    for (status, delay, attempts) in [
+        (429, Some(0), 3),
+        (429, Some(1), 3),
+        (429, Some(301), 1),
+        (401, None, 1),
+        (403, None, 1),
+        (503, None, 3),
+        (400, None, 1),
+    ] {
+        server.reset().await;
+        let response = ResponseTemplate::new(status);
+        let response = match (status, delay) {
+            (429, Some(seconds)) => response.insert_header("Retry-After", seconds.to_string()),
+            (400, _) => response.set_body_string("bad query"),
+            _ => response,
+        };
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let err = client.search("foo", Lang::Auto).await.unwrap_err();
+        let event = match (status, &err) {
+            (429, BraveError::RateLimited { retry_after }) if *retry_after == delay => {
+                "Brave API rate limited"
+            }
+            (401 | 403, BraveError::Unauthorized) => "Brave API unauthorized",
+            (503, BraveError::Server(503)) => "Brave API server error",
+            (400, BraveError::Api { code: 400, message }) => {
+                assert_eq!(message, "bad query");
+                assert_eq!(err.to_string().matches("400").count(), 1, "{err}");
+                "Brave API error"
+            }
+            _ => panic!("unexpected {status} error: {err:?}"),
+        };
+        assert!(logs_contain(event), "{event}");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            attempts,
+            "{status}"
+        );
+    }
+    assert!(logs_contain("delay_ms=1000"));
 }
 
 /// [T-BC-CAP001] An oversized successful payload returns ResponseTooLarge
@@ -256,16 +159,18 @@ async fn search_oversized_body_returns_too_large() {
         .await;
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
+    let result = client.search("foo", Lang::Auto).await;
     assert!(
         matches!(result, Err(BraveError::ResponseTooLarge)),
         "expected ResponseTooLarge, got: {result:?}"
     );
 }
 
-/// [T-BC024]
+/// [T-BC024] [T-BC-LOG002] A malformed response preserves the parse
+/// diagnostic and logs the query length.
+#[tracing_test::traced_test]
 #[tokio::test]
-async fn search_malformed_json_returns_parse_error() {
+async fn malformed_json_returns_and_logs_the_parse_error() {
     let Some(server) = try_spawn_mock_server("brave::http").await else {
         return;
     };
@@ -275,7 +180,7 @@ async fn search_malformed_json_returns_parse_error() {
         .await;
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
+    let result = client.search("foobar", Lang::Auto).await;
     match result {
         Err(BraveError::ParseJson(e)) => {
             let msg = e.to_string();
@@ -287,24 +192,6 @@ async fn search_malformed_json_returns_parse_error() {
         }
         other => panic!("expected ParseJson, got: {other:?}"),
     }
-}
-
-/// [T-BC-LOG002] Malformed JSON warns with query length and parse error,
-/// without exposing the raw query.
-#[tracing_test::traced_test]
-#[tokio::test]
-async fn search_logs_warn_on_parse_failure() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("{\"web\":"))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let _ = client.search("foobar", None).await;
-
     assert!(
         logs_contain("Brave search response parse failed"),
         "expected the parse-failure WARN event"
@@ -320,51 +207,22 @@ async fn search_logs_warn_on_parse_failure() {
     );
 }
 
-/// [T-BC027] brave retries an API that answers HTTP 408 once and returns the second,
-/// successful response
-///
-/// The retryable status set must not be re-tabled in `is_retriable`: 408 is
-/// retried only because `Classification::from_http_status` calls it
-/// TempFailure.
-#[tokio::test]
-async fn search_408_retries_once_then_succeeds() {
-    let Some(server) = try_spawn_mock_server("brave::http_408_retry").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(408).set_body_string("request timeout"))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let result = client.search("foo", None).await;
-    assert!(
-        result.is_ok(),
-        "408 should retry once and return the second call's success, got: {result:?}"
+/// [T-BC030] `build_url` on the production base appends `q` and then
+/// `search_lang` as form-encoded query pairs, and an empty query still sends
+/// `q=`.
+#[test]
+fn build_url_appends_form_encoded_pairs_to_the_production_base() {
+    let base = api_base();
+    assert_eq!(
+        build_url(&base, "a b&c/d=é+?#", Lang::Ja).as_str(),
+        "https://api.search.brave.com/res/v1/web/search?q=a+b%26c%2Fd%3D%C3%A9%2B%3F%23&search_lang=ja"
     );
-}
-
-/// [T-BC029] A 400 carries the response body as its message; the status appears once.
-#[tokio::test]
-async fn search_400_message_is_the_body_without_a_second_status() {
-    let Some(server) = try_spawn_mock_server("brave::http_400_message").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(400).set_body_string("bad query"))
-        .mount(&server)
-        .await;
-
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
-    let err = client.search("foo", None).await.expect_err("400 must fail");
-    assert!(
-        matches!(&err, BraveError::Api { code: 400, message } if message == "bad query"),
-        "got: {err:?}"
+    assert_eq!(
+        build_url(&base, "foo", Lang::En).as_str(),
+        "https://api.search.brave.com/res/v1/web/search?q=foo&search_lang=en"
     );
-    assert_eq!(err.to_string().matches("400").count(), 1, "{err}");
+    assert_eq!(
+        build_url(&base, "", Lang::Auto).as_str(),
+        "https://api.search.brave.com/res/v1/web/search?q="
+    );
 }

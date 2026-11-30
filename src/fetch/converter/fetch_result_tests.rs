@@ -1,6 +1,6 @@
-use super::super::extractor::agent_search_endpoint;
-use super::test_helpers::article;
+use super::test_helpers::{article, convert};
 use super::*;
+use crate::fetch::agent_search;
 use crate::search::engine::MAX_PAGE_BYTES;
 use crate::yaml::truncate_and_reneutralize;
 
@@ -13,17 +13,14 @@ fn always_includes_frontmatter() {
         published_time: Some("2026-01-15".into()),
         content_html: "<p>Body text</p>".into(),
         extraction: Extraction::Readability,
-        agent_search_endpoint: None,
     };
 
-    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let result = convert(&article);
 
-    assert!(result.markdown().starts_with("---\n"));
-    assert!(result.markdown().contains("\n---\n\n"));
-    assert!(result.markdown().contains("title: \"My Title\""));
-    assert!(result.markdown().contains("author: \"Jane Doe\""));
-    assert!(result.markdown().contains("date: \"2026-01-15\""));
-    assert!(result.markdown().contains("Body text"));
+    assert_eq!(
+        result.markdown(),
+        "---\ntitle: \"My Title\"\nauthor: \"Jane Doe\"\ndate: \"2026-01-15\"\n---\n\nBody text"
+    );
 }
 
 /// [T-FC002]
@@ -34,22 +31,16 @@ fn frontmatter_omits_missing_fields() {
         ..article("<p>Text</p>")
     };
 
-    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let result = convert(&article);
 
-    assert!(result.markdown().contains("title: \"Only Title\""));
-    assert!(!result.markdown().contains("author:"));
-    assert!(!result.markdown().contains("date:"));
+    assert_eq!(result.markdown(), "---\ntitle: \"Only Title\"\n---\n\nText");
 }
 
-/// [T-FC008] format_with_frontmatter neutralizes doc markers in the page body
+/// [T-FC008] Neutralize document markers when attaching the body to the frontmatter.
 #[test]
 fn frontmatter_body_cannot_inject_document_marker() {
-    let article = ExtractedArticle {
-        title: Some("T".into()),
-        ..article("")
-    };
     let body = "intro\n---\ninjected: pwned\nreal";
-    let out = format_with_frontmatter(&article, body);
+    let out = format_body("title: \"T\"\n", body);
 
     let after_fm = out.split("---\n\n").nth(1).expect("body after frontmatter");
     assert!(
@@ -63,30 +54,29 @@ fn frontmatter_body_cannot_inject_document_marker() {
 /// swapping them or dropping either must be observable.
 #[test]
 fn to_fetch_result_carries_both_flags() {
-    let raw_fallback_only = ExtractedArticle {
-        extraction: Extraction::RawFallback,
-        ..article("<p>x</p>")
-    };
-    let result = to_fetch_result(&raw_fallback_only, "https://example.com".into(), false);
-    assert!(
-        result.used_raw_fallback(),
-        "the article's raw-fallback flag must reach the result"
-    );
-    assert!(
-        !result.decode_uncertain(),
-        "the caller passed decode_uncertain=false"
-    );
-
-    let decode_uncertain_only = article("<p>x</p>");
-    let result = to_fetch_result(&decode_uncertain_only, "https://example.com".into(), true);
-    assert!(
-        !result.used_raw_fallback(),
-        "the article carried no raw-fallback flag"
-    );
-    assert!(
-        result.decode_uncertain(),
-        "the caller's decode_uncertain must reach the result"
-    );
+    for extraction in [
+        Extraction::Readability,
+        Extraction::RawFallback,
+        Extraction::RawRequested,
+    ] {
+        for decode_uncertain in [false, true] {
+            let article = ExtractedArticle {
+                extraction,
+                ..article("<p>x</p>")
+            };
+            let result = to_fetch_result(
+                &article,
+                None,
+                "https://example.com".into(),
+                decode_uncertain,
+            );
+            assert_eq!(
+                result.used_raw_fallback(),
+                extraction == Extraction::RawFallback
+            );
+            assert_eq!(result.decode_uncertain(), decode_uncertain);
+        }
+    }
 }
 
 /// [T-FC104] Field caps must leave a closed frontmatter and body after
@@ -99,10 +89,9 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
         published_time: None,
         content_html: "<p>body text</p>".to_owned(),
         extraction: Extraction::Readability,
-        agent_search_endpoint: None,
     };
 
-    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let result = convert(&article);
     let cut = truncate_and_reneutralize(result.markdown(), MAX_PAGE_BYTES);
     let delimiters = cut.lines().filter(|l| *l == "---").count();
 
@@ -131,11 +120,7 @@ fn plain_text_lone_cr_cannot_start_a_yaml_marker_line() {
 /// [T-FC110] A lone CR inside inline code cannot start a YAML document marker line.
 #[test]
 fn inline_code_lone_cr_cannot_start_a_yaml_marker_line() {
-    let result = to_fetch_result(
-        &article("<p><code>x&#13;--- evil: true</code></p>"),
-        "https://example.com".into(),
-        false,
-    );
+    let result = convert(&article("<p><code>x&#13;--- evil: true</code></p>"));
 
     let body = result.markdown().strip_prefix("---\n---\n\n").unwrap();
     assert!(!body.contains('\r'), "{body:?}");
@@ -154,7 +139,7 @@ fn frontmatter_caps_byline_and_published_time() {
         ..article("<p>Text</p>")
     };
 
-    let result = to_fetch_result(&article, "https://example.com".into(), false);
+    let result = convert(&article);
 
     for key in ["author: ", "date: "] {
         let line = result
@@ -166,54 +151,6 @@ fn frontmatter_caps_byline_and_published_time() {
     }
 }
 
-/// [T-FC112] An announced search template becomes a nested `agent:` block
-/// after the metadata, and the body still follows
-#[test]
-fn agent_search_endpoint_is_written_as_a_nested_agent_block() {
-    let article = ExtractedArticle {
-        title: Some("Cloudflare Docs".into()),
-        agent_search_endpoint: Some(
-            "https://developers.cloudflare.com/.well-known/search?q={query}".into(),
-        ),
-        ..article("<p>Body text</p>")
-    };
-
-    let result = to_fetch_result(&article, "https://developers.cloudflare.com/".into(), false);
-
-    let (frontmatter, body) = result
-        .markdown()
-        .split_once("---\n\n")
-        .expect("frontmatter must close before the body");
-    assert_eq!(
-        frontmatter,
-        "---\n\
-        title: \"Cloudflare Docs\"\n\
-        agent:\n  \
-        endpoint: \"https://developers.cloudflare.com/.well-known/search?q={query}\"\n  \
-        method: \"GET\"\n"
-    );
-    assert!(body.contains("Body text"), "{body:?}");
-}
-
-/// [T-FC113] Without an announced template the frontmatter carries no `agent:`
-#[test]
-fn no_agent_block_without_a_search_endpoint() {
-    let article = ExtractedArticle {
-        title: Some("T".into()),
-        ..article("<p>Body text</p>")
-    };
-
-    let result = to_fetch_result(&article, "https://example.com".into(), false);
-
-    assert!(
-        !result.markdown().contains("agent:"),
-        "{}",
-        result.markdown()
-    );
-    assert!(result.markdown().contains("title: \"T\""));
-    assert!(result.markdown().contains("Body text"));
-}
-
 /// [T-FC114] A template carrying `"` and a line break stays one escaped
 /// scalar inside a closed frontmatter
 #[test]
@@ -221,18 +158,18 @@ fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {
     let html = "<html><head><meta name=\"agent:endpoint\" \
         content='https://example.com/search?q={query}&x=a\"b&#10;injected: true&#10;---'>\
         <meta name=\"agent:method\" content=\"GET\"></head><body><p>Body text</p></body></html>";
-    let endpoint = agent_search_endpoint(html, &url::Url::parse("https://example.com/").unwrap())
+    let endpoint = agent_search::endpoint(html, &url::Url::parse("https://example.com/").unwrap())
         .expect("the template passes every condition");
     assert!(
         endpoint.contains('"') && endpoint.contains('\n'),
         "{endpoint:?}"
     );
-    let article = ExtractedArticle {
-        agent_search_endpoint: Some(endpoint),
-        ..article("<p>Body text</p>")
-    };
-
-    let result = to_fetch_result(&article, "https://example.com/".into(), false);
+    let result = to_fetch_result(
+        &article("<p>Body text</p>"),
+        Some(&endpoint),
+        "https://example.com/".into(),
+        false,
+    );
     let markdown = result.markdown();
 
     let (frontmatter, body) = markdown

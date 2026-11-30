@@ -146,26 +146,29 @@ impl From<BraveError> for ScoutError {
     }
 }
 
-/// Unwrap a `Result<Vec<T>, GitHubError>` returning the value on success, or
-/// push a degradation entry (paired `notes` message + typed `reason`) on
-/// failure and return an empty vec. Per ADR-0003, callers supply only the
-/// typed `reason`; the human-readable label is derived from the variant via
-/// [`DegradedReason::label`] so the `(label, reason)` pair stays in sync.
-pub(super) fn unwrap_or_degraded<T>(
-    result: Result<Vec<T>, github::GitHubError>,
-    reason: DegradedReason,
-    degradation: &mut Degradation,
-) -> Vec<T> {
-    match result {
-        Ok(v) => v,
-        Err(e) => {
-            let label = reason.label();
+pub(super) enum OverviewList {
+    Issues,
+    Pulls,
+    Releases,
+}
+
+impl OverviewList {
+    pub(super) fn items<T>(
+        self,
+        result: Result<Vec<T>, github::GitHubError>,
+        degradation: &mut Degradation,
+    ) -> Vec<T> {
+        result.unwrap_or_else(|e| {
+            let (label, reason) = match self {
+                Self::Issues => ("issues", DegradedReason::IssuesFetchFailed),
+                Self::Pulls => ("pull requests", DegradedReason::PullsFetchFailed),
+                Self::Releases => ("releases", DegradedReason::ReleasesFetchFailed),
+            };
             warn!(%e, "failed to fetch {}", label);
-            // Fixed text: the note is rendered into Markdown, and a backend's
-            // error message could carry Markdown of its own (DR-0030).
+            // The public note includes only the fixed section name.
             degradation.push(format!("Could not fetch {label}"), reason);
-            vec![]
-        }
+            Vec::new()
+        })
     }
 }
 

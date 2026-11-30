@@ -12,7 +12,7 @@
 pub(crate) const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Limit the returned diagnostic prefix of a failed response.
-pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Read a diagnostic prefix; reaching `limit` is not an error.
 /// `Response::text()` would buffer the entire failed response.
@@ -20,7 +20,7 @@ pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// Returns at most `limit` bytes, reading through the chunk that reaches it
 /// (or EOF). This helper does not cap chunk size. Vec capacity may exceed
 /// `limit`; truncation reduces length without releasing capacity.
-pub(crate) async fn read_body_snippet(
+async fn read_body_snippet(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, reqwest::Error> {
@@ -33,6 +33,12 @@ pub(crate) async fn read_body_snippet(
     }
     body.truncate(limit);
     Ok(body)
+}
+
+/// Both diagnostic formats start from the same bounded, lossy UTF-8 prefix.
+pub(crate) async fn read_error_text(response: reqwest::Response) -> Result<String, reqwest::Error> {
+    let bytes = read_body_snippet(response, MAX_ERROR_BODY_BYTES).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Drain `response` into a `Vec<u8>` while enforcing `cap` bytes. Content-Length
@@ -80,17 +86,11 @@ pub(crate) async fn read_rest_capped<E>(
     too_large: impl Fn() -> E,
     network: impl Fn(reqwest::Error) -> E,
 ) -> Result<Vec<u8>, E> {
-    if let Some(len) = content_length
-        && usize::try_from(len).unwrap_or(usize::MAX) > cap
-    {
+    let declared = content_length.map(|len| usize::try_from(len).unwrap_or(usize::MAX));
+    if body.len() > cap || declared.is_some_and(|len| len > cap) {
         return Err(too_large());
     }
-    if body.len() > cap {
-        return Err(too_large());
-    }
-    let capacity = content_length.map_or(8192, |len| {
-        usize::try_from(len).unwrap_or(usize::MAX).min(cap)
-    });
+    let capacity = declared.unwrap_or(8192);
     body.reserve(capacity.saturating_sub(body.len()));
     let mut stream = response;
     while let Some(chunk) = stream.chunk().await.map_err(&network)? {

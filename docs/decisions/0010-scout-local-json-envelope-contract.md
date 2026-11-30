@@ -123,7 +123,7 @@ Chosen: Option A — 新規 ADR-0010、ADR-0065 JSON schema portion を supersed
 - `src/envelope.rs` の `is_retryable` 実装は Rule 1 と機械的に一致 (`matches!(self, TempFailure | Timeout)`)。
 - `src/envelope.rs` の `ErrorPayload` derive は Rule 2 と機械的に一致 (`code`/`message`/`retryable` 無修飾、`next_step` に `Option::is_none`、`candidates` に `Vec::is_empty`)。
 - `src/envelope.rs` の `SuccessEnvelope` derive は Rule 3 と機械的に一致 (`notes` 無修飾、`degraded_reasons` に `Vec::is_empty`)。
-- 既存 unit test (T-EN001..T-EN015) が omit/always-emit を個別 case で pin。
+- T-EN005 と T-EN012 は通常成功と部分成功の JSON 全文を照合し、必須フィールドと省略条件を確かめる。
 - `src/tools/query_tests.rs` の `[T-TS029]` が `data.sources` / `data.fetched_pages` / `data.failed_urls` の `[]` 出力を検証。
 
 ## Pros and Cons of the Options
@@ -183,17 +183,17 @@ code-side migration (`per ADR-0065` → 各 scout-local ADR ref 更新) は foll
 
 ## Addendum (2026-06-24): research の `sources` と `fetched_pages` の cardinality 非対称
 
-ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、downgrade 候補 16) で、research の `data` 配下 array 間の cardinality 関係がコードにのみ pin され、Rule 4 (`[]`-never-`null`) では語られていないと判定された。Rule 4 を補う転記として追記する。実装は `src/search/engine.rs` の `fetch_sources` と `format_sources` が真実源。
+ADR ギャップ監査 (`docs/audit/2026-06-24-020601-adr-gaps.md`、downgrade 候補 16) で、research の `data` 配下 array 間の cardinality 関係がコードにのみ pin され、Rule 4 (`[]`-never-`null`) では語られていないと判定された。Rule 4 を補う転記として追記する。現在は `src/search/engine.rs` の `SearchResults::fetch_pages` が取得対象を選び、`ResearchReport::render` が結果を表示する。
 
 `research` の envelope は同じ `data` に 3 つの array を載せるが、要素数は同数ではない。
 
 | field           | 内容                                                   | 件数                                      |
 | --------------- | ------------------------------------------------------ | ----------------------------------------- |
-| `sources`       | Brave 検索結果の全件 (title + url、未 fetch)           | 検索が返した全件                          |
+| `sources`       | Brave が返した全候補（`title`、`url`、`description`）           | 検索が返した全件                          |
 | `fetched_pages` | `sources` の先頭 `depth` 件を fetch して成功したページ | `take(depth)` のうち成功分 (depth 1..=10) |
 | `failed_urls`   | 先頭 `depth` 件のうち fetch 失敗した URL + 理由        | `take(depth)` のうち失敗分                |
 
-`fetch_sources` は `sources.iter().take(depth)` のみ fetch するため、不変条件は `len(fetched_pages) + len(failed_urls) <= depth <= len(sources)` となる。consumer は `sources` と `fetched_pages` を同じ index で対応づけてはならない (`sources[i]` が `fetched_pages[i]` に対応する保証は無い。`fetched_pages` は成功分のみを元の取得順に並べ替えて詰める)。3 array はいずれも Rule 4 に従い空時 `[]` を返す。新規 array field を `data` に足す際は、件数が他 array と独立しうる場合この非対称を本節に追記する。
+ページ取得まで完了したレポートでは、`len(fetched_pages) + len(failed_urls) == min(depth, len(sources))` が成り立つ。先頭 `depth` 件の候補を各1回、成功か失敗に数える。同じ URL が2件あれば2件として扱う。成功と失敗はそれぞれ検索順位に並ぶため、`sources[i]` と `fetched_pages[i]` が別のページを指す場合がある。3 array はいずれも Rule 4 に従い空時 `[]` を返す。新規 array field を `data` に足す際は、件数が他 array と独立しうる場合この非対称を本節に追記する。
 
 ## Addendum (2026-08-17): signal 中断も `--json` では envelope で出す
 

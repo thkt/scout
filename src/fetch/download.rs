@@ -1,14 +1,13 @@
 //! HTTP download with per-hop SSRF re-validation and charset-aware decoding.
 
-use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use reqwest::Client;
-use reqwest::header::{CONTENT_TYPE, LOCATION};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::{debug, warn};
 
 use super::ssrf::{DnsResolver, EgressMode, RedactedLogUrl, ValidatedUrl, ssrf_check};
-use super::{DeclaredType, FetchError, MAX_RESPONSE_BYTES};
+use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, FetchOptions, MAX_RESPONSE_BYTES};
 use crate::body_limit::{read_body_capped, read_rest_capped};
-use crate::charset::is_reliable_detection;
+use crate::charset::{Detection, detect};
 
 /// Decoded final response. Every redirect hop passed `ssrf_check`; `url` is
 /// the base for relative links. Decoding uncertainty travels with the body.
@@ -17,18 +16,30 @@ pub(super) struct DownloadedPage {
     pub(super) url: ValidatedUrl,
     pub(super) text: String,
     pub(super) decode_uncertain: bool,
-    pub(super) media_type: MediaType,
+    pub(super) format: PageFormat,
 }
 
-/// Unknown headers retain the historical HTML path; only an explicit media
-/// type can suppress HTML's automatic rendering heuristics.
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
-pub(super) enum MediaType {
-    Unknown,
+/// Missing or unreadable media types use the same extraction path as HTML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PageFormat {
     Html,
-    PlainText,
-    OtherText,
+    SourceText,
+}
+
+impl PageFormat {
+    pub(super) fn from_content_type(content_type: &str) -> Result<Self, FetchError> {
+        let declared = essence(content_type);
+        match declared.to_ascii_lowercase().as_str() {
+            "" | "text/html" | "application/xhtml+xml" => Ok(Self::Html),
+            mime if mime.starts_with("text/")
+                || mime == "application/xml"
+                || (mime.starts_with("application/") && mime.ends_with("+xml")) =>
+            {
+                Ok(Self::SourceText)
+            }
+            _ => Err(FetchError::UnsupportedContentType(declared.to_owned())),
+        }
+    }
 }
 
 /// Raster formats `fetch --output` saves. SVG is markup that an image reader
@@ -43,8 +54,8 @@ pub(crate) enum ImageFormat {
 }
 
 impl ImageFormat {
-    pub(super) fn from_content_type(content_type: &str) -> Option<Self> {
-        match essence(content_type).to_ascii_lowercase().as_str() {
+    pub(super) fn from_mime(mime: &str) -> Option<Self> {
+        match mime.to_ascii_lowercase().as_str() {
             "image/png" => Some(Self::Png),
             "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
             "image/gif" => Some(Self::Gif),
@@ -108,14 +119,14 @@ pub(super) async fn download(
         final_response(client, url, max_redirects, resolver, mode).await?;
 
     let mut charset = None;
-    let mut media_type = MediaType::Unknown;
+    let mut format = PageFormat::Html;
     match response.headers().get(CONTENT_TYPE) {
         None => {
             debug!(url = %RedactedLogUrl(current_url.as_str()), "no Content-Type header, proceeding as text")
         }
         Some(ct) => match ct.to_str() {
             Ok(ct_str) => {
-                media_type = check_content_type(ct_str)?;
+                format = PageFormat::from_content_type(ct_str)?;
                 charset = extract_charset(ct_str);
             }
             Err(_) => {
@@ -136,109 +147,73 @@ pub(super) async fn download(
         url: current_url,
         text: decoded.text,
         decode_uncertain: decoded.uncertain,
-        media_type,
+        format,
     })
 }
 
 /// Longest of the four signatures: WebP's `RIFF`, a 4-byte size, then `WEBP`.
 const SIGNATURE_PREFIX_BYTES: usize = 12;
 
-/// A final response known to be one of the four raster types, with at most
-/// its leading bytes read. A caller can reject the request on that without
-/// waiting for up to `MAX_RESPONSE_BYTES`.
-#[derive(Debug)]
-pub(super) struct ImageResponse {
-    url: ValidatedUrl,
-    format: ImageFormat,
-    head: Vec<u8>,
-    content_length: Option<u64>,
-    response: reqwest::Response,
-}
-
-/// Same client and URL requirements as [`download`]. A response that declares
-/// one of the four raster types takes its format from the header. A response
-/// with no or an empty Content-Type, or with `application/octet-stream`, takes
-/// it from its first [`SIGNATURE_PREFIX_BYTES`] bytes. Every other response is
-/// rejected on its headers, including a Content-Type that is not ASCII: it is
-/// present, so it is not a missing header.
-pub(super) async fn open_image(
+/// A declared image needs no body read before rejecting `--js`. With a missing
+/// or octet-stream media type, read through the chunk containing the longest
+/// signature first. Keep the entire chunk for the body's size check and output.
+pub(super) async fn download_image(
     client: &Client,
     url: &ValidatedUrl,
-    max_redirects: usize,
     resolver: &dyn DnsResolver,
-    mode: &EgressMode,
-) -> Result<ImageResponse, FetchError> {
-    let (url, mut response) = final_response(client, url, max_redirects, resolver, mode).await?;
+    opts: &FetchOptions,
+) -> Result<DownloadedImage, FetchError> {
+    let (url, mut response) =
+        final_response(client, url, FETCH_MAX_REDIRECTS, resolver, &opts.egress).await?;
     let content_length = response.content_length();
-
     let header = response
         .headers()
         .get(CONTENT_TYPE)
-        .map(|ct| ct.to_str().ok().map(str::to_owned));
-    let untyped = match &header {
-        None => true,
-        Some(Some(ct)) => {
-            let mime = essence(ct);
-            mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream")
-        }
-        Some(None) => false,
-    };
-    let declared = match &header {
-        None => DeclaredType::Missing,
-        Some(None) => DeclaredType::NotAscii,
-        Some(Some(ct)) => match essence(ct) {
-            "" => DeclaredType::Missing,
-            mime => DeclaredType::Media(mime.to_owned()),
-        },
-    };
+        .map_or(Ok(""), HeaderValue::to_str)
+        .map_err(|_| FetchError::NotAnImage(DeclaredType::NotAscii))?;
+    let mime = essence(header);
 
     let mut head = Vec::new();
-    let format = if untyped {
+    let format = if let Some(format) = ImageFormat::from_mime(mime) {
+        format
+    } else {
+        let declared = if mime.is_empty() {
+            DeclaredType::Missing
+        } else {
+            DeclaredType::Media(mime.to_owned())
+        };
+        if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
+            return Err(FetchError::NotAnImage(declared));
+        }
         while head.len() < SIGNATURE_PREFIX_BYTES {
             match response.chunk().await? {
                 Some(chunk) => head.extend_from_slice(&chunk),
                 None => break,
             }
         }
-        ImageFormat::from_signature(&head)
-    } else {
-        match &declared {
-            DeclaredType::Media(mime) => ImageFormat::from_content_type(mime),
-            DeclaredType::Missing | DeclaredType::NotAscii => None,
-        }
+        ImageFormat::from_signature(&head).ok_or(FetchError::NotAnImage(declared))?
     };
-    let Some(format) = format else {
-        return Err(FetchError::NotAnImage(declared));
-    };
-    Ok(ImageResponse {
-        url,
-        format,
+    if opts.js {
+        return Err(FetchError::ImageWithJs);
+    }
+
+    let bytes = read_rest_capped(
+        response,
         head,
         content_length,
-        response,
-    })
-}
-
-impl ImageResponse {
-    pub(super) async fn read(self) -> Result<DownloadedImage, FetchError> {
-        let bytes = read_rest_capped(
-            self.response,
-            self.head,
-            self.content_length,
-            MAX_RESPONSE_BYTES,
-            || FetchError::TooLarge,
-            FetchError::from,
-        )
-        .await?;
-        if !self.format.matches_signature(&bytes) {
-            return Err(FetchError::ImageSignatureMismatch(self.format.mime()));
-        }
-        Ok(DownloadedImage {
-            url: self.url.as_str().to_owned(),
-            format: self.format,
-            bytes,
-        })
+        MAX_RESPONSE_BYTES,
+        || FetchError::TooLarge,
+        FetchError::from,
+    )
+    .await?;
+    if !format.matches_signature(&bytes) {
+        return Err(FetchError::ImageSignatureMismatch(format.mime()));
     }
+    Ok(DownloadedImage {
+        url: url.as_str().to_owned(),
+        format,
+        bytes,
+    })
 }
 
 /// Follow redirects to the first non-redirect response, re-running
@@ -343,7 +318,7 @@ fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
         ),
     }
 
-    if let Some(text) = detect_decode(bytes) {
+    if let Detection::Decoded(_, text) = detect(bytes) {
         return DecodedBody {
             text,
             uncertain: false,
@@ -358,52 +333,6 @@ fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
         text: String::from_utf8_lossy(bytes).into_owned(),
         uncertain: true,
     }
-}
-
-/// Reliability-gated chardetng detection. Returns a clean decode only when the
-/// guessed encoding is a multi-byte one (strict byte-pattern constraints, see
-/// [`crate::charset::is_reliable_detection`]) and it decodes without errors.
-/// Single-byte guesses and lossy decodes return `None` so the caller treats the
-/// body as uncertain rather than silently trusting mojibake.
-fn detect_decode(bytes: &[u8]) -> Option<String> {
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(bytes, true);
-    let encoding = detector.guess(None, Utf8Detection::Allow);
-    if !is_reliable_detection(encoding) {
-        return None;
-    }
-    let (decoded, _, had_errors) = encoding.decode(bytes);
-    if had_errors {
-        return None;
-    }
-    Some(decoded.into_owned())
-}
-
-/// Accept text and application XML, including RFC 6839 `+xml` suffixes.
-/// `image/svg+xml` remains excluded; an empty media type declares no restriction.
-fn check_content_type(content_type: &str) -> Result<MediaType, FetchError> {
-    let mime = essence(content_type);
-    // Media type tokens are case-insensitive (RFC 9110 section 8.3.1).
-    // Keep `mime` for diagnostics so rejection still reports the actual header.
-    let normalized = mime.to_ascii_lowercase();
-    let accepted = normalized.is_empty()
-        || normalized.starts_with("text/")
-        || normalized == "application/xml"
-        || (normalized.starts_with("application/") && normalized.ends_with("+xml"));
-    if !accepted {
-        return Err(FetchError::UnsupportedContentType(mime.to_owned()));
-    }
-    Ok(match normalized.as_str() {
-        "" => MediaType::Unknown,
-        "text/html" | "application/xhtml+xml" => MediaType::Html,
-        "text/plain" => MediaType::PlainText,
-        _ => MediaType::OtherText,
-    })
-}
-
-/// Whether [`download`] would return a response of this type as text.
-pub(super) fn is_fetchable_as_text(content_type: &str) -> bool {
-    check_content_type(content_type).is_ok()
 }
 
 /// Media type without parameters, in the header's own spelling.

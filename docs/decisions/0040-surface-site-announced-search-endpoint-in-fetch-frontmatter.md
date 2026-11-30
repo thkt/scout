@@ -46,13 +46,28 @@ Chosen option: 「入れ子の `agent:` の下に `endpoint` と `method` を置
 | 項目 | 決定 |
 | --- | --- |
 | 読み違えの起きる authority | `content` に `\` を含むもの、`://` を含まないもの、`://` から最初の `/`・`?`・`#` までの authority が空のもの、authority に `@`、`%`、タブ、LF、CR を含むものは出さない。オリジンは WHATWG の `url::Url` で比べるが、出すのは `content` の生の文字列である。WHATWG は `\` を `/` と読み、タブと改行を取り除き、`//` の無い `https:host` と `https:///host` も host として読み、host の `%` を復号する。RFC 3986 系のパーサーはこれらを別の host と読むことがあるので、条件 4 を通った文字列が別ドメインへ質問文を送る |
-| 判定する関数 | `agent_search_endpoint`（`src/fetch/extractor.rs`）。`content` は dom_query で解析した値なので、文字参照（`&amp;` など）は復号済みである |
+| 判定する関数 | [agent_search::endpoint](../../src/fetch/agent_search.rs) が最終 URL と HTML を受け取る。dom_query が `content` の文字参照（`&amp;` など）を復号する |
 | 出す値 | `content` の前後の空白を除いた文字列そのもの。`url::Url` で再シリアライズすると、パス中の `{query}` が `%7Bquery%7D` に変わる |
-| YAML への書き出し | `format_with_frontmatter`（`src/fetch/converter.rs`）が `write_yaml_str_whole` で書く。`escape_yaml` が `"` と改行をエスケープする。`write_yaml_str` の項目上限（450 バイト）で切ると条件 5 の 2,048 バイトを満たせないので、上限のない方を使う |
-| 経路 | 通常・`--raw`・`--js` の 3 経路。`fetch_page`（`src/fetch.rs`）が抽出の後に判定し、`ExtractedArticle` に載せる。`--json` は `data.markdown` の frontmatter に同じ内容が入る |
-| 判定する HTML | `--js` では CDP が返した HTML を使う。取得結果が薄いときの JS 描画の再取得では、最初に取得した HTML を使う |
+| YAML への書き出し | [to_fetch_result](../../src/fetch/converter.rs) が `write_yaml_str_whole` で検索先を書く。引用符と改行はエスケープし、2,048 バイトまでのテンプレートをすべて残す。タイトルなどの項目には 450 バイトの上限がある |
+| 経路 | [fetch_page](../../src/fetch.rs) が通常・`--raw`・`--js` の各経路で記事を抽出した後、検索先を一度だけ判定する。記事と検索先を別々に出力関数へ渡す。`--json` では同じ内容が `data.markdown` に入る |
+| 判定する HTML | 明示した `--js` または抽出前の自動描画が成功したら、描画後の HTML を使う。記事が短く、抽出後に描画し直した場合は、本文を更新しても検索先は最初の HTML から読む |
 | `research` | `FetchOptions` の `agent_search` を `fetch` だけが立てる。`research` は既定値のままなので、各ページの frontmatter に `agent:` は入らない。1 ページ 4,500 バイトの予算をテンプレートで消費しない |
 | 解析の省略 | HTML に `agent:endpoint` の文字列（ASCII の大文字小文字は区別しない）が無いときは、文書を解析せずに判定を終える。案内のないページで文書の解析を 1 回増やさない |
+
+検索先を表示するまでに、scout がその検索先へ HTTP 要求を送ることはない。
+
+```mermaid
+flowchart TD
+    A{取得経路} -->|research・HTML 変換を通らないテキスト| O[検索案内を出さない]
+    A -->|HTML を扱う fetch| B{記事の抽出前の描画}
+    B -->|成功| R[描画後の HTML]
+    B -->|描画なし・自動描画失敗| H[最初に取得した HTML]
+    B -->|明示した --js が失敗| E[エラーで終了]
+    R --> C{最初の meta が上の条件をすべて満たすか}
+    H --> C
+    C -->|はい| Y[テンプレートと GET を出力]
+    C -->|いいえ| O
+```
 
 ### Consequences
 
@@ -64,7 +79,9 @@ Chosen option: 「入れ子の `agent:` の下に `endpoint` と `method` を置
 
 ### Confirmation
 
-`src/fetch/extractor.rs` の T-FX019 から T-FX029 で、5 条件のそれぞれ、読み違えの起きる authority の拒否、大文字小文字、前後の空白、文書順で最初の `<meta>`、2,048 バイトの境界、文字参照の復号を確かめる。`src/fetch/converter/fetch_result_tests.rs` の T-FC112 から T-FC114 で、入れ子の `agent:` の形、案内のないときの出力、`"` と改行を含む値で frontmatter が壊れないことを確かめる。`src/fetch/fetch_page_tests.rs` の T-F095 から T-F097 で、通常・`--raw` の経路の出力と、`research` と同じ既定の `FetchOptions` で `agent:` が出ないことを確かめる。`src/tools/query_tests.rs` の T-TS048 で、`fetch` が機能を有効にし、Markdown の出力と `data.markdown` の両方に `agent:` が出ることを確かめる。
+[判定テスト](../../src/fetch/agent_search.rs)（T-FX019〜T-FX029）は、最初のタグの優先、文字参照の復号、URL の受理条件、2,048 バイトの境界を検査する。[変換テスト](../../src/fetch/converter/fetch_result_tests.rs)（T-FC114）は、引用符と改行を含むテンプレートが一つの YAML 値に収まることを確かめる。
+
+[コマンドのテスト](../../src/tools/query_tests.rs)（T-F095〜T-F097、T-FC112・T-FC113、T-TS042・T-TS048）は、通常の `fetch`、`fetch --raw`、`research` で同じリダイレクトと HTML 応答を使う。最終 URL と同じオリジンの案内が `fetch` の Markdown と JSON に入り、`research` の本文からは省かれることを確かめる。各コマンドが送った HTTP 要求の順序も照合する。
 
 ## More Information
 
@@ -74,7 +91,7 @@ Chosen option: 「入れ子の `agent:` の下に `endpoint` と `method` を置
 
 オリジンを比べない案は採らない。悪意あるページが別ドメインのテンプレートを案内すると、エージェントの質問文がそのドメインへ送られる。
 
-`--js` の出力と、リダイレクトを経た最終 URL でのオリジンの比較は、`fetch_page` を通す自動テストで確かめていない。前者は Chrome が要り、後者は使っているテスト用プロキシがリダイレクトを返さない。どちらも `agent_search_endpoint` に渡す HTML と最終 URL が変わるだけで、判定は T-FX019 から T-FX029 と同じ関数を通る。実サイト（developers.cloudflare.com）での出力は、テストを外部サイトの変化に依存させないために確かめていない。
+コマンドのテストでは、別のオリジンへのリダイレクトをローカルの HTTP 応答で再現する。描画経路の新旧 CLI 比較では、テスト用のブラウザーが CDP 経由で固定の HTML を返す。実サイトの出力は検証対象に含めていない。
 
 ### Reassessment Triggers
 

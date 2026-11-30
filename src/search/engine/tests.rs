@@ -14,151 +14,120 @@ fn make_source(url: &str, title: &str) -> SearchResult {
     }
 }
 
-/// [T-SE003]
+fn page(url: &str, body: impl Into<String>) -> FetchResult {
+    FetchResult::for_test(url.into(), body.into(), false)
+}
+
+fn report(query: &str, fetched_pages: Vec<FetchResult>) -> ResearchReport<'_> {
+    ResearchReport {
+        search: SearchResults {
+            query,
+            sources: vec![],
+        },
+        fetched_pages,
+        failed_urls: vec![],
+        search_failure: None,
+    }
+}
+
+/// [T-SE003] Failed URLs precede sources.
 #[test]
 fn format_report_includes_sections() {
-    let report = ResearchReport {
-        failed_urls: vec![FailedUrl {
-            url: "https://fail.com".into(),
-            reason: "timeout".into(),
-        }],
-        sources: vec![make_source("https://a.com", "A")],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "test query");
-    assert!(text.contains("# Research: test query"));
-    assert!(text.contains("Failed URLs"));
-    assert!(text.contains("https://fail.com"));
-    assert!(text.contains("Sources"));
-    assert!(text.contains("[A](https://a.com)"));
+    let mut report = report("test query", vec![]);
+    report.failed_urls.push(FailedUrl {
+        url: "https://fail.com".into(),
+        reason: "timeout".into(),
+    });
+    report
+        .search
+        .sources
+        .push(make_source("https://a.com", "A"));
+    assert_eq!(
+        report.render().0,
+        "# Research: test query\n\n## Failed URLs\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
+    );
 }
 
-/// [T-SE013] An empty research report retains Sources and the zero-result marker.
+/// [T-SE007] [T-SE013] Empty reports retain the sanitized heading and zero-result marker.
 #[test]
 fn format_report_marks_zero_results_in_sources() {
-    let report = ResearchReport::default();
-
-    let text = format_report(&report, "nothing matches this");
-    assert!(
-        text.contains("## Sources"),
-        "Sources section should be present even with no results, got:\n{text}"
-    );
-    assert!(
-        text.contains("(no results)"),
-        "zero results should be marked, got:\n{text}"
-    );
+    for (query, heading) in [
+        ("nothing matches this", "nothing matches this"),
+        ("line1\nline2", "line1 line2"),
+    ] {
+        assert_eq!(
+            report(query, vec![]).render().0,
+            format!("# Research: {heading}\n\n## Sources\n\n(no results)\n")
+        );
+    }
 }
 
-/// [T-SE010] a source URL with a non-http scheme is not emitted as a clickable link
+/// [T-SE010] A source URL with a non-http scheme stays inert.
 #[test]
 fn format_report_neutralizes_javascript_source_url() {
-    let report = ResearchReport {
-        sources: vec![make_source("javascript:alert(1)", "Evil")],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "q");
-    assert!(
-        !text.contains("](javascript:"),
-        "javascript: URL must not become a clickable Markdown link, got:\n{text}"
-    );
-    assert!(
-        text.contains("Evil (javascript:"),
-        "the URL is preserved as inert text, got:\n{text}"
-    );
+    let mut report = report("q", vec![]);
+    report
+        .search
+        .sources
+        .push(make_source("javascript:alert(1)", "Evil"));
+    let text = report.render().0;
+    assert!(!text.contains("](javascript:"), "{text}");
+    assert!(text.contains("Evil (javascript:"), "{text}");
 }
 
-/// [T-SE004] format_report shifts page headings to avoid hierarchy collision
+/// [T-SE004] Fetched pages nest both heading levels.
 #[test]
 fn format_report_includes_fetched_pages() {
-    let report = ResearchReport {
-        fetched_pages: vec![FetchResult::for_test(
-            "https://example.com".into(),
-            "# Example Page\n\n## Section\n\nSome content here.".into(),
-            false,
-        )],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "test");
-    assert!(text.contains("Fetched Pages"));
-    assert!(text.contains("### https://example.com"));
-    assert!(text.contains("Some content here."));
-    assert!(
-        text.contains("#### Example Page"),
-        "h1 should be shifted to h4, got:\n{text}"
-    );
-    assert!(
-        text.contains("##### Section"),
-        "h2 should be shifted to h5, got:\n{text}"
-    );
+    let body = "# Example Page\n\n## Section\n\nSome content here.";
+    let text = report("test", vec![page("https://example.com", body)])
+        .render()
+        .0;
+    assert!(text.contains("## Fetched Pages\n\n### https://example.com\n\n#### Example Page\n\n##### Section\n\nSome content here."), "{text}");
 }
 
-/// [T-SE011] Two pages with one uncertainty flag produce exactly one decode note.
+/// [T-SE011] [T-F070] A flagged page contributes one inline note and one envelope reason.
 #[test]
 fn format_report_prepends_decode_uncertain_note() {
-    let report = ResearchReport {
-        fetched_pages: vec![
-            FetchResult::for_test(
-                "https://clean.example".into(),
-                "Readable content.".into(),
-                false,
-            ),
-            FetchResult::for_test(
-                "https://garbled.example".into(),
-                "Best-effort body.".into(),
-                false,
-            )
-            .with_decode_uncertain(true),
-        ],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "test");
-    let note = fetch::converter::DECODE_UNCERTAIN_NOTE.trim_end();
-    assert!(
-        text.contains(note),
-        "uncertain page must carry the encoding note, got:\n{text}"
-    );
-    assert_eq!(
-        text.matches(note).count(),
-        1,
-        "only the flagged page gets the note, not the clean one, got:\n{text}"
-    );
+    let note = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
+    for (query, clean, uncertain) in [
+        ("test", "Readable content.", "Best-effort body."),
+        ("", "Readable.", "Best-effort."),
+    ] {
+        let pages = vec![
+            page("https://clean.example", clean),
+            page("https://garbled.example", uncertain).with_decode_uncertain(true),
+        ];
+        let (text, degradation) = report(query, pages).render();
+        assert_eq!(text.matches(note).count(), 1, "{text}");
+        assert!(
+            text.contains(&format!(
+                "### https://garbled.example\n\n{note}\n\n{uncertain}"
+            )),
+            "{text}"
+        );
+        let (notes, reasons) = degradation.into_parts();
+        assert_eq!(reasons, [DegradedReason::DecodeUncertain]);
+        assert_eq!(
+            notes,
+            [
+                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled."
+            ]
+        );
+    }
 }
 
-/// [T-SE005] format_report truncates long pages with a byte-count note
+/// [T-SE005] The truncation note reports both byte counts.
 #[test]
 fn format_report_truncates_long_pages() {
     let total = MAX_PAGE_BYTES + 2_000;
-    let long_content = "x".repeat(total);
-    let report = ResearchReport {
-        fetched_pages: vec![FetchResult::for_test(
-            "https://long.com".into(),
-            long_content,
-            false,
-        )],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "test");
+    let pages = vec![page("https://long.com", "x".repeat(total))];
+    let text = report("test", pages).render().0;
     assert!(
         text.contains(&format!(
             "(truncated: showing {MAX_PAGE_BYTES} / {total} bytes)"
         )),
-        "should show exact byte counts, got:\n{text}"
+        "{text}"
     );
-}
-
-/// [T-SE007]
-#[test]
-fn format_report_sanitizes_query_newlines() {
-    let report = ResearchReport::default();
-
-    let text = format_report(&report, "line1\nline2");
-    assert!(text.contains("# Research: line1 line2"));
-    assert!(!text.contains("# Research: line1\n"));
 }
 
 /// [T-SE015] Research timeouts must not repeat the error prefix.
@@ -192,9 +161,12 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     )];
     let (cancel, _) = watch::channel(false);
 
-    let (pages, failed) = fetch_sources(
+    let report = SearchResults {
+        query: "q",
+        sources,
+    }
+    .fetch_pages(
         &http,
-        &sources,
         1,
         &EgressMode::Direct,
         resolver,
@@ -203,12 +175,11 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     )
     .await;
 
-    assert!(pages.is_empty(), "the slow source must not land in pages");
-    let reason = &failed.first().expect("the slow source must fail").reason;
+    assert!(report.fetched_pages.is_empty());
+    assert_eq!(report.failed_urls.len(), 1);
     assert_eq!(
-        reason.matches("timed out").count(),
-        1,
-        "failed_urls[].reason should state the timeout once, got: {reason}"
+        report.failed_urls[0].reason,
+        "fetch timed out: no response within 1s"
     );
 }
 
@@ -219,22 +190,15 @@ async fn source_fetch_timeout_states_the_timeout_once() {
 fn combined_research_output_keeps_each_pages_code_fences_independent() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
-    let page1 = FetchResult::for_test(
-        "https://page1.example".into(),
-        "intro\n\n```\nfence one\n```\n\nmiddle\n\n```\nfence two\n```\n".into(),
-        false,
+    let page1 = page(
+        "https://page1.example",
+        "intro\n\n```\nfence one\n```\n\nmiddle\n\n```\nfence two\n```\n",
     );
-    let page2 = FetchResult::for_test(
-        "https://page2.example".into(),
-        "intro\n\n```\nfence three\n```\n\nmiddle\n\n```\nfence four\n```\n".into(),
-        false,
+    let page2 = page(
+        "https://page2.example",
+        "intro\n\n```\nfence three\n```\n\nmiddle\n\n```\nfence four\n```\n",
     );
-    let report = ResearchReport {
-        fetched_pages: vec![page1, page2],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "q");
+    let text = report("q", vec![page1, page2]).render().0;
 
     let mut code_blocks = Vec::new();
     let mut headings = Vec::new();
@@ -280,17 +244,11 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
 /// [T-SE020] Preserve a heading inside a wider fence and shift the one after it.
 #[test]
 fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
-    let page = FetchResult::for_test(
-        "https://page1.example".into(),
-        "````\n```\n## Not a heading\n````\n\n## After\n".into(),
-        false,
+    let page = page(
+        "https://page1.example",
+        "````\n```\n## Not a heading\n````\n\n## After\n",
     );
-    let report = ResearchReport {
-        fetched_pages: vec![page],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "q");
+    let text = report("q", vec![page]).render().0;
 
     assert!(
         text.contains("````\n```\n## Not a heading\n````"),
@@ -311,13 +269,8 @@ fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
 fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_longer_fence() {
     let filler = "y".repeat(80) + "\n";
     let markdown = format!("````\n---\nevil: true\n```\n{}", filler.repeat(60));
-    let page = FetchResult::for_test("https://page1.example".into(), markdown, false);
-    let report = ResearchReport {
-        fetched_pages: vec![page],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "q");
+    let page = page("https://page1.example", markdown);
+    let text = report("q", vec![page]).render().0;
 
     assert!(
         text.contains("(truncated: showing"),
@@ -336,15 +289,12 @@ fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_l
 /// a link target where `|` could safely remain unescaped.
 #[test]
 fn failed_url_line_escapes_url_and_reason_alike() {
-    let report = ResearchReport {
-        failed_urls: vec![FailedUrl {
-            url: "https://example.com/a|b".into(),
-            reason: "gateway said a|b".into(),
-        }],
-        ..Default::default()
-    };
-
-    let text = format_report(&report, "q");
+    let mut report = report("q", vec![]);
+    report.failed_urls.push(FailedUrl {
+        url: "https://example.com/a|b".into(),
+        reason: "gateway said a|b".into(),
+    });
+    let text = report.render().0;
     let line = text
         .lines()
         .find(|l| l.starts_with("- https"))
@@ -371,18 +321,22 @@ fn truncated_fences_keep_research_sections_independent() {
             "{opening}\n{decoy}\n---\n...\n{}\n{closing}\n",
             "let x = 1;\n".repeat(600)
         );
-        let report = ResearchReport {
-            fetched_pages: vec![
-                FetchResult::for_test("https://first.example".into(), body, false),
-                FetchResult::for_test("https://second.example".into(), "Second body".into(), false),
+        let mut report = report(
+            "q",
+            vec![
+                page("https://first.example", body),
+                page("https://second.example", "Second body"),
             ],
-            failed_urls: vec![FailedUrl {
-                url: "https://failed.example".into(),
-                reason: "failed".into(),
-            }],
-            sources: vec![make_source("https://source.example", "Source")],
-        };
-        let output = format_report(&report, "q");
+        );
+        report.failed_urls.push(FailedUrl {
+            url: "https://failed.example".into(),
+            reason: "failed".into(),
+        });
+        report
+            .search
+            .sources
+            .push(make_source("https://source.example", "Source"));
+        let output = report.render().0;
         assert!(output.contains("(truncated: showing"));
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
         assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
@@ -392,15 +346,16 @@ fn truncated_fences_keep_research_sections_independent() {
 /// [T-SE021] Research must not reinterpret plain-text headings or consume blank lines.
 #[test]
 fn format_report_preserves_plain_text_literals() {
-    let report = ResearchReport {
-        fetched_pages: vec![fetch::converter::plain_text_result(
+    let text = report(
+        "test",
+        vec![fetch::converter::plain_text_result(
             "Title\n=====\n# comment\nbody\n\n",
             "https://example.com".into(),
             false,
         )],
-        ..Default::default()
-    };
-    let text = format_report(&report, "test");
+    )
+    .render()
+    .0;
     assert!(
         text.contains("---\n---\n\nTitle\n=====\n# comment\nbody\n\n\n\n## Sources"),
         "{text}"

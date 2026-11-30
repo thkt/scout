@@ -7,19 +7,17 @@ pub(crate) mod types;
 use std::fmt;
 use std::sync::Arc;
 
-use reqwest::Client;
 use reqwest::header::HeaderMap;
+use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
-use crate::body_limit::{MAX_ERROR_BODY_BYTES, read_body_capped, read_body_snippet};
+use crate::body_limit::{read_body_capped, read_error_text};
 use crate::clock::{Clock, SystemClock};
-use crate::redacted::{Redacted, validate_https};
+use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_after_within_cap, retry_with_rate_limit};
-use crate::rng::{FastrandRng, Rng};
-use crate::token_source::TokenSource;
+use crate::retry::{parse_retry_after, retry_with_rate_limit};
 
 use helpers::encode_path;
 pub(crate) use helpers::{
@@ -56,31 +54,17 @@ const MAX_GITHUB_RESPONSE_BYTES: usize = 10_000_000;
 pub(crate) struct GitHubClient {
     http: Client,
     token: Option<Redacted>,
-    base_url: String,
+    /// Parsed once when the client is built; every request starts from a
+    /// clone of it.
+    base_url: Url,
     max_retries: u32,
     /// Wall-clock source for `secs_until_ratelimit_reset`. Set at construction
     /// and read on every retry; defaults to `SystemClock`.
     clock: Arc<dyn Clock>,
-    /// Backoff jitter source handed to `retry_with_rate_limit` per attempt.
-    /// Set at construction; defaults to `FastrandRng`.
-    rng: Arc<dyn Rng>,
-    /// Test-only escape hatch for wiremock servers on `http://127.0.0.1`.
-    /// Production constructors leave this `false` so `request` always runs
-    /// `validate_https`; only `with_base_url` opts in.
-    #[cfg(test)]
-    skip_https_check: bool,
 }
 
 impl GitHubClient {
-    /// Production constructor parameterized by the `TokenSource`. `Scout`
-    /// picks `GhCliSource` by default; tests pick `StaticTokenSource(...)` to
-    /// avoid spawning `gh auth token`.
-    pub(crate) async fn from_env_with_source(
-        http: Client,
-        max_retries: u32,
-        source: &dyn TokenSource,
-    ) -> Self {
-        let token = source.fetch().await;
+    pub(crate) fn from_secret(http: Client, max_retries: u32, token: Option<Redacted>) -> Self {
         if token.is_some() {
             debug!("GitHub token configured");
         } else {
@@ -91,12 +75,9 @@ impl GitHubClient {
         Self {
             http,
             token,
-            base_url: API_BASE.to_owned(),
+            base_url: api_base(),
             max_retries,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            #[cfg(test)]
-            skip_https_check: false,
         }
     }
 
@@ -105,20 +86,17 @@ impl GitHubClient {
         Self {
             http,
             token: None,
-            base_url: base_url.to_owned(),
+            base_url: Url::parse(base_url).expect("test base URL must parse"),
             max_retries: DEFAULT_MAX_RETRIES,
             clock: Arc::new(SystemClock),
-            rng: Arc::new(FastrandRng),
-            skip_https_check: true,
         }
     }
 
-    /// Point a client built by `from_env_with_source` at a test server and keep
-    /// the token it resolved, so a test can see what the request carries.
+    /// Point a client built by `from_secret` at a test server and keep
+    /// its token, so a test can see what the request carries.
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.base_url = base_url.to_owned();
-        self.skip_https_check = true;
+        self.base_url = Url::parse(base_url).expect("test base URL must parse");
         self
     }
 
@@ -127,140 +105,84 @@ impl GitHubClient {
         self
     }
 
-    pub(crate) fn with_rng(mut self, rng: Arc<dyn Rng>) -> Self {
-        self.rng = rng;
-        self
-    }
-
-    /// Test-only override of the production HTTPS gate. See [`validate_https`].
-    fn should_check_https(&self) -> bool {
-        #[cfg(test)]
-        {
-            !self.skip_https_check
-        }
-        #[cfg(not(test))]
-        {
-            true
-        }
-    }
-
-    fn request(&self, path: &str) -> Result<reqwest::RequestBuilder, GitHubError> {
-        let url = format!("{}{path}", self.base_url);
-        if self.should_check_https() {
-            validate_https(&url, || GitHubError::InsecureUrl)?;
-        }
+    fn request(&self, path: &str) -> reqwest::RequestBuilder {
         let mut req = self
             .http
-            .get(&url)
+            .get(request_url(&self.base_url, path))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(ref token) = self.token {
             req = req.header("Authorization", format!("Bearer {}", token.expose()));
         }
-        Ok(req)
+        req
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
         retry_with_rate_limit(
             || self.get_json_once(path),
             self.max_retries,
-            is_retriable,
-            |e| match e {
-                GitHubError::RateLimited { retry_after } => *retry_after,
-                _ => None,
-            },
-            self.rng.as_ref(),
+            GitHubError::classify,
         )
         .await
     }
 
-    /// How long to wait before retrying a rate-limited response.
-    ///
-    /// GitHub states the wait two ways — `Retry-After` on some rate limits,
-    /// `x-ratelimit-reset` on others — and guarantees neither for a given
-    /// status, so both statuses consult both headers. `Retry-After` wins when
-    /// present: it is an explicit instruction, while the reset timestamp only
-    /// says when the window rolls over. Returning `None` leaves the caller on
-    /// jittered backoff.
-    fn rate_limit_delay(&self, headers: &HeaderMap) -> Option<u64> {
-        parse_retry_after(headers, self.clock.as_ref())
-            .or_else(|| secs_until_ratelimit_reset(headers, self.clock.as_ref()))
-    }
-
     async fn get_json_once<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
         debug!(path, "github API request");
-        let response = self.request(path)?.send().await?;
+        let response = self.request(path).send().await?;
         let status = response.status();
         debug!(path, status = %status, "github API response");
-        match status.as_u16() {
-            // Body capped at `MAX_GITHUB_RESPONSE_BYTES` to bound the memory an
-            // oversized response can consume. Splitting the read
-            // from the parse also separates failure modes: a transport drop is
-            // mapped to `Network` by `GitHubError::from` (→ retry loop), while a
-            // schema mismatch surfaces from `serde_json::from_slice` as terminal
-            // `Decode`.
-            200..=299 => {
-                let bytes = read_body_capped(
-                    response,
-                    MAX_GITHUB_RESPONSE_BYTES,
-                    || GitHubError::ResponseTooLarge,
-                    GitHubError::from,
-                )
-                .await?;
-                serde_json::from_slice(&bytes).map_err(|e| GitHubError::Decode(e.to_string()))
-            }
-            404 => Err(GitHubError::NotFound(path.to_owned())),
-            429 => {
-                let retry_after = self.rate_limit_delay(response.headers());
-                warn!(retry_after_secs = retry_after, "GitHub API rate limited");
-                Err(GitHubError::RateLimited { retry_after })
-            }
-            403 => {
-                // ADR-0004 Rule 1: 403 + missing `x-ratelimit-remaining` defaults to
-                // RateLimited (retry) because GitHub does not guarantee this header
-                // on all 403 responses (e.g., secondary rate limits). Only treat as
-                // Forbidden when the header is present, remaining > 0, and the
-                // response carries no `Retry-After` (genuine auth misconfig). A
-                // `Retry-After` is an instruction to retry, which a permission
-                // failure never carries.
-                let remaining = response
-                    .headers()
-                    .get("x-ratelimit-remaining")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok());
-                let retry_after_header = parse_retry_after(response.headers(), self.clock.as_ref());
-                match remaining {
-                    Some(r) if r > 0 && retry_after_header.is_none() => {
-                        // Bound diagnostic reads as well as successful payloads.
-                        let raw = read_body_snippet(response, MAX_ERROR_BODY_BYTES)
-                            .await
-                            .unwrap_or_default();
-                        let message = extract_error_message(&String::from_utf8_lossy(&raw));
-                        Err(GitHubError::Forbidden(message))
-                    }
-                    _ => {
-                        let retry_after = retry_after_header.or_else(|| {
-                            secs_until_ratelimit_reset(response.headers(), self.clock.as_ref())
-                        });
-                        warn!(
-                            retry_after_secs = retry_after,
-                            "GitHub 403 with Retry-After or without remaining quota, treating as RateLimited (ADR-0004)"
-                        );
-                        Err(GitHubError::RateLimited { retry_after })
-                    }
+
+        if status.is_success() {
+            let bytes = read_body_capped(
+                response,
+                MAX_GITHUB_RESPONSE_BYTES,
+                || GitHubError::ResponseTooLarge,
+                GitHubError::from,
+            )
+            .await?;
+            return serde_json::from_slice(&bytes).map_err(|e| GitHubError::Decode(e.to_string()));
+        }
+        if status == 404 {
+            return Err(GitHubError::NotFound(path.to_owned()));
+        }
+        if status == 403 || status == 429 {
+            let headers = response.headers();
+            let retry_after = parse_retry_after(headers, self.clock.as_ref());
+            // A 403 with quota left and no Retry-After is a permission failure.
+            if status == 429
+                || retry_after.is_some()
+                || header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0
+            {
+                let retry_after = retry_after
+                    .or_else(|| secs_until_ratelimit_reset(headers, self.clock.as_ref()));
+                if status == 429 {
+                    warn!(retry_after_secs = retry_after, "GitHub API rate limited");
+                } else {
+                    warn!(
+                        retry_after_secs = retry_after,
+                        "GitHub 403 with Retry-After or without remaining quota, treating as RateLimited (ADR-0004)"
+                    );
                 }
-            }
-            _ => {
-                let body = match read_body_snippet(response, MAX_ERROR_BODY_BYTES).await {
-                    Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
-                    Err(_) => format!("HTTP {status}"),
-                };
-                Err(GitHubError::Api {
-                    code: status.as_u16(),
-                    message: extract_error_message(&body),
-                })
+                return Err(GitHubError::RateLimited { retry_after });
             }
         }
+
+        let body = read_error_text(response).await.unwrap_or_else(|_| {
+            if status == 403 {
+                String::new()
+            } else {
+                format!("HTTP {status}")
+            }
+        });
+        let message = extract_error_message(&body);
+        Err(if status == 403 {
+            GitHubError::Forbidden(message)
+        } else {
+            GitHubError::Api {
+                code: status.as_u16(),
+                message,
+            }
+        })
     }
 
     pub(crate) async fn get_repo(&self, repo: RepoRef<'_>) -> Result<RepoInfo, GitHubError> {
@@ -384,6 +306,24 @@ impl fmt::Display for PerPage {
     }
 }
 
+/// `API_BASE` parsed. The literal is an `https` URL, which T-GHH032 pins.
+fn api_base() -> Url {
+    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
+}
+
+/// Appends `path_and_query` to the path of `base_url`, splitting at the first
+/// `?`. [`encode_path`] escapes `?` and `#` inside segments, so the first `?`
+/// is always the one the `get_*` format string wrote.
+fn request_url(base_url: &Url, path_and_query: &str) -> Url {
+    let (path, query) = path_and_query
+        .split_once('?')
+        .map_or((path_and_query, None), |(path, query)| (path, Some(query)));
+    let mut url = base_url.clone();
+    url.set_path(&format!("{}{path}", base_url.path().trim_end_matches('/')));
+    url.set_query(query);
+    url
+}
+
 fn extract_error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .inspect_err(
@@ -394,21 +334,12 @@ fn extract_error_message(body: &str) -> String {
         .unwrap_or_else(|| body.chars().take(200).collect())
 }
 
-/// `RateLimited` keeps its own arm rather than folding into the classify
-/// path: the cap check needs the raw `retry_after` value, which
-/// `classify()` does not carry through.
-fn is_retriable(e: &GitHubError) -> bool {
-    match e {
-        GitHubError::RateLimited { retry_after } => retry_after_within_cap(*retry_after),
-        _ => e.classify().kind.is_retryable(),
-    }
+fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
 }
 
 fn secs_until_ratelimit_reset(headers: &HeaderMap, clock: &dyn Clock) -> Option<u64> {
-    let reset_ts = headers
-        .get("x-ratelimit-reset")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())?;
+    let reset_ts = header_number(headers, "x-ratelimit-reset")?;
     Some(reset_ts.saturating_sub(clock.now_secs()))
 }
 

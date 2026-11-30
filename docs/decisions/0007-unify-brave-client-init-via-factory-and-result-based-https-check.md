@@ -90,3 +90,14 @@ rustls + self-signed cert across `brave/client.rs` (~8), `slack.rs` (~4), `githu
 ### Amended by DR-0039
 
 [DR-0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) replaces `BraveClient::from_env` and `from_env_with<F>` with `BraveClient::from_secret`, which takes the key that `src/secret_source.rs` resolved from the env var or the macOS Keychain. The env reader stays injectable there, so the test seam this record chose still holds. The HTTPS check is unchanged.
+
+### Amended 2026-11-30
+
+The first reassessment trigger was met: `BraveError::InsecureBaseUrl` did not fire on the production path for six months, because every production base URL is a constant `https://` literal. The HTTPS check now runs once at construction in all three clients instead of on every request.
+
+- `BraveClient` (`src/brave/client.rs`), `GitHubClient` (`src/github.rs`), and `SlackClient` (`src/slack/client.rs`) store `base_url` as a parsed `Url`. Each production constructor takes it from the file's `api_base`, which parses `API_BASE`. T-RC007, T-GHH032, and T-SK093 pin that each `API_BASE` parses to an `https` URL.
+- Requests build their URL from the stored `Url` through its infallible setters, so building a request URL cannot fail: `build_url` in `src/brave/client.rs`, `request_url` in `src/github.rs`, and `method_url` in `src/slack/client.rs`. T-BC030, T-GHH033, and T-SK094 pin the URLs they produce.
+- The per-request check is removed: `validate_https` (`src/redacted.rs`), each client's `should_check_https` and `skip_https_check`, and the variants `BraveError::InsecureBaseUrl`, `GitHubError::InsecureUrl`, and `SlackError::InsecureUrl`. `BraveError::ParseUrl` and `SlackError::ParseUrl` are removed as well, because no request produces a `url::ParseError`.
+- The test seam is the `#[cfg(test)]` constructors that retarget a client. `with_base_url` and `at_base_url` on all three clients accept any scheme, so wiremock servers on `http://127.0.0.1` keep working, and the bypass is fixed when the client is built rather than read from a flag on each request. `BraveClient::at_base_url_enforcing_https` returns `None` for a base that is not `https`; T-RC006 pins that a client retargeted at `http://` through it is refused.
+
+The second and third reassessment triggers describe the per-client `#[cfg(test)]` bool, which no longer exists.

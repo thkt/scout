@@ -2,32 +2,6 @@ use clap::{Args, Subcommand};
 
 use crate::search::Lang;
 
-use super::errors::ScoutError;
-
-pub(super) fn resolve_input(
-    value: Option<String>,
-    stdin: Option<&str>,
-    stdin_is_terminal: bool,
-    label: &str,
-    placeholder: &str,
-) -> Result<String, ScoutError> {
-    match value {
-        Some(v) if v != "-" => Ok(v),
-        None if stdin_is_terminal => Err(ScoutError::user_error(format!(
-            "missing {label}. Pass {placeholder}, pipe it via stdin, or use `-` to read stdin interactively"
-        ))),
-        _ => stdin
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                ScoutError::user_error(format!(
-                    "no {label} provided. Pass {placeholder}, pipe it via stdin, or use `-` to read stdin interactively"
-                ))
-            }),
-    }
-}
-
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Search the web using Brave Search API
@@ -212,66 +186,23 @@ pub(crate) struct RepoOverviewParams {
 mod tests {
     use std::{iter, mem};
 
-    use clap::Args;
+    use clap::{Parser, error::ErrorKind};
 
-    use super::resolve_input;
+    use crate::cli::Cli;
 
-    fn help_text<A: Args + Send + Sync + 'static>() -> String {
-        A::augment_args(clap::Command::new("test"))
-            .render_help()
-            .to_string()
-    }
-
-    fn assert_help_sections<A: Args + Send + Sync + 'static>(expected_env: Option<&str>) {
-        let help = help_text::<A>();
-        assert!(help.contains("Examples:"), "help missing Examples:");
-        if let Some(env_key) = expected_env {
-            assert!(help.contains(env_key), "help missing {env_key}");
-        }
-    }
-
-    /// [T-H001] search --help contains Examples: and Environment: sections
-    #[test]
-    fn search_help_contains_examples_and_environment() {
-        assert_help_sections::<super::SearchParams>(Some("BRAVE_SEARCH_API_KEY"));
-    }
-
-    /// [T-H002] Fetch help includes Examples and Environment, including
-    /// SLACK_TOKEN so a failed Slack fetch can be diagnosed from subcommand help.
-    #[test]
-    fn fetch_help_contains_examples_and_environment() {
-        assert_help_sections::<super::FetchParams>(Some("SLACK_TOKEN"));
-    }
-
-    /// [T-H003] research --help contains Examples: and Environment: sections
-    #[test]
-    fn research_help_contains_examples_and_environment() {
-        assert_help_sections::<super::ResearchParams>(Some("BRAVE_SEARCH_API_KEY"));
-    }
-
-    /// [T-H004]
-    #[test]
-    fn repo_tree_help_contains_examples_and_environment() {
-        assert_help_sections::<super::RepoTreeParams>(Some("GITHUB_TOKEN"));
-    }
-
-    /// [T-H005]
-    #[test]
-    fn repo_read_help_contains_examples_and_environment() {
-        assert_help_sections::<super::RepoReadParams>(Some("GITHUB_TOKEN"));
-    }
-
-    /// [T-H006] repo-overview --help contains Examples: and Environment: sections
-    #[test]
-    fn repo_overview_help_contains_examples_and_environment() {
-        assert_help_sections::<super::RepoOverviewParams>(Some("GITHUB_TOKEN"));
+    fn help_text(name: &str) -> String {
+        let help = Cli::try_parse_from(["scout", name, "--help"])
+            .err()
+            .expect("--help should display the subcommand help");
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}: {help}");
+        help.to_string()
     }
 
     /// [T-H012] repo-tree --help states that --pattern matches the whole
     /// repo-relative path
     #[test]
     fn repo_tree_help_states_pattern_matches_the_repo_relative_path() {
-        let help = help_text::<super::RepoTreeParams>();
+        let help = help_text("repo-tree");
         assert!(
             help.contains("repo-relative path"),
             "--pattern help must say the glob matches the repo-relative path:\n{help}"
@@ -286,7 +217,7 @@ mod tests {
     /// absence of pagination
     #[test]
     fn repo_overview_help_states_item_caps_and_no_pagination() {
-        let help = help_text::<super::RepoOverviewParams>();
+        let help = help_text("repo-overview");
         for expected in [
             "5 open issues",
             "5 open pull requests",
@@ -296,33 +227,6 @@ mod tests {
             assert!(
                 help.contains(expected),
                 "repo-overview help must state {expected:?}:\n{help}"
-            );
-        }
-    }
-
-    /// [T-H009] stdin-supporting subcommand help contains stdin usage examples
-    #[test]
-    fn subcommand_help_contains_stdin_examples() {
-        let cases: &[(&str, &str)] = &[
-            ("search", "| scout search"),
-            ("fetch", "| scout fetch"),
-            ("research", "| scout research"),
-            ("repo-tree", "| scout repo-tree"),
-            ("repo-read", "| scout repo-read"),
-            ("repo-overview", "| scout repo-overview"),
-        ];
-        let helps = [
-            help_text::<super::SearchParams>(),
-            help_text::<super::FetchParams>(),
-            help_text::<super::ResearchParams>(),
-            help_text::<super::RepoTreeParams>(),
-            help_text::<super::RepoReadParams>(),
-            help_text::<super::RepoOverviewParams>(),
-        ];
-        for ((name, pattern), help) in cases.iter().zip(helps.iter()) {
-            assert!(
-                help.contains(pattern),
-                "{name} help missing stdin example '{pattern}'"
             );
         }
     }
@@ -365,40 +269,42 @@ mod tests {
             .collect()
     }
 
-    /// [T-H011] every example printed in a subcommand's help parses
-    ///
-    /// The other help tests assert that an `Examples:` block exists, not that
-    /// what it shows works — a renamed flag or a mistyped subcommand left them
-    /// all passing while the help told an agent to run something that exits 64.
-    /// Parsing is the whole check: it needs no network, and the examples carry
-    /// no shell syntax beyond quoting.
+    /// [T-H009] [T-H011] Each subcommand documents its
+    /// environment and piped usage. Every printed example parses with the real CLI.
     #[test]
     fn help_examples_parse() {
-        use clap::Parser;
-
-        #[derive(Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            cmd: super::Command,
-        }
-
-        let helps = [
-            help_text::<super::SearchParams>(),
-            help_text::<super::FetchParams>(),
-            help_text::<super::ResearchParams>(),
-            help_text::<super::RepoTreeParams>(),
-            help_text::<super::RepoReadParams>(),
-            help_text::<super::RepoOverviewParams>(),
-        ];
-
         let mut checked = 0;
-        for help in &helps {
-            for argv in example_argvs(help) {
-                let full: Vec<String> = iter::once("scout".to_owned())
-                    .chain(argv.iter().cloned())
-                    .collect();
+        for (name, env_key) in [
+            // [T-H001]
+            ("search", "BRAVE_SEARCH_API_KEY"),
+            // [T-H002]
+            ("fetch", "SLACK_TOKEN"),
+            // [T-H003]
+            ("research", "BRAVE_SEARCH_API_KEY"),
+            // [T-H004]
+            ("repo-tree", "GITHUB_TOKEN"),
+            // [T-H005]
+            ("repo-read", "GITHUB_TOKEN"),
+            // [T-H006]
+            ("repo-overview", "GITHUB_TOKEN"),
+        ] {
+            let help = help_text(name);
+            for required in ["Examples:", "Environment:", env_key] {
+                assert!(help.contains(required), "{name} help missing {required}");
+            }
+            assert!(
+                help.contains(&format!("| scout {name}")),
+                "{name} help missing stdin example"
+            );
+            let examples = example_argvs(&help);
+            assert!(
+                !examples.is_empty(),
+                "{name} help has no parseable examples"
+            );
+            for argv in examples {
+                let full = iter::once("scout").chain(argv.iter().map(String::as_str));
                 assert!(
-                    Cli::try_parse_from(&full).is_ok(),
+                    Cli::try_parse_from(full).is_ok(),
                     "help shows an example that does not parse: scout {}",
                     argv.join(" ")
                 );
@@ -416,14 +322,6 @@ mod tests {
     /// [T-P001] research --depth accepts valid range 1..=10 and rejects out-of-range
     #[test]
     fn research_depth_valid_range() {
-        use clap::Parser;
-
-        #[derive(Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            cmd: super::Command,
-        }
-
         for val in ["1", "3", "10"] {
             let result = Cli::try_parse_from(["scout", "research", "test query", "--depth", val]);
             assert!(result.is_ok(), "depth={val} should be accepted");
@@ -437,110 +335,11 @@ mod tests {
     /// [T-S001]
     #[test]
     fn optional_positional_is_none_when_omitted() {
-        use clap::Parser;
-
-        #[derive(Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            cmd: super::Command,
-        }
-
         let cli = Cli::try_parse_from(["scout", "search"])
             .expect("parse should succeed with query omitted");
         assert!(
-            matches!(cli.cmd, super::Command::Search(ref p) if p.query.is_none()),
+            matches!(cli.command, super::Command::Search(ref p) if p.query.is_none()),
             "`scout search` must parse as the search command with no query"
         );
-    }
-
-    /// [T-S002] ARG wins over piped stdin when both are present
-    #[test]
-    fn arg_wins_over_stdin() {
-        let result = resolve_input(
-            Some("from_arg".into()),
-            Some("from_stdin"),
-            false,
-            "query",
-            "<QUERY>",
-        );
-        assert_eq!(result.unwrap(), "from_arg");
-    }
-
-    /// [T-S003]
-    #[test]
-    fn stdin_used_when_arg_omitted_and_piped() {
-        let result = resolve_input(None, Some("from_stdin"), false, "query", "<QUERY>");
-        assert_eq!(result.unwrap(), "from_stdin");
-    }
-
-    /// [T-S004] `-` reads from stdin even when terminal
-    #[test]
-    fn dash_reads_from_stdin() {
-        let result = resolve_input(
-            Some("-".into()),
-            Some("from_stdin"),
-            true, // terminal
-            "query",
-            "<QUERY>",
-        );
-        assert_eq!(result.unwrap(), "from_stdin");
-    }
-
-    /// [T-S005] terminal + no arg → fail-fast error with canonical message
-    #[test]
-    fn terminal_no_arg_returns_fail_fast_error() {
-        let result = resolve_input(None, None, true, "query", "<QUERY>");
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("missing query"),
-            "error should contain 'missing query', got: {err}"
-        );
-        assert!(
-            err.contains("Pass <QUERY>"),
-            "error should contain placeholder, got: {err}"
-        );
-        assert!(
-            err.contains("pipe it via stdin"),
-            "error should suggest stdin, got: {err}"
-        );
-        assert!(
-            err.contains("`-`"),
-            "error should mention `-` for interactive stdin, got: {err}"
-        );
-    }
-
-    /// [T-S006] empty stdin → error with "no X provided" canonical message
-    #[test]
-    fn empty_stdin_returns_no_provided_error() {
-        let result = resolve_input(None, Some("   "), false, "query", "<QUERY>");
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("no query provided"),
-            "error should contain 'no query provided', got: {err}"
-        );
-    }
-
-    /// [T-S007] `-` with empty stdin → same "no X provided" error
-    #[test]
-    fn dash_with_empty_stdin_returns_error() {
-        let result = resolve_input(Some("-".into()), Some(""), true, "url", "<URL>");
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("no url provided"),
-            "error should contain 'no url provided', got: {err}"
-        );
-    }
-
-    /// [T-S008]
-    #[test]
-    fn stdin_content_is_trimmed() {
-        let result = resolve_input(
-            None,
-            Some("  facebook/react\n"),
-            false,
-            "repository",
-            "<OWNER/REPO>",
-        );
-        assert_eq!(result.unwrap(), "facebook/react");
     }
 }

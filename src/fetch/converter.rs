@@ -52,6 +52,16 @@ impl FetchResult {
         self.decode_uncertain
     }
 
+    /// Both Markdown callers report raw fallback before decoding uncertainty.
+    pub(crate) fn push_markdown_notes(&self, out: &mut String) {
+        if self.used_raw_fallback {
+            out.push_str(RAW_FALLBACK_NOTE);
+        }
+        if self.decode_uncertain {
+            out.push_str(DECODE_UNCERTAIN_NOTE);
+        }
+    }
+
     /// Test-only constructor. Production uses the media-specific constructors.
     #[cfg(test)]
     pub(crate) fn for_test(url: String, markdown: String, used_raw_fallback: bool) -> Self {
@@ -72,22 +82,37 @@ impl FetchResult {
     }
 }
 
-pub(crate) const RAW_FALLBACK_NOTE: &str =
+const RAW_FALLBACK_NOTE: &str =
     "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
 
-pub(crate) const DECODE_UNCERTAIN_NOTE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
+const DECODE_UNCERTAIN_NOTE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
 
 pub(super) fn to_fetch_result(
     article: &ExtractedArticle,
+    endpoint: Option<&str>,
     url: String,
     decode_uncertain: bool,
 ) -> FetchResult {
-    let markdown = html::convert(&article.content_html);
-    let output = format_with_frontmatter(article, &markdown);
+    let mut fields = String::new();
+
+    for (key, value) in [
+        ("title", &article.title),
+        ("author", &article.byline),
+        ("date", &article.published_time),
+    ] {
+        if let Some(value) = value {
+            write_yaml_str(&mut fields, key, value);
+        }
+    }
+    if let Some(endpoint) = endpoint {
+        fields.push_str("agent:\n");
+        write_yaml_str_whole(&mut fields, "  endpoint", endpoint);
+        write_yaml_str_whole(&mut fields, "  method", "GET");
+    }
 
     FetchResult {
         url,
-        markdown: output,
+        markdown: format_body(&fields, &html::convert(&article.content_html)),
         is_plain_text: false,
         used_raw_fallback: article.extraction == Extraction::RawFallback,
         decode_uncertain,
@@ -107,28 +132,6 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
     }
 }
 
-/// Always emit frontmatter, including when metadata is absent.
-fn format_with_frontmatter(article: &ExtractedArticle, markdown: &str) -> String {
-    let mut fields = String::new();
-
-    if let Some(title) = &article.title {
-        write_yaml_str(&mut fields, "title", title);
-    }
-    if let Some(author) = &article.byline {
-        write_yaml_str(&mut fields, "author", author);
-    }
-    if let Some(date) = &article.published_time {
-        write_yaml_str(&mut fields, "date", date);
-    }
-    if let Some(endpoint) = &article.agent_search_endpoint {
-        fields.push_str("agent:\n");
-        write_yaml_str_whole(&mut fields, "  endpoint", endpoint);
-        write_yaml_str_whole(&mut fields, "  method", "GET");
-    }
-
-    format_body(&fields, markdown)
-}
-
 fn format_body(fields: &str, markdown: &str) -> String {
     // YAML reads a lone CR as a line break, while the marker scan splits on LF
     // only, so every line ending becomes LF first.
@@ -140,11 +143,7 @@ fn format_body(fields: &str, markdown: &str) -> String {
     // Neutralize untrusted YAML boundaries; only closed fences preserve literal markers.
     let body = neutralize_yaml_markers_outside_fences(&markdown);
 
-    let mut fm = String::from("---\n");
-    fm.push_str(fields);
-    fm.push_str("---\n\n");
-    fm.push_str(&body);
-    fm
+    format!("---\n{fields}---\n\n{body}")
 }
 
 #[cfg(test)]
