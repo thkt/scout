@@ -1,11 +1,3 @@
-//! Slack message permalink parsing.
-
-/// Parsed Slack message URL. [`parse_slack_url`] is the only path that
-/// production code constructs one through, and it establishes the shape the
-/// accessors below promise: non-empty workspace and channel, and a ts of
-/// `<digits>.<6 digits>`. Fields are `pub(in crate::slack)` rather than private
-/// so test fixtures under [`crate::slack`] can build one directly — a fixture's
-/// values then carry that shape by the author's care, not the parser's.
 #[derive(Debug, Clone)]
 pub(crate) struct SlackUrl {
     pub(in crate::slack) workspace: String,
@@ -29,9 +21,6 @@ impl SlackUrl {
     }
 }
 
-/// Parse a Slack message URL into its components.
-///
-/// Accepts `https://{workspace}.slack.com/archives/{channel}/p{ts_raw}[?thread_ts=…]`.
 pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
     let parsed = url::Url::parse(url).ok()?;
     let workspace = parsed.host_str()?.strip_suffix(".slack.com")?;
@@ -44,19 +33,13 @@ pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
         return None;
     }
 
-    // Checked like `workspace` above: `/archives//p…` parses into three segments
-    // with an empty middle one, and an empty channel reaches the Slack API only
-    // to come back a 400.
     if segments[1].is_empty() {
         return None;
     }
     let channel = segments[1].to_owned();
 
-    // Slack timestamps: p{epoch_secs}{6-digit micros} → "{epoch_secs}.{micros}"
     const TS_MICROS_DIGITS: usize = 6;
     let ts_raw = segments[2].strip_prefix('p')?;
-    // A length-only check would accept pabcdefgh. Reject it as a non-permalink
-    // so callers can fall back to ordinary fetch instead of sending a bogus ts.
     if ts_raw.len() <= TS_MICROS_DIGITS || !ts_raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

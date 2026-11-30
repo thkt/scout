@@ -5,41 +5,29 @@ use tracing::debug;
 use super::GitHubError;
 use crate::charset::{Detection, detect};
 
-/// How the encoding was determined.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) enum DetectionSource {
-    /// User supplied `--encoding <label>`.
     Explicit,
-    /// Byte-order mark found at the start of the content.
     Bom,
-    /// chardetng auto-detected the encoding.
     Detected,
 }
 
-/// Result of decoding raw bytes into Unicode text.
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct DecodeResult {
     pub(crate) text: String,
-    /// The encoding label in lowercase (e.g. "shift_jis", "utf-8").
     pub(crate) encoding: String,
     pub(crate) source: DetectionSource,
 }
 
-/// Decode a base64-encoded string into raw bytes.
-///
-/// Encoding detection is handled separately by `decode_bytes`.
 pub(super) fn decode_base64(encoded: &str) -> Result<Vec<u8>, GitHubError> {
-    // GitHub inserts base64 line breaks; STANDARD rejects whitespace.
-    // Use one short-lived buffer on this network-bound path instead of a streaming decoder.
-    let clean: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    let without_whitespace: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
     STANDARD
-        .decode(&clean)
+        .decode(&without_whitespace)
         .map_err(|e| GitHubError::Decode(e.to_string()))
 }
 
-/// An explicit label or BOM is authoritative. Only undeclared text is guessed.
 pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
     let (encoding, text, source) = if let Some(label) = hint {
         let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
@@ -78,7 +66,6 @@ pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeRes
         match detect(bytes) {
             Detection::Decoded(encoding, text) => (encoding, text, DetectionSource::Detected),
             failure => {
-                // Suggest an untried guess, never one that produced replacement characters.
                 let retry = if let Detection::Untrusted(encoding) = failure {
                     format!(
                         "Retry with --encoding {}. ",

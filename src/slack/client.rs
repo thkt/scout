@@ -1,7 +1,3 @@
-//! Slack Web API client: token-bearing HTTP, retry/rate-limit handling, and
-//! thread fetch + message resolution orchestration. Wire-format response
-//! structs are defined directly above the method that deserializes into them.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -27,17 +23,12 @@ use super::{
 struct FetchedThread {
     messages: Vec<Message>,
     is_thread: bool,
-    /// Set when `fetch_replies` stopped while Slack still advertised more
-    /// replies, so the thread is missing replies past that point.
     truncated: Option<Truncation>,
 }
 
-/// Why `fetch_replies` stopped before Slack's last page of replies.
 #[derive(Clone, Copy)]
 enum Truncation {
-    /// Paging reached `SLACK_MAX_REPLY_PAGES` with another page advertised.
     PageCap,
-    /// Slack sent `has_more: true` without a non-empty `next_cursor`.
     MissingCursor,
 }
 
@@ -63,7 +54,6 @@ impl Truncation {
     }
 }
 
-/// A target verified before enrichment, with its remaining thread context.
 struct ResolvedThread {
     target: ResolvedMessage,
     replies: Vec<ResolvedMessage>,
@@ -71,7 +61,6 @@ struct ResolvedThread {
     user_lookup_failed: bool,
 }
 
-/// Resolved Markdown and the ordered reasons that identify partial Slack data.
 pub(crate) struct SlackFetchOutcome {
     pub(crate) markdown: String,
     pub(crate) degradation: Degradation,
@@ -80,47 +69,23 @@ pub(crate) struct SlackFetchOutcome {
 pub(crate) struct SlackClient {
     http: Client,
     token: Redacted,
-    /// Parsed once when the client is built; every request starts from a
-    /// clone of it.
     base_url: Url,
     max_retries: u32,
-    /// Wall-clock source for `parse_retry_after`. Set at construction and
-    /// read on every Slack 429; defaults to `SystemClock`. Mirrors
-    /// `GitHubClient`'s injection seam.
     clock: Arc<dyn Clock>,
 }
 
 const API_BASE: &str = "https://slack.com/api";
-/// Env var, and Keychain service on macOS, that holds the Slack user token.
 pub(crate) const TOKEN_VAR: &str = "SLACK_TOKEN";
 
-/// Slack User OAuth token strings begin with `xoxp-`; bot (`xoxb-`), app-level
-/// (`xapp-`), workflow (`xwfp-`), and config tokens do not. scout requires a
-/// user token so the channels, threads, and users it resolves match the human's
-/// own workspace visibility (a bot token only sees channels its app was added
-/// to). `from_secret` rejects any other prefix up front instead of letting it
-/// fail later with an opaque API error. Verified against
-/// <https://api.slack.com/concepts/token-types#user> (2026-06).
+// source: https://api.slack.com/concepts/token-types#user
 const USER_TOKEN_PREFIX: &str = "xoxp-";
 
-/// Cap for `conversations.replies` page size. Slack's default is undocumented
-/// and threads can grow into the thousands on incident channels; making the
-/// limit explicit bounds the JSON payload that `api_get_once` buffers in
-/// memory.
 const SLACK_REPLIES_LIMIT: &str = "200";
 
-/// Limit concurrent `users.info` lookups instead of starting all at once.
-/// This does not enforce a per-minute request rate.
 const SLACK_USERS_CONCURRENCY: usize = 5;
 
-/// Upper bound on `conversations.replies` pages fetched per thread. At
-/// `SLACK_REPLIES_LIMIT` (200) messages per page this covers threads up to
-/// ~10k replies; the cap bounds traffic even if Slack keeps returning cursors.
 const SLACK_MAX_REPLY_PAGES: usize = 50;
 
-/// Upper bound on distinct users looked up across the fetched messages.
-/// Authors take priority over mentions. Beyond the cap an author keeps its
-/// user ID and a mention renders as `@label` or `@UID`.
 const SLACK_MAX_USER_LOOKUPS: usize = 50;
 
 impl SlackClient {
@@ -134,9 +99,6 @@ impl SlackClient {
         }
     }
 
-    /// Builds the client from the token a [`crate::secret_source::SecretSource`]
-    /// resolved for [`TOKEN_VAR`], whether it came from the env var or the
-    /// Keychain. Mirrors [`crate::brave::client::BraveClient::from_secret`].
     pub(crate) fn from_secret(
         http: Client,
         max_retries: u32,
@@ -205,10 +167,6 @@ impl SlackClient {
             return Err(rate_limited());
         }
 
-        // Slack reports its own failures as `error` strings inside a 200 body, so
-        // any other non-2xx came from something between scout and Slack. Its body
-        // is not an API envelope, and letting it reach the JSON parse turns a
-        // gateway hiccup into Decode -> Internal(70), which never retries.
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             warn!(status, "Slack API returned a non-success status");
@@ -226,15 +184,10 @@ impl SlackClient {
             SlackError::from,
         )
         .await?;
-        // Schema fail → Decode (terminal); transport drop already mapped to
-        // Network by the closure above.
         let body: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| SlackError::Decode(e.to_string()))?;
 
         if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-            // ok:false with a missing `error` field is a Slack API contract
-            // violation, not a user-fixable failure — route through Decode so
-            // it classifies as Internal(70) rather than UsageError.
             let Some(error) = body.get("error").and_then(|v| v.as_str()) else {
                 return Err(SlackError::Decode(
                     "Slack response had `ok: false` without an `error` field".into(),
@@ -252,14 +205,10 @@ impl SlackClient {
     }
 }
 
-/// `API_BASE` parsed. The literal is an `https` URL, which
-/// `constructor_tests::production_base_url_is_https` pins.
 fn api_base() -> Url {
     Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
-/// Appends `/{method}` to the path of `base_url` and each of `params` as a
-/// query pair. With no params the URL carries no `?`.
 fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
     let mut url = base_url.clone();
     url.set_path(&format!(
@@ -283,11 +232,6 @@ struct ChannelInfo {
 }
 
 impl SlackClient {
-    /// Calls `api_get_once`, not `api_get`: the error is discarded for a raw-ID
-    /// fallback, so a retry only re-fetches what this drops. A long
-    /// `Retry-After` here additionally stalls the `tokio::try_join!` in
-    /// `fetch_message` and can spend the caller's 60s budget on its own,
-    /// turning a raw channel label into an exit 124.
     async fn resolve_channel(&self, id: &str) -> (String, bool) {
         match self
             .api_get_once::<ChannelBody>("conversations.info", &[("channel", id)])
@@ -328,10 +272,6 @@ struct Profile {
 }
 
 impl SlackClient {
-    /// Calls `api_get_once` for the reason given on `resolve_channel`; what
-    /// differs here is volume. `SLACK_MAX_USER_LOOKUPS` (50) failing lookups
-    /// at `1 + DEFAULT_MAX_RETRIES` requests each spend 150 requests of the
-    /// per-minute budget instead of 50, all of them discarded.
     async fn fetch_user_name(&self, id: &str) -> (String, bool) {
         match self
             .api_get_once::<UserBody>("users.info", &[("user", id)])
@@ -357,8 +297,6 @@ impl SlackClient {
         }
     }
 
-    /// Bound concurrent lookups with `buffer_unordered`; each completion can
-    /// start another lookup, so the cap does not enforce a request rate.
     async fn prefetch_users(&self, ids: HashSet<String>) -> (HashMap<String, String>, bool) {
         let mut lookups_failed = false;
         let names = stream::iter(ids)
@@ -386,14 +324,9 @@ struct MessagesBody {
     response_metadata: Option<ResponseMetadata>,
 }
 
-/// What a page of `conversations.replies` says about the page after it.
 enum ReplyPage {
-    /// `has_more` is false: this is the last page.
     Last,
-    /// `has_more` is true and `next_cursor` names the following page.
     Next(String),
-    /// `has_more` is true but `next_cursor` is missing or empty, so the
-    /// following page cannot be requested.
     MoreWithoutCursor,
 }
 
@@ -418,22 +351,13 @@ struct ResponseMetadata {
 }
 
 impl SlackClient {
-    /// Fetch every reply in a thread, following `response_metadata.next_cursor`
-    /// across pages up to `SLACK_MAX_REPLY_PAGES`. Without this loop a target
-    /// message past the first `SLACK_REPLIES_LIMIT` page is silently dropped and
-    /// surfaces as "not found".
-    /// Returns the fetched replies paired with the reason paging stopped early,
-    /// or `None` when it ran out of pages naturally.
     async fn fetch_replies(
         &self,
         channel: &str,
         ts: &str,
     ) -> Result<(Vec<Message>, Option<Truncation>), SlackError> {
         let mut messages = Vec::new();
-        // conversations.replies is observed to repeat the thread parent as
-        // messages[0] on each page; the official reference is silent, so dedup
-        // by ts defensively. Safe because ts is unique per message in a channel.
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
         for _ in 0..SLACK_MAX_REPLY_PAGES {
             let body: MessagesBody = {
@@ -449,9 +373,8 @@ impl SlackClient {
             };
             let page = body.reply_page();
             for msg in body.messages {
-                // A message with no ts cannot be deduped; keep it as-is.
                 match &msg.ts {
-                    Some(t) if !seen.insert(t.clone()) => continue,
+                    Some(t) if !seen_ts.insert(t.clone()) => continue,
                     _ => messages.push(msg),
                 }
             }
@@ -522,9 +445,6 @@ impl SlackClient {
             });
         }
 
-        // History may return the preceding message for a missing timestamp.
-        // Validate before any user lookups, preserving NotFound even when those
-        // optional requests are slow. Keep source order for author-cap priority.
         let target_index = fetched
             .messages
             .iter()
@@ -536,9 +456,6 @@ impl SlackClient {
                 ),
             })?;
 
-        // Authors appear on every message, so preserve them before mentions when
-        // capped. First-occurrence order makes selection reproducible; one shared
-        // seen set gives dual-role IDs a single author slot.
         let mut seen = HashSet::new();
         let messages = &fetched.messages;
         let authors = messages.iter().filter_map(|m| m.user.as_deref());
@@ -588,8 +505,6 @@ impl SlackClient {
         &self,
         slack_url: &SlackUrl,
     ) -> Result<SlackFetchOutcome, SlackError> {
-        // Channel labels are independent of message paging and user lookups.
-        // A thread error cancels the optional label request immediately.
         let (thread, (channel_name, channel_failed)) =
             tokio::try_join!(self.resolve_thread(slack_url), async {
                 Ok(self.resolve_channel(&slack_url.channel).await)
@@ -616,10 +531,6 @@ impl SlackClient {
     }
 }
 
-/// Deserialize target for `api_get_once` tests that assert on the error arm.
-/// `ok` exists to give serde a field to bind, and no test reads it back, so
-/// `expect` rather than `allow`: the day a test does read it, the suppression
-/// itself is reported as no longer needed.
 #[cfg(test)]
 #[expect(dead_code, reason = "field exists for serde, never read back")]
 #[derive(Debug, serde::Deserialize)]
@@ -631,3 +542,55 @@ struct DummyBody {
 mod constructor_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod target_validation_tests {
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    use super::SlackClient;
+    use crate::envelope::ErrorCode;
+    use crate::slack::SlackUrl;
+    use crate::test_support::{mount_get, test_client, try_spawn_mock_server};
+
+    #[tokio::test]
+    async fn history_answering_with_an_earlier_message_is_not_found_before_any_user_lookup() {
+        let Some(server) = try_spawn_mock_server("slack::history_earlier_message").await else {
+            return;
+        };
+        mount_get(
+            &server,
+            "/conversations.history",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true,
+                "messages": [{"user": "U1", "text": "earlier", "ts": "1000.000001"}]
+            })),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/users.info"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let url = SlackUrl {
+            workspace: "acme".into(),
+            channel: "C1".into(),
+            ts: "1000.000002".into(),
+            thread_ts: None,
+            raw_url: "https://acme.slack.com/archives/C1/p1000000002".into(),
+        };
+
+        let err = SlackClient::with_base_url(test_client(), &server.uri())
+            .fetch_message(&url)
+            .await
+            .err()
+            .expect("an earlier message must not stand in for the target");
+
+        assert_eq!(err.classify().kind, ErrorCode::NotFound);
+        assert!(
+            err.to_string().contains("1000.000002"),
+            "the error must name the missing ts, got: {err}"
+        );
+    }
+}

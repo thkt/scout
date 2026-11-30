@@ -18,11 +18,7 @@ use crate::search::Lang;
 use super::types::{SearchResult, WebSearchResponse};
 
 const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
-/// Env var, and Keychain service on macOS, that holds the Brave API key.
 pub(crate) const API_KEY_VAR: &str = "BRAVE_SEARCH_API_KEY";
-/// Per-request cap on one Brave call. `pub(crate)` so the config invariant test
-/// can assert `research_timeout` covers a search plus a page fetch, the way
-/// `HTTP_TIMEOUT` and `CDP_TIMEOUT` are read for their own commands.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const BODY_SNIPPET_BYTES: usize = 200;
 
@@ -53,9 +49,6 @@ pub(crate) enum BraveError {
     Network(#[source] reqwest::Error),
 }
 
-/// Hand-written (not `#[from]`) so the conversion strips the request URL:
-/// reqwest's `Display` appends `for url (…)` including the query string, and
-/// Brave requests carry the user's search query as a parameter.
 impl From<reqwest::Error> for BraveError {
     fn from(e: reqwest::Error) -> Self {
         Self::Network(e.without_url())
@@ -63,23 +56,12 @@ impl From<reqwest::Error> for BraveError {
 }
 
 impl BraveError {
-    /// Returns `true` when the error is a transient infrastructure failure that callers
-    /// may legitimately surface as a degraded result instead of propagating.
-    ///
-    /// The `Unknown` escape hatch does not degrade: a non-4xx/5xx `Api` code
-    /// surfaces as an error rather than masking an unrecognized status as an
-    /// empty result.
     pub(crate) fn is_degradable(&self) -> bool {
         self.classify().kind.is_retryable()
     }
 
-    /// Map each variant to its priority-table [`Classification`].
-    ///
-    /// `Api` and `Server` delegate HTTP status mapping to the shared
-    /// HTTP-status table, including its `Unknown` fallback.
     pub(crate) fn classify(&self) -> Classification {
         match self {
-            // Priority 1: USAGE_ERROR / config
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
@@ -87,12 +69,9 @@ impl BraveError {
             Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
-            // Priority 4: TEMP_FAILURE
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
-            // Priority 4 (TIMEOUT or TEMP_FAILURE) or the retreat slot, by error kind
             Self::Network(re) => Classification::from_reqwest(re),
-            // Priority 5: INTERNAL — schema drift and oversized payloads are terminal.
             Self::ParseJson(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
         }
     }
@@ -101,16 +80,11 @@ impl BraveError {
 pub(crate) struct BraveClient {
     http: Client,
     api_key: Redacted,
-    /// Parsed once when the client is built; every request starts from a
-    /// clone of it.
     base_url: Url,
     max_retries: u32,
-    /// Wall-clock source for Retry-After arithmetic. Set at construction and read on every retry; defaults to
-    /// `SystemClock`. Mirrors `GitHubClient`'s injection seam.
     clock: Arc<dyn Clock>,
 }
 
-// Keep the key redacted when the client is logged.
 impl fmt::Debug for BraveClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BraveClient")
@@ -122,9 +96,6 @@ impl fmt::Debug for BraveClient {
 }
 
 impl BraveClient {
-    /// Builds the client from the key a [`crate::secret_source::SecretSource`]
-    /// resolved for [`API_KEY_VAR`]; `None` means neither the env var nor the
-    /// Keychain held one.
     pub(crate) fn from_secret(
         http: Client,
         max_retries: u32,
@@ -151,15 +122,12 @@ impl BraveClient {
         }
     }
 
-    /// Retargets the client at a test server, whatever its scheme.
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
         self.base_url = Url::parse(base_url).expect("test base URL must parse");
         self
     }
 
-    /// Retargets the client like [`Self::at_base_url`], but returns `None`
-    /// when the new base is not `https`.
     #[cfg(test)]
     pub(crate) fn at_base_url_enforcing_https(self, base_url: &str) -> Option<Self> {
         let client = self.at_base_url(base_url);
@@ -175,7 +143,6 @@ impl BraveClient {
         let url = build_url(&self.base_url, query, lang);
         let query_len = query.len();
 
-        // Log latency at INFO without exposing the search query.
         info!(query_len, "Brave search dispatching");
         let started = Instant::now();
 
@@ -210,14 +177,11 @@ impl BraveClient {
     }
 }
 
-/// `API_BASE` parsed. The literal is an `https` URL, which
-/// `constructor_tests::production_base_url_is_https` pins.
 fn api_base() -> Url {
     Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
-    // Keep Brave defaults (safesearch=moderate, count=20); no caller exposes overrides.
     let mut url = base_url.clone();
     url.query_pairs_mut().append_pair("q", query);
     let code = match lang {
@@ -254,7 +218,6 @@ async fn classify_response(
                 warn!(status = %status, error = %e, "Brave API error; body unreadable");
                 "(body unreadable)".to_owned()
             });
-            // Lossy UTF-8 conversion can increase the byte length.
             message.truncate(message.floor_char_boundary(BODY_SNIPPET_BYTES));
             warn!(status = %status, "Brave API error");
             BraveError::Api { code, message }
@@ -285,3 +248,27 @@ mod classify_tests;
 mod constructor_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod network_error_tests {
+    use super::BraveError;
+    use crate::test_support::connection_refused_error;
+
+    #[tokio::test]
+    async fn reqwest_conversion_drops_the_url_that_carries_the_search_query() {
+        let Some(err) = connection_refused_error("brave::url_strip").await else {
+            return;
+        };
+        let with_url = err.to_string();
+
+        let converted = BraveError::from(err).to_string();
+
+        assert!(
+            with_url.contains("should-refuse"),
+            "the fixture must start out carrying its URL, got: {with_url}"
+        );
+        assert!(
+            !converted.contains("should-refuse"),
+            "the converted error must not carry the URL, got: {converted}"
+        );
+    }
+}
