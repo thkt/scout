@@ -6,6 +6,7 @@ mod extractor;
 mod rendering_heuristics;
 mod ssrf;
 
+pub(crate) use cdp::BROWSER_CLOSE_TIMEOUT;
 #[cfg(all(test, feature = "js-rendering"))]
 pub(crate) use cdp::CDP_TIMEOUT;
 use ssrf::ssrf_check;

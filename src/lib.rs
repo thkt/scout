@@ -35,7 +35,9 @@ use tools::{Scout, ScoutError};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::{Directive, LevelFilter};
 
-const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
+const SUBPROCESS_CLEANUP_GRACE: Duration = Duration::from_secs(2);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration =
+    fetch::BROWSER_CLOSE_TIMEOUT.saturating_add(SUBPROCESS_CLEANUP_GRACE);
 
 #[cfg_attr(test, derive(Debug))]
 enum Outcome<T> {
