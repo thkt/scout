@@ -101,6 +101,8 @@ Set `SCOUT_NO_KEYCHAIN=1` to skip the Keychain lookup.
 
 Override the built-in timeouts and retry budget. Invalid values fail with exit 64 (usage error) before any request is made.
 
+A budget starts counting as soon as scout knows which budget applies. It covers reading stdin, argument validation, the credential lookup (environment variable, Keychain, `gh auth token`), and every network request. For `search`, `research`, and `repo-*` that is the start of the command. `fetch` picks the Slack or the page budget from the URL, so its budget starts right after the URL is read, and only the separate 30-second stdin limit caps the wait for stdin. When a budget runs out, the command exits 124.
+
 | Env var                       | Default | Range | Effect                                                                                |
 | ----------------------------- | ------- | ----- | ------------------------------------------------------------------------------------- |
 | `SCOUT_FETCH_TIMEOUT_SECS`    | 95      | 1–600 | Per-URL wall-clock budget for `fetch`                                                 |
