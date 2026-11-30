@@ -110,5 +110,5 @@ reqwest `Resolve` 実装を redirect-free client に注入 + `ssrf_check` pre-fl
 ### 参照
 
 - issue #193 (本 ADR の対象)、#184 (親 issue)、#201 (CDP 経路)、#203 (js-rendering を release で有効化)
-- ADR-0001 (SSRF contract と dual client invariant)、ADR-0009 (`DnsResolver` trait)、ADR-0021 (chromium の起動 flag)、ADR-0023 (reqwest 経路の Proxied carve-out)
+- ADR-0001 (SSRF contract と dual client invariant)、ADR-0008 (`DnsResolver` trait)、ADR-0021 (chromium の起動 flag)、ADR-0023 (reqwest 経路の Proxied carve-out)
 - SOW / Spec: `.claude/workspace/planning/2026-05-30-ssrf-connect-ip-guard/`、`.claude/workspace/planning/2026-06-16-201-cdp-socks5-proxy/`

@@ -15,7 +15,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 /// [T-DNS001] End-to-end check that the `Arc<dyn DnsResolver>` handed to
-/// `ScoutBuilder::with_dns` reaches the `Scout.dns` slot and is consulted on
+/// `ScoutBuilder::with_dns` reaches the `Fetcher.dns` slot and is consulted on
 /// `Scout::fetch`'s SSRF path.
 ///
 /// Once the injected `StaticDnsResolver(10.0.0.1)` overrides the DNS lookup
