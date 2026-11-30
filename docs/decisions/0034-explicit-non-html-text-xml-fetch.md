@@ -45,3 +45,7 @@ HTML・XHTML・媒体不明は従来の抽出と自動JS判定を使う。明示
 ### Reassessment Triggers
 
 媒体不明の推測、受理範囲、XML宣言のデコード、または `--js` の優先順位を変える要求が来た場合は、別途合意範囲と出力契約を確認する。
+
+### Amended 2026-11-30
+
+`fetch_page` (`src/fetch.rs`) is now `Fetcher::page` in the same file, and `opts` is a `PageOptions` instead of a `FetchOptions`. The `!opts.js` early return and the `need_js` and thin-extract conditions are unchanged.

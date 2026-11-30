@@ -136,3 +136,7 @@ Skip `ScoutBuilder` entirely; add `#[cfg(test)] fn for_test()` and `#[cfg(test)]
 ## Addendum (2026-11-28): `SeededRng` の削除
 
 本文が `rng::Rng` の test double に挙げる `SeededRng(Mutex<fastrand::Rng>)` は削除した。使っていたのは `[T-R007]` だけで、同じ seed を 2 回引いて結果を比べる assert は、`jittered_backoff` が Rng を使わなくても通っていた。`[T-R007]` は `src/retry/tests.rs` の固定値の `FixedRng` で、backoff が基数の半分と Rng の値の和になることを確かめる。`rng::Rng` の trait と `FastrandRng` は変わらない。
+
+### Amended 2026-11-30
+
+The ADR-0009 bullet above says `Scout.dns` holds the injected resolver. `Scout` no longer has that field. `ScoutBuilder::build` (`src/tools/builder.rs`) moves the resolver that `ScoutBuilder::with_dns` set into the `dns` field of `Fetcher` (`src/fetch.rs`), which `Scout` holds as `fetcher`. The seam itself is unchanged.

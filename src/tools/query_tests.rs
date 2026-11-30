@@ -7,6 +7,7 @@ use super::query::to_data_value;
 use super::test_helpers::*;
 use super::*;
 use crate::envelope::ErrorCode;
+use crate::fetch::EgressMode;
 use crate::fetch::converter::plain_text_result;
 use crate::search::Lang;
 use crate::test_support::{mount_get, try_spawn_mock_server};

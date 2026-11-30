@@ -71,3 +71,7 @@ Content-Type が 4 種の画像を名乗る応答の経路は変わらない。`
 - 4 形式以外の画像形式を受け付けることになり、そのシグネチャが 12 バイトを超える場合
 - `application/octet-stream` 以外の汎用の型（`binary/octet-stream` など）で画像を配る事例が出た場合
 - `--output` の無い fetch でも、ヘッダが無い応答を先頭バイトで判定する要求が来た場合
+
+### Amended 2026-11-30
+
+`fetch_image` (`src/fetch.rs`) is now `Fetcher::image(url, js)` in the same file. The `ImageWithJs` check point is unchanged: `download_image` (`src/fetch/download.rs`) rejects `--js` after the media type or signature identifies an image and before `read_rest_capped`. `open_image` and `ImageResponse::read`, which the table above names, were already folded into `download_image` by an earlier refactor (`10925b0`).

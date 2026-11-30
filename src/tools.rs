@@ -27,8 +27,8 @@ use tracing::warn;
 use crate::brave::client::BraveClient;
 use crate::clock::Clock;
 use crate::envelope::CommandOutput;
+use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
-use crate::fetch::{DnsResolver, EgressMode};
 use crate::github::GitHubClient;
 use crate::secret_source::{Credential, SecretSource};
 use crate::slack::SlackClient;
@@ -45,9 +45,9 @@ const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
     http: Client,
-    /// HTTP client with redirect following disabled for SSRF-safe fetching.
-    /// Used by `fetch_page` which handles redirects manually with per-hop SSRF checks.
-    fetch_http: Client,
+    /// Page and image fetching with per-hop SSRF checks, and the shutdown
+    /// flag shared with `lib::run`.
+    fetcher: Fetcher,
     /// Lazy-initialized on first search or research. Other commands never read
     /// the Brave key, so they never run the Keychain lookup (DR-0039). Tests
     /// pre-set the cell via `ScoutBuilder::with_brave_endpoint`.
@@ -59,9 +59,6 @@ pub(crate) struct Scout {
     /// non-Slack commands never read `SLACK_TOKEN`. Tests pre-set the cell via
     /// `ScoutBuilder::with_slack_endpoint`.
     slack: OnceCell<SlackClient>,
-    /// Sticky shutdown flag delivered even to fetches queued after SIGINT/SIGTERM.
-    /// Each CDP invocation subscribes afresh; a Notify would lose earlier wakeups.
-    cancel: watch::Sender<bool>,
     /// Tunables overridable via `SCOUT_*` env vars.
     config: RuntimeConfig,
     /// Forwarded into `GitHubClient` on first `github()` call. Held on `Scout`
@@ -70,15 +67,6 @@ pub(crate) struct Scout {
     clock: Arc<dyn Clock>,
     /// Read inside the selected client's OnceCell initializer.
     secret_source: Arc<dyn SecretSource>,
-    /// DNS resolver consulted by the SSRF pre-check on every fetch. Held on
-    /// `Scout` so tests can swap a scripted resolver before any real DNS
-    /// lookup runs.
-    dns: Arc<dyn DnsResolver>,
-    /// Egress mode detected once at construction (`ScoutBuilder::from_env`) and
-    /// forwarded into every `fetch` via `FetchOptions.egress`. `Proxied` makes
-    /// `fetch_page` skip the DNS pre-check and route through the proxy that
-    /// `fetch_http` was built with; `Direct` keeps scout resolving and dialing.
-    egress: EgressMode,
     /// Whether a repo-read 404 looks up path candidates. Only the JSON envelope
     /// renders them (DR-0010), so Markdown runs skip the repo and tree requests.
     not_found_candidates: bool,
@@ -94,7 +82,7 @@ impl Scout {
 
     /// Share shutdown state with `lib::run` without borrowing `Scout`.
     pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
-        self.cancel.clone()
+        self.fetcher.cancel_handle()
     }
 
     async fn github(&self) -> &GitHubClient {

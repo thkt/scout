@@ -364,7 +364,8 @@ async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage
         &no_redirect_client(),
         &validated(&format!("{uri}{path}")),
         &public_resolver(),
-        &FetchOptions::default(),
+        &ssrf::EgressMode::Direct,
+        false,
     )
     .await
 }

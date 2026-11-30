@@ -1,8 +1,11 @@
 use super::*;
-use crate::fetch::StaticDnsResolver;
+use crate::fetch::converter::plain_text_result;
+use crate::fetch::{EgressMode, StaticDnsResolver};
 use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 use reqwest::redirect::Policy;
+use std::sync::Arc;
+use tokio::sync::watch;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -154,25 +157,22 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         .resolve("scout-test.example", addr)
         .build()
         .expect("test client builds");
-    let resolver: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::public());
+    let fetcher = Fetcher::new(
+        http,
+        Arc::new(StaticDnsResolver::public()),
+        EgressMode::Direct,
+        watch::channel(false).0,
+    );
     let sources = vec![make_source(
         &format!("http://scout-test.example:{}/slow", addr.port()),
         "Slow",
     )];
-    let (cancel, _) = watch::channel(false);
 
     let report = SearchResults {
         query: "q",
         sources,
     }
-    .fetch_pages(
-        &http,
-        1,
-        &EgressMode::Direct,
-        resolver,
-        &cancel,
-        Duration::from_secs(1),
-    )
+    .fetch_pages(&fetcher, 1, Duration::from_secs(1))
     .await;
 
     assert!(report.fetched_pages.is_empty());
@@ -348,7 +348,7 @@ fn truncated_fences_keep_research_sections_independent() {
 fn format_report_preserves_plain_text_literals() {
     let text = report(
         "test",
-        vec![fetch::converter::plain_text_result(
+        vec![plain_text_result(
             "Title\n=====\n# comment\nbody\n\n",
             "https://example.com".into(),
             false,

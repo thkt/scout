@@ -12,16 +12,15 @@ use std::thread::JoinHandle;
 /// [T-F017]
 #[tokio::test]
 async fn blocks_ssrf_to_localhost() {
-    let client = no_redirect_client();
-    let (cancel, _) = watch::channel(false);
-    let result = fetch_page(
-        &client,
-        "http://127.0.0.1/secret",
-        FetchOptions::default(),
+    let fetcher = Fetcher::new(
+        no_redirect_client(),
         real_resolver(),
-        &cancel,
-    )
-    .await;
+        EgressMode::Direct,
+        watch::channel(false).0,
+    );
+    let result = fetcher
+        .page("http://127.0.0.1/secret", PageOptions::default())
+        .await;
     assert!(matches!(result, Err(FetchError::InternalHost)));
 }
 
@@ -29,16 +28,18 @@ async fn blocks_ssrf_to_localhost() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
-    let client = no_redirect_client();
-    let (cancel, _) = watch::channel(false);
-    let result = fetch_page(
-        &client,
-        "http://user:supersecret@127.0.0.1/private",
-        FetchOptions::default(),
+    let fetcher = Fetcher::new(
+        no_redirect_client(),
         real_resolver(),
-        &cancel,
-    )
-    .await;
+        EgressMode::Direct,
+        watch::channel(false).0,
+    );
+    let result = fetcher
+        .page(
+            "http://user:supersecret@127.0.0.1/private",
+            PageOptions::default(),
+        )
+        .await;
     assert!(
         matches!(result, Err(FetchError::InternalHost)),
         "should be blocked as InternalHost, got: {result:?}"
@@ -73,15 +74,15 @@ async fn fetch_blocks_dns_rebind_at_connect_time() {
         .build()
         .unwrap();
     let preflight: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::public());
-    let (cancel, _) = watch::channel(false);
-    let result = fetch_page(
-        &client,
-        "http://rebind.example.com/",
-        FetchOptions::default(),
+    let fetcher = Fetcher::new(
+        client,
         preflight,
-        &cancel,
-    )
-    .await;
+        EgressMode::Direct,
+        watch::channel(false).0,
+    );
+    let result = fetcher
+        .page("http://rebind.example.com/", PageOptions::default())
+        .await;
     assert!(
         result.is_err(),
         "DNS rebind to private IP must be blocked at connect, got: {result:?}"
@@ -96,20 +97,17 @@ async fn fetch_blocks_dns_rebind_at_connect_time() {
 #[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
 async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
-    let client = no_redirect_client();
-    let opts = FetchOptions {
+    let fetcher = Fetcher::new(
+        no_redirect_client(),
+        real_resolver(),
+        EgressMode::Direct,
+        watch::channel(false).0,
+    );
+    let opts = PageOptions {
         js: true,
         ..Default::default()
     };
-    let (cancel, _) = watch::channel(false);
-    let result = fetch_page(
-        &client,
-        "https://example.com/page",
-        opts,
-        real_resolver(),
-        &cancel,
-    )
-    .await;
+    let result = fetcher.page("https://example.com/page", opts).await;
 
     assert!(
         matches!(&result, Err(FetchError::BrowserNotFound(msg)) if msg.contains("js-rendering")),
@@ -143,12 +141,15 @@ async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_d
     let resolver: Arc<dyn DnsResolver> = Arc::new(FailingDnsResolver(
         "resolver must not be consulted in Proxied mode".to_owned(),
     ));
-    let (cancel, _) = watch::channel(false);
-    let opts = FetchOptions {
-        egress: EgressMode::Proxied(proxy_url.clone()),
-        ..Default::default()
-    };
-    let result = fetch_page(&client, "http://example.com/page", opts, resolver, &cancel).await;
+    let fetcher = Fetcher::new(
+        client,
+        resolver,
+        EgressMode::Proxied(proxy_url.clone()),
+        watch::channel(false).0,
+    );
+    let result = fetcher
+        .page("http://example.com/page", PageOptions::default())
+        .await;
 
     let page = result.expect("proxied fetch of a public URL should succeed");
     assert!(
@@ -191,7 +192,7 @@ fn article_page(title: &str, payload: &str) -> String {
 /// `None` preserves the shared unavailable-bind skip policy.
 async fn fetch_article_via_proxy(
     html: &str,
-    configure_opts: impl FnOnce(FetchOptions) -> FetchOptions,
+    configure_opts: impl FnOnce(PageOptions) -> PageOptions,
 ) -> Option<(Result<FetchResult, FetchError>, JoinHandle<io::Result<()>>)> {
     let (proxy_url, handle) = spawn_forward_proxy(html)?;
     let client = test_client_builder()
@@ -199,19 +200,14 @@ async fn fetch_article_via_proxy(
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
         .unwrap();
-    let (cancel, _) = watch::channel(false);
-    let opts = configure_opts(FetchOptions {
-        egress: EgressMode::Proxied(proxy_url),
-        ..Default::default()
-    });
-    let result = fetch_page(
-        &client,
-        "http://example.com/article",
-        opts,
+    let fetcher = Fetcher::new(
+        client,
         real_resolver(),
-        &cancel,
-    )
-    .await;
+        EgressMode::Proxied(proxy_url),
+        watch::channel(false).0,
+    );
+    let opts = configure_opts(PageOptions::default());
+    let result = fetcher.page("http://example.com/article", opts).await;
     Some((result, handle))
 }
 
@@ -259,7 +255,7 @@ async fn raw_path_keeps_pre_class_language_in_the_fence() {
             "Understanding Rust Ownership",
             "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
         ),
-        |opts| FetchOptions { raw: true, ..opts },
+        |opts| PageOptions { raw: true, ..opts },
     )
     .await
     else {
@@ -328,14 +324,15 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
  {
     // A dead proxy distinguishes literal-host rejection from transport failure:
     // without the SSRF check this would return Http, not InternalHost.
-    let client = no_redirect_client();
-    let resolver: Arc<dyn DnsResolver> = Arc::new(TokioDnsResolver);
-    let (cancel, _) = watch::channel(false);
-    let opts = FetchOptions {
-        egress: EgressMode::Proxied("http://127.0.0.1:9".to_owned()),
-        ..Default::default()
-    };
-    let result = fetch_page(&client, "http://127.0.0.1/secret", opts, resolver, &cancel).await;
+    let fetcher = Fetcher::new(
+        no_redirect_client(),
+        Arc::new(TokioDnsResolver),
+        EgressMode::Proxied("http://127.0.0.1:9".to_owned()),
+        watch::channel(false).0,
+    );
+    let result = fetcher
+        .page("http://127.0.0.1/secret", PageOptions::default())
+        .await;
     assert!(
         matches!(result, Err(FetchError::InternalHost)),
         "loopback URL must be blocked before reaching the proxy, got: {result:?}"
@@ -364,7 +361,7 @@ async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extractio
     );
     assert!(
         logs_contain("extraction yielded too little content"),
-        "fetch_page must warn when is_thin_extract gates the CDP fallback"
+        "Fetcher::page must warn when is_thin_extract gates the CDP fallback"
     );
     join_server_thread(handle);
 }

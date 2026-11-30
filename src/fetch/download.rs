@@ -5,7 +5,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::{debug, warn};
 
 use super::ssrf::{DnsResolver, EgressMode, RedactedLogUrl, ValidatedUrl, ssrf_check};
-use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, FetchOptions, MAX_RESPONSE_BYTES};
+use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, MAX_RESPONSE_BYTES};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{Detection, detect};
 
@@ -161,10 +161,11 @@ pub(super) async fn download_image(
     client: &Client,
     url: &ValidatedUrl,
     resolver: &dyn DnsResolver,
-    opts: &FetchOptions,
+    mode: &EgressMode,
+    js: bool,
 ) -> Result<DownloadedImage, FetchError> {
     let (url, mut response) =
-        final_response(client, url, FETCH_MAX_REDIRECTS, resolver, &opts.egress).await?;
+        final_response(client, url, FETCH_MAX_REDIRECTS, resolver, mode).await?;
     let content_length = response.content_length();
     let header = response
         .headers()
@@ -193,7 +194,7 @@ pub(super) async fn download_image(
         }
         ImageFormat::from_signature(&head).ok_or(FetchError::NotAnImage(declared))?
     };
-    if opts.js {
+    if js {
         return Err(FetchError::ImageWithJs);
     }
 

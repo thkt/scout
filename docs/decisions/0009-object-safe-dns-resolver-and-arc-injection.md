@@ -148,3 +148,7 @@ ADR-0012 の `[T-F072]` はこの分離を前提にしていて、connect 時 re
 - 表と Confirmation にある `cdp_navigate` は、DR-0036 の CDP 接続の置き換えで `src/fetch/cdp/connection.rs` の `navigate` になった。resolver は接続の構築時に渡る
 - `with_rng` は存在しない。`with_dns` と並ぶ setter は `with_clock` と `with_token_source` で、可視性は `#[cfg(test)] pub(super)` である
 - 先例として挙げた ADR-0008 の `T-SB001`〜`T-SB003` は存在しない (ADR-0008 の 2026-11-10 追補)
+
+### Amended 2026-11-30
+
+`fetch_page` (`src/fetch.rs`) is now `Fetcher::page`, and `Scout` no longer has a `dns` field. The resolver that `ScoutBuilder::with_dns` (`src/tools/builder.rs`) injects is moved into the `dns` field of `Fetcher` (`src/fetch.rs`) by `ScoutBuilder::build`. `Fetcher::page` still hands `fetch_with_cdp` an `Arc` clone and passes `&dyn DnsResolver` to `ssrf_check` and `download`. `SearchResults::fetch_pages` (`src/search/engine.rs`) takes `&Fetcher` instead of a resolver. The resolver still reaches only the pre-check: the connect-time `SsrfResolver` is built into the client by `build_clients_from` (`src/tools/builder.rs`) and stays separate.
