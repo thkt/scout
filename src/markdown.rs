@@ -174,16 +174,28 @@ pub(crate) fn observe_report_fences(
     None
 }
 
-fn report_parser_input(body: &str) -> Cow<'_, str> {
-    if !body.contains(['\r', '\t']) {
-        return Cow::Borrowed(body);
+pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
+    let has_lone_cr = text
+        .bytes()
+        .enumerate()
+        .any(|(i, b)| b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n'));
+    if !has_lone_cr {
+        return Cow::Borrowed(text);
     }
-    let mut bytes = body.as_bytes().to_vec();
+    let mut bytes = text.as_bytes().to_vec();
     for i in 0..bytes.len() {
         if bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
             bytes[i] = b'\n';
         }
     }
+    Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
+}
+
+fn report_parser_input(body: &str) -> Cow<'_, str> {
+    if !body.contains(['\r', '\t']) {
+        return Cow::Borrowed(body);
+    }
+    let mut bytes = normalize_lone_cr(body).into_owned().into_bytes();
     let mut trailing = true;
     for byte in bytes.iter_mut().rev() {
         match *byte {

@@ -1,6 +1,5 @@
-use std::assert_matches;
-
 use super::*;
+use crate::markdown::dangling_report_fence;
 use crate::slack::parse_slack_url;
 
 fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
@@ -277,11 +276,7 @@ fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     let closed = "```rust\nlet x = 1;\n```\n";
-    assert_matches!(
-        truncate_slack_output(closed, closed.len()),
-        Cow::Borrowed(_)
-    );
-    assert_eq!(truncate_slack_output(closed, closed.len()), closed);
+    assert!(truncate_slack_output(closed, closed.len()).is_none());
     for (marker, width, expect_closed) in [
         ('`', 3, true),
         ('~', 5, true),
@@ -300,7 +295,7 @@ fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
                 "outside ".repeat(20_000)
             ),
         ] {
-            let output = truncate_slack_output(&source, 100_000);
+            let output = truncate_slack_output(&source, 100_000).unwrap();
             let (retained, note) = output.split_once("\n\n(truncated: showing").unwrap();
             assert!(
                 retained.len() <= 100_000,
@@ -340,6 +335,32 @@ fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
                     "drop an opener whose closure cannot fit"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
+    for source in [
+        "東京é",
+        "a\npartial",
+        "文\n~~~\n🦀\n~~~\nend",
+        "```\r\nx\r\n```\t\nlast",
+    ] {
+        for budget in 0..=source.len() + 1 {
+            let output = truncate_slack_output(source, budget);
+            if budget >= source.len() {
+                assert!(output.is_none());
+                continue;
+            }
+            let output = output.unwrap();
+            let (body, note) = output.rsplit_once("\n\n(truncated: showing ").unwrap();
+            let (shown, total) = note.trim_end_matches(" bytes)").split_once(" / ").unwrap();
+            let shown = shown.parse::<usize>().unwrap();
+            assert!(source.is_char_boundary(shown));
+            assert!(shown <= body.len() && body.len() <= budget);
+            assert_eq!(total.parse::<usize>().unwrap(), source.len());
+            assert!(dangling_report_fence(body).is_none());
         }
     }
 }

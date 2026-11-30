@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
@@ -96,12 +95,11 @@ impl Scout {
         js: bool,
         path: &Path,
     ) -> Result<CommandOutput, ScoutError> {
-        let interrupted = self.cancel_handle().subscribe();
         ensure_new_file_can_be_created(path)?;
         let image = self
             .within_fetch_timeout(url, self.fetcher.image(url, js))
             .await?;
-        if *interrupted.borrow() {
+        if *self.cancel_handle().borrow() {
             return Err(ScoutError::io_error(
                 "interrupted before the image was saved",
             ));
@@ -169,13 +167,10 @@ impl Scout {
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack) complete");
 
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
-        let output_truncated = matches!(truncated, Cow::Owned(_));
+        let output_truncated = truncated.is_some();
 
         let mut degradation = outcome.degradation;
-        let body = match truncated {
-            Cow::Owned(s) => s,
-            Cow::Borrowed(_) => outcome.markdown,
-        };
+        let body = truncated.unwrap_or(outcome.markdown);
         let markdown = insert_preamble_notes(body, degradation.notes());
 
         if output_truncated {

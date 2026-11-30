@@ -30,14 +30,10 @@ async fn interrupted_image_fetch_writes_no_file() {
     ));
     params.output = Some(saved.to_str().unwrap().to_owned());
 
-    let (result, signalled) = tokio::join!(scout.fetch(params), async {
-        scout.cancel_handle().send(true)
+    let (result, ()) = tokio::join!(scout.fetch(params), async {
+        scout.cancel_handle().send_replace(true);
     });
 
-    assert!(
-        signalled.is_ok(),
-        "the fetch must hold a receiver, or `send` drops the interrupt"
-    );
     assert!(
         result.is_err(),
         "an interrupted fetch must not report success"
