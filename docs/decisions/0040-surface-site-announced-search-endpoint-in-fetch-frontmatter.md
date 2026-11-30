@@ -99,3 +99,7 @@ flowchart TD
 - GET 以外のメソッド（POST など）の検索を案内するサイトが広まった場合
 - `agent:` の名前空間の meta タグが標準化され、キー名や条件が変わった場合
 - `research` の出力にも検索先を出す要求が来た場合
+
+### Amended 2026-11-30
+
+`fetch_page` (`src/fetch.rs`) is now `Fetcher::page` in the same file, and `FetchOptions` is now `PageOptions`, which has no egress field. `Scout::fetch` (`src/tools/query.rs`) still sets `agent_search`. `SearchResults::fetch_pages` (`src/search/engine.rs`) passes `PageOptions::default()`, so `research` still leaves it off.

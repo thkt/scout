@@ -157,3 +157,7 @@ commit `871da8f` (`fix(security): enforce SSRF via ValidatedUrl + redact URL log
 | user URL 経路で `fetch_http` (`Policy::none()`) 選択 | 型では未強制、Implementation Guidelines + code review に依存 |
 
 監査 finding #13 はこの `ValidatedUrl` を Option B 違反 (DRIFT) として/adrift へ流したが、上記のとおり Option A の client 軸 newtype 採用ではなく別軸の URL 軸型強制であるため、status は accepted を維持する。本節はその「なぜ Option A 採用ではないか」を pin し、後続の/adrift・/census が同じ判定を再フラグするのを防ぐ。
+
+### Amended 2026-11-30
+
+The free function `fetch_page` in `src/fetch.rs` is now the method `Fetcher::page` in the same file. It still decides the rendering order and what a failed rendering returns. `Fetcher` holds the redirect-free client, the pre-check resolver, the egress mode, and the shutdown flag, and `ScoutBuilder::build` (`src/tools/builder.rs`) builds it once for `Scout`.

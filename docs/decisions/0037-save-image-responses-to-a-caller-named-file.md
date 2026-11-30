@@ -120,3 +120,7 @@ Unix では T-TS049 が `sync_all` の失敗を起こし、その実行が作っ
 - text の応答も `--output` でファイルへ書く要求が来た場合
 - MCP サーバ提供が Non-goals から外れた場合
 - 画像読み込みツールの上限が 10,000,000 バイトより小さく、保存した画像を開けない事例が出た場合
+
+### Amended 2026-11-30
+
+`fetch_image` (`src/fetch.rs`) is now `Fetcher::image(url, js)` in the same file. It takes the `--js` flag as a `bool` instead of `FetchOptions`. `Scout::fetch_image_to` (`src/tools/query.rs`) subscribes to the shutdown flag through `Scout::cancel_handle` before the download, as before. The `--js` rejection still runs in `download_image` (`src/fetch/download.rs`) after the media type or signature identifies an image and before `read_rest_capped` reads the rest of the body.

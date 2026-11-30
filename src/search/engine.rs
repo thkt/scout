@@ -1,19 +1,15 @@
 use std::fmt::Write;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
-use reqwest::Client;
-use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::warn;
 
 use crate::brave::client::{BraveClient, BraveError};
 use crate::brave::types::SearchResult;
 use crate::envelope::{Degradation, DegradedReason};
-use crate::fetch;
 use crate::fetch::converter::{FetchResult, PageDegradation};
-use crate::fetch::{DnsResolver, EgressMode};
+use crate::fetch::{FetchError, Fetcher, PageOptions};
 use crate::markdown::{escape_md_inline, md_link, sanitize_heading, truncate_with_note};
 use crate::search::Lang;
 use crate::yaml::{ReportBody, finish_report_body};
@@ -58,34 +54,21 @@ impl<'q> SearchResults<'q> {
 
     pub(crate) async fn fetch_pages(
         self,
-        http: &Client,
+        fetcher: &Fetcher,
         depth: u8,
-        egress: &EgressMode,
-        resolver: Arc<dyn DnsResolver>,
-        cancel: &watch::Sender<bool>,
         source_timeout: Duration,
     ) -> ResearchReport<'q> {
         let mut fetch_outcomes: Vec<_> =
             stream::iter(self.sources.iter().take(usize::from(depth)).enumerate())
-                .map(|(idx, source)| {
-                    let resolver = Arc::clone(&resolver);
-                    let opts = fetch::FetchOptions {
-                        egress: egress.clone(),
-                        ..Default::default()
+                .map(|(idx, source)| async move {
+                    let url = source.url.as_str();
+                    let result =
+                        timeout(source_timeout, fetcher.page(url, PageOptions::default())).await;
+                    let result = match result {
+                        Ok(inner) => inner,
+                        Err(_) => Err(FetchError::no_response_within(source_timeout)),
                     };
-                    async move {
-                        let url = source.url.as_str();
-                        let result = timeout(
-                            source_timeout,
-                            fetch::fetch_page(http, url, opts, resolver, cancel),
-                        )
-                        .await;
-                        let result = match result {
-                            Ok(inner) => inner,
-                            Err(_) => Err(fetch::FetchError::no_response_within(source_timeout)),
-                        };
-                        (idx, url, result)
-                    }
+                    (idx, url, result)
                 })
                 // Bound concurrency because several results may share an origin.
                 .buffer_unordered(5)

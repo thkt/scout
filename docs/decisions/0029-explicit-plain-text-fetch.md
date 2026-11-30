@@ -35,3 +35,7 @@ plain text はHTMLメタデータを持たず、空のフロントマターを�
 ### Reassessment Triggers
 
 他媒体の忠実な出力を要求する場合、媒体種別不明の推測方式を変える場合、または `--js` と明示的な非HTMLの優先順位を変える場合は、別途範囲と出力契約を確認する。
+
+### Amended 2026-11-30
+
+`fetch_page` (`src/fetch.rs`) is now `Fetcher::page` in the same file. The early return to `plain_text_result` for non-HTML text is unchanged.

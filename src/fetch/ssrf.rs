@@ -23,7 +23,8 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// `ScoutBuilder::from_env` detects the mode once via [`detect_egress_mode`],
 /// builds `fetch_http` to match (proxied client vs. connect-time SSRF guard),
-/// and carries the mode to `fetch_page` through `FetchOptions.egress`.
+/// and `ScoutBuilder::build` moves the mode into the `Fetcher` that applies it
+/// to every page and image fetch.
 /// `ssrf_check` takes `&EgressMode` to gate its DNS pre-check, which `Proxied`
 /// skips (the proxy resolves and dials, not scout).
 #[derive(Debug, Default, Clone)]

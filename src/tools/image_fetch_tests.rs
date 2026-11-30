@@ -33,7 +33,9 @@ async fn interrupted_image_fetch_writes_no_file() {
     ));
     params.output = Some(saved.to_str().unwrap().to_owned());
 
-    let (result, signalled) = tokio::join!(scout.fetch(params), async { scout.cancel.send(true) });
+    let (result, signalled) = tokio::join!(scout.fetch(params), async {
+        scout.cancel_handle().send(true)
+    });
 
     assert!(
         signalled.is_ok(),

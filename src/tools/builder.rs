@@ -11,7 +11,9 @@ use tokio::sync::{OnceCell, watch};
 #[cfg(test)]
 use crate::brave::client::BraveClient;
 use crate::clock::{Clock, SystemClock};
-use crate::fetch::{DnsResolver, EgressMode, SsrfResolver, TokioDnsResolver, detect_egress_mode};
+use crate::fetch::{
+    DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
+};
 #[cfg(test)]
 use crate::github::GitHubClient;
 #[cfg(test)]
@@ -49,8 +51,8 @@ pub(super) struct ScoutBuilder {
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
     /// Egress mode detected from the environment in `from_env`. Shapes
-    /// `fetch_http` (via `build_default_clients`) and is copied into `Scout` so
-    /// `fetch` can pass it to `fetch_page`. `for_test` defaults to `Direct`.
+    /// `fetch_http` (via `build_default_clients`) and is moved into the
+    /// `Fetcher` that `build()` gives `Scout`. `for_test` defaults to `Direct`.
     egress: EgressMode,
     cancel: watch::Sender<bool>,
     config: RuntimeConfig,
@@ -207,7 +209,7 @@ impl ScoutBuilder {
         self
     }
 
-    /// Override the egress mode `build()` installs into `Scout.egress` so a test
+    /// Override the egress mode `build()` installs into `Scout`'s `Fetcher` so a test
     /// can drive the Proxied `fetch` path without setting process-wide proxy env.
     /// Rebuilds `fetch_http` through `build_clients_from`, the function
     /// production uses, so a `Proxied` mode gets the proxied, guard-free client
@@ -228,7 +230,7 @@ impl ScoutBuilder {
     /// a public-IP `with_dns` so the pre-flight `ssrf_check` still passes. This
     /// seam is test-only and never weakens the production guard — `from_env`
     /// keeps `build_default_clients`. The SSRF contract stays pinned by the
-    /// dedicated T-F017 / T-F072 fetch_page tests, not by this client.
+    /// dedicated T-F017 / T-F072 `Fetcher::page` tests, not by this client.
     #[cfg(test)]
     pub(super) fn with_fetch_http(mut self, client: Client) -> Self {
         self.fetch_http_override = Some(client);
@@ -324,16 +326,13 @@ impl ScoutBuilder {
         let fetch_http = self.fetch_http;
         Scout {
             http: self.http,
-            fetch_http,
+            fetcher: Fetcher::new(fetch_http, self.dns, self.egress, self.cancel),
             brave,
             github,
             slack,
-            cancel: self.cancel,
             config: self.config,
             clock: self.clock,
             secret_source: self.secret_source,
-            dns: self.dns,
-            egress: self.egress,
             not_found_candidates: self.not_found_candidates,
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::clock::FixedClock;
 use crate::envelope::ErrorCode;
-use crate::fetch::{EgressMode, FailingDnsResolver, StaticDnsResolver};
+use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};
 use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::search::Lang;
@@ -142,12 +142,12 @@ async fn scout_builder_slack_endpoint_reaches_fetch_slack_via_seam() {
     );
 }
 
-/// [T-SB006] `with_egress(Proxied)` drives the `Scout::fetch` → `fetch_page`
+/// [T-SB006] `with_egress(Proxied)` drives the `Scout::fetch` → `Fetcher::page`
 /// egress plumbing end-to-end: a public-domain fetch routes through a local
 /// forward proxy and returns the body, while the injected `FailingDnsResolver`
 /// is never consulted (Proxied skips scout's DNS pre-check). This exercises the
-/// `with_egress` seam and proves `query.rs` forwards `Scout.egress` into
-/// `FetchOptions.egress`. It complements the fetch_page-level T-F073/T-F074: those
+/// `with_egress` seam and proves `ScoutBuilder::build` moves the egress mode
+/// into `Scout`'s `Fetcher`. It complements the `Fetcher::page`-level T-F073/T-F074: those
 /// pin the proxied client shape, this pins the builder → query wiring that
 /// produces it. A regression to `Direct` would consult the resolver and surface
 /// as a `DnsResolution` error instead of the body.

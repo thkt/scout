@@ -40,18 +40,33 @@ use extractor::{Extraction, extract_article, extract_raw};
 
 use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
-/// Options for [`fetch_page`] that control rendering, output, and egress.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct FetchOptions {
+/// Per-request options for [`Fetcher::page`] that control rendering and output.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PageOptions {
     /// Force JS rendering via CDP (skip auto-detection). Requires `js-rendering` feature.
     pub(crate) js: bool,
     /// Skip Readability extraction; return full HTML converted to Markdown.
     pub(crate) raw: bool,
-    /// Egress routing for this fetch. `Direct` (the default) runs scout's DNS
-    /// pre-check and dials the host directly; `Proxied` skips the pre-check and
-    /// routes via the configured HTTP proxy (which resolves and dials instead).
-    pub(crate) egress: EgressMode,
     pub(crate) agent_search: bool,
+}
+
+/// The process-wide fetch dependencies: the redirect-free client, the DNS
+/// resolver the SSRF pre-check consults, the egress mode, and the shutdown
+/// flag CDP watches. Built once by `ScoutBuilder::build`.
+pub(crate) struct Fetcher {
+    /// HTTP client with redirect following disabled; redirects are followed
+    /// manually with a per-hop SSRF check.
+    client: Client,
+    /// Consulted by the SSRF pre-check only. The connect-time guard is part of
+    /// `client` and resolves separately (DR-0009, ADR-0012).
+    dns: Arc<dyn DnsResolver>,
+    /// `Direct` runs scout's DNS pre-check and dials the host directly;
+    /// `Proxied` skips the pre-check and routes via the HTTP proxy that
+    /// `client` was built with (which resolves and dials instead).
+    egress: EgressMode,
+    /// Sticky shutdown flag delivered even to fetches queued after SIGINT/SIGTERM.
+    /// Each CDP invocation subscribes afresh; a Notify would lose earlier wakeups.
+    cancel: watch::Sender<bool>,
 }
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
@@ -211,164 +226,180 @@ impl FetchError {
     }
 }
 
-/// Download `url` as one of the four raster types without decoding the body.
-/// SSRF validation and redirect handling are the ones [`fetch_page`] uses.
-/// Only `opts.js` and `opts.egress` apply: `raw` selects an HTML conversion.
-pub(crate) async fn fetch_image(
-    client: &Client,
-    url: &str,
-    opts: &FetchOptions,
-    resolver: Arc<dyn DnsResolver>,
-) -> Result<DownloadedImage, FetchError> {
-    let validated = ssrf_check(url, resolver.as_ref(), &opts.egress).await?;
-    download_image(client, &validated, resolver.as_ref(), opts).await
-}
-
-pub(crate) async fn fetch_page(
-    client: &Client,
-    url: &str,
-    opts: FetchOptions,
-    resolver: Arc<dyn DnsResolver>,
-    cancel: &watch::Sender<bool>,
-) -> Result<FetchResult, FetchError> {
-    // `cancel` is used only by CDP; keep one signature across feature builds.
-    #[cfg(not(feature = "js-rendering"))]
-    let _ = cancel;
-
-    #[cfg(not(feature = "js-rendering"))]
-    if opts.js {
-        return Err(FetchError::BrowserNotFound(
-            "js-rendering feature required — rebuild with `--features js-rendering`".into(),
-        ));
+impl Fetcher {
+    pub(crate) fn new(
+        client: Client,
+        dns: Arc<dyn DnsResolver>,
+        egress: EgressMode,
+        cancel: watch::Sender<bool>,
+    ) -> Self {
+        Self {
+            client,
+            dns,
+            egress,
+            cancel,
+        }
     }
 
-    // SECURITY: Defense in depth (ADR-0012). `ssrf_check` is a pre-flight that
-    // resolves the host and blocks private IPs, but reqwest re-resolves at
-    // connect time, leaving a DNS-rebind TOCTOU gap. The `fetch_http` client is
-    // built with `SsrfResolver` (ClientBuilder::dns_resolver), which re-applies
-    // the private-IP block to the addresses reqwest actually dials and closes
-    // that gap.
-    //
-    // The returned `ValidatedUrl` is the only constructor for SSRF-checked URLs;
-    // `download` requires `&ValidatedUrl` so the redirect loop cannot bypass it.
-    // `opts.egress` selects the mode: `Direct` runs the DNS pre-check because
-    // scout resolves and dials the host itself; `Proxied` skips the pre-check
-    // (the proxy resolves and dials) while `ssrf_check` still rejects literal
-    // private/loopback hosts. `download` re-checks every redirect hop under the
-    // same mode.
-    let egress = &opts.egress;
-    let validated = ssrf_check(url, resolver.as_ref(), egress).await?;
+    /// Share the shutdown flag with the interrupt handler.
+    pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
+        self.cancel.clone()
+    }
 
-    let DownloadedPage {
-        url: final_url,
-        text: html,
-        decode_uncertain,
-        format,
-    } = download(
-        client,
-        &validated,
-        FETCH_MAX_REDIRECTS,
-        resolver.as_ref(),
-        egress,
-    )
-    .await?;
-    // CDP replaces the decoded body and clears its original decoding uncertainty.
-    #[cfg(feature = "js-rendering")]
-    let (mut html, mut decode_uncertain) = (html, decode_uncertain);
+    /// Download `url` as one of the four raster types without decoding the body.
+    /// SSRF validation and redirect handling are the ones [`Fetcher::page`] uses.
+    pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {
+        let validated = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
+        download_image(
+            &self.client,
+            &validated,
+            self.dns.as_ref(),
+            &self.egress,
+            js,
+        )
+        .await
+    }
 
-    // An explicit --js still requests browser output. Otherwise accepted non-HTML
-    // text is source content, even when it contains HTML-looking bytes.
-    if format == PageFormat::SourceText && !opts.js {
-        return Ok(plain_text_result(
-            &html,
-            final_url.as_str().to_owned(),
+    pub(crate) async fn page(
+        &self,
+        url: &str,
+        opts: PageOptions,
+    ) -> Result<FetchResult, FetchError> {
+        #[cfg(not(feature = "js-rendering"))]
+        if opts.js {
+            return Err(FetchError::BrowserNotFound(
+                "js-rendering feature required — rebuild with `--features js-rendering`".into(),
+            ));
+        }
+
+        // SECURITY: Defense in depth (ADR-0012). `ssrf_check` is a pre-flight that
+        // resolves the host and blocks private IPs, but reqwest re-resolves at
+        // connect time, leaving a DNS-rebind TOCTOU gap. The `client` is
+        // built with `SsrfResolver` (ClientBuilder::dns_resolver), which re-applies
+        // the private-IP block to the addresses reqwest actually dials and closes
+        // that gap.
+        //
+        // The returned `ValidatedUrl` is the only constructor for SSRF-checked URLs;
+        // `download` requires `&ValidatedUrl` so the redirect loop cannot bypass it.
+        // `self.egress` selects the mode: `Direct` runs the DNS pre-check because
+        // scout resolves and dials the host itself; `Proxied` skips the pre-check
+        // (the proxy resolves and dials) while `ssrf_check` still rejects literal
+        // private/loopback hosts. `download` re-checks every redirect hop under the
+        // same mode.
+        let egress = &self.egress;
+        let validated = ssrf_check(url, self.dns.as_ref(), egress).await?;
+
+        let DownloadedPage {
+            url: final_url,
+            text: html,
             decode_uncertain,
-        ));
-    }
-    let need_js = if opts.js {
-        info!("--js flag set, requesting JS rendering");
-        true
-    } else if is_js_dependent(&html) {
-        warn!("JS-dependent page detected, trying JS rendering fallback");
-        true
-    } else {
-        false
-    };
-
-    if need_js {
+            format,
+        } = download(
+            &self.client,
+            &validated,
+            FETCH_MAX_REDIRECTS,
+            self.dns.as_ref(),
+            egress,
+        )
+        .await?;
+        // CDP replaces the decoded body and clears its original decoding uncertainty.
         #[cfg(feature = "js-rendering")]
-        {
-            match fetch_with_cdp(&final_url, Arc::clone(&resolver), cancel).await {
-                Ok(js_html) => {
-                    info!("JS rendering succeeded via CDP");
-                    html = js_html;
-                    decode_uncertain = false;
+        let (mut html, mut decode_uncertain) = (html, decode_uncertain);
+
+        // An explicit --js still requests browser output. Otherwise accepted non-HTML
+        // text is source content, even when it contains HTML-looking bytes.
+        if format == PageFormat::SourceText && !opts.js {
+            return Ok(plain_text_result(
+                &html,
+                final_url.as_str().to_owned(),
+                decode_uncertain,
+            ));
+        }
+        let need_js = if opts.js {
+            info!("--js flag set, requesting JS rendering");
+            true
+        } else if is_js_dependent(&html) {
+            warn!("JS-dependent page detected, trying JS rendering fallback");
+            true
+        } else {
+            false
+        };
+
+        if need_js {
+            #[cfg(feature = "js-rendering")]
+            {
+                match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
+                    Ok(js_html) => {
+                        info!("JS rendering succeeded via CDP");
+                        html = js_html;
+                        decode_uncertain = false;
+                    }
+                    Err(e) if opts.js => {
+                        return Err(FetchError::from(e));
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "JS rendering failed, using original HTML");
+                    }
                 }
-                Err(e) if opts.js => {
-                    return Err(FetchError::from(e));
+            }
+            #[cfg(not(feature = "js-rendering"))]
+            {
+                warn!(
+                    "JS rendering unavailable (js-rendering feature not enabled), using original HTML"
+                );
+            }
+        }
+
+        let article = if opts.raw {
+            extract_raw(&html)
+        } else {
+            extract_article(&html, final_url.as_str())
+        };
+
+        let need_thin_fallback =
+            article.extraction != Extraction::RawRequested && !need_js && is_thin_extract(&article);
+        #[cfg(feature = "js-rendering")]
+        let article = if need_thin_fallback {
+            warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content, trying JS rendering fallback");
+            match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
+                Ok(js_html) => {
+                    let re_extracted = extract_article(&js_html, final_url.as_str());
+                    // CDP re-decoded the page from its own response handling, so the
+                    // original label/detection uncertainty no longer applies.
+                    decode_uncertain = false;
+                    if is_thin_extract(&re_extracted) {
+                        debug!(url = %RedactedLogUrl(final_url.as_str()), "JS re-extraction still thin, returning best-effort result");
+                    } else {
+                        debug!(url = %RedactedLogUrl(final_url.as_str()), "JS rendering fallback succeeded (post-extraction)");
+                    }
+                    re_extracted
                 }
                 Err(e) => {
-                    warn!(error = %e, "JS rendering failed, using original HTML");
+                    warn!(url = %RedactedLogUrl(final_url.as_str()), error = %e, "JS rendering fallback failed, using original extraction");
+                    article
                 }
             }
-        }
+        } else {
+            article
+        };
         #[cfg(not(feature = "js-rendering"))]
-        {
-            warn!(
-                "JS rendering unavailable (js-rendering feature not enabled), using original HTML"
-            );
+        if need_thin_fallback {
+            warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content but JS rendering unavailable");
         }
+
+        debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
+        let endpoint = if opts.agent_search {
+            agent_search::endpoint(&html, final_url.as_url())
+        } else {
+            None
+        };
+        Ok(to_fetch_result(
+            &article,
+            endpoint.as_deref(),
+            final_url.as_str().to_owned(),
+            decode_uncertain,
+        ))
     }
-
-    let article = if opts.raw {
-        extract_raw(&html)
-    } else {
-        extract_article(&html, final_url.as_str())
-    };
-
-    let need_thin_fallback =
-        article.extraction != Extraction::RawRequested && !need_js && is_thin_extract(&article);
-    #[cfg(feature = "js-rendering")]
-    let article = if need_thin_fallback {
-        warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content, trying JS rendering fallback");
-        match fetch_with_cdp(&final_url, Arc::clone(&resolver), cancel).await {
-            Ok(js_html) => {
-                let re_extracted = extract_article(&js_html, final_url.as_str());
-                // CDP re-decoded the page from its own response handling, so the
-                // original label/detection uncertainty no longer applies.
-                decode_uncertain = false;
-                if is_thin_extract(&re_extracted) {
-                    debug!(url = %RedactedLogUrl(final_url.as_str()), "JS re-extraction still thin, returning best-effort result");
-                } else {
-                    debug!(url = %RedactedLogUrl(final_url.as_str()), "JS rendering fallback succeeded (post-extraction)");
-                }
-                re_extracted
-            }
-            Err(e) => {
-                warn!(url = %RedactedLogUrl(final_url.as_str()), error = %e, "JS rendering fallback failed, using original extraction");
-                article
-            }
-        }
-    } else {
-        article
-    };
-    #[cfg(not(feature = "js-rendering"))]
-    if need_thin_fallback {
-        warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content but JS rendering unavailable");
-    }
-
-    debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
-    let endpoint = if opts.agent_search {
-        agent_search::endpoint(&html, final_url.as_url())
-    } else {
-        None
-    };
-    Ok(to_fetch_result(
-        &article,
-        endpoint.as_deref(),
-        final_url.as_str().to_owned(),
-        decode_uncertain,
-    ))
 }
 
 /// Byte offset of the first case-insensitive (ASCII) match of `needle` in `haystack`,
@@ -384,3 +415,5 @@ fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod classify_tests;
 #[cfg(test)]
 mod fetch_page_tests;
+#[cfg(all(test, feature = "js-rendering"))]
+mod js_fallback_tests;

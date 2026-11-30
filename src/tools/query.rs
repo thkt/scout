@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::converter::PageDegradation;
-use crate::fetch::{FetchError, FetchOptions, RedactedLogUrl, fetch_image, fetch_page};
+use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
@@ -64,20 +64,16 @@ impl Scout {
 
         info!(url = %RedactedLogUrl(&url), js = params.js, raw = params.raw, "fetch");
 
-        let opts = FetchOptions {
+        if let Some(path) = params.output {
+            return self.fetch_image_to(&url, params.js, Path::new(&path)).await;
+        }
+        let opts = PageOptions {
             js: params.js,
             raw: params.raw,
-            egress: self.egress.clone(),
             agent_search: true,
         };
-        if let Some(path) = params.output {
-            return self.fetch_image_to(&url, &opts, Path::new(&path)).await;
-        }
         let result = self
-            .within_fetch_timeout(
-                &url,
-                fetch_page(&self.fetch_http, &url, opts, self.dns.clone(), &self.cancel),
-            )
+            .within_fetch_timeout(&url, self.fetcher.page(&url, opts))
             .await?;
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
@@ -103,18 +99,15 @@ impl Scout {
     async fn fetch_image_to(
         &self,
         url: &str,
-        opts: &FetchOptions,
+        js: bool,
         path: &Path,
     ) -> Result<CommandOutput, ScoutError> {
         // Subscribed across the download: the interrupt handler signals with
         // `send`, which stores the flag only while a receiver exists.
-        let interrupted = self.cancel.subscribe();
+        let interrupted = self.cancel_handle().subscribe();
         ensure_new_file_can_be_created(path)?;
         let image = self
-            .within_fetch_timeout(
-                url,
-                fetch_image(&self.fetch_http, url, opts, self.dns.clone()),
-            )
+            .within_fetch_timeout(url, self.fetcher.image(url, js))
             .await?;
         // An interrupt lets this command run on through the shutdown drain.
         // Its result is discarded, so a file written now would be reported
@@ -223,14 +216,7 @@ impl Scout {
         let research = async {
             let results = SearchResults::lookup(brave, &query, params.lang).await?;
             let report = results
-                .fetch_pages(
-                    &self.fetch_http,
-                    params.depth,
-                    &self.egress,
-                    self.dns.clone(),
-                    &self.cancel,
-                    FETCH_TIMEOUT,
-                )
+                .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
                 .await;
             Ok(report)
         };
