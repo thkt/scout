@@ -29,7 +29,7 @@ JSレンダリングの `chromiumoxide` はWebSocketと暗号処理の依存を�
 
 ## Decision Outcome
 
-方式3を採る。HTML解析には `dom_query 0.29` と `html5ever 0.40.1` を使う。`src/fetch/converter/html.rs` の `convert` が従来どおり `scripting_enabled = true` で解析する。`dom_query::Document::from` はこの設定がfalseになるため使わない。
+方式3を採る。HTML解析には `dom_query 0.30` と `html5ever 0.40.1` を使う。`src/fetch/converter/html.rs` の `convert` が従来どおり `scripting_enabled = true` で解析する。`dom_query::Document::from` はこの設定がfalseになるため使わない。
 
 `dom_query` の組み込みMarkdown出力を使う試作では、既存77テスト中31件で出力が変わった。表セルの位置、コードの空白やフェンス、リンク先の括弧に影響したため、そのまま採用しない。変換は `src/fetch/converter/html.rs` と `src/fetch/converter/html/table.rs` に移し、既存の出力仕様を実装する。旧 `htmd 0.5.6` 経路から取得した86入力の出力をfixtureとして残す。
 
@@ -47,7 +47,7 @@ Markdown出力とCDPの限定的な操作はscoutで保守する。`htmd` の全
 
 直接依存の最新公開版への追随を、バージョン重複の解消より優先する。重複回避のために一度追加したRenovateの `allowedVersions` は削除する。`dom_smoothie` / `dom_query` / `html5ever` の更新は同じPRで確認する。
 
-`dom_smoothie 0.19.0` は変換側と同じ `dom_query 0.29` を使うため、DOM系の依存は1系列にそろう。抽出処理と変換処理の間はHTML文字列で受け渡し、DOM型は混ぜない。
+`dom_smoothie 0.20` は変換側と同じ `dom_query 0.30` を使うため、DOM系の依存は1系列にそろう (#560 で `dom_query` 0.29 と `dom_smoothie` 0.19 から更新)。抽出処理と変換処理の間はHTML文字列で受け渡し、DOM型は混ぜない。
 
 `core-foundation` と `syn` も、現在の公開版の上流依存が異なる系列を要求するため併存する。`hyper-util 0.1.21` は `system-configuration 0.7` 経由で `core-foundation 0.9` を使い、TLS検証側は0.10を使う。複数のマクロクレートは `syn 2` を要求し、他の現行クレートは3を使う。重複を消すための機能削除や独自forkは行わず、上流の公開版更新に追随する。
 
@@ -64,8 +64,5 @@ CDPの模擬通信は `src/fetch/cdp/connection/tests.rs` のT-CDPW001からT-CD
 - [dom_query](https://github.com/niklak/dom_query)
 - [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite)
 
-DR-0014のHTML本文の抑制規則、DR-0025のpre内の改行、DR-0026のDOMからのコード本文取得、DR-0027の改行仕様を引き継ぐ。これらの文書にある `htmd` のAPIや内部処理の説明は、移行前の実装記録となる。
+DR-0014のHTML本文の抑制規則、DR-0025のpre内の改行、DR-0026のDOMからのコード本文取得、DR-0027の改行仕様を引き継ぐ。DR-0025、DR-0026、DR-0027 にある `htmd` のAPIや内部処理の説明は、移行前の実装記録となる。
 
-## Addendum (2026-11-28): `dom_query 0.30` と `dom_smoothie 0.20` への更新
-
-#560 で `dom_query` を 0.30 に、`dom_smoothie` を 0.20 に上げた。上の Decision Outcome と Consequences にある `dom_query 0.29` と `dom_smoothie 0.19.0` は、この更新の前の版である。`dom_smoothie 0.20.0` は `dom_query 0.30` を使うので、DOM 系の依存は引き続き 1 系列にそろう。`html5ever` は 0.40.1 のままで、`cargo tree -i html5ever` が示す版は 1 つだけである。

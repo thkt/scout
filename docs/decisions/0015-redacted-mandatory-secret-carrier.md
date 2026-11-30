@@ -26,7 +26,7 @@ scout は `Redacted` newtype を導入し、全 secret をこの型で運ぶこ�
 
 ## Decision Outcome
 
-Chosen option: Option A。`Redacted` は内部 `String` を隠す newtype で、`Debug` impl は内容を出さず `[REDACTED]` のみを書く。構築は `Redacted::new(&str) -> Option<Self>` だけで、trim 後 empty/whitespace なら `None` を返す。平文取得は明示的な `expose(&self) -> &str` だけが許す。`Display`・`Deref`・`Serialize` は実装せず、暗黙の文字列化・serialize を型で禁じる。env var と Keychain の読み取り (token_source / secret_source) の境界で必ず `Redacted::new` を通す。
+Chosen option: Option A。`Redacted` は内部 `String` を隠す newtype で、`Debug` impl は内容を出さず `[REDACTED]` のみを書く。構築は `Redacted::new(&str) -> Option<Self>` だけで、trim 後 empty/whitespace なら `None` を返す。平文取得は明示的な `expose(&self) -> &str` だけが許す。`Display`・`Deref`・`Serialize` は実装せず、暗黙の文字列化・serialize を型で禁じる。env var、Keychain、`gh auth token` の読み取り (`src/secret_source.rs` の `resolve`) の境界で必ず `Redacted::new` を通す。
 
 Option B は人間の規律に依存し、1 箇所の忘れが漏洩に直結するため却下。Option C は依存追加に対し scout の要件 (Debug マスク + 構築時 non-empty 検証) が自前 newtype で十分満たせるため YAGNI で却下。`zeroize` の drop-time 消去は脅威モデル (log 漏洩) に対する追加価値が薄い。
 
@@ -42,7 +42,7 @@ Option B は人間の規律に依存し、1 箇所の忘れが漏洩に直結す
 
 ### Confirmation
 
-`src/redacted.rs` のユニットテスト `[T-RD001..T-RD004]` が、`format!("{:?}")` が `[REDACTED]` になること・empty/whitespace 構築が `None` になること・`expose()` が trim 済み内容を返すことを assert する。token 源との結合は `src/slack/client/constructor_tests.rs` の `[T-SK033..T-SK035]` と GitHub の `[T-GH018/T-GH019]` が、注入された source から token が構築されること・未設定で `None` になることを検証する。`Display`/`Serialize` は impl が存在しないため negative test は無い (型の不在が保証)。
+`src/redacted.rs` のユニットテスト `[T-RD001..T-RD004]` が、`format!("{:?}")` が `[REDACTED]` になること・empty/whitespace 構築が `None` になること・`expose()` が trim 済み内容を返すことを assert する。token 源との結合は `src/slack/client/constructor_tests.rs` の `[T-SK033..T-SK035]` と `src/tools/builder_tests.rs` の GitHub の `[T-GH018/T-GH019]` が、注入された source から token が構築されること・未設定で `None` になることを検証する。`Display`/`Serialize` は impl が存在しないため negative test は無い (型の不在が保証)。
 
 ## Pros and Cons of the Options
 
@@ -82,12 +82,12 @@ secret を境界で newtype に包み、Debug マスク + 構築時検証 + expo
 
 | secret        | 場所                                           | env var                                       |
 | ------------- | ---------------------------------------------- | --------------------------------------------- |
-| GitHub token  | src/token_source.rs (`resolve_from_env_or_gh`) | `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` |
+| GitHub token  | src/secret_source.rs (`resolve`)               | `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` (DR-0039) |
 | Slack token   | src/secret_source.rs (`resolve`)               | `SLACK_TOKEN` / macOS Keychain (DR-0039)      |
 | Brave API key | src/secret_source.rs (`resolve`)               | `BRAVE_SEARCH_API_KEY` / macOS Keychain (DR-0039) |
 
 ### 参照
 
 - `src/redacted.rs` の `Redacted` と `mod tests` (型定義 + テスト)
-- GitHub token 解決の詳細は別 ADR (token precedence + stderr drop)
+- GitHub token の解決順と stderr の扱いは [DR-0039](0039-read-brave-and-slack-secrets-from-the-macos-keychain.md) (DR-0018 から統合)
 - [`docs/audit/2026-06-24-020601-adr-gaps.md`](https://github.com/thkt/scout/blob/2c13610a265eb486fe552800c320b5c1d294a16c/docs/audit/2026-06-24-020601-adr-gaps.md) (本 ADR の根拠 audit、候補 #3。`xoxp-` prefix の error 文言不一致は横流し BUG 事項)

@@ -1,12 +1,12 @@
 ---
-status: "accepted"
+status: "superseded by DR-0036"
 date: 2026-08-14
 decision-makers: thkt (project owner)
 ---
 
 # Span Newline Preserved Inside `<pre>`
 
-> 2026-10-25追記：HTML変換を `dom_query` ベースの実装へ移した。現行実装と検証方法は[DR-0036](0036-replace-unsupported-dom-and-cdp-dependencies.md)を参照する。この文書で定めた出力仕様は維持し、以下の `htmd` のAPIや内部処理に関する説明は、移行前の実装記録として残す。`pre_handler`、`span_handler`、`has_table_cell_ancestor` など以下に出る関数名も移行前のもので、現行の対応箇所は `src/fetch/converter/html.rs` の `render_pre` と `render_span` である。
+この DR は [DR-0036](0036-replace-unsupported-dom-and-cdp-dependencies.md) で superseded になった。HTML 変換が htmd から `dom_query` ベースの scout 自身の変換器へ移り、この DR が回避した htmd の span 高速経路と、回避策の `span_handler` はどちらもコードから消えた。残る契約は「`<pre>` を祖先に持つ span は内容の改行をそのまま通す」の 1 つで、[DR-0027](0027-fetch-body-line-break-handling.md) の契約 3 へ移した。実装は `src/fetch/converter/html.rs` の `render_span` で、T-FC052〜T-FC055 (`src/fetch/converter/pre_tests.rs`) が出力を固定する。以下は htmd を使っていた時期の判断記録として残す。
 
 ## htmd 0.5.6 への更新後
 

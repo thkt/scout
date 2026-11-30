@@ -6,16 +6,14 @@ decision-makers: thkt (project owner)
 
 # Switch Search Backend from Gemini Grounding to Brave Search API
 
-> **Implementation Status:** Completed 2026-05-16 on branch `feat/brave-migration-v2`. The Confirmation checklist below and References to `src/gemini/*`, `src/search/bilingual.rs`, `Lang::apply_to_query` reflect the pre-migration state at the time this ADR was authored; those files and APIs no longer exist in the codebase.
-
 ## Context and Problem Statement
 
 `.claude/OUTCOME.md` は scout を「AI エージェントが一次ソースを直接読むためのツール」と定義し、Non-goals に「LLM による要約や統合判断を scout 側で代替すること」を明示する。
 
-しかし現在の実装は Gemini API の Google Search grounding を使用しており、OUTCOME と以下の点で矛盾する:
+しかし制定時の実装は Gemini API の Google Search grounding を使用しており、OUTCOME と以下の点で矛盾していた:
 
-1. `src/gemini/grounding.rs` が抽出する URL は Google の redirect URL (`vertexaisearch.cloud.google.com/grounding-api-redirect/...`) でラップされ、真のソース URL が AI エージェントに届かない
-2. `src/search/engine.rs` の `format_search_results` は Gemini が生成した grounded answer (中間 LLM 要約) を `Search Result` セクションとして出力する
+1. grounding が返す URL は Google の redirect URL (`vertexaisearch.cloud.google.com/grounding-api-redirect/...`) でラップされ、真のソース URL が AI エージェントに届かない
+2. 検索結果の出力は Gemini が生成した grounded answer (中間 LLM 要約) を `Search Result` セクションとして含む
 
 どの検索バックエンドに切替えれば OUTCOME に整合するか。
 
@@ -55,18 +53,18 @@ Chosen option: **Brave Search API (Web Search エンドポイント)**。OUTCOME
 
 critic-design レビュー (2026-05-15) で以下の追加判断を確定。
 
-#### Lang セマンティクスの再設計
+#### Lang セマンティクス
 
-旧 `Lang::apply_to_query` は Gemini への「回答言語指示」用に query 末尾へ `(日本語で回答)` 等を追記していた。Brave は文字列を素のトークンとして検索するため、この追記は query 汚染になる。新設計では:
+Gemini 向けには query 末尾へ回答言語の指示を追記していた。Brave は文字列を素のトークンとして検索するため、この追記は query 汚染になる。新設計では:
 
-* `apply_to_query` を廃止。query text は変更せず Brave へそのまま渡す
+* query text は変更せず Brave へそのまま渡す
 * `Lang::Ja` → Brave の `search_lang=ja` パラメータへマッピング
 * `Lang::En` → `search_lang=en` へマッピング
 * `Lang::Auto` → lang パラメータ無し（Brave に検出させる）
 
 #### bilingual query expansion の廃止
 
-`src/search/bilingual.rs` および `Lang::Auto` 経路での bilingual 展開を全廃止。理由:
+`Lang::Auto` 経路での bilingual 展開を全廃止。理由:
 
 * bilingual は Gemini が両クエリ結果を LLM 側で統合する前提の設計。Brave は素の URL リスト返却のため第 2 クエリは dedup と `depth` 切り詰めで大半が無駄になる
 * Brave の `search_lang` パラメータで充分。両言語必要な場合は呼び出し AI エージェントが scout を 2 回呼ぶ責務分離
@@ -104,9 +102,11 @@ critic-design レビュー (2026-05-15) で以下の追加判断を確定。
 
 旧 schema の `data.answer` フィールドは廃止。下流スクリプトの `jq '.data.answer'` 系は全て破壊変更となる (v2.0.0 で告知)。
 
+取得の質を表すフラグは `data` に載せず、degradation channel へ出す (issue #241)。consumer は `degraded` 1 つを見れば、本文をそのまま信用してよいかを判断できる。`src/fetch/converter.rs` の `FetchResult` は `used_raw_fallback` と `decode_uncertain` を `#[serde(skip_serializing)]` で持ち、`FetchResult::degradations` が `PageDegradation::ORDER` の順 (raw fallback、decode 不確実の順) で返す。`src/search/engine.rs` の `ResearchReport` がそれを page URL ごとにまとめ、同じ順で `degraded_reasons` と `notes` へ載せる。raw fallback の有無は `degraded_reasons` の `READABILITY_FALLBACK` で判定する。
+
 #### Default 出力フォーマット (非 JSON)
 
-* `scout search "query"`: **URL のみ plain text** (1 行 1 URL、markdown なし、title/description は省略)。`xargs` / `wget` 等にそのまま流せる
+* `scout search "query"`: 1 行 1 URL の plain text。出力契約は ADR-0020 が持つ
 * `scout research "query"`: markdown 維持。`Search Result` セクションは削除。残るのは `Sources` と `Fetched Pages`、および fetch に失敗した source があるときだけ出る `Failed URLs`
 
 #### 0 件結果の UX
@@ -118,20 +118,12 @@ Gemini 由来の "No answer returned — the query may have been filtered by saf
 * research markdown: `Sources` セクションに `(no results)` と明記
 * research JSON: 空配列で同上
 
-#### SearchClient trait の再定義
-
-ADR 旧文では「trait を維持」と書いたが、戻り値型 `GroundedResult { answer, sources }` が `Vec<SearchResult>` に変わる時点で実質的に **trait 再定義**。`MockSearch` (`src/search/engine.rs`) と wiremock ベースの全 http_tests (`src/gemini/client.rs`) は書き換え必須。
-
 ### Confirmation
 
-* `src/gemini` module 全削除、新規 `src/brave` module に `SearchClient` trait (再定義) 実装
-* 統合テストで `search` コマンドが redirect URL を返さないこと (`vertexaisearch.cloud.google.com` を含まないこと) を assert
-* `format_search_results` および `Search Result` セクション削除を確認
-* `BRAVE_SEARCH_API_KEY` を要求し、`GEMINI_API_KEY` への参照が code に残らないことを CI で確認
-* `search --json` 出力に `data.answer` が含まれないこと、`data.sources` が定義 schema に従うことの integration test を追加
-* `search` (default) 出力が URL のみ plain text であること (markdown 記法を含まないこと) の test を追加
-* `Lang::apply_to_query` 廃止、query 文字列の Brave 送出時に変更されないことの unit test
-* bilingual 関連コード (`src/search/bilingual.rs` および参照) 全削除確認
+* `src/tools/query_tests.rs` の `[T-TS024]` `[T-TS025]` `[T-TS027]` が、search の markdown が URL のみであること、JSON の `data` が `{query, sources}` だけであること、0 件で空出力になることを照合する。同じテストの mock は、`q` が入力 query のまま届き、`Lang::Auto` で `search_lang` が無いことを要求する
+* `src/brave/client/http_tests.rs` の `[T-SL004]` `[T-SL005]` `[T-SL006]` が言語ごとの `search_lang` を確認する
+* `src/search/engine/tests.rs` の `[T-SE003]` が research の `Failed URLs` と `Sources` を、`[T-SE007]` が 0 件時の `(no results)` を確認する
+* `data.fetched_pages[i]` の要素形を assert するテストは無い。`src/tools/query_tests.rs` の `[T-TS029]` は `fetched_pages` が配列であることまでを見る
 
 ## Pros and Cons of the Options
 
@@ -182,18 +174,6 @@ ADR 旧文では「trait を維持」と書いたが、戻り値型 `GroundedRes
 
 ## More Information
 
-### Implementation Plan
-
-| Phase | 内容 |
-| ----- | ---- |
-| 1 | `src/brave/client.rs` + `src/brave/types.rs` 新規実装。`SearchClient` trait 再定義 (`Vec<SearchResult>` 返却)、`BraveClient` で実装 |
-| 2 | `Lang` セマンティクス再設計 (`apply_to_query` 廃止、`search_lang` パラメータマッピング)。`src/search/bilingual.rs` 削除 |
-| 3 | `src/search/engine.rs` を `research` 専用に縮小。`format_search_results` 削除、Gemini answer 出力経路を排除 |
-| 4 | `src/tools.rs` で `search` ハンドラを engine 経由なしの URL 羅列出力に再定義。`research` ハンドラは engine 経由維持 |
-| 5 | JSON `data` schema 確定 (上記 Design Refinements 参照)、`--json` 経路の integration test 追加 |
-| 6 | `src/gemini/*` 削除、env var を `BRAVE_SEARCH_API_KEY` に統一 |
-| 7 | README (ja/en)、CHANGELOG、Cargo.toml バージョン更新 (v2.0.0) |
-
 ### Migration Strategy
 
 一発切替。後方互換維持なし。scout は CLI ツールで in-process state を持たないため、deprecation 期間を設けず即時切替が安全。
@@ -220,27 +200,12 @@ git revert + v1.1.2 タグからの patch release。Brave サービス停止等�
 ### References
 
 * `.claude/OUTCOME.md` (OUTCOME 整合根拠)
-* `src/gemini/client.rs`, `src/gemini/grounding.rs` (廃止対象の現実装)
-* `src/search/engine.rs` の `ResearchRequest` と `format_search_results` (orchestration および削除対象)
-* `src/search/lang.rs` の `apply_to_query` (廃止対象)
-* `src/search/bilingual.rs` (廃止対象、bilingual expansion)
-* `src/tools.rs` (`SuccessEnvelope.data` payload 起点)
+* `src/brave/client.rs` の `BraveClient::search` と `build_url` (Brave の呼び出しと `search_lang` の付与)
+* `src/search/engine.rs` の `SearchResults` と `ResearchReport` (research の orchestration と出力)
+* `src/tools/query.rs` の `search` (search の出力)
 * `src/envelope.rs` の `SuccessEnvelope` (`data` 型定義)
+* ADR-0020 (search の既定出力)
 * Brave Search API: https://brave.com/search/api/
 * Brave Web Search documentation (getting started): https://api-dashboard.search.brave.com/app/documentation/web-search/get-started
 * Brave Web Search query parameters (一次ソース): https://api-dashboard.search.brave.com/app/documentation/web-search/query
 * Google Custom Search 廃止: https://developers.google.com/custom-search/v1/overview?hl=ja
-
-## Addendum (2026-08-17): `used_raw_fallback` は data ではなく degradation channel で出す
-
-Decision Outcome の JSON schema block が `data.fetched_pages[]` の各要素に `used_raw_fallback` を書いていたが、実際には出ない。`FetchResult` の `used_raw_fallback` と `decode_uncertain` は `#[serde(skip_serializing)]` で、`data.fetched_pages[i]` は `{url, markdown}` だけになる。フラグは `collect_research_degradations` (`src/tools/query.rs`) が `degraded_reasons` と `notes` へ載せる。
-
-この設計は本 ADR より後 (issue #241) に決めたもので、事故ではない。取得の質に関する情報を data ではなく degradation channel へ集めると、consumer は `degraded` 1 つを見るだけで「本文をそのまま信用してよいか」を判断できる。ADR の schema block だけが元の形のまま残っていた。
-
-`jq '.data.fetched_pages[].used_raw_fallback'` と書いた consumer は `null` を受け取る。`degraded_reasons` に `READABILITY_FALLBACK` があるかで判定する。schema block を実装へ揃えたが、`data.fetched_pages[i]` の要素形を assert するテストは無い。`[T-TS029]` は `fetched_pages` が配列であることまでしか見ないため、この drift はテストでは検出できなかった。
-
-Design Refinements の research 出力セクション一覧に `Failed URLs` を足した。`format_report` は `format_failed_urls` を無条件に呼び、失敗した source があれば `## Failed URLs` を出す (`[T-SE003]`)。このセクションは Gemini から Brave への切り替えより前からあり、本 ADR の「2 セクションのみ」という書き方が引き写しの取りこぼしだった。
-
-### Amended 2026-11-30
-
-The 2026-08-17 addendum names `collect_research_degradations` in `src/tools/query.rs` as the code that reports the two flags. The flags now leave `FetchResult` only through `FetchResult::degradations` (`src/fetch/converter.rs`), which yields `PageDegradation` values in `PageDegradation::ORDER`: raw fallback before decoding uncertainty. `ResearchReport` (`src/search/engine.rs`) groups the page URLs per `PageDegradation` and pushes them to `degraded_reasons` and `notes` in that order. The `used_raw_fallback` and `decode_uncertain` fields and their `#[serde(skip_serializing)]` are unchanged, so `data.fetched_pages[i]` is still `{url, markdown}`.
