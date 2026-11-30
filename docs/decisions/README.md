@@ -30,8 +30,8 @@ This directory contains important decisions about the project.
 | [0022](0022-slack-user-token-prefix-enforced-at-construction.md) | Slack User-Token Prefix Enforced at Construction | accepted | 2026-06-24 |
 | [0023](0023-proxy-egress-delegation-for-fetch.md) | Proxy Egress Delegation for Fetch | accepted | 2026-07-21 |
 | [0024](0024-signal-test-skips-per-external-prerequisite.md) | Signal Test Skips per External Prerequisite | accepted | 2026-08-06 |
-| [0025](0025-span-newline-preserved-inside-pre.md) | Span Newline Preserved Inside `<pre>` | accepted | 2026-08-14 |
-| [0026](0026-pre-body-rebuilt-from-dom.md) | Pre Body Rebuilt from DOM, Not Reverse-Escaped from htmd's Walked Text | accepted | 2026-08-14 |
+| [0025](0025-span-newline-preserved-inside-pre.md) | Span Newline Preserved Inside `<pre>` | superseded by DR-0036 | 2026-08-14 |
+| [0026](0026-pre-body-rebuilt-from-dom.md) | Pre Body Rebuilt from DOM, Not Reverse-Escaped from htmd's Walked Text | superseded by DR-0036 | 2026-08-14 |
 | [0027](0027-fetch-body-line-break-handling.md) | Fetch Body Line-Break Handling: Paragraph Folding as Contract, `<br>`/`<pre>` as the Named Exceptions | accepted | 2026-08-14 |
 | [0028](0028-dr-code-refs-by-symbol-name.md) | DR のコード参照はシンボル名で指す | accepted | 2026-08-18 |
 | [0029](0029-explicit-plain-text-fetch.md) | 明示的な text/plain を HTML として解釈しない | accepted | 2026-10-08 |
