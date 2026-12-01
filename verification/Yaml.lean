@@ -2,35 +2,81 @@ import Std
 
 namespace Scout.YamlScalar
 
--- Work on UTF-8 bytes after floor_char_boundary. All escape tokens are ASCII;
--- replacing their bytes commutes with emitting every other UTF-8 scalar unchanged.
-def escape (b : UInt8) : List UInt8 :=
-  if b = 0 then [] else if b = 92 || b = 34 then [92, b]
-  else if b = 10 then [92, 110] else if b = 13 then [92, 114]
-  else if b = 9 then [92, 116] else [b]
+-- Every token is a complete UTF-8 scalar or one complete ASCII escape.
+def digit (n : Nat) : UInt8 :=
+  let d := n % 16
+  UInt8.ofNat (if d < 10 then 48 + d else 55 + d)
+
+def escape (c : Char) : List UInt8 :=
+  let n := c.toNat
+  if n = 0 then [] else if n = 92 || n = 34 then [92, UInt8.ofNat n]
+  else if n = 10 then [92, 110] else if n = 13 then [92, 114]
+  else if n = 9 then [92, 116]
+  else if n < 32 || (127 ≤ n && n ≤ 159) then [92, 120, digit (n/16), digit n]
+  else if n = 0x2028 || n = 0x2029 || n = 0xFFFE || n = 0xFFFF then
+    [92, 117, digit (n/4096), digit (n/256), digit (n/16), digit n]
+  else (String.singleton c).toUTF8.toList
 
 def ellipsis : List UInt8 := [0xe2, 0x80, 0xa6]
 
-theorem stream_eq_staged (kept : List UInt8) (cut : Bool) :
-    (kept ++ (if cut then ellipsis else [])).flatMap escape =
-      kept.flatMap escape ++ (if cut then ellipsis else []) := by
-  cases cut <;> simp [List.flatMap_append, ellipsis, escape]
+-- The first pass selects complete input scalars as floor_char_boundary does.
+-- The second pass accepts a token only when all its escaped bytes fit.
+def fit (cost : α → Nat) : Nat → List α → List α
+  | _, [] => []
+  | room, x :: xs =>
+    if cost x ≤ room then x :: fit cost (room - cost x) xs else []
 
-theorem escaped_field_bound (kept : List UInt8) (cut : Bool) :
-    (kept.flatMap escape ++ (if cut then ellipsis else [])).length ≤
-      2 * kept.length + (if cut then 3 else 0) := by
-  have h : (kept.flatMap escape).length ≤ 2 * kept.length := by
-    induction kept with
-    | nil => simp
-    | cons b bs ih =>
-      have hb : (escape b).length ≤ 2 := by
-        unfold escape
-        split <;> (repeat' split) <;> simp
-      simp only [List.flatMap_cons, List.length_append, List.length_cons]
+theorem fit_cost (cost : α → Nat) (xs : List α) (room : Nat) :
+    ((fit cost room xs).map cost).sum ≤ room := by
+  induction xs generalizing room with
+  | nil => simp [fit]
+  | cons x xs ih =>
+    by_cases h : cost x ≤ room
+    · simp only [fit, ite_eq_left h, List.map_cons, List.sum_cons]
+      have := ih (room - cost x)
       omega
-  cases cut <;> simp_all [ellipsis]
+    · simp [fit, h]
 
-example : ([97, 98] : List UInt8).flatMap escape = [97, 0, 98].flatMap escape := by decide
+theorem fit_preserves_fitting (cost : α → Nat) (xs : List α) (room : Nat)
+    (fits : (xs.map cost).sum ≤ room) : fit cost room xs = xs := by
+  induction xs generalizing room with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons] at fits
+    have hx : cost x ≤ room := by omega
+    simp [fit, hx, ih (room - cost x) (by omega)]
+
+def sourcePrefix (xs : List Char) (sourceCap encodedCap : Nat) : List Char :=
+  fit (fun c => (escape c).length) encodedCap (fit Char.utf8Size sourceCap xs)
+
+def field (xs : List Char) (sourceCap encodedCap : Nat) : List UInt8 :=
+  let kept := sourcePrefix xs sourceCap encodedCap
+  kept.flatMap escape ++ (if kept.length < xs.length then ellipsis else [])
+
+theorem escaped_field_bound (xs : List Char) (sourceCap encodedCap : Nat) :
+    (field xs sourceCap encodedCap).length ≤ encodedCap + 3 := by
+  have h := fit_cost (fun c => (escape c).length) (fit Char.utf8Size sourceCap xs) encodedCap
+  change ((sourcePrefix xs sourceCap encodedCap).map (fun c => (escape c).length)).sum ≤ encodedCap at h
+  simp only [field, List.length_append, List.length_flatMap]
+  split <;> simp_all [ellipsis] <;> omega
+
+-- This also describes the whole-field writer whenever output allocation succeeds.
+theorem whole_field (xs : List Char) (sourceCap encodedCap : Nat)
+    (raw : (xs.map Char.utf8Size).sum ≤ sourceCap)
+    (encoded : (xs.flatMap escape).length ≤ encodedCap) :
+    field xs sourceCap encodedCap = xs.flatMap escape := by
+  rw [List.length_flatMap] at encoded
+  simp [field, sourcePrefix, fit_preserves_fitting _ _ _ raw,
+    fit_preserves_fitting _ _ _ encoded]
+
+example : 3 * (900 + 3) < 4500 := by decide
+example : escape (Char.ofNat 12) = [92,120,48,67] := by decide
+example : escape (Char.ofNat 0x85) = [92,120,56,53] := by decide
+example : escape (Char.ofNat 0xFFFF) = [92,117,70,70,70,70] := by decide
+example : (['a', 'b'] : List Char).flatMap escape =
+    ['a', Char.ofNat 0, 'b'].flatMap escape := by
+  have zero : escape (Char.ofNat 0) = [] := by decide
+  simp [List.flatMap_cons, zero]
 
 end Scout.YamlScalar
 

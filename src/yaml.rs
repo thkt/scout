@@ -115,22 +115,25 @@ fn yaml_marker_rest(line: &str) -> Option<&str> {
 
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
 const FRONTMATTER_FIELDS: usize = 3;
-const WORST_CASE_ESCAPE_GROWTH: usize = 2;
+const MAX_ESCAPED_FIELD_BYTES: usize = 2 * MAX_FIELD_BYTES;
 const _: () =
-    assert!(FRONTMATTER_FIELDS * WORST_CASE_ESCAPE_GROWTH * MAX_FIELD_BYTES < MAX_PAGE_BYTES);
+    assert!(FRONTMATTER_FIELDS * (MAX_ESCAPED_FIELD_BYTES + '…'.len_utf8()) < MAX_PAGE_BYTES);
 
 pub(crate) fn write_yaml_str(out: &mut String, key: &str, value: &str) {
-    write_yaml_field(out, key, value, MAX_FIELD_BYTES);
+    write_yaml_field(out, key, value, MAX_FIELD_BYTES, MAX_ESCAPED_FIELD_BYTES);
 }
 
 pub(crate) fn write_yaml_str_whole(out: &mut String, key: &str, value: &str) {
-    write_yaml_field(out, key, value, value.len());
+    write_yaml_field(out, key, value, value.len(), usize::MAX);
 }
 
-fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize) {
+fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize, escaped_limit: usize) {
     let prefix = &value[..value.floor_char_boundary(limit)];
+    let mut truncated = prefix.len() < value.len();
     let _ = write!(out, "{key}: \"");
+    let start = out.len();
     for c in prefix.chars() {
+        let before = out.len();
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -138,10 +141,21 @@ fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\0' => {}
+            c if c.is_control() => {
+                let _ = write!(out, "\\x{:02X}", u32::from(c));
+            }
+            '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
             _ => out.push(c),
         }
+        if out.len() - start > escaped_limit {
+            out.truncate(before);
+            truncated = true;
+            break;
+        }
     }
-    if prefix.len() < value.len() {
+    if truncated {
         out.push('…');
     }
     out.push_str("\"\n");
@@ -182,6 +196,41 @@ mod tests {
             fields,
             "---\nwhole: \"猫\\\\\\\"\\n\\r\\t犬\"\nshort: \"plain\"\n"
         );
+    }
+
+    #[test]
+    fn quoted_fields_escape_yaml_controls_and_line_separators() {
+        let mut line = String::new();
+        write_yaml_str_whole(
+            &mut line,
+            "value",
+            "\u{1}\u{c}\u{1f}\u{7f}\u{80}\u{85}\u{9f}\u{a0}\u{2028}\u{2029}\u{fffe}\u{ffff}猫",
+        );
+        assert_eq!(
+            line,
+            "value: \"\\x01\\x0C\\x1F\\x7F\\x80\\x85\\x9F\u{a0}\\u2028\\u2029\\uFFFE\\uFFFF猫\"\n"
+        );
+    }
+
+    #[test]
+    fn encoded_cap_keeps_only_complete_escapes_and_whole_fields_keep_the_tail() {
+        let prefix = "\u{1}".repeat(MAX_ESCAPED_FIELD_BYTES / 4);
+        let escapes = "\\x01".repeat(MAX_ESCAPED_FIELD_BYTES / 4);
+        let mut fields = String::new();
+        write_yaml_str(&mut fields, "exact", &prefix);
+        let over = format!("{prefix}x");
+        write_yaml_str(&mut fields, "cut", &over);
+        write_yaml_str_whole(&mut fields, "whole", &over);
+        assert_eq!(
+            fields,
+            format!("exact: \"{escapes}\"\ncut: \"{escapes}…\"\nwhole: \"{escapes}x\"\n")
+        );
+
+        // Three bytes remain when a four-byte escape is encountered.
+        let value = format!("x{prefix}");
+        let mut field = String::new();
+        write_yaml_str(&mut field, "cut", &value);
+        assert_eq!(field, format!("cut: \"x{}…\"\n", &escapes[4..]));
     }
 
     #[test]

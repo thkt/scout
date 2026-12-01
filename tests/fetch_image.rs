@@ -212,6 +212,29 @@ fn long_url_and_path_are_reported_whole() {
 
 #[cfg(unix)]
 #[test]
+fn output_path_with_control_characters_is_escaped_in_frontmatter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page\u{c}\u{85}.png");
+    let Some(output) = fetch_with_headers(
+        URL,
+        b"Content-Type: image/png\r\n",
+        PNG,
+        &["--output", path_str(&path)],
+    ) else {
+        return;
+    };
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fs::read(path).unwrap(), PNG);
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    let escaped_path = dir.path().join(r"page\x0C\x85.png");
+    assert_eq!(
+        markdown.lines().nth(1).unwrap(),
+        format!("path: \"{}\"", path_str(&escaped_path))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn non_utf8_output_path_is_a_usage_error() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;

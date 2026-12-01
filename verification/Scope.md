@@ -37,6 +37,12 @@ The parser supplies heading ranges. The conservative YAML scan has a separate pu
 
 Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research or composing Slack messages, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks.
 
+## YAML field encoding
+
+Bounded metadata keeps a prefix of up to 450 UTF-8 source bytes and 900 escaped bytes. The writer stops before the first scalar that would exceed either budget and appends one ellipsis when input remains. The three page metadata values together occupy at most 2,709 bytes including the ellipses. The whole-field writer emits every escaped scalar in a saved image path.
+
+[Yaml.lean](Yaml.lean) models the emitted UTF-8 tokens and proves the encoded bound (`escaped_field_bound`) and exact output when both limits fit (`whole_field`). NUL contributes no bytes in either writer. The Unix CLI regression saves an image with form feed and NEL in the filename and checks the path escapes. A local Psych 3.1.0 round trip recovered both characters. It rejected the previous raw form feed and folded raw NEL to a space.
+
 ## Extracted article rendering heuristic
 
 For `is_thin_extract`, raw fallback immediately counts as thin. Other
