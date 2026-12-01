@@ -183,6 +183,20 @@ theorem dp_budget {left after : Nat} (costs : List Nat)
       omega
     · contradiction
 
+-- After rows zero and one, every further OSA row depends on its two predecessors.
+def rollingRows {α : Type} (step : Nat → α → α → α) (first second : α) : Nat → α × α
+  | 0 => (first, second)
+  | n + 1 =>
+    let (older, previous) := rollingRows step first second n
+    (previous, step n older previous)
+
+theorem osa_rows_agree {α : Type} (row : Nat → α) (step : Nat → α → α → α)
+    (recurrence : ∀ n, step n (row n) (row (n+1)) = row (n+2)) (n : Nat) :
+    rollingRows step (row 0) (row 1) n = (row n, row (n+1)) := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [rollingRows, ih, recurrence]
+
 -- Connection::navigate requires the matching frame AND loader before DOM read.
 def loaded (events : List (Nat × Nat)) (frame loader : Nat) :=
   events.contains (frame, loader)
