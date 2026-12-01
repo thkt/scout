@@ -17,8 +17,8 @@ use crate::tools::Command;
     after_help = "\
 Exit codes (sysexits.h + GNU coreutils + POSIX signal convention):
   0    Success
-  64   Usage error (clap parse, missing API key, HTTP 401/403, browser not found)
-  65   Data error (invalid input, malformed format, encoding error, other 4xx)
+  64   Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401/403, browser not found)
+  65   Data error (invalid repository name, ref or path, non-UTF-8 repository file, other 4xx)
   66   Not found (repo/file not found, 404)
   70   Internal (scout-side invariant violation, unexpected response schema)
   74   IO error (browser rendering failure, --output file not writable)

@@ -151,6 +151,8 @@ scout is a CLI, so no MCP configuration is needed.
 
 All commands accept the query/URL/repo as a positional argument, piped stdin, or `-` to read stdin interactively (e.g., `echo "query" | scout search`, `scout search -`).
 
+Stdin is limited to 1 MiB (1,048,576 bytes), measured before trimming whitespace. Larger input is rejected with an input error before the command's main processing begins.
+
 Add `--json` to any command for a one-line JSON envelope instead of Markdown — useful for `jq` pipelines and feeding structured data back to AI agents. Successful output goes to stdout; errors emit a JSON envelope on stderr.
 
 Use `scout --version` (or `-V`) to print the version and `scout --help` / `scout <command> --help` for built-in help.
@@ -335,8 +337,8 @@ Following [`sysexits.h`](https://man.openbsd.org/sysexits), with GNU coreutils `
 | Code | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |
 | 0    | Success                                                                  |
-| 64   | Usage error (clap parse, missing API key, HTTP 401/403, browser not found) |
-| 65   | Data error (invalid input, malformed format, encoding error, other 4xx)  |
+| 64   | Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401/403, browser not found) |
+| 65   | Data error (invalid repository name, ref or path, non-UTF-8 repository file, other 4xx) |
 | 66   | Not found (repo/file not found, 404)                                     |
 | 70   | Internal (scout-side invariant violation, unexpected response schema)    |
 | 74   | IO error (browser rendering failure, `--output` file not writable)       |

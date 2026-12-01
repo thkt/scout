@@ -8,7 +8,7 @@ use tracing::warn;
 
 use super::ScoutError;
 
-const MAX_STDIN_BYTES: u64 = 1_048_576;
+const MAX_STDIN_BYTES: usize = 1_048_576;
 const STDIN_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Positional = (Option<String>, &'static str, &'static str);
@@ -38,9 +38,15 @@ async fn read_args<const N: usize>(
             .spawn(move || {
                 let mut bytes = Vec::new();
                 let result = stdin
-                    .take(MAX_STDIN_BYTES)
+                    .take((MAX_STDIN_BYTES + 1) as u64)
                     .read_to_end(&mut bytes)
                     .and_then(|_| {
+                        if bytes.len() > MAX_STDIN_BYTES {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "stdin exceeds the 1 MiB (1,048,576 bytes) limit",
+                            ));
+                        }
                         String::from_utf8(bytes)
                             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
                     });
@@ -112,6 +118,57 @@ mod tests {
 
     const GUIDANCE: &str =
         "Pass <QUERY>, pipe it via stdin, or use `-` to read stdin interactively";
+
+    #[tokio::test]
+    async fn one_mib_ascii_stdin_is_returned_in_full() {
+        let expected = format!("{}z", "a".repeat(1_048_575));
+        for value in [None, Some("-")] {
+            let result = read_args(
+                [query(value)],
+                false,
+                io::Cursor::new(expected.clone().into_bytes()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, [expected.as_str()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_ascii_stdin_is_rejected_after_only_one_probe_byte() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountedInput {
+            bytes: io::Cursor<Vec<u8>>,
+            count: Arc<AtomicUsize>,
+        }
+
+        impl Read for CountedInput {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = self.bytes.read(buffer)?;
+                self.count.fetch_add(count, Ordering::SeqCst);
+                Ok(count)
+            }
+        }
+
+        for size in [1_048_577, 1_048_578] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let input = CountedInput {
+                bytes: io::Cursor::new(vec![b'a'; size]),
+                count: count.clone(),
+            };
+            let result = read_args([query(None)], false, input).await;
+            assert!(
+                result.is_err(),
+                "{size} bytes must not be silently truncated"
+            );
+            let message = result.unwrap_err().to_string().to_ascii_lowercase();
+            assert!(message.contains("stdin"), "{message}");
+            assert!(message.contains("1 mib"), "{message}");
+            assert_eq!(count.load(Ordering::SeqCst), 1_048_577);
+        }
+    }
 
     #[tokio::test]
     async fn explicit_value_wins_pipe_is_trimmed_and_only_dash_reads_a_terminal() {
