@@ -356,12 +356,19 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .await
         .expect("thread spanning two pages resolves");
     let requests = server.received_requests().await.unwrap();
-    let lookups = requests.iter().filter(|r| r.url.path() == "/users.info");
-    assert_eq!(
-        lookups.count(),
-        3,
-        "one lookup per distinct author or mention"
-    );
+    let mut looked_up: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/users.info")
+        .map(|r| {
+            r.url
+                .query_pairs()
+                .find(|(key, _)| key == "user")
+                .expect("user lookup specifies a user ID")
+                .1
+        })
+        .collect();
+    looked_up.sort_unstable();
+    assert_eq!(looked_up, ["U1", "U2", "U3"]);
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),
