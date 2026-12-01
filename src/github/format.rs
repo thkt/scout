@@ -235,7 +235,11 @@ fn write_pull(out: &mut String, pr: &PullInfo) {
 }
 
 fn write_release(out: &mut String, release: &ReleaseInfo) {
-    let name = release.name.as_deref().unwrap_or(&release.tag_name);
+    let name = release
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&release.tag_name);
     let date = release
         .published_at
         .as_deref()

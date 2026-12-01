@@ -131,6 +131,28 @@ fn overview_list_rows_show_draft_author_labels_and_prerelease() {
 }
 
 #[test]
+fn release_without_a_visible_name_uses_its_tag_only_in_markdown() {
+    let mut report = overview_with_lists();
+    for (name, label) in [
+        (None, "v1"),
+        (Some(""), "v1"),
+        (Some(" \t"), "v1"),
+        (Some(" Version One "), " Version One "),
+    ] {
+        report.releases[0].name = name.map(str::to_owned);
+        assert!(
+            report
+                .markdown()
+                .contains(&format!("- [{label}](https://example.com/release)")),
+            "release name {name:?}"
+        );
+        let data = serde_json::to_value(&report).unwrap();
+        assert_eq!(data["releases"][0]["name"], serde_json::json!(name));
+        assert_eq!(data["releases"][0]["tag_name"], "v1");
+    }
+}
+
+#[test]
 fn overview_escapes_pipes_in_description_language_and_branch() {
     for (field, input, expected) in [
         ("description", "col1 | col2", r"col1 \| col2"),

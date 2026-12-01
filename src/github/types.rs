@@ -83,7 +83,7 @@ pub(crate) struct IssueInfo {
     pub(super) labels: Vec<LabelInfo>,
     pub(super) user: Option<UserInfo>,
     #[serde(skip_serializing)]
-    pub(super) pull_request: Option<serde_json::Value>,
+    pub(super) pull_request: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -119,6 +119,30 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn issue_filter_reads_only_the_presence_of_a_nonnull_pull_request_marker() {
+        use serde_json::json;
+
+        let issue = json!({"number": 1, "title": "Title", "html_url": "https://github.com/o/r/issues/1", "labels": [], "user": null});
+        for (marker, is_pull) in [
+            (None, false),
+            (Some(json!(null)), false),
+            (Some(json!({})), true),
+            (
+                Some(json!({"url": "https://api.github.com/repos/o/r/pulls/1", "merged_at": null})),
+                true,
+            ),
+        ] {
+            let mut input = issue.clone();
+            if let Some(marker) = marker {
+                input["pull_request"] = marker;
+            }
+            let item: IssueInfo = serde_json::from_value(input).unwrap();
+            assert_eq!(item.pull_request.is_some(), is_pull);
+            assert_eq!(serde_json::to_value(item).unwrap(), issue);
+        }
+    }
 
     #[test]
     fn a_null_topics_field_serializes_as_an_empty_array() {
