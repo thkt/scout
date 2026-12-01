@@ -4,6 +4,7 @@ use crate::envelope::CommandOutput;
 use crate::fetch::TokioDnsResolver;
 use crate::signals::InterruptSignal;
 use crate::test_support::browser_fixture::FakeBrowser;
+use crate::tools::ScoutError;
 use std::assert_matches;
 use std::cell::Cell;
 use std::fs;
@@ -41,7 +42,7 @@ async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
             signal
         };
         let outcome = drive(command, interrupt, &cancel).await;
-        assert_matches!(outcome, Err(e) if e.error_kind() == crate::tools::ScoutError::from(signal).error_kind());
+        assert_matches!(outcome, Err(e) if e.error_kind() == ScoutError::from(signal).error_kind());
         assert!(
             completed.get(),
             "command must finish reap within drain, not be cut off"
