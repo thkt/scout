@@ -134,7 +134,11 @@ fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W
     } else {
         output.into_markdown()
     };
-    match write_output(writer, &rendered) {
+    stdout_exit(write_output(writer, &rendered), json_mode)
+}
+
+fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => emit_error(&ScoutError::io_error(e.to_string()), json_mode),
@@ -162,7 +166,7 @@ fn diagnostic_line(err: &ScoutError, json_mode: bool) -> String {
 }
 
 fn emit_error(err: &ScoutError, json_mode: bool) -> ExitCode {
-    eprintln!("{}", diagnostic_line(err, json_mode));
+    let _ = writeln!(stderr().lock(), "{}", diagnostic_line(err, json_mode));
     ExitCode::from(err.exit_code())
 }
 

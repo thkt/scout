@@ -1,4 +1,5 @@
 use crate::common::scout_with_clean_env as scout;
+use std::io::pipe;
 use std::process::{Command, Output};
 
 fn run_with_invalid_runtime_config(command: &mut Command, exit_code: i32) -> Output {
@@ -142,5 +143,51 @@ fn usage_errors_select_plain_or_json_stderr() {
             }),
             "{args:?}"
         );
+    }
+}
+
+#[test]
+fn closed_diagnostic_pipe_preserves_the_primary_exit_status() {
+    for (args, expected) in [(&["--version"][..], 0), (&["--json", "--unknown"][..], 64)] {
+        let (reader, writer) = pipe().unwrap();
+        drop(reader);
+        let output = scout().args(args).stderr(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{args:?}");
+    }
+}
+
+#[test]
+fn help_and_version_accept_a_closed_output_pipe() {
+    for flag in ["--help", "--version"] {
+        let (reader, writer) = pipe().unwrap();
+        drop(reader);
+        let output = scout().arg(flag).stdout(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn help_and_version_report_other_stdout_failures() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixDatagram;
+
+    for flag in ["--help", "--version"] {
+        for json_mode in [false, true] {
+            let mut cmd = scout();
+            if json_mode {
+                cmd.arg("--json");
+            }
+            // Writing without a peer fails with a non-BrokenPipe error.
+            let stream = OwnedFd::from(UnixDatagram::unbound().unwrap());
+            let output = cmd.arg(flag).stdout(stream).output().unwrap();
+            assert_eq!(output.status.code(), Some(74), "{flag}, json={json_mode}");
+            if json_mode {
+                let envelope: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(envelope["error"]["code"], "IO_ERROR");
+            } else {
+                assert!(output.stderr.starts_with(b"error: "), "{flag}");
+            }
+        }
     }
 }

@@ -95,7 +95,8 @@ original structured values from the corresponding Markdown output alone.
 | --- | --- | --- |
 | Command returns a value or an error | Finish immediately | Its Markdown/JSON output or diagnostic |
 | SIGINT or SIGTERM | Set cancellation and drain the command up to the shutdown deadline | Signal diagnostic and exit 130 or 143, including when the command completes during the drain |
-| Successful command writing stdout hits a broken pipe | Stop writing | Exit 0 |
-| Another stdout write error | Report the error on stderr | Exit 74 |
+| Writing a command result, help or version to stdout reports a broken pipe | Stop writing | Exit 0 |
+| The stdout writer reports another error | Try to report the error on stderr | Exit 74 |
+| Writing a diagnostic or the version hint to stderr fails | Keep the primary exit status | The diagnostic or hint may be missing |
 
 [Cli.lean](Cli.lean) models the selected branch of the command/signal race. A simultaneous ready signal and command can yield different results; the scheduler supplies the winner. The browser cleanup fixture checks cancellation and reaping on the real Rust path. On a usage error, the CLI looks for an exact `--json` argument before the first `--`. The executable regression in `tests/cli_integration/display.rs` covers both an option following a parse error and a positional spelling after the delimiter.
