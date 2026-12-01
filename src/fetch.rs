@@ -32,7 +32,7 @@ use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::{DownloadedImage, ImageFormat};
 use download::{DownloadedPage, PageFormat, download, download_image};
-use extractor::{Extraction, extract_article, extract_raw};
+use extractor::{extract_article, extract_raw};
 
 use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
@@ -240,9 +240,6 @@ impl Fetcher {
             egress,
         )
         .await?;
-        #[cfg(feature = "js-rendering")]
-        let (mut html, mut decode_uncertain) = (html, decode_uncertain);
-
         if format == PageFormat::SourceText && !opts.js {
             return Ok(plain_text_result(
                 &html,
@@ -250,75 +247,68 @@ impl Fetcher {
                 decode_uncertain,
             ));
         }
-        let need_js = if opts.js {
+        let extract = |html: &str| {
+            if opts.raw {
+                extract_raw(html)
+            } else {
+                extract_article(html, final_url.as_str())
+            }
+        };
+        let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
-            true
+            None
         } else if is_js_dependent(&html) {
             warn!("JS-dependent page detected, trying JS rendering fallback");
-            true
+            None
         } else {
-            false
+            Some(extract(&html))
         };
 
-        if need_js {
+        #[cfg(feature = "js-rendering")]
+        let (mut html, mut article, mut decode_uncertain) = (html, article, decode_uncertain);
+
+        if article
+            .as_ref()
+            .is_none_or(|a| !opts.raw && is_thin_extract(a))
+        {
+            if article.is_some() {
+                warn!(
+                    js_rendering_enabled = cfg!(feature = "js-rendering"),
+                    "extraction yielded too little content for the downloaded page"
+                );
+            }
             #[cfg(feature = "js-rendering")]
-            {
-                match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
-                    Ok(js_html) => {
+            match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
+                Ok(rendered) => {
+                    decode_uncertain = false;
+                    if article.is_some() {
+                        // Post-extraction fallback replaces the article only. Endpoint
+                        // discovery below still reads the downloaded document.
+                        let rendered_article = extract(&rendered);
+                        debug!(
+                            still_thin = is_thin_extract(&rendered_article),
+                            "JS rendering fallback succeeded (post-extraction)"
+                        );
+                        article = Some(rendered_article);
+                    } else {
                         info!("JS rendering succeeded via CDP");
-                        html = js_html;
-                        decode_uncertain = false;
-                    }
-                    Err(e) if opts.js => {
-                        return Err(FetchError::from(e));
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "JS rendering failed, using original HTML");
+                        html = rendered;
                     }
                 }
+                Err(e) if opts.js => return Err(FetchError::from(e)),
+                Err(e) if article.is_some() => {
+                    warn!(error = %e, "JS rendering fallback failed, using original extraction");
+                }
+                Err(e) => warn!(error = %e, "JS rendering failed, using original HTML"),
             }
             #[cfg(not(feature = "js-rendering"))]
-            {
+            if article.is_none() {
                 warn!(
                     "JS rendering unavailable (js-rendering feature not enabled), using original HTML"
                 );
             }
         }
-
-        let article = if opts.raw {
-            extract_raw(&html)
-        } else {
-            extract_article(&html, final_url.as_str())
-        };
-
-        let need_thin_fallback =
-            article.extraction != Extraction::RawRequested && !need_js && is_thin_extract(&article);
-        #[cfg(feature = "js-rendering")]
-        let article = if need_thin_fallback {
-            warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content, trying JS rendering fallback");
-            match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
-                Ok(js_html) => {
-                    let re_extracted = extract_article(&js_html, final_url.as_str());
-                    decode_uncertain = false;
-                    if is_thin_extract(&re_extracted) {
-                        debug!(url = %RedactedLogUrl(final_url.as_str()), "JS re-extraction still thin, returning best-effort result");
-                    } else {
-                        debug!(url = %RedactedLogUrl(final_url.as_str()), "JS rendering fallback succeeded (post-extraction)");
-                    }
-                    re_extracted
-                }
-                Err(e) => {
-                    warn!(url = %RedactedLogUrl(final_url.as_str()), error = %e, "JS rendering fallback failed, using original extraction");
-                    article
-                }
-            }
-        } else {
-            article
-        };
-        #[cfg(not(feature = "js-rendering"))]
-        if need_thin_fallback {
-            warn!(url = %RedactedLogUrl(final_url.as_str()), "extraction yielded too little content but JS rendering unavailable");
-        }
+        let article = article.unwrap_or_else(|| extract(&html));
 
         debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
         let endpoint = if opts.agent_search {

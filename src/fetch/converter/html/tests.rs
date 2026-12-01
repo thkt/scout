@@ -1,4 +1,8 @@
-use super::convert;
+use super::{document_title, markdown, parse};
+
+fn convert(html: &str) -> String {
+    markdown(&parse(html))
+}
 
 #[test]
 fn renders_inline_formatting_and_link_destinations() {
@@ -184,4 +188,70 @@ fn math_span_with_markdown_structure_is_escaped() {
         convert(r#"<p><span class="math math-inline">a&lt;b&gt;c</span></p>"#),
         r"a\<b>c"
     );
+}
+
+#[test]
+fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
+    for (html, expected) in [
+        (
+            "<html><head><title>My Page</title></head><body></body></html>",
+            Some("My Page"),
+        ),
+        (
+            "<html><head><title></title></head><body></body></html>",
+            None,
+        ),
+        ("<html><head></head><body></body></html>", None),
+        ("<svg><title>Diagram only</title></svg>", None),
+        (
+            "<head><title data-x='>'>Published</title></head>",
+            Some("Published"),
+        ),
+        (
+            "<head><title>First</title><title>Second</title></head>",
+            Some("First"),
+        ),
+        (
+            r#"<html><head><title lang="en">Attributed Title</title></head></html>"#,
+            Some("Attributed Title"),
+        ),
+        (
+            "<html><head><title>日本語タイトル</title></head><body></body></html>",
+            Some("日本語タイトル"),
+        ),
+        (
+            "<html><head><TITLE>My Title</TITLE></head><body>İİİ</body></html>",
+            Some("My Title"),
+        ),
+        ("<html><head><title>&nbsp;</title></head></html>", None),
+    ] {
+        assert_eq!(document_title(&parse(html)).as_deref(), expected, "{html}");
+    }
+}
+
+#[test]
+fn raw_title_decodes_character_references() {
+    let cases = [
+        ("R&D", "R&D"),
+        ("AT&T rules", "AT&T rules"),
+        ("&", "&"),
+        ("&amp", "&"),
+        ("A &amp; B", "A & B"),
+        ("&lt;script&gt;", "<script>"),
+        ("it&#39;s", "it's"),
+        ("&quot;quoted&quot;", "\"quoted\""),
+        ("&#x3042;", "\u{3042}"),
+        ("A &unknownref; B", "A &unknownref; B"),
+        ("Tom &amp; Jerry &lt;3", "Tom & Jerry <3"),
+        ("&copy; 2026", "\u{a9} 2026"),
+        ("Wait&hellip;", "Wait\u{2026}"),
+    ];
+    for (input, expected) in cases {
+        let html = format!("<html><head><title>{input}</title></head></html>");
+        assert_eq!(
+            document_title(&parse(&html)).as_deref(),
+            Some(expected),
+            "input: {input}"
+        );
+    }
 }

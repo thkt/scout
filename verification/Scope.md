@@ -13,6 +13,27 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | repo-read · github/encoding, helpers, tools/repo, typo | Return the selected inclusive line interval, with its encoding label. A failed optional spelling lookup leaves the primary not-found error intact. | `repo_line_at`, `repo_window_count`, `repo_decode_agrees`, `dp_budget`. Handler tests cover missing files and bounded hints. Decoding a source to its author's intended text is outside the model. |
 | repo-overview · github/format, tools/repo | Required metadata failure stops the command. Optional failures produce paired notes and reasons. Nest README headings and preserve code during the heading edit. Emit the README last. | `failed_sections`, `notes_and_reasons`, `heading_gap_preserved`; request-flow and overview formatting tests. The heading proof assumes parser-supplied disjoint edit ranges. Markdown parser tests check that the three list headings survive a truncated README comment, CR-only fence lines, and a tab after a closing fence ([#641](https://github.com/thkt/scout/issues/641)). |
 
+## Fetch rendering decisions
+
+The first matching row determines whether the browser runs. Endpoint lookup
+applies only to HTML when requested. Returning downloaded content preserves its
+decode uncertainty. A successful render clears that flag.
+
+| Condition | Browser action | On success | On failure |
+| --- | --- | --- | --- |
+| Explicit JS, feature disabled | No call | — | Return the feature error before downloading. |
+| Source text, automatic mode | No call | Keep the literal body. Skip endpoint lookup. | — |
+| Explicit JS, or an HTML page detected as JS-dependent | Render before extraction. | Extract content and look up the endpoint in the rendered document. | Explicit mode returns the error. Automatic mode uses the downloaded document for both. |
+| Automatic mode with a thin extraction, raw mode off | Render after extraction. | Extract content from the rendered document. Look up the endpoint in the downloaded document. | Keep the original extraction and downloaded document. |
+| Other HTML | No call | Use the downloaded document for both. | — |
+
+With the feature disabled, an automatic render takes its fallback without
+calling the browser. `Scout.Render.same_dispatch` checks that both dispatch
+implementations produce the same call count, page or error, source documents,
+and decode uncertainty for each combination of inputs. The model takes media
+classification, the two heuristics and the browser outcome as inputs.
+[Render.lean](Render.lean)
+
 ## Shared modules and remaining boundaries
 
 | Modules | Checked behavior | Boundary |

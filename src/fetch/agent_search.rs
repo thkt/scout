@@ -6,7 +6,12 @@ use super::find_ascii_ci;
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
 
 pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
-    find_ascii_ci(html.as_bytes(), b"agent:endpoint")?;
+    let first_meta = find_ascii_ci(html.as_bytes(), b"<meta")?;
+    let markup = &html[first_meta..];
+    // Character references in attribute values can spell the entire name.
+    if !markup.contains('&') {
+        find_ascii_ci(markup.as_bytes(), b"agent:endpoint")?;
+    }
     let document = Document::from(html);
     let metas = document.select("meta");
     let first_content = |name: &str| {
@@ -73,6 +78,12 @@ mod tests {
         let decoded = "https://developers.example.com/search?q={query}&lang=en";
         for (head, expected) in [
             (meta(TEMPLATE, "GET"), TEMPLATE),
+            (
+                format!(
+                    r#"<meta name="&#97;GeNt&colon;eNdPoInT" content="{TEMPLATE}"><meta name="agent&#58;method" content="GET">"#
+                ),
+                TEMPLATE,
+            ),
             (
                 format!(
                     "<META NAME=\"Agent:Endpoint\" CONTENT=\"  {TEMPLATE}\n\"><meta name=\"AGENT:METHOD\" content=\" get \">"
