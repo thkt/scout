@@ -20,6 +20,9 @@ theorem cut_bound (n budget floor lfEnd : Nat)
   unfold cut
   split <;> omega
 
+-- A numeric bound alone would also admit returning zero for every truncated
+-- nonempty input. Which prefix survives depends on the LF and UTF-8 positions.
+
 -- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
 -- before endPos: the reported line already contains the opening markers.
 -- This assumes the parser offsets identify that fence in the source prefix.
@@ -89,13 +92,27 @@ theorem decode_io_iff (causes : List Bool) : ioCause causes = true ↔ true ∈ 
 
 inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
 
+def networkKind (timeout connect decode io : Bool) : NetworkKind :=
+  if timeout then .timeout else if connect then .temporary else if decode && io then .temporary else .unknown
+
 -- Both expressions use the same observations of the reqwest error, including repeated timeout checks.
 theorem network_classification_agrees (timeout connect decode io : Bool) :
     (if timeout then NetworkKind.timeout else if connect || timeout || (decode && io)
       then .temporary else .unknown) =
-    (if timeout then .timeout else if connect then .temporary else if decode && io
-      then .temporary else .unknown) := by
+    networkKind timeout connect decode io := by
   cases timeout <;> cases connect <;> cases decode <;> cases io <;> decide
+
+-- Exit-code contract for a transport failure: timeouts take priority; a
+-- connection failure or interrupted decode is temporary; the residual class
+-- is unknown. ioCause inspects the finite error chain, including nested causes.
+theorem transport_exit_contract (timeout connect decode : Bool) (causes : List Bool) :
+    let kind := networkKind timeout connect decode (ioCause causes)
+    (kind = .timeout ↔ timeout = true) ∧
+    (kind = .temporary ↔ timeout = false ∧ (connect = true ∨ decode = true ∧ true ∈ causes)) ∧
+    (kind = .unknown ↔ timeout = false ∧ connect = false ∧ (decode = false ∨ true ∉ causes)) := by
+  have h := decode_io_iff causes
+  cases timeout <;> cases connect <;> cases decode <;> cases e : ioCause causes <;>
+    simp_all [networkKind]
 
 -- retry_with_rate_limit: count attempts assuming the operation and any intervening sleep complete.
 def attempts (again : Nat → Bool) : Nat → Nat
@@ -107,6 +124,36 @@ theorem retry_budget (again : Nat → Bool) (n : Nat) :
   induction n with
   | zero => simp [attempts]
   | succ n ih => simp only [attempts]; split <;> omega
+
+-- Request i (zero based) occurs exactly when it is within budget and every
+-- earlier attempt permitted another request. The model indexes again by the
+-- remaining retry slots after spending one. External cancellation is excluded.
+theorem retry_reaches (again : Nat → Bool) (budget i : Nat) :
+    i < attempts again budget ↔
+      i ≤ budget ∧ ∀ j < i, again (budget - 1 - j) = true := by
+  induction budget generalizing i with
+  | zero => simp [attempts]; omega
+  | succ n ih =>
+    cases i with
+    | zero => have := (retry_budget again (n+1)).1; simp; omega
+    | succ i =>
+      constructor
+      · intro h
+        have enabled : again n = true := by
+          cases h' : again n <;> simp_all [attempts] <;> omega
+        simp [attempts, enabled] at h
+        obtain ⟨bound, earlier⟩ := (ih i).mp (by omega)
+        refine ⟨by omega, ?_⟩
+        intro j hj
+        cases j with
+        | zero => simpa using enabled
+        | succ k => simpa [Nat.sub_sub, Nat.add_comm] using earlier k (by omega)
+      · rintro ⟨bound, earlier⟩
+        have enabled := earlier 0 (by omega)
+        simp at enabled
+        have tail : i < attempts again n := (ih i).mpr ⟨by omega, fun j hj => by
+          simpa [Nat.sub_sub, Nat.add_comm] using earlier (j+1) (by omega)⟩
+        simp [attempts, enabled]; omega
 
 -- Fetcher::page: the second rendering site is enabled only when the first was skipped.
 def browserSites (early raw thin : Bool) :=
@@ -135,15 +182,19 @@ theorem research_dispatch (lookup : Except ε α) (pages : α → β)
      | .error e => if degradable e then .ok (failed e) else .error e) := by
   cases lookup <;> rfl
 
--- Degradation starts with empty vectors. Each successful push grows both once.
-inductive Counts : Nat → Nat → Prop
-  | empty : Counts 0 0
-  | push {a b} : Counts a b → Counts (a + 1) (b + 1)
+-- Each Rust push appends to the two wire arrays. A consumer reading index i
+-- must get the message AND reason for the same original event, in emission order.
+inductive NotePushes {α β : Type} : List (α × β) → List α → List β → Prop
+  | empty : NotePushes [] [] []
+  | push : NotePushes events notes reasons →
+      NotePushes (events ++ [(note, reason)]) (notes ++ [note]) (reasons ++ [reason])
 
-theorem notes_and_reasons {a b} (h : Counts a b) : a = b := by
+theorem notes_and_reasons {events : List (α × β)} {notes reasons}
+    (h : NotePushes events notes reasons) :
+    notes = events.map Prod.fst ∧ reasons = events.map Prod.snd := by
   induction h with
-  | empty => rfl
-  | push _ ih => omega
+  | empty => simp
+  | push _ ih => simp [ih.1, ih.2]
 
 -- repo-read: convert a valid inclusive 1-based range to a half-open slice.
 theorem repo_slice (start stop total : Nat) (hs : 1 ≤ start)
@@ -159,6 +210,17 @@ theorem repo_window (xs : List α) (skip stop : Nat) :
 
 theorem repo_window_count (xs : List α) (skip stop : Nat) :
     ((xs.take stop).drop skip).length = min stop xs.length - skip := by simp
+
+-- CLI --lines uses inclusive 1-based line numbers. For a valid starting
+-- line, each output position identifies the original line, including repeated
+-- or empty lines. xs[i]? is none past EOF; EOF diagnostics are a separate path.
+theorem repo_line_at (xs : List α) (start stop offset : Nat) (positive : 0 < start) :
+    ((xs.take stop).drop (start-1))[offset]? =
+      (if start + offset ≤ stop then xs[start + offset - 1]? else none) := by
+  rw [List.getElem?_drop, List.getElem?_take]
+  by_cases h : start + offset ≤ stop
+  · rw [ite_eq_left (by omega), ite_eq_left h, show start - 1 + offset = start + offset - 1 by omega]
+  · simp [h, show ¬ start - 1 + offset < stop by omega]
 
 -- parse_repo: both splitn(3, '/') and split('/') expose the same first two
 -- fields, including empty ones. Neither parser inspects the remaining fields.
@@ -188,12 +250,20 @@ theorem repo_slug_contract (fields : List String) (owner name : String) :
       simp [repoSlug]
       grind
 
--- Stripping .git once from the whole input makes display followed by parsing
--- non-idempotent for some accepted names.
-example : repoSlug (repoFields "o/r.git.git") = some ("o", "r.git") ∧
-    repoSlug (repoFields "o/r.git") = some ("o", "r") := by
-  cbv
-  exact ⟨rfl, rfl⟩
+-- A GitHub repository identifier shown to a user should be reusable as the
+-- positional argument identifying that same repository.
+def reusableRepoDisplay (input : String) : Prop :=
+  ∀ owner name, repoSlug (repoFields input) = some (owner, name) →
+    repoSlug (repoFields (owner ++ "/" ++ name)) = some (owner, name)
+
+theorem repo_display_counterexample : ¬ reusableRepoDisplay "o/r.git.git" := by
+  intro reusable
+  have parsed : repoSlug (repoFields "o/r.git.git") = some ("o", "r.git") := by cbv
+  have next := reusable "o" "r.git" parsed
+  have different : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
+  change repoSlug (repoFields "o/r.git") = some ("o", "r.git") at next
+  rw [different] at next
+  contradiction
 
 inductive RepoDecodePath | hint | bom | guess deriving DecidableEq
 
@@ -241,19 +311,49 @@ def treeKeep (blob path glob : Bool) := blob && path && glob
 theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔
     b = true ∧ p = true ∧ g = true := by cases b <;> cases p <;> cases g <;> decide
 
--- Repeated stable filters preserve occurrence order, including equal entries.
-theorem tree_order (xs : List α) (blob path glob : α → Bool) :
-    List.Sublist (((xs.filter blob).filter path).filter glob) xs :=
-  List.filter_sublist.trans (List.filter_sublist.trans List.filter_sublist)
+-- A user can track occurrences, including duplicates: every eligible input
+-- occurs once at its original rank among eligible inputs, and nothing else occurs.
+inductive Selection (p : α → Bool) : List α → List α → Prop
+  | empty : Selection p [] []
+  | keep : p x = true → Selection p xs ys → Selection p (x :: xs) (x :: ys)
+  | skip : p x = false → Selection p xs ys → Selection p (x :: xs) ys
 
--- Applies to the ranked outcomes after sorting and to section failures in processing order.
-theorem outcome_order (xs : List α) (succeeded : α → Bool) :
-    List.Sublist (xs.filter succeeded) xs ∧ List.Sublist (xs.filter (! succeeded ·)) xs :=
-  ⟨List.filter_sublist, List.filter_sublist⟩
+theorem filter_selection (xs : List α) (p : α → Bool) : Selection p xs (xs.filter p) := by
+  induction xs with
+  | nil => exact .empty
+  | cons x xs ih =>
+    cases h : p x <;> simp [h]
+    · exact .skip h ih
+    · exact .keep h ih
 
--- repo-overview: a list section records one note/reason for a failed query.
-theorem failed_sections (flags : List Bool) :
-    (flags.filter id).length ≤ flags.length := List.length_filter_le ..
+-- The path and glob predicates describe the matchers' answers for each entry.
+theorem tree_selection (xs : List α) (blob path glob : α → Bool) :
+    Selection (fun x => blob x && path x && glob x) xs (((xs.filter blob).filter path).filter glob) := by
+  simpa [Bool.and_comm, Bool.and_left_comm, Bool.and_assoc] using
+    filter_selection xs (fun x => blob x && path x && glob x)
+
+-- research: sources paired with completed outcomes in input-rank order.
+-- Only the top depth are attempted. Repeated sources retain their occurrences.
+theorem research_selection (sources : List α) (depth : Nat) (ok : α → Bool) :
+    let attempted := sources.take depth
+    Selection ok attempted (attempted.filter ok) ∧
+      Selection (! ok ·) attempted (attempted.filter (! ok ·)) :=
+  ⟨filter_selection .., filter_selection ..⟩
+
+-- repo-overview: ordered (section, result) observations for the list queries.
+-- A failed section contributes its own reason even if a different section succeeded.
+def sectionReasons : List (α × Bool) → List α
+  | [] => []
+  | (reason, succeeded) :: tail =>
+    if succeeded then sectionReasons tail else reason :: sectionReasons tail
+
+theorem failed_sections (sections : List (α × Bool)) :
+    ∃ failed, Selection (fun item => !item.2) sections failed ∧
+      sectionReasons sections = failed.map Prod.fst := by
+  refine ⟨_, filter_selection .., ?_⟩
+  induction sections with
+  | nil => rfl
+  | cons pair tail ih => obtain ⟨r, b⟩ := pair; cases b <;> simp [sectionReasons, ih]
 
 -- read_rest_capped counts bytes held in the accumulator after the initial head check.
 -- Allocator capacity and the chunk supplied by reqwest are outside this bound.
@@ -267,6 +367,29 @@ theorem accepted_chunk_bounded {cap used chunk next : Nat}
 -- A checked head makes subtraction exact. The guard tests the chunk before copying it.
 theorem chunk_room (cap used chunk : Nat) (bounded : used ≤ cap) :
     chunk ≤ cap - used ↔ used + chunk ≤ cap := by omega
+
+-- fetch --output promises the original bytes up to the download limit.
+-- The transport here reaches EOF without error. The initial head and declared
+-- length have passed their own guards. Empty chunks and any chunking are allowed.
+def readChunks (cap : Nat) (body : List UInt8) : List (List UInt8) → Option (List UInt8)
+  | [] => some body
+  | chunk :: rest => if chunk.length > cap - body.length then none
+      else readChunks cap (body ++ chunk) rest
+
+theorem complete_body_or_reject (cap : Nat) (head : List UInt8) (chunks : List (List UInt8))
+    (initial : head.length ≤ cap) :
+    readChunks cap head chunks =
+      (let bytes := head ++ chunks.flatten
+       if bytes.length ≤ cap then some bytes else none) := by
+  induction chunks generalizing head with
+  | nil => simp [readChunks, initial]
+  | cons chunk rest ih =>
+    simp only [readChunks, List.flatten_cons, List.length_append]
+    split
+    · split <;> first | omega | rfl
+    · rename_i room
+      rw [ih (head ++ chunk) (by simp; omega)]
+      simp [List.append_assoc]
 
 -- read_body_snippet applies this step before lossy UTF-8 decoding. Termination
 -- additionally needs EOF, a read error, or enough bytes to reach the cap.
@@ -451,7 +574,9 @@ theorem dp_budget {left after : Nat} (costs : List Nat)
 
 -- osa_distance_chars seeds row zero with column indices. Row one skips the
 -- transposition branch. Thereafter each cell reads the two previous rows and
--- the already-written cell to its left, establishing the recurrence below.
+-- the already-written cell to its left. This proof assumes the step recurrence.
+-- short_path_scores_match_non_overlapping_edit_scripts separately exercises
+-- the Rust distance against an edit-script oracle on bounded input.
 def rollingRows {α : Type} (step : Nat → α → α → α) (first second : α) : Nat → α × α
   | 0 => (first, second)
   | n + 1 =>
@@ -465,11 +590,22 @@ theorem osa_rows_agree {α : Type} (row : Nat → α) (step : Nat → α → α 
   | zero => rfl
   | succ n ih => simp [rollingRows, ih, recurrence]
 
--- Connection::navigate requires the matching frame AND loader before DOM read.
-def loaded (events : List (Nat × Nat)) (frame loader : Nat) :=
-  events.contains (frame, loader)
-theorem loader_matches (events : List (Nat × Nat)) (frame loader : Nat) :
-    loaded events frame loader = true ↔ (frame, loader) ∈ events := by simp [loaded]
+-- Lifecycle observations from a connected CDP session. Other messages do
+-- not add a load. Eligibility to read the DOM requires a load from this very
+-- navigation, with both IDs on the same event (not on separate events).
+structure LifecycleEvent where
+  name : String
+  frame : Nat
+  loader : Nat
+
+def observedLoads (events : List LifecycleEvent) :=
+  (events.filter (fun e => e.name == "load")).map (fun e => (e.frame, e.loader))
+
+theorem loader_matches (events : List LifecycleEvent) (frame loader : Nat) :
+    (observedLoads events).contains (frame, loader) = true ↔
+      ∃ e ∈ events, e.name = "load" ∧ e.frame = frame ∧ e.loader = loader := by
+  simp [observedLoads]
+  grind
 
 -- Proxy dial allocation never divides by zero and never schedules more than
 -- the remaining duration. Units here are ticks of the same duration.
@@ -479,11 +615,27 @@ theorem dial_budget (count i remaining minimum : Nat) (hi : i < count) :
   · omega
   · exact Nat.min_le_right ..
 
--- write_all then sync_all: success requires both. Cleanup is a separate
--- fallible OS operation; a write failure plus failed unlink can leave a file.
-def saveOK (created written synced : Bool) := created && written && synced
-theorem save_success (c w s : Bool) : saveOK c w s = true ↔
-    c = true ∧ w = true ∧ s = true := by cases c <;> cases w <;> cases s <;> decide
+-- fetch --output, at the create_new call. Model one path with no external
+-- writer. create_new refuses an existing path; write_all success stores every
+-- input byte. The OS can reject creation, writing, syncing, or cleanup.
+def saveFile (prior : Option (List UInt8)) (body partialFile : List UInt8)
+    (canCreate written synced removed : Bool) : Bool × Option (List UInt8) :=
+  if prior.isSome || !canCreate then (false, prior)
+  else if written && synced then (true, some body)
+  else (false, if removed then none else some (if written then body else partialFile))
+
+theorem existing_file_preserved (old body partialFile : List UInt8) (c w s r : Bool) :
+    saveFile (some old) body partialFile c w s r = (false, some old) := by simp [saveFile]
+
+theorem saved_verbatim_iff (prior : Option (List UInt8)) (body partialFile bytes : List UInt8)
+    (c w s r : Bool) :
+    saveFile prior body partialFile c w s r = (true, some bytes) ↔
+      prior = none ∧ c ∧ w ∧ s ∧ body = bytes := by
+  cases prior <;> cases c <;> cases w <;> cases s <;> simp [saveFile]
+
+-- A failed cleanup can leave a partial file. A failed save therefore does not
+-- promise an absent path, even when the path was initially absent.
+example : saveFile none [1, 2] [1] true false false false = (false, some [1]) := rfl
 
 -- Numeric proof uses the disjoint first octets of the four raster signatures.
 -- GIF's two versions share the same format tag.

@@ -433,6 +433,28 @@ mod tests {
     }
 
     #[test]
+    fn prefix_keeps_the_best_available_boundary_for_each_budget() {
+        for a in ["", "\n", "a", "é", "猫", "🦀"] {
+            for b in ["", "\n", "é", "猫", "🦀"] {
+                for c in ["", "\n", "x", "🦀"] {
+                    let source = format!("{a}{b}{c}");
+                    for cap in 0..=source.len() + 1 {
+                        let expected = (0..=cap)
+                            .filter_map(|n| source.get(..n))
+                            .max_by_key(|p| (*p == source, p.ends_with('\n'), p.len()))
+                            .unwrap();
+                        assert_eq!(
+                            line_bounded_prefix(&source, cap),
+                            expected,
+                            "{source:?} {cap}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn truncation_preserves_the_expected_prefix_and_byte_counts() {
         let lines = "01234\n".repeat(15);
         for (input, cap, kept, suffix) in [
