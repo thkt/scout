@@ -4,19 +4,17 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 pub(crate) fn md_link(text: &str, url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
-    let scheme_ok = lower.starts_with("http://") || lower.starts_with("https://");
+    let scheme_ok = url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
     let clean = !url
         .bytes()
         .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+    let label = escape_md_inline(text);
     if scheme_ok && clean {
-        format!(
-            "[{}]({})",
-            escape_md_inline(text),
-            escape_md_link(url, false)
-        )
+        format!("[{label}]({})", escape_md_link(url, false))
     } else {
-        format!("{} ({})", escape_md_inline(text), escape_md_inline(url))
+        format!("{label} ({})", escape_md_inline(url))
     }
 }
 
@@ -27,7 +25,7 @@ pub(crate) fn escape_md_inline(s: &str) -> String {
 fn escape_md_link(s: &str, escape_pipe: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if matches!(c, '[' | ']' | '(' | ')') || (escape_pipe && c == '|') {
+        if matches!(c, '\\' | '[' | ']' | '(' | ')') || (escape_pipe && c == '|') {
             out.push('\\');
         }
         out.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
@@ -39,9 +37,7 @@ pub(crate) fn sanitize_heading(s: &str) -> Cow<'_, str> {
     if !s.contains(['\n', '\r']) {
         return Cow::Borrowed(s);
     }
-    s.chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect()
+    Cow::Owned(s.replace(['\n', '\r'], " "))
 }
 
 pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
@@ -53,7 +49,15 @@ pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
         return s;
     }
     let prefix = &s[..s.floor_char_boundary(max_bytes)];
-    prefix.rfind('\n').map_or(prefix, |i| &prefix[..=i])
+    // A CR at the cut is a complete line ending only if it is not half of CRLF.
+    let complete = if s[prefix.len()..].starts_with('\n') {
+        prefix.strip_suffix('\r').unwrap_or(prefix)
+    } else {
+        prefix
+    };
+    complete
+        .rfind(['\r', '\n'])
+        .map_or(prefix, |i| &prefix[..=i])
 }
 
 pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
@@ -423,6 +427,21 @@ mod tests {
     #[test]
     fn md_link_escapes_text() {
         assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
+        for suffix in [r"a\[b]", r"a\]", r"a\\]", r"a\(b)", r"猫\"] {
+            let url = format!("https://example.org/{suffix}");
+            let output = md_link(suffix, &url);
+            let mut targets = Vec::new();
+            let mut text = String::new();
+            for event in Parser::new(&output) {
+                match event {
+                    Event::Start(Tag::Link { dest_url, .. }) => targets.push(dest_url.to_string()),
+                    Event::Text(part) => text.push_str(&part),
+                    _ => {}
+                }
+            }
+            assert_eq!(targets, [url], "{output}");
+            assert_eq!(text, suffix, "{output}");
+        }
     }
 
     #[test]
@@ -435,14 +454,18 @@ mod tests {
 
     #[test]
     fn prefix_keeps_the_best_available_boundary_for_each_budget() {
-        for a in ["", "\n", "a", "é", "猫", "🦀"] {
-            for b in ["", "\n", "é", "猫", "🦀"] {
-                for c in ["", "\n", "x", "🦀"] {
+        for a in ["", "\r", "\r\n", "\n", "a", "é", "猫", "🦀"] {
+            for b in ["", "\r", "\r\n", "\n", "é", "猫", "🦀"] {
+                for c in ["", "\r", "\r\n", "\n", "x", "🦀"] {
                     let source = format!("{a}{b}{c}");
                     for cap in 0..=source.len() + 1 {
                         let expected = (0..=cap)
                             .filter_map(|n| source.get(..n))
-                            .max_by_key(|p| (*p == source, p.ends_with('\n'), p.len()))
+                            .max_by_key(|p| {
+                                let complete_line = p.ends_with('\n')
+                                    || (p.ends_with('\r') && !source[p.len()..].starts_with('\n'));
+                                (*p == source, complete_line, p.len())
+                            })
                             .unwrap();
                         assert_eq!(
                             line_bounded_prefix(&source, cap),

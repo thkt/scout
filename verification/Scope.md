@@ -33,6 +33,10 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 
 The parser supplies heading ranges. The conservative YAML scan has a separate purpose and accepts additional apparent openers. Once open, a fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean close theorem starts after whitespace separation; Rust regression cases cover the separation itself.
 
+`Markdown.cut_prefers_complete` in [Markdown.lean](Markdown.lean) models the reverse search from the UTF-8 cut. A bare CR ends a line. A CR immediately before an LF outside the budget cannot end a complete CRLF pair. A bounded test checks the selected prefix against every legal byte cut for mixed line endings and multibyte characters. `Markdown.read_escaped` proves that decoding the formatter's escaped delimiters recovers the original bytes modulo CR/LF folding. Rust parser tests check both the displayed label and the destination when a backslash precedes punctuation.
+
+Fence repair analyzes normalized line endings and trailing tabs. Fetched research pages preserve the spelling of a recognized closing line. For example, a tilde fence closed by three tildes and a tab remains a valid CommonMark fence. Feeding its original bytes to pulldown-cmark can place the following `## Sources` inside that fence. Slack explicitly normalizes closing tabs. A consumer parsing arbitrary plain text as Markdown can also interpret an unfinished HTML comment as extending into following sections. The fence model only describes fenced code blocks.
+
 ## Extracted article rendering heuristic
 
 For `is_thin_extract`, raw fallback immediately counts as thin. Other

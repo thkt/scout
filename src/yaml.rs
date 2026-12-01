@@ -9,24 +9,28 @@ pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
     rewrite_markers(body, |_, _| true)
 }
 
+fn marker_lines(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    // For CRLF the LF chunk has an empty line. It cannot open or close a fence.
+    body.split_inclusive(['\r', '\n'])
+        .map(|chunk| chunk.split_at(chunk.trim_end_matches(['\r', '\n']).len()))
+}
+
 fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
     let mut offset = 0;
-    for line in body.split('\n') {
-        if offset > 0 {
-            out.push('\n');
-        }
+    for (line, ending) in marker_lines(body) {
         if rewrite(offset, line)
             && let Some(rest) = yaml_marker_rest(line)
         {
             out.push_str("***");
-            if !rest.trim_matches([' ', '\t', '\r']).is_empty() {
+            if !rest.trim_matches([' ', '\t']).is_empty() {
                 out.push_str(rest);
             }
         } else {
             out.push_str(line);
         }
-        offset += line.len() + 1;
+        out.push_str(ending);
+        offset += line.len() + ending.len();
     }
     out
 }
@@ -44,12 +48,12 @@ fn conservative_dangling_start(truncated: &str) -> Option<usize> {
     let mut fence: Option<(char, usize)> = None;
     let mut start = 0;
     let mut offset = 0;
-    for line in truncated.split('\n') {
+    for (line, ending) in marker_lines(truncated) {
         if fence.is_none() {
             start = offset;
         }
         track_fence(&mut fence, line);
-        offset += line.len() + 1;
+        offset += line.len() + ending.len();
     }
     fence.map(|_| start)
 }
@@ -102,7 +106,7 @@ fn yaml_marker_rest(line: &str) -> Option<&str> {
     let token = line
         .strip_prefix("---")
         .or_else(|| line.strip_prefix("..."))?;
-    (token.is_empty() || token.starts_with([' ', '\t', '\r'])).then_some(token)
+    (token.is_empty() || token.starts_with([' ', '\t'])).then_some(token)
 }
 
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
@@ -111,33 +115,18 @@ const WORST_CASE_ESCAPE_GROWTH: usize = 2;
 const _: () =
     assert!(FRONTMATTER_FIELDS * WORST_CASE_ESCAPE_GROWTH * MAX_FIELD_BYTES < MAX_PAGE_BYTES);
 
-fn truncate_field(value: &str) -> Cow<'_, str> {
-    if value.len() <= MAX_FIELD_BYTES {
-        return Cow::Borrowed(value);
-    }
-    let boundary = value.floor_char_boundary(MAX_FIELD_BYTES);
-    let mut out = value[..boundary].to_string();
-    out.push('…');
-    Cow::Owned(out)
-}
-
 pub(crate) fn write_yaml_str(out: &mut String, key: &str, value: &str) {
-    write_yaml_str_whole(out, key, &truncate_field(value));
+    write_yaml_field(out, key, value, MAX_FIELD_BYTES);
 }
 
 pub(crate) fn write_yaml_str_whole(out: &mut String, key: &str, value: &str) {
-    let _ = writeln!(out, "{key}: \"{}\"", escape_yaml(value));
+    write_yaml_field(out, key, value, value.len());
 }
 
-fn escape_yaml(s: &str) -> Cow<'_, str> {
-    if !s
-        .bytes()
-        .any(|b| matches!(b, b'\\' | b'"' | b'\n' | b'\r' | b'\t' | b'\0'))
-    {
-        return Cow::Borrowed(s);
-    }
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize) {
+    let prefix = &value[..value.floor_char_boundary(limit)];
+    let _ = write!(out, "{key}: \"");
+    for c in prefix.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -148,7 +137,10 @@ fn escape_yaml(s: &str) -> Cow<'_, str> {
             _ => out.push(c),
         }
     }
-    Cow::Owned(out)
+    if prefix.len() < value.len() {
+        out.push('…');
+    }
+    out.push_str("\"\n");
 }
 
 #[cfg(test)]
@@ -178,26 +170,14 @@ mod tests {
     }
 
     #[test]
-    fn escapes_yaml_special_chars() {
-        assert_eq!(escape_yaml(r#"He said "hello""#), r#"He said \"hello\""#);
-        assert_eq!(escape_yaml(r"back\slash"), r"back\\slash");
-        assert_eq!(escape_yaml("line\nbreak"), "line\\nbreak");
-        assert_eq!(escape_yaml("cr\rreturn"), "cr\\rreturn");
-        assert_eq!(escape_yaml("tab\there"), "tab\\there");
-        assert_eq!(escape_yaml("null\0byte"), "nullbyte");
-    }
-
-    #[test]
-    fn escapes_combined_special_chars() {
+    fn quoted_fields_escape_once_and_append_to_the_destination() {
+        let mut fields = String::from("---\n");
+        write_yaml_str_whole(&mut fields, "whole", "猫\\\"\n\r\t\0犬");
+        write_yaml_str(&mut fields, "short", "plain");
         assert_eq!(
-            escape_yaml("She said \"hi\"\nand left\\"),
-            "She said \\\"hi\\\"\\nand left\\\\"
+            fields,
+            "---\nwhole: \"猫\\\\\\\"\\n\\r\\t犬\"\nshort: \"plain\"\n"
         );
-    }
-
-    #[test]
-    fn escape_yaml_borrows_when_no_escape_needed() {
-        assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
     }
 
     #[test]
@@ -207,7 +187,7 @@ mod tests {
             "before\n***\nmiddle\n***\nafter"
         );
         assert_eq!(neutralize_yaml_markers("---  "), "***");
-        assert_eq!(neutralize_yaml_markers("...\r"), "***");
+        assert_eq!(neutralize_yaml_markers("...\r"), "***\r");
     }
 
     #[test]
@@ -266,15 +246,19 @@ mod tests {
     }
 
     #[test]
-    fn truncates_title_over_the_cap() {
-        let long_title = "A".repeat(10_000);
-        let mut fields = String::new();
-        write_yaml_str(&mut fields, "title", &long_title);
-
-        assert!(
-            fields.len() < long_title.len(),
-            "a title over the cap must be truncated, not passed through whole"
-        );
+    fn field_cap_applies_before_escaping_at_utf8_boundaries() {
+        let prefix = "\\".repeat(MAX_FIELD_BYTES - 2);
+        for (tail, expected_tail) in [("é", "é"), ("éx", "é…"), ("猫", "…")] {
+            let value = format!("{prefix}{tail}");
+            let mut fields = String::new();
+            write_yaml_str(&mut fields, "title", &value);
+            write_yaml_str_whole(&mut fields, "whole", &value);
+            let escaped = "\\\\".repeat(MAX_FIELD_BYTES - 2);
+            assert_eq!(
+                fields,
+                format!("title: \"{escaped}{expected_tail}\"\nwhole: \"{escaped}{tail}\"\n")
+            );
+        }
     }
 
     #[test]

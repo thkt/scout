@@ -5,23 +5,23 @@ import Std
    supply their inputs. -/
 namespace Scout
 
--- markdown::line_bounded_prefix: the UTF-8 prefix ends at floor; lfEnd is
--- one past the last LF in that prefix, or floor when there is none.
--- floor_char_boundary and ASCII LF make both positions valid UTF-8 boundaries.
-def cut (length budget lfEnd : Nat) := if length ≤ budget then length else lfEnd
+-- markdown::line_bounded_prefix: the UTF-8 prefix ends at floor; lineEnd is
+-- one past the last complete LF, CR or CRLF, or floor when there is none.
+-- floor_char_boundary and the ASCII line endings give valid UTF-8 boundaries.
+def cut (length budget lineEnd : Nat) := if length ≤ budget then length else lineEnd
 
 -- truncate_slack_output returns early when the source fits, so both of its
 -- calls to line_bounded_prefix use budgets strictly smaller than the source.
-theorem slack_cut_agrees (n budget lfEnd : Nat) (h : budget < n) :
-    cut n budget lfEnd = lfEnd := by simp [cut, Nat.not_le_of_lt h]
+theorem slack_cut_agrees (n budget lineEnd : Nat) (h : budget < n) :
+    cut n budget lineEnd = lineEnd := by simp [cut, Nat.not_le_of_lt h]
 
-theorem cut_bound (n budget floor lfEnd : Nat)
-    (hf : floor ≤ budget) (hl : lfEnd ≤ floor) : cut n budget lfEnd ≤ budget := by
+theorem cut_bound (n budget floor lineEnd : Nat)
+    (hf : floor ≤ budget) (hl : lineEnd ≤ floor) : cut n budget lineEnd ≤ budget := by
   unfold cut
   split <;> omega
 
 -- A numeric bound alone would also admit returning zero for every truncated
--- nonempty input. Which prefix survives depends on the LF and UTF-8 positions.
+-- nonempty input. Which prefix survives depends on the complete line endings and UTF-8 positions.
 
 -- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
 -- before endPos: the reported line already contains the opening markers.
