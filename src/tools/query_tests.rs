@@ -61,6 +61,7 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
         .await;
         let result = scout_with_brave(&server.uri())
             .run(Command::Search(SearchParams {
+                provider: None,
                 query: Some(query.into()),
                 lang: Lang::Auto,
             }))
@@ -111,6 +112,7 @@ async fn search_omits_results_with_multiline_urls_from_stdout_and_json() {
         .await;
         let result = scout_with_brave(&server.uri())
             .run(Command::Search(SearchParams {
+                provider: None,
                 query: Some("query".into()),
                 lang: Lang::Auto,
             }))
@@ -152,6 +154,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         expect_auto_search(&server, query, response, attempts).await;
         let result = scout
             .run(Command::Research(ResearchParams {
+                provider: None,
                 query: Some(query.into()),
                 depth,
                 lang: Lang::Auto,
@@ -193,6 +196,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     expect_auto_search(&server, "foo", unavailable, 3).await;
     let err = scout
         .run(Command::Search(SearchParams {
+            provider: None,
             query: Some("foo".into()),
             lang: Lang::Auto,
         }))
@@ -348,6 +352,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     )
     .await;
     let scout = ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&server.uri())
         .with_egress(EgressMode::Proxied(server.uri()))
         .build();
@@ -374,6 +379,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
 
     let report = scout
         .run(Command::Research(ResearchParams {
+            provider: None,
             query: Some("docs".into()),
             depth: 1,
             lang: Lang::Auto,
@@ -464,17 +470,19 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
         .await;
 
     let s = ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&server.uri())
         .with_search_timeout(Duration::from_millis(200))
         .build();
     let err = s
         .run(Command::Search(SearchParams {
+            provider: None,
             query: Some("rust".into()),
             lang: Lang::Auto,
         }))
         .await
         .expect_err("a slow Brave must trip the outer search_timeout");
 
-    assert_eq!(err.message(), "search timed out after 0s");
+    assert_eq!(err.message(), "Brave search timed out after 0s");
     assert_eq!(err.exit_code(), 124);
 }

@@ -45,8 +45,8 @@ fn report_lists_failed_urls_before_sources() {
         .sources
         .push(make_source("https://a.com", "A"));
     assert_eq!(
-        report.render().0,
-        "# Research: test query\n\n## Failed URLs\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
+        report.render(Provider::Brave).0,
+        "> Search provider: Brave\n\n# Research: test query\n\n## Failed URLs\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
     );
 }
 
@@ -57,7 +57,7 @@ fn empty_report_keeps_the_sanitized_heading_and_marks_no_results() {
         ("line1\nline2", "line1 line2"),
     ] {
         assert_eq!(
-            report(query, vec![]).render().0,
+            report(query, vec![]).render(Provider::Brave).0,
             format!("# Research: {heading}\n\n## Sources\n\n(no results)\n")
         );
     }
@@ -70,7 +70,7 @@ fn non_http_source_url_is_rendered_as_inert_text() {
         .search
         .sources
         .push(make_source("javascript:alert(1)", "Evil"));
-    let text = report.render().0;
+    let text = report.render(Provider::Brave).0;
     assert!(!text.contains("](javascript:"), "{text}");
     assert!(text.contains("Evil (javascript:"), "{text}");
 }
@@ -79,7 +79,7 @@ fn non_http_source_url_is_rendered_as_inert_text() {
 fn fetched_page_headings_nest_under_the_page_url() {
     let body = "# Example Page\n\n## Section\n\nSome content here.";
     let text = report("test", vec![page("https://example.com", body)])
-        .render()
+        .render(Provider::Brave)
         .0;
     assert!(text.contains("## Fetched Pages\n\n### https://example.com\n\n#### Example Page\n\n##### Section\n\nSome content here."), "{text}");
 }
@@ -95,7 +95,8 @@ fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
             page("https://clean.example", clean),
             page("https://garbled.example", uncertain).with_decode_uncertain(true),
         ];
-        let (text, degradation) = report(query, pages).render();
+        let (text, degradation) = report(query, pages).render(Provider::Brave);
+        assert!(text.starts_with("> Search provider: Brave\n\n"));
         assert_eq!(text.matches(note).count(), 1, "{text}");
         assert!(
             text.contains(&format!(
@@ -108,7 +109,8 @@ fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
         assert_eq!(
             notes,
             [
-                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled."
+                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled.",
+                "Search provider: Brave"
             ]
         );
     }
@@ -118,7 +120,7 @@ fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
 fn long_page_truncation_note_reports_shown_and_total_bytes() {
     let total = MAX_PAGE_BYTES + 2_000;
     let pages = vec![page("https://long.com", "x".repeat(total))];
-    let text = report("test", pages).render().0;
+    let text = report("test", pages).render(Provider::Brave).0;
     assert!(
         text.contains(&format!(
             "(truncated: showing {MAX_PAGE_BYTES} / {total} bytes)"
@@ -186,7 +188,7 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
         "https://page2.example",
         "intro\n\n```\nfence three\n```\n\nmiddle\n\n```\nfence four\n```\n",
     );
-    let text = report("q", vec![page1, page2]).render().0;
+    let text = report("q", vec![page1, page2]).render(Provider::Brave).0;
 
     let mut code_blocks = Vec::new();
     let mut headings = Vec::new();
@@ -235,7 +237,7 @@ fn combined_research_output_keeps_a_longer_fence_open_across_a_shorter_run() {
         "https://page1.example",
         "````\n```\n## Not a heading\n````\n\n## After\n",
     );
-    let text = report("q", vec![page]).render().0;
+    let text = report("q", vec![page]).render(Provider::Brave).0;
 
     assert!(
         text.contains("````\n```\n## Not a heading\n````"),
@@ -254,7 +256,7 @@ fn combined_research_output_reneutralizes_a_marker_past_a_decoy_close_inside_a_l
     let filler = "y".repeat(80) + "\n";
     let markdown = format!("````\n---\nevil: true\n```\n{}", filler.repeat(60));
     let page = page("https://page1.example", markdown);
-    let text = report("q", vec![page]).render().0;
+    let text = report("q", vec![page]).render(Provider::Brave).0;
 
     assert!(
         text.contains("(truncated: showing"),
@@ -276,7 +278,7 @@ fn failed_url_line_escapes_url_and_reason_alike() {
         url: "https://example.com/a|b".into(),
         reason: "gateway said a|b".into(),
     });
-    let text = report.render().0;
+    let text = report.render(Provider::Brave).0;
     let line = text
         .lines()
         .find(|l| l.starts_with("- https"))
@@ -316,7 +318,7 @@ fn truncated_fences_keep_research_sections_independent() {
             .search
             .sources
             .push(make_source("https://source.example", "Source"));
-        let output = report.render().0;
+        let output = report.render(Provider::Brave).0;
         assert!(output.contains("(truncated: showing"));
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
         assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
@@ -333,7 +335,7 @@ fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
             false,
         )],
     )
-    .render()
+    .render(Provider::Brave)
     .0;
     assert!(
         text.contains("---\n---\n\nTitle\n=====\n# comment\nbody\n\n\n\n## Sources"),

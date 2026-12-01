@@ -1,14 +1,6 @@
-use serde::{Deserialize, Serialize};
+use crate::search::SearchResult;
+use serde::Deserialize;
 use tracing::warn;
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
-pub(crate) struct SearchResult {
-    pub(crate) url: String,
-    pub(crate) title: String,
-    #[serde(default)]
-    pub(crate) description: String,
-}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct WebSearchResponse {

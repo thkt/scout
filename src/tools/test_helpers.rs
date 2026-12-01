@@ -31,6 +31,7 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
 
 pub(super) fn scout_with_github(brave_uri: &str, github_uri: &str) -> Scout {
     ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(brave_uri)
         .with_github_endpoint(github_uri)
         .build()
@@ -42,6 +43,7 @@ pub(super) fn scout_with_github_timeout(
     timeout: Duration,
 ) -> Scout {
     ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(brave_uri)
         .with_github_endpoint(github_uri)
         .with_github_timeout(timeout)

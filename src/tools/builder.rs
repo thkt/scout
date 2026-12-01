@@ -6,8 +6,6 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::{OnceCell, watch};
 
-#[cfg(test)]
-use crate::brave::client::BraveClient;
 use crate::clock::{Clock, SystemClock};
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
@@ -44,6 +42,8 @@ pub(super) struct ScoutBuilder {
     github_endpoint: Option<String>,
     #[cfg(test)]
     brave_endpoint: Option<String>,
+    #[cfg(test)]
+    parallel_endpoint: Option<String>,
     #[cfg(test)]
     slack_endpoint: Option<String>,
 }
@@ -109,6 +109,8 @@ impl ScoutBuilder {
             #[cfg(test)]
             brave_endpoint: None,
             #[cfg(test)]
+            parallel_endpoint: None,
+            #[cfg(test)]
             slack_endpoint: None,
         })
     }
@@ -121,7 +123,7 @@ impl ScoutBuilder {
             http,
             fetch_http,
             clock: Arc::new(SystemClock),
-            secret_source: Arc::new(StaticSecretSource(None)),
+            secret_source: Arc::new(StaticSecretSource::default()),
             dns: Arc::new(TokioDnsResolver),
             egress: EgressMode::Direct,
             cancel: watch::channel(false).0,
@@ -130,6 +132,7 @@ impl ScoutBuilder {
             fetch_http_override: None,
             github_endpoint: None,
             brave_endpoint: None,
+            parallel_endpoint: None,
             slack_endpoint: None,
         }
     }
@@ -138,6 +141,13 @@ impl ScoutBuilder {
     pub(super) fn with_secret_source(mut self, secret_source: Arc<dyn SecretSource>) -> Self {
         self.secret_source = secret_source;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_secrets(self, secrets: &[(&'static str, &'static str)]) -> Self {
+        self.with_secret_source(Arc::new(StaticSecretSource(
+            secrets.iter().copied().collect(),
+        )))
     }
 
     #[cfg(test)]
@@ -203,6 +213,12 @@ impl ScoutBuilder {
     }
 
     #[cfg(test)]
+    pub(super) fn with_parallel_endpoint(mut self, endpoint: &str) -> Self {
+        self.parallel_endpoint = Some(endpoint.to_owned());
+        self
+    }
+
+    #[cfg(test)]
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
         self.github_endpoint = Some(endpoint.to_owned());
         self
@@ -231,22 +247,19 @@ impl ScoutBuilder {
                     .with_clock(self.clock.clone()),
             );
         }
-        let brave = OnceCell::new();
-        #[cfg(test)]
-        if let Some(endpoint) = self.brave_endpoint.as_deref() {
-            let _ = brave.set(
-                BraveClient::with_base_url(self.http.clone(), endpoint)
-                    .with_clock(self.clock.clone()),
-            );
-        }
         #[cfg(test)]
         let fetch_http = self.fetch_http_override.unwrap_or(self.fetch_http);
         #[cfg(not(test))]
         let fetch_http = self.fetch_http;
         Scout {
+            parallel: OnceCell::new(),
             http: self.http,
             fetcher: Fetcher::new(fetch_http, self.dns, self.egress, self.cancel),
-            brave,
+            brave: OnceCell::new(),
+            #[cfg(test)]
+            brave_endpoint: self.brave_endpoint,
+            #[cfg(test)]
+            parallel_endpoint: self.parallel_endpoint,
             github,
             slack,
             config: self.config,

@@ -153,11 +153,13 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .mount(&server)
         .await;
     let scout = ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&format!("{}/search", server.uri()))
         .with_egress(EgressMode::Proxied(server.uri()))
         .build();
     let result = scout
         .run(Command::Research(ResearchParams {
+            provider: None,
             query: Some("Primary sources".into()),
             depth: 4,
             lang: Lang::En,
@@ -195,7 +197,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert!(
         result
             .markdown()
-            .starts_with("# Research: Primary sources\n\n")
+            .starts_with("> Search provider: Brave\n\n# Research: Primary sources\n\n")
     );
     assert!(!result.markdown().contains("Brave search failed"));
     assert!(result.markdown().contains("First primary source"));
@@ -248,10 +250,12 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         .await;
     let (started, mut lookups) = mpsc::unbounded_channel();
     let scout = ScoutBuilder::for_test()
+        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&server.uri())
         .with_dns(Arc::new(PageLookups(started)))
         .build();
     let research = scout.run(Command::Research(ResearchParams {
+        provider: None,
         query: Some("capacity".into()),
         depth: 6,
         lang: Lang::Auto,

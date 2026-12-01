@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
@@ -22,8 +24,20 @@ const GITHUB_CREDENTIAL_LOG_TARGET: &str = "scout::token_source";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Credential {
     Brave,
+    Parallel,
     Slack,
     GitHub,
+}
+
+impl Credential {
+    fn env_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Parallel => &["PARALLEL_API_KEY"],
+            Self::Brave => &[API_KEY_VAR],
+            Self::Slack => &[TOKEN_VAR],
+            Self::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
+        }
+    }
 }
 
 pub(crate) type SecretFuture<'a> = Pin<Box<dyn Future<Output = Option<Redacted>> + Send + 'a>>;
@@ -46,12 +60,18 @@ impl SecretSource for SystemSecrets {
 }
 
 #[cfg(test)]
-pub(crate) struct StaticSecretSource(pub Option<Redacted>);
+#[derive(Default)]
+pub(crate) struct StaticSecretSource(pub HashMap<&'static str, &'static str>);
 
 #[cfg(test)]
 impl SecretSource for StaticSecretSource {
-    fn fetch(&self, _: Credential) -> SecretFuture<'_> {
-        Box::pin(async { self.0.clone() })
+    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
+        Box::pin(async move {
+            credential
+                .env_names()
+                .iter()
+                .find_map(|name| Redacted::new(self.0.get(name)?))
+        })
     }
 }
 
@@ -61,11 +81,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     keychain_supported: bool,
     run: impl FnOnce(Command) -> Fut,
 ) -> Option<Redacted> {
-    let names: &[&str] = match credential {
-        Credential::Brave => &[API_KEY_VAR],
-        Credential::Slack => &[TOKEN_VAR],
-        Credential::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
-    };
+    let names = credential.env_names();
     for name in names {
         if let Some(secret) = env_reader(name).and_then(|value| Redacted::new(&value)) {
             return Some(secret);

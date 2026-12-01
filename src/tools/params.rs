@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 
-use crate::search::Lang;
+use crate::search::{Lang, Provider};
 
 pub(super) const QUERY: &str = "QUERY";
 pub(super) const URL: &str = "URL";
@@ -10,7 +10,7 @@ pub(super) const FILE_PATH: &str = "FILE_PATH";
 #[derive(Subcommand)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) enum Command {
-    /// Search the web using Brave Search API
+    /// Search the web using Parallel fast or Brave
     Search(SearchParams),
     /// Fetch a web page and convert it to clean Markdown
     Fetch(FetchParams),
@@ -32,14 +32,19 @@ Examples:
   scout search \"状態管理\" --lang ja
   echo \"Rust async patterns\" | scout search
   scout search -
+  scout search \"Rust async patterns\" --provider brave
 
 Environment:
-  BRAVE_SEARCH_API_KEY  Required. Brave Search API key for web search. When unset,
-                        macOS reads the Keychain item of this service name.")]
+  PARALLEL_API_KEY      Preferred for search (fast mode).
+  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
+  macOS also reads the Keychain item named after each key.")]
 pub(crate) struct SearchParams {
     /// Search query
     #[arg(value_name = QUERY)]
     pub(super) query: Option<String>,
+    /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
+    #[arg(long, value_enum)]
+    pub(super) provider: Option<Provider>,
     /// Search language
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
@@ -96,10 +101,12 @@ Examples:
   scout research \"型安全\" --lang ja --depth 3
   echo \"state management\" | scout research
   scout research -
+  scout research \"state management\" --provider brave
 
 Environment:
-  BRAVE_SEARCH_API_KEY  Required. Brave Search API key for web search. When unset,
-                        macOS reads the Keychain item of this service name.")]
+  PARALLEL_API_KEY      Preferred for search (fast mode).
+  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
+  macOS also reads the Keychain item named after each key.")]
 pub(crate) struct ResearchParams {
     /// Research query
     #[arg(value_name = QUERY)]
@@ -107,6 +114,9 @@ pub(crate) struct ResearchParams {
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
     pub(super) depth: u8,
+    /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
+    #[arg(long, value_enum)]
+    pub(super) provider: Option<Provider>,
     /// Search language
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,

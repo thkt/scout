@@ -1,11 +1,12 @@
 use super::*;
-use Credential::{Brave, GitHub, Slack};
+use Credential::{Brave, GitHub, Parallel, Slack};
 use std::cell::{Cell, RefCell};
 use std::future::{Ready, pending, ready};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use tokio::time::{Instant, sleep};
 
+const PARALLEL_KEY: &str = "PARALLEL_API_KEY";
 const KEY: &str = "BRAVE_SEARCH_API_KEY";
 const TOKEN: &str = "SLACK_TOKEN";
 const DISABLE: &str = "SCOUT_NO_KEYCHAIN";
@@ -58,6 +59,20 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
             Some("test-token-from-env"),
             &[GITHUB],
         ),
+        (
+            Parallel,
+            &[(PARALLEL_KEY, "parallel-env")],
+            true,
+            Some("parallel-env"),
+            &[PARALLEL_KEY],
+        ),
+        (
+            Parallel,
+            &[(DISABLE, "1")],
+            true,
+            None,
+            &[PARALLEL_KEY, DISABLE],
+        ),
         (GitHub, &both, true, Some("preferred-token"), &[GITHUB]),
         (
             GitHub,
@@ -88,6 +103,12 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
 #[tokio::test]
 async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
     for (provider, env, stdout, expected) in [
+        (
+            Parallel,
+            &[][..],
+            "from-parallel-keychain",
+            Some("from-parallel-keychain"),
+        ),
         (Brave, &[][..], "from-keychain\n", Some("from-keychain")),
         (
             Brave,
@@ -101,6 +122,7 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
         (GitHub, &[(DISABLE, "1")], "  \n", None),
     ] {
         let reads: &[&str] = match provider {
+            Parallel => &[PARALLEL_KEY, DISABLE],
             Brave => &[KEY, DISABLE],
             Slack => &[TOKEN, DISABLE],
             GitHub => &[GITHUB, GH],
@@ -115,6 +137,10 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
                 assert_eq!(*observed.borrow(), reads);
                 called.set(true);
                 let (program, args): (_, &[&str]) = match provider {
+                    Parallel => (
+                        "/usr/bin/security",
+                        &["find-generic-password", "-s", PARALLEL_KEY, "-w"],
+                    ),
                     Brave => (
                         "/usr/bin/security",
                         &["find-generic-password", "-s", KEY, "-w"],

@@ -11,7 +11,7 @@ fn temp_failure_variants_are_degradable() {
         },
     ];
     for case in &cases {
-        assert!(case.is_degradable(), "{case:?}");
+        assert!(case.classify().kind.is_retryable(), "{case:?}");
     }
 }
 
@@ -31,7 +31,7 @@ fn non_temp_failure_variants_are_not_degradable() {
         },
     ];
     for case in &cases {
-        assert!(!case.is_degradable(), "{case:?}");
+        assert!(!case.classify().kind.is_retryable(), "{case:?}");
     }
 }
 

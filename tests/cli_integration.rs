@@ -131,7 +131,7 @@ fn non_utf8_environment_variable_does_not_panic() {
 }
 
 #[test]
-fn missing_brave_key_is_a_usage_error() {
+fn missing_search_keys_are_a_usage_error() {
     for key in [None, Some("   ")] {
         let mut cmd = common::scout_with_clean_env();
         if let Some(value) = key {
@@ -141,7 +141,10 @@ fn missing_brave_key_is_a_usage_error() {
         assert_eq!(output.status.code(), Some(64), "{key:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("error:") && stderr.contains("BRAVE_SEARCH_API_KEY"),
+            stderr.contains("error:")
+                && ["BRAVE_SEARCH_API_KEY", "PARALLEL_API_KEY"]
+                    .iter()
+                    .any(|key| stderr.contains(key)),
             "{stderr}"
         );
     }
@@ -232,6 +235,7 @@ fn json_missing_api_key_emits_usage_error_with_next_step() {
     let output = scout()
         .args(["--json", "search", "test query"])
         .env_remove("BRAVE_SEARCH_API_KEY")
+        .env_remove("PARALLEL_API_KEY")
         .env("SCOUT_NO_KEYCHAIN", "1")
         .output()
         .expect("scout --json search failed to run");
@@ -248,8 +252,8 @@ fn json_missing_api_key_emits_usage_error_with_next_step() {
     assert!(
         value["error"]["next_step"]
             .as_str()
-            .is_some_and(|s| s.contains("BRAVE_SEARCH_API_KEY")),
-        "next_step should point user to BRAVE_SEARCH_API_KEY, got: {value}"
+            .is_some_and(|s| s.contains("BRAVE_SEARCH_API_KEY") || s.contains("PARALLEL_API_KEY")),
+        "next_step should point user to a usable search credential, got: {value}"
     );
 }
 

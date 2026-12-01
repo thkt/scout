@@ -29,8 +29,9 @@ Exit codes (sysexits.h + GNU coreutils + POSIX signal convention):
   143  Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default)
 
 Environment:
-  BRAVE_SEARCH_API_KEY          Required for search and research commands. When unset,
-                                macOS reads the Keychain item of this service name
+  PARALLEL_API_KEY              Preferred for search and research (Parallel fast)
+  BRAVE_SEARCH_API_KEY          Used when only Brave is configured or explicitly selected
+                                macOS also reads same-named Keychain items for both keys
   GITHUB_TOKEN                  Optional for GitHub commands (higher rate limits)
   GH_TOKEN                      Read when GITHUB_TOKEN is unset; `gh auth token` is
                                 tried after both
