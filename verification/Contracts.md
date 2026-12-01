@@ -2,7 +2,7 @@
 
 This audit follows all six CLI entry points on the working tree based on `bdecbf2`, including Slack, images, and optional browser rendering. The Lean file models discrete decisions, lengths and loop transitions. The mapping below is a source review. Rust, its dependencies, and the OS have not been translated into Lean. A test name denotes executable evidence for particular inputs.
 
-The proof file contains 28 named theorems and three concrete examples. The final Rust test runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
+The proof file contains 29 named theorems and three concrete examples. The original audit runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
 
 Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`. Run the Rust suites with `SCOUT_NETWORK_TESTS=1 cargo nextest run --locked` and again with `--all-features --run-ignored all`. The latter requires a supported browser.
 
@@ -35,6 +35,20 @@ Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`
 | Candidates | The candidate loop starts with a fixed cell budget and uses checked subtraction before each eligible distance computation. A failed subtraction returns no candidates. `dp_budget` proves conservation of the remaining budget over every admitted sequence. Stable sorting preserves source order among ties, then `take(top_n)` bounds output count. This bounds DP cells evaluated inside the recurrence, not total allocated bytes. |
 | Signals | Once the interrupt branch is selected, cancellation must be observable by both existing and later subscribers. The previous sender lost the update with zero receivers. The regression test starts with the builder's sender-only state, drives SIGINT and subscribes afterwards. `sticky_interrupt` proves persistence across receiver counts given the `send_replace` operation and the absence of subsequent resets. Simultaneous readiness does not imply signal priority in the unbiased select. |
 | CI and release | The CI job requests loopback tests and builds both feature configurations. The release job depends on the build job and validates a version before publication. Workflow order supplies prerequisites; it does not establish that a remote runner ran this checkout, that artifacts exist, or that publication succeeded. |
+
+## File-name candidate distance
+
+Let `D[i,j]` be the optimal string alignment distance between prefixes of `i` and `j` Unicode scalar values. Empty inputs return the other length immediately. For nonempty inputs the row buffers have these roles:
+
+| Point in row i | Older | Previous | Current |
+| --- | --- | --- | --- |
+| Before the first cell | Row i−2 when i ≥ 2 | Row i−1 | Set column zero to i |
+| Computing column j | Read j−2 for an adjacent transposition only | Read j and j−1 | Read j−1, then overwrite j |
+| After rotation | Former previous | Completed row i | Former older, ready for reuse |
+
+Row zero starts at `0..=n`. The first row never reads the older buffer. In later rows, induction over columns shows that every cell reads exactly the predecessors in the full matrix. No cell reads stale scratch data. Assuming this row recurrence, `osa_rows_agree` proves in Lean that rotation retains the correct pair at every subsequent row. The final score is therefore identical, as are the distance filter and stable ranking for any completed candidate scan.
+
+At the 512-character limit on both inputs the matrix at `8266596` held 263,169 distance cells. The three buffers hold 1,539. Both versions evaluate the same cells and reach the same yield before each multiple of 16 rows. For a differential check, compare scores and yield counts on all ordered pairs of words of lengths 0–5 over `a,b,猫` (132,496 pairs). Also cross lengths 0, 1, 2, 15, 16, 17, 31, 32, 33, 511 and 512 using repeated `ab猫` and `ba猫` (121 pairs). All matched. The Rust test `transposition_counts_as_one` exercises separated swaps and the restricted edit distance of three from `CA` to `ABC`.
 
 ## HTML whitespace in ordinary text and image alt text
 

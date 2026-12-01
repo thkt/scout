@@ -9,38 +9,31 @@ async fn osa_distance_chars(a: &[char], b: &[char]) -> usize {
     let m = a.len();
     let n = b.len();
 
-    if m == 0 {
-        return n;
-    }
-    if n == 0 {
-        return m;
+    if m == 0 || n == 0 {
+        return m.max(n);
     }
 
-    let mut d = vec![vec![0usize; n + 1]; m + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, val) in d[0].iter_mut().enumerate() {
-        *val = j;
-    }
-
+    let mut rows = [vec![0; n + 1], (0..=n).collect(), vec![0; n + 1]];
     for i in 1..=m {
         if i % DP_ROWS_PER_YIELD == 0 {
             yield_now().await;
         }
+        let [older, previous, current] = &mut rows;
+        current[0] = i;
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1)
-                .min(d[i][j - 1] + 1)
-                .min(d[i - 1][j - 1] + cost);
+            current[j] = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
 
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                current[j] = current[j].min(older[j - 2] + 1);
             }
         }
+        rows.rotate_left(1);
     }
 
-    d[m][n]
+    rows[1][n]
 }
 
 pub(super) async fn closest_matches<'a>(
@@ -122,6 +115,8 @@ mod tests {
     async fn transposition_counts_as_one() {
         assert!(matches_at_exactly("REDAME", "README", 1).await);
         assert!(matches_at_exactly("ab", "ba", 1).await);
+        assert!(matches_at_exactly("ab猫犬cd", "ba犬猫dc", 3).await);
+        assert!(matches_at_exactly("CA", "ABC", 3).await);
     }
 
     #[tokio::test]
