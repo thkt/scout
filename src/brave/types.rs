@@ -1,4 +1,4 @@
-use crate::search::SearchResult;
+use crate::search::{SearchResult, is_search_url_line};
 use serde::Deserialize;
 use tracing::warn;
 
@@ -17,8 +17,7 @@ impl WebSearchResponse {
     pub(super) fn into_results(self) -> Vec<SearchResult> {
         match self.web {
             Some(mut web) => {
-                web.results
-                    .retain(|result| !result.url.contains(['\r', '\n']));
+                web.results.retain(|result| is_search_url_line(&result.url));
                 web.results
             }
             None => {

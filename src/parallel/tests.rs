@@ -76,6 +76,7 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
     };
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":[
+            {"url":"", "title":"Discard", "excerpts":[]},
             {"url":"https://one.example/%0A", "title":null, "excerpts":["first excerpt","second excerpt"]},
             {"url":"https://bad.example/\nsecond", "title":"Discard", "excerpts":[]},
             {"url":"https://bad.example/\rsecond", "title":"Discard", "excerpts":[]}

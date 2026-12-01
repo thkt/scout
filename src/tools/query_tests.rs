@@ -85,7 +85,7 @@ fn emitted(result: CommandOutput, json_mode: bool) -> String {
 }
 
 #[tokio::test]
-async fn search_filters_multiline_urls_and_preserves_empty_sources_in_json() {
+async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
     let Some(server) = try_spawn_mock_server("tools::multiline_search_urls").await else {
         return;
     };
@@ -102,10 +102,10 @@ async fn search_filters_multiline_urls_and_preserves_empty_sources_in_json() {
             "https://a.example/%0A\nhttps://b.example/\n",
         ),
         (json!([lf]), json!([]), ""),
-        (json!([empty]), json!([empty]), ""),
+        (json!([empty]), json!([]), ""),
         (
-            json!([second, empty]),
-            json!([second, empty]),
+            json!([empty, second, empty]),
+            json!([second]),
             "https://b.example/\n",
         ),
     ] {

@@ -552,9 +552,9 @@ theorem blob_request_iff (size : Option Nat) :
     needsBlob size = true ↔ size = none ∨ size = some 0 := by
   cases size <;> simp [needsBlob]
 
--- Both providers filter CR/LF before search or research consumes the rows.
+-- Both providers discard empty URLs and filter CR/LF before search or research consumes the rows.
 -- A missing Brave web object is modeled by none; Parallel supplies a list.
-def cleanUrl (u : List UInt8) := !(u.contains 13 || u.contains 10)
+def cleanUrl (u : List UInt8) := !(u.isEmpty || u.contains 13 || u.contains 10)
 def searchResults (web : Option (List (List UInt8))) := (web.getD []).filter cleanUrl
 
 example : searchResults none = searchResults (some []) := rfl
@@ -570,15 +570,8 @@ theorem search_lines_roundtrip (web) (nonempty : searchResults web ≠ []) :
   simpa [cleanUrl] using (show url.contains 10 = false from by
     simp_all [cleanUrl])
 
--- write_output emits zero bytes for an empty payload and only adds a
--- terminator when needed. An empty URL survives the CR/LF guard.
-def searchStdout (urls : List (List UInt8)) :=
-  let bytes := ([10] : List UInt8).intercalate (searchResults (some urls))
-  if bytes.isEmpty || bytes.getLast? == some 10 then bytes else bytes ++ [10]
-
-theorem empty_url_collision :
-    searchStdout [] = searchStdout [[]] ∧
-    searchStdout [[97]] = searchStdout [[97], []] := by decide
+theorem retained_urls_nonempty (web) : [] ∉ searchResults web := by
+  simp [searchResults, cleanUrl]
 
 -- normalization is one input character to one output character. The byte
 -- widths also agree, so every following source offset remains usable. Each replacement
