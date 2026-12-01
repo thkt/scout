@@ -5,7 +5,6 @@ use std::path::Path;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::converter::PageDegradation;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
@@ -196,16 +195,12 @@ impl Scout {
         info!(query = %query, depth = params.depth, "research");
 
         let brave = self.brave().await?;
-        let result: Result<_, BraveError> = async {
-            let results = SearchResults::lookup(brave, &query, params.lang).await?;
-            let report = results
-                .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
-                .await;
-            Ok(report)
-        }
-        .await;
-        let report = match result {
-            Ok(report) => report,
+        let report = match SearchResults::lookup(brave, &query, params.lang).await {
+            Ok(results) => {
+                results
+                    .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
+                    .await
+            }
             Err(e) if e.is_degradable() => {
                 warn!(error = %e, "Brave search failed; returning degraded report");
                 ResearchReport::search_failed(&query, e)

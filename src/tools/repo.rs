@@ -94,28 +94,20 @@ impl Scout {
         let hint = params.encoding.as_deref();
         let encoded = github.file_body(repo, contents).await?;
         let decode_result = github::decode_content(&encoded, hint)?;
-        let encoding_label = match decode_result.source {
-            github::encoding::DetectionSource::Detected if decode_result.encoding == "utf-8" => {
-                None
-            }
-            _ => Some(decode_result.encoding.clone()),
-        };
-        let raw = decode_result.text;
-
         let (start, end) = line_range.unwrap_or((1, None));
-        let (total, content) = github::apply_line_range(&raw, start, end);
+        let (total, content) = github::apply_line_range(&decode_result.text, start, end);
 
         let markdown = github::format::format_file_content(
             path.as_str(),
             total,
             &content,
-            encoding_label.as_deref(),
+            decode_result.encoding_label.as_deref(),
         );
         let data = serde_json::json!({
             "path": path.as_str(),
             "total_lines": total,
             "content": content,
-            "encoding": encoding_label,
+            "encoding": decode_result.encoding_label,
         });
 
         info!(path = %path.as_str(), lines = total, "repo_read complete");

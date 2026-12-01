@@ -5,40 +5,51 @@ use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
-async fn repo_read_decodes_windows_1252_content_with_an_encoding_hint() {
+async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
     let Some(server) = try_spawn_mock_server("tools::repo_read_encoding_hint").await else {
         return;
     };
+    let scout = scout_with_github("http://localhost:0", &server.uri());
+    for (base64, hint, body, label) in [
+        (
+            "Y2Fm6Q==",
+            Some("windows-1252"),
+            "café",
+            Some("windows-1252"),
+        ),
+        ("QQ==", None, "A", None),
+        ("77u/QQ==", None, "A", Some("utf-8")),
+        ("77u/QQ==", Some("utf8"), "\u{feff}A", Some("utf-8")),
+    ] {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/repos/owner/repo/contents/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sha": "abc123", "content": base64
+            })))
+            .mount(&server)
+            .await;
 
-    let windows_1252_b64 = "Y2Fm6SBjcuhtZSBicvts6WUg4CBsYSBmcmFu52Fpc2UsIGTpauAgdnU=";
-
-    Mock::given(method("GET"))
-        .and(path_regex(r"^/repos/owner/repo/contents/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "sha": "abc123",
-            "content": windows_1252_b64
-        })))
-        .mount(&server)
-        .await;
-
-    let s = scout_with_github("http://localhost:0", &server.uri());
-    let params = RepoReadParams {
-        repository: Some("owner/repo".into()),
-        path: Some("test.txt".into()),
-        ref_: None,
-        lines: None,
-        encoding: Some("windows-1252".into()),
-    };
-
-    let result = s.repo_read(params).await.unwrap();
-    assert!(
-        result.markdown().contains("café crème brûlée"),
-        "output should contain the decoded windows-1252 text, got: {result:?}"
-    );
-    assert!(
-        result.markdown().contains("[encoding: windows-1252]"),
-        "header should include encoding label, got: {result:?}"
-    );
+        let result = scout
+            .repo_read(RepoReadParams {
+                repository: Some("owner/repo".into()),
+                path: Some("test.txt".into()),
+                ref_: None,
+                lines: None,
+                encoding: hint.map(str::to_owned),
+            })
+            .await
+            .unwrap();
+        let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
+        assert_eq!(
+            result.markdown(),
+            format!("test.txt (1 lines){suffix}\n\n```\n    1\t{body}\n```")
+        );
+        assert_eq!(
+            result.data().get("encoding"),
+            Some(&serde_json::json!(label))
+        );
+    }
 }
 
 #[tokio::test]
