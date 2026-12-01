@@ -28,7 +28,16 @@ fn parse_reply_permalink_has_different_ts_and_thread_ts() {
 }
 
 #[test]
-fn parse_rejects_non_slack_url() {
+fn only_web_permalinks_route_to_slack() {
+    for (scheme, expected) in [
+        ("http", true),
+        ("https", true),
+        ("ftp", false),
+        ("custom", false),
+    ] {
+        let url = format!("{scheme}://team.slack.com/archives/C1/p1000001");
+        assert_eq!(parse_slack_url(&url).is_some(), expected, "{scheme}");
+    }
     assert!(parse_slack_url("https://example.com/page").is_none());
 }
 

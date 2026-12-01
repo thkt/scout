@@ -378,11 +378,10 @@ impl SlackClient {
                     ],
                 )
                 .await?;
-            let has_replies = history
-                .messages
-                .first()
-                .is_some_and(|m| m.reply_count.unwrap_or(0) > 0);
-            if !has_replies {
+            let target_has_replies = history.messages.first().is_some_and(|m| {
+                m.ts.as_deref() == Some(slack_url.ts.as_str()) && m.reply_count.unwrap_or(0) > 0
+            });
+            if !target_has_replies {
                 return Ok(FetchedThread {
                     messages: history.messages,
                     is_thread: false,
@@ -401,21 +400,16 @@ impl SlackClient {
 
     async fn resolve_thread(&self, slack_url: &SlackUrl) -> Result<ResolvedThread, SlackError> {
         let fetched = self.fetch_thread(slack_url).await?;
-        if fetched.messages.is_empty() {
-            return Err(SlackError::Api {
-                error: "message not found".into(),
-            });
-        }
-
         let target_index = fetched
             .messages
             .iter()
             .position(|message| message.ts.as_deref() == Some(&slack_url.ts))
             .ok_or_else(|| SlackError::Api {
-                error: fetched.truncated.map_or_else(
-                    || format!("message {} not found in thread", slack_url.ts),
-                    |truncation| truncation.not_found_error(&slack_url.ts),
-                ),
+                error: match fetched.truncated {
+                    Some(truncation) => truncation.not_found_error(&slack_url.ts),
+                    None if fetched.messages.is_empty() => "message not found".into(),
+                    None => format!("message {} not found in thread", slack_url.ts),
+                },
             })?;
 
         let mut seen = HashSet::new();
@@ -514,34 +508,42 @@ mod http_tests;
 #[cfg(test)]
 mod target_validation_tests {
     use serde_json::json;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, ResponseTemplate};
 
     use super::SlackClient;
     use crate::envelope::ErrorCode;
     use crate::slack::SlackUrl;
-    use crate::test_support::{mount_get, test_client, try_spawn_mock_server};
+    use crate::test_support::{test_client, try_spawn_mock_server};
 
     #[tokio::test]
-    async fn history_answering_with_an_earlier_message_is_not_found_before_any_user_lookup() {
+    async fn history_answering_with_an_earlier_thread_root_stops_before_replies_or_user_lookups() {
         let Some(server) = try_spawn_mock_server("slack::history_earlier_message").await else {
             return;
         };
-        mount_get(
-            &server,
-            "/conversations.history",
-            ResponseTemplate::new(200).set_body_json(json!({
-                "ok": true,
-                "messages": [{"user": "U1", "text": "earlier", "ts": "1000.000001"}]
-            })),
-        )
-        .await;
         Mock::given(method("GET"))
-            .and(path("/users.info"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
+            .and(path("/conversations.history"))
+            .and(query_param("channel", "C1"))
+            .and(query_param("latest", "1000.000002"))
+            .and(query_param("inclusive", "true"))
+            .and(query_param("limit", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true,
+                "messages": [{"user": "U1", "text": "earlier", "ts": "1000.000001", "reply_count": 2}]
+            })))
+            .expect(1)
             .mount(&server)
             .await;
+        for route in ["/conversations.replies", "/users.info"] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": false, "error": "invalid_arguments"
+                })))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
         let url = SlackUrl {
             workspace: "acme".into(),
             channel: "C1".into(),
