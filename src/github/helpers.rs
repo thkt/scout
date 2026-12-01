@@ -1,6 +1,6 @@
 use std::fmt::{self, Write};
 
-use globset::Glob;
+use globset::{Glob, GlobMatcher};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use super::GitHubError;
@@ -160,18 +160,19 @@ pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) 
     (total, numbered)
 }
 
+pub(crate) fn parse_pattern(pattern: &str) -> Result<GlobMatcher, GitHubError> {
+    Glob::new(pattern)
+        .map(|glob| glob.compile_matcher())
+        .map_err(|e| GitHubError::InvalidPattern(e.to_string()))
+}
+
 pub(crate) fn filter_tree_entries<'a>(
     entries: &'a [TreeEntry],
     path: Option<&RepoPath>,
-    pattern: Option<&str>,
-) -> Result<Vec<&'a TreeEntry>, GitHubError> {
+    matcher: Option<&GlobMatcher>,
+) -> Vec<&'a TreeEntry> {
     let path = path.map(RepoPath::as_str);
-    let matcher = pattern
-        .map(Glob::new)
-        .transpose()
-        .map_err(|e| GitHubError::InvalidPattern(e.to_string()))?
-        .map(|glob| glob.compile_matcher());
-    Ok(entries
+    entries
         .iter()
         .filter(|e| e.entry_type == EntryType::Blob)
         .filter(|e| {
@@ -181,8 +182,8 @@ pub(crate) fn filter_tree_entries<'a>(
                 })
             })
         })
-        .filter(|e| matcher.as_ref().is_none_or(|m| m.is_match(&e.path)))
-        .collect())
+        .filter(|e| matcher.is_none_or(|m| m.is_match(&e.path)))
+        .collect()
 }
 
 #[cfg(test)]

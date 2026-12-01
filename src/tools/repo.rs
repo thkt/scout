@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::github::format::Overview;
-use crate::github::{self, GitHubClient, GitRef, RepoPath, RepoRef};
+use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
 
 use super::errors::OverviewList;
 use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
@@ -24,6 +24,11 @@ impl Scout {
 
         let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
         let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let matcher = params
+            .pattern
+            .as_deref()
+            .map(github::parse_pattern)
+            .transpose()?;
 
         let github = self.github().await;
 
@@ -31,8 +36,7 @@ impl Scout {
 
         let tree = github.get_tree(repo, &ref_).await?;
 
-        let filtered =
-            github::filter_tree_entries(&tree.tree, path.as_ref(), params.pattern.as_deref())?;
+        let filtered = github::filter_tree_entries(&tree.tree, path.as_ref(), matcher.as_ref());
 
         let markdown = github::format::format_tree(repo, ref_.as_str(), &filtered, tree.truncated);
         let data = serde_json::json!({
@@ -69,6 +73,11 @@ impl Scout {
             .as_deref()
             .map(github::parse_line_range)
             .transpose()?;
+        let hint = params
+            .encoding
+            .as_deref()
+            .map(EncodingHint::parse)
+            .transpose()?;
 
         let github = self.github().await;
 
@@ -91,7 +100,6 @@ impl Scout {
             Err(e) => return Err(ScoutError::from(e)),
         };
 
-        let hint = params.encoding.as_deref();
         let encoded = github.file_body(repo, contents).await?;
         let decode_result = github::decode_content(&encoded, hint)?;
         let (start, end) = line_range.unwrap_or((1, None));
@@ -164,6 +172,7 @@ pub(super) const CANDIDATE_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CANDIDATE_MAX_DISTANCE: usize = 3;
 const CANDIDATE_TOP_N: usize = 3;
+const MAX_CANDIDATE_TREE_ENTRIES: usize = 4_096;
 
 async fn collect_path_candidates(
     github: &GitHubClient,
@@ -186,10 +195,7 @@ async fn collect_path_candidates(
                 return Vec::new();
             }
         };
-        if tree.truncated {
-            return Vec::new();
-        }
-        if tree.tree.len() > typo::MAX_POOL_ENTRIES {
+        if tree.truncated || tree.tree.len() > MAX_CANDIDATE_TREE_ENTRIES {
             return Vec::new();
         }
         let entries = tree
@@ -263,7 +269,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/contents/"))
             .respond_with(ResponseTemplate::new(404))
-            .expect(4)
+            .expect(5)
             .mount(&server)
             .await;
 
@@ -279,11 +285,13 @@ mod tests {
         ];
         let long_path = "a".repeat(400);
         let long = vec![blob(&long_path); 100];
-        let mut large = vec![blob("README.md")];
-        large.extend(
-            (0..4_096)
+        let mut full = vec![blob("README.md")];
+        full.extend(
+            (1..4_096)
                 .map(|i| serde_json::json!({"path": format!("directory-{i}"), "type": "tree"})),
         );
+        let mut large = full.clone();
+        large.push(serde_json::json!({"path": "last-directory", "type": "tree"}));
 
         let scout = scout_with_github("http://localhost:0", &server.uri());
         for (ref_, target, tree, truncated, candidates) in [
@@ -295,6 +303,7 @@ mod tests {
                 Some(vec!["README.md", "REDAME.md", "REDME.mx"]),
             ),
             ("long", long_path.as_str(), long, false, None),
+            ("full", "REDME.md", full, false, Some(vec!["README.md"])),
             ("large", "REDME.md", large, false, None),
             ("truncated", "REDME.md", small, true, None),
         ] {

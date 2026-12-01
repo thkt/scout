@@ -18,10 +18,11 @@ use crate::redacted::Redacted;
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
 
-pub(crate) use encoding::decode_content;
+pub(crate) use encoding::{EncodingHint, decode_content};
 use helpers::encode_path;
 pub(crate) use helpers::{
-    GitRef, RepoPath, RepoRef, apply_line_range, filter_tree_entries, parse_line_range, parse_repo,
+    GitRef, RepoPath, RepoRef, apply_line_range, filter_tree_entries, parse_line_range,
+    parse_pattern, parse_repo,
 };
 use types::{
     BlobResponse, ContentsPayload, ContentsResponse, IssueInfo, PullInfo, ReleaseInfo, RepoInfo,

@@ -11,9 +11,26 @@ pub(crate) struct DecodeResult {
     pub(crate) encoding_label: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EncodingHint<'a> {
+    label: &'a str,
+    encoding: &'static Encoding,
+}
+
+impl<'a> EncodingHint<'a> {
+    pub(crate) fn parse(label: &'a str) -> Result<Self, GitHubError> {
+        let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
+            GitHubError::NonUtf8(format!(
+                "Unknown encoding: '{label}'. Valid examples: utf-8, shift_jis, euc-jp, gbk"
+            ))
+        })?;
+        Ok(Self { label, encoding })
+    }
+}
+
 pub(crate) fn decode_content(
     encoded: &str,
-    hint: Option<&str>,
+    hint: Option<EncodingHint<'_>>,
 ) -> Result<DecodeResult, GitHubError> {
     let without_whitespace: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = STANDARD
@@ -22,13 +39,8 @@ pub(crate) fn decode_content(
     decode_bytes(&bytes, hint)
 }
 
-fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
-    let (encoding_label, text) = if let Some(label) = hint {
-        let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
-            GitHubError::NonUtf8(format!(
-                "Unknown encoding: '{label}'. Valid examples: utf-8, shift_jis, euc-jp, gbk"
-            ))
-        })?;
+fn decode_bytes(bytes: &[u8], hint: Option<EncodingHint<'_>>) -> Result<DecodeResult, GitHubError> {
+    let (encoding_label, text) = if let Some(EncodingHint { label, encoding }) = hint {
         let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
         if had_errors {
             return Err(GitHubError::NonUtf8(format!(

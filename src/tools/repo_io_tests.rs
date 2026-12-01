@@ -98,34 +98,45 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 }
 
 #[tokio::test]
-async fn repo_read_invalid_line_range_fails_before_any_request() {
-    let Some(server) = try_spawn_mock_server("tools::repo_read_invalid_line_range").await else {
+async fn invalid_repo_options_fail_before_any_request() {
+    let Some(server) = try_spawn_mock_server("invalid_repo_options").await else {
         return;
     };
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
 
-    let s = scout_with_github("http://localhost:0", &server.uri());
-    let params = RepoReadParams {
-        repository: Some("owner/repo".into()),
-        path: Some("test.txt".into()),
-        ref_: None,
-        lines: Some("not-a-range".into()),
-        encoding: None,
+    let scout = scout_with_github("http://localhost:0", &server.uri());
+    let read = |lines: Option<&str>, encoding: Option<&str>| {
+        Command::RepoRead(RepoReadParams {
+            repository: Some("owner/repo".into()),
+            path: Some("missing.txt".into()),
+            ref_: Some("main".into()),
+            lines: lines.map(str::to_owned),
+            encoding: encoding.map(str::to_owned),
+        })
     };
-
-    let err = s
-        .run(Command::RepoRead(params))
-        .await
-        .expect_err("a malformed --lines must fail");
-
-    assert!(
-        err.message().contains("not-a-range"),
-        "error should name the offending range, got: {}",
-        err.message()
-    );
-    let requests = server.received_requests().await.unwrap_or_default();
-    assert!(
-        requests.is_empty(),
-        "no GitHub request should be made for a range that cannot parse, got {} request(s)",
-        requests.len()
-    );
+    let tree = Command::RepoTree(RepoTreeParams {
+        repository: Some("owner/repo".into()),
+        ref_: Some("main".into()),
+        path: None,
+        pattern: Some("[".into()),
+    });
+    for (cmd, expected) in [
+        (tree, "Invalid glob pattern:"),
+        (
+            read(None, Some("not-a-charset")),
+            "Unknown encoding: 'not-a-charset'. Valid examples: utf-8, shift_jis, euc-jp, gbk",
+        ),
+        (
+            read(Some("not-a-range"), None),
+            "Invalid line range: 'not-a-range'",
+        ),
+    ] {
+        let err = scout.run(cmd).await.unwrap_err();
+        assert_eq!(err.exit_code(), 65, "{err}");
+        assert!(err.message().starts_with(expected), "{err}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
