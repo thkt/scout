@@ -102,8 +102,6 @@ mod tests {
 
     #[tokio::test]
     async fn short_path_scores_match_non_overlapping_edit_scripts() {
-        // Generate outputs from edit scripts without consulting a target or a distance matrix.
-        // A transposition consumes both input characters in one step.
         const ALPHABET: [char; 2] = ['a', '猫'];
         fn generate(input: &[char], prefix: &str, left: usize, outputs: &mut HashSet<String>) {
             if let Some((&first, rest)) = input.split_first() {
@@ -127,13 +125,15 @@ mod tests {
             }
         }
 
-        let words: Vec<String> = (1u32..32)
-            .map(|n| {
-                (0..n.ilog2())
-                    .map(|bit| if n & (1 << bit) == 0 { 'a' } else { '猫' })
-                    .collect()
-            })
-            .collect();
+        let mut words = vec![String::new()];
+        let mut longest = words.clone();
+        for _ in 0..4 {
+            longest = longest
+                .iter()
+                .flat_map(|word| ALPHABET.map(|c| format!("{word}{c}")))
+                .collect();
+            words.extend(longest.iter().cloned());
+        }
         for source in &words {
             let input: Vec<_> = source.chars().collect();
             for budget in 0..=3 {

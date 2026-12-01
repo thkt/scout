@@ -434,8 +434,6 @@ mod tests {
 
     #[test]
     fn prefix_keeps_the_best_available_boundary_for_each_budget() {
-        // Rank all legal prefixes: the entire input first, then complete lines,
-        // then partial lines. Among equal ranks keep the longest prefix.
         for a in ["", "\n", "a", "é", "猫", "🦀"] {
             for b in ["", "\n", "é", "猫", "🦀"] {
                 for c in ["", "\n", "x", "🦀"] {

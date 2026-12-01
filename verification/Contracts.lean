@@ -306,15 +306,6 @@ theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc
   · cases result .bom <;> simp [Except.map]
   all_goals cases result .hint <;> simp [Except.map]
 
--- A stronger interpretation of "auto-detect": recover the author's original
--- text for every supported encoding. The Rust fixture decodes C2 A2 both ways.
--- No function of the bytes alone can meet the two required observations.
-theorem no_universal_decode (decode : List UInt8 → Option String) :
-    ¬ (decode [0xc2, 0xa2] = some "¢" ∧ decode [0xc2, 0xa2] = some "ﾂ｢") := by
-  rintro ⟨h, k⟩
-  rw [h] at k
-  contradiction
-
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob
 theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔

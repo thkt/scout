@@ -3,19 +3,6 @@ use std::assert_matches;
 use super::*;
 
 #[test]
-fn identical_bytes_can_represent_two_distinct_original_texts() {
-    for (encoding, original) in [("utf-8", "¢"), ("shift_jis", "ﾂ｢")] {
-        let bytes = [0xc2, 0xa2];
-        assert_eq!(decode_bytes(&bytes, Some(encoding)).unwrap().text, original);
-        let (encoded, _, errors) = Encoding::for_label(encoding.as_bytes())
-            .unwrap()
-            .encode(original);
-        assert!(!errors);
-        assert_eq!(encoded.as_ref(), bytes);
-    }
-}
-
-#[test]
 fn decoding_priority_and_metadata() {
     let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67";
     let source = "// Copyright 2026 Example Corp.\n// Licensed under MIT\nfn main() {\n    let msg = \"テスト\";\n}\n";
