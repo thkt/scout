@@ -1,14 +1,17 @@
 import Std
 
 /- Run with lean +leanprover/lean4:v4.36.0 verification/Contracts.lean.
-   These are models of local decisions. Contracts.md states their correspondence
-   to the Rust code and the assumptions about external operations. -/
+   The models describe local Rust decisions. Parsers, I/O and runtime scheduling
+   supply their inputs. -/
 namespace Scout
 
 -- markdown::line_bounded_prefix: the UTF-8 prefix ends at floor; lfEnd is
 -- one past the last LF in that prefix, or floor when there is none.
+-- floor_char_boundary and ASCII LF make both positions valid UTF-8 boundaries.
 def cut (length budget lfEnd : Nat) := if length ≤ budget then length else lfEnd
 
+-- truncate_slack_output returns early when the source fits, so both of its
+-- calls to line_bounded_prefix use budgets strictly smaller than the source.
 theorem slack_cut_agrees (n budget lfEnd : Nat) (h : budget < n) :
     cut n budget lfEnd = lfEnd := by simp [cut, Nat.not_le_of_lt h]
 
@@ -18,13 +21,16 @@ theorem cut_bound (n budget floor lfEnd : Nat)
   split <;> omega
 
 -- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
--- before endPos. Nat subtraction models saturating_sub.
+-- before endPos: the reported line already contains the opening markers.
+-- This assumes the parser offsets identify that fence in the source prefix.
+-- Its width fits in the source string, so width + 2 fits usize; Nat subtraction models saturating_sub.
 theorem slack_cut_decreases (budget endPos start width reduced : Nat)
     (he : endPos ≤ budget) (hs : start < endPos)
     (noRoom : budget - endPos < width + 2)
     (hr : reduced ≤ budget - (width + 2)) :
     max start reduced < endPos := by omega
 
+-- The body budget includes LF, ASCII markers and LF. The truncation note is appended afterwards.
 theorem slack_closed_body_fits (budget endPos width : Nat)
     (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
     endPos + 1 + width + 1 ≤ budget := by omega
@@ -65,11 +71,13 @@ theorem first_lt_absent (bytes : List UInt8) : firstLt bytes = none ↔ 60 ∉ b
 
 -- pos + skipped identifies an ASCII '<'. For an ordinary recognized tag, the
 -- closing-tag search resumes at or beyond the byte following the start tag.
+-- Cursor positions are UTF-8 boundaries: start, EOF, or on either side of an ASCII delimiter.
 theorem xhtml_cursor_progress (pos skipped next size : Nat)
     (found : pos + skipped < size) (advanced : pos + skipped + 1 ≤ next) (bound : next ≤ size) :
     next ≤ size ∧ size - next < size - pos := by omega
 
--- An error-source chain records whether each cause downcasts to std::io::Error.
+-- Classification::from_reqwest follows a finite Error::source chain. Each
+-- element records whether the cause downcasts to std::io::Error.
 def ioCause : List Bool → Bool
   | [] => false
   | head :: tail => if head then true else ioCause tail
@@ -81,6 +89,7 @@ theorem decode_io_iff (causes : List Bool) : ioCause causes = true ↔ true ∈ 
 
 inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
 
+-- Both expressions use the same observations of the reqwest error, including repeated timeout checks.
 theorem network_classification_agrees (timeout connect decode io : Bool) :
     (if timeout then NetworkKind.timeout else if connect || timeout || (decode && io)
       then .temporary else .unknown) =
@@ -88,7 +97,7 @@ theorem network_classification_agrees (timeout connect decode io : Bool) :
       then .temporary else .unknown) := by
   cases timeout <;> cases connect <;> cases decode <;> cases io <;> decide
 
--- retry_with_rate_limit. The last attempt returns its own result.
+-- retry_with_rate_limit: count attempts assuming the operation and any intervening sleep complete.
 def attempts (again : Nat → Bool) : Nat → Nat
   | 0 => 1
   | n + 1 => if again n then 1 + attempts again n else 1
@@ -106,7 +115,8 @@ def browserSites (early raw thin : Bool) :=
 theorem at_most_one_render (early raw thin : Bool) : browserSites early raw thin ≤ 1 := by
   cases early <;> cases raw <;> cases thin <;> decide
 
--- SearchResults::fetch_pages partitions the ranked results after sorting.
+-- fetch_pages collects one outcome per attempted source before sorting by its unique
+-- input index. The list models a completed collection, including failed fetches.
 theorem research_accounts_for_each (outcomes : List Bool) :
     (outcomes.filter id).length + (outcomes.filter (! ·)).length = outcomes.length := by
   induction outcomes with
@@ -128,7 +138,8 @@ theorem repo_slice (start stop total : Nat) (hs : 1 ≤ start)
     (hin : start ≤ total) (ordered : start ≤ stop) :
     start - 1 < min stop total ∧ min stop total ≤ total := by omega
 
--- Ordered line selection agrees even for inverted or out-of-file endpoints.
+-- apply_line_range uses str::lines() for xs, start.saturating_sub(1) for skip,
+-- and the line count for an omitted stop. Beyond EOF it emits a separate diagnostic.
 theorem repo_window (xs : List α) (skip stop : Nat) :
     (xs.take stop).drop skip = xs.extract skip (max skip (min stop xs.length)) := by
   simp only [List.drop_take, List.extract_eq_take_drop, List.take_eq_take_iff, List.length_drop]
@@ -156,7 +167,8 @@ theorem outcome_order (xs : List α) (succeeded : α → Bool) :
 theorem failed_sections (flags : List Bool) :
     (flags.filter id).length ≤ flags.length := List.length_filter_le ..
 
--- read_rest_capped: successful loop boundary, including EOF.
+-- read_rest_capped counts bytes held in the accumulator after the initial head check.
+-- Allocator capacity and the chunk supplied by reqwest are outside this bound.
 def acceptChunk (cap used chunk : Nat) : Option Nat :=
   if used + chunk > cap then none else some (used + chunk)
 theorem accepted_chunk_bounded {cap used chunk next : Nat}
@@ -168,6 +180,8 @@ theorem accepted_chunk_bounded {cap used chunk next : Nat}
 theorem chunk_room (cap used chunk : Nat) (bounded : used ≤ cap) :
     chunk ≤ cap - used ↔ used + chunk ≤ cap := by omega
 
+-- read_body_snippet applies this step before lossy UTF-8 decoding. Termination
+-- additionally needs EOF, a read error, or enough bytes to reach the cap.
 theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length ≤ cap) :
     body ++ chunk.take (cap - body.length) = (body ++ chunk).take cap := by
   rw [List.take_append, List.take_of_length_le bounded]
@@ -230,7 +244,8 @@ theorem candidate_opener_agrees (events : List (Nat × Bool)) (opened : Bool) (p
     cases opened <;> cases after <;> simp [candidateOpener, savedOpener, ih]
 
 -- A returned offset comes from a real line opener, assuming any incoming open
--- state already held a valid offset. Instantiate valid with UTF-8 line starts.
+-- state already held a valid offset. In conservative_dangling_start, the scan
+-- starts closed; each offset is zero or follows an ASCII LF.
 theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Bool))
     (lines : ∀ e ∈ events, valid e.1) (opened : Bool) (pos : Nat)
     (initial : opened = true → valid pos) (k : Nat)
@@ -246,6 +261,8 @@ theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Boo
     · exact lines (offset, after) (by simp)
     · exact initial rfl
 
+-- finish_report_body takes independent offsets from track_fence and the Markdown
+-- parser. Four-space indentation can make only the conservative scan see an opener.
 def rewriteStart (fetched : Bool) (conservative actual : Option Nat) :=
   ((conservative.map (fun start => if fetched then start else 0)).toList ++ actual.toList).min?
 
@@ -279,7 +296,7 @@ theorem yaml_suffix_fits (lines : List YamlLineSize) :
 theorem fence_wider (longest run : Nat) (h : run ≤ longest) :
     run < max 2 longest + 1 ∧ 3 ≤ max 2 longest + 1 := by omega
 
--- GitHub inline content is present exactly when the field is nonempty.
+-- GitHubClient::file_body selects one logical blob lookup. Its HTTP request can retry.
 def needsBlob (inlineSize : Option Nat) := inlineSize.getD 0 == 0
 theorem blob_request_iff (size : Option Nat) :
     needsBlob size = true ↔ size = none ∨ size = some 0 := by
@@ -291,7 +308,8 @@ theorem search_order (rows : List α) : searchResults (some rows) = rows := rfl
 example : searchResults (α := Nat) none = searchResults (some []) := rfl
 
 -- normalization is one input character to one output character. The byte
--- widths also agree, so every following source offset remains usable.
+-- widths also agree, so every following source offset remains usable. The forward
+-- loop in normalize_lone_cr reads the next byte before it has been changed.
 def normalizeCR (c : Char) (next : Option Char) : Char :=
   if c = '\r' ∧ next ≠ some '\n' then '\n' else c
 
@@ -343,7 +361,9 @@ theorem dp_budget {left after : Nat} (costs : List Nat)
       omega
     · contradiction
 
--- After rows zero and one, every further OSA row depends on its two predecessors.
+-- osa_distance_chars seeds row zero with column indices. Row one skips the
+-- transposition branch. Thereafter each cell reads the two previous rows and
+-- the already-written cell to its left, establishing the recurrence below.
 def rollingRows {α : Type} (step : Nat → α → α → α) (first second : α) : Nat → α × α
   | 0 => (first, second)
   | n + 1 =>
