@@ -8,6 +8,7 @@ mod envelope;
 mod fetch;
 mod github;
 mod markdown;
+mod parallel;
 mod redacted;
 mod retry;
 mod search;

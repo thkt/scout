@@ -5,7 +5,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::search::Lang;
+use crate::search::{Lang, Provider};
 use crate::secret_source::SecretFuture;
 
 const SLACK_URL: &str = "https://acme.slack.com/archives/C1/p1000000001";
@@ -27,6 +27,7 @@ async fn research_budget_runs_out_while_the_brave_key_lookup_hangs() {
         .with_research_timeout(BUDGET)
         .build();
     let run = scout.run(Command::Research(ResearchParams {
+        provider: Some(Provider::Brave),
         query: Some("rust".into()),
         depth: 1,
         lang: Lang::Auto,

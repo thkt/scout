@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
@@ -22,11 +24,40 @@ const GITHUB_CREDENTIAL_LOG_TARGET: &str = "scout::token_source";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Credential {
     Brave,
+    Parallel,
     Slack,
     GitHub,
 }
 
-pub(crate) type SecretFuture<'a> = Pin<Box<dyn Future<Output = Option<Redacted>> + Send + 'a>>;
+impl Credential {
+    fn env_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Parallel => &["PARALLEL_API_KEY"],
+            Self::Brave => &[API_KEY_VAR],
+            Self::Slack => &[TOKEN_VAR],
+            Self::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{credential:?} credential lookup failed for {name}: {reason}", name = .credential.env_names()[0])]
+pub(crate) struct SecretLookupError {
+    credential: Credential,
+    reason: String,
+}
+
+impl SecretLookupError {
+    pub(crate) fn new(credential: Credential, reason: impl Into<String>) -> Self {
+        Self {
+            credential,
+            reason: reason.into(),
+        }
+    }
+}
+
+pub(crate) type SecretFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Redacted>, SecretLookupError>> + Send + 'a>>;
 
 pub(crate) trait SecretSource: Send + Sync {
     fn fetch(&self, credential: Credential) -> SecretFuture<'_>;
@@ -46,12 +77,18 @@ impl SecretSource for SystemSecrets {
 }
 
 #[cfg(test)]
-pub(crate) struct StaticSecretSource(pub Option<Redacted>);
+#[derive(Default)]
+pub(crate) struct StaticSecretSource(pub HashMap<&'static str, &'static str>);
 
 #[cfg(test)]
 impl SecretSource for StaticSecretSource {
-    fn fetch(&self, _: Credential) -> SecretFuture<'_> {
-        Box::pin(async { self.0.clone() })
+    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
+        Box::pin(async move {
+            Ok(credential
+                .env_names()
+                .iter()
+                .find_map(|name| Redacted::new(self.0.get(name)?)))
+        })
     }
 }
 
@@ -60,15 +97,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     env_reader: impl Fn(&str) -> Option<String>,
     keychain_supported: bool,
     run: impl FnOnce(Command) -> Fut,
-) -> Option<Redacted> {
-    let names: &[&str] = match credential {
-        Credential::Brave => &[API_KEY_VAR],
-        Credential::Slack => &[TOKEN_VAR],
-        Credential::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
-    };
+) -> Result<Option<Redacted>, SecretLookupError> {
+    let names = credential.env_names();
     for name in names {
         if let Some(secret) = env_reader(name).and_then(|value| Redacted::new(&value)) {
-            return Some(secret);
+            return Ok(Some(secret));
         }
     }
 
@@ -78,7 +111,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         _ if !keychain_supported
             || env_reader(NO_KEYCHAIN_VAR).is_some_and(|v| v.trim() == "1") =>
         {
-            return None;
+            return Ok(None);
         }
         _ => (SECURITY_BIN, &["find-generic-password", "-s", name, "-w"]),
     };
@@ -92,7 +125,10 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
             } else {
                 warn!(secret = name, error = %e, "keychain lookup could not start");
             }
-            return None;
+            return Err(SecretLookupError::new(
+                credential,
+                "credential command could not start",
+            ));
         }
         Err(_) => {
             let seconds = LOOKUP_TIMEOUT.as_secs();
@@ -101,12 +137,24 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
             } else {
                 warn!(secret = name, "keychain lookup timed out after {seconds}s");
             }
-            return None;
+            return Err(SecretLookupError::new(
+                credential,
+                format!("credential command timed out after {seconds}s"),
+            ));
         }
     };
 
     if output.status.success() {
-        return Redacted::new(&String::from_utf8_lossy(&output.stdout));
+        if matches!(credential, Credential::Brave | Credential::Parallel) {
+            let key = str::from_utf8(&output.stdout)
+                .ok()
+                .and_then(Redacted::new)
+                .ok_or_else(|| {
+                    SecretLookupError::new(credential, "Keychain returned an empty or invalid key")
+                })?;
+            return Ok(Some(key));
+        }
+        return Ok(Redacted::new(&String::from_utf8_lossy(&output.stdout)));
     }
     let code = output.status.code().unwrap_or(-1);
     if credential == Credential::GitHub {
@@ -114,13 +162,17 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
             "gh auth token failed; falling back to unauthenticated");
     } else if code == SECURITY_ITEM_NOT_FOUND_EXIT {
         debug!(secret = name, code, "no keychain item; stderr withheld");
+        return Ok(None);
     } else {
         warn!(
             secret = name,
             code, "keychain lookup failed; stderr withheld"
         );
     }
-    None
+    Err(SecretLookupError::new(
+        credential,
+        format!("credential command exited with code {code}"),
+    ))
 }
 
 #[cfg(test)]

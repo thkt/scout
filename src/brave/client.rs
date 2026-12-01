@@ -14,8 +14,10 @@ use crate::redacted::Redacted;
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
 use crate::search::Lang;
+use crate::secret_source::SecretLookupError;
 
-use super::types::{SearchResult, WebSearchResponse};
+use super::types::WebSearchResponse;
+use crate::search::SearchResult;
 
 const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
 pub(crate) const API_KEY_VAR: &str = "BRAVE_SEARCH_API_KEY";
@@ -24,13 +26,15 @@ const BODY_SNIPPET_BYTES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BraveError {
+    #[error(transparent)]
+    CredentialLookup(#[from] SecretLookupError),
     #[error("BRAVE_SEARCH_API_KEY not set. Get one at https://api-dashboard.search.brave.com/")]
     ApiKeyNotSet,
 
-    #[error("API rate limit exceeded. Please retry later.")]
+    #[error("Brave API rate limit exceeded. Please retry later.")]
     RateLimited { retry_after: Option<u64> },
 
-    #[error("Unauthorized: check your BRAVE_SEARCH_API_KEY")]
+    #[error("Brave unauthorized: check your BRAVE_SEARCH_API_KEY")]
     Unauthorized,
 
     #[error("Brave API server error (HTTP {0})")]
@@ -42,10 +46,10 @@ pub(crate) enum BraveError {
     #[error("Brave API response too large (>{} bytes)", MAX_API_RESPONSE_BYTES)]
     ResponseTooLarge,
 
-    #[error("API error ({code}): {message}")]
+    #[error("Brave API error ({code}): {message}")]
     Api { code: u16, message: String },
 
-    #[error("Network error: {0}")]
+    #[error("Brave network error: {0}")]
     Network(#[source] reqwest::Error),
 }
 
@@ -56,12 +60,9 @@ impl From<reqwest::Error> for BraveError {
 }
 
 impl BraveError {
-    pub(crate) fn is_degradable(&self) -> bool {
-        self.classify().kind.is_retryable()
-    }
-
     pub(crate) fn classify(&self) -> Classification {
         match self {
+            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",

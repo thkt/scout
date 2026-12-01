@@ -1,17 +1,18 @@
+use super::test_helpers::FailedLookup;
 use super::*;
 use crate::clock::FixedClock;
 use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};
 use crate::github::parse_repo;
 use crate::redacted::Redacted;
-use crate::search::Lang;
+use crate::search::{Lang, Provider};
 use crate::secret_source::SecretFuture;
 use crate::test_support::{join_server_thread, spawn_forward_proxy, try_spawn_mock_server};
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::Mutex;
 use tokio::task::yield_now;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
@@ -173,7 +174,7 @@ impl SecretSource for ScriptedSource {
         assert_eq!(provider, expected);
         Box::pin(async move {
             yield_now().await;
-            value.and_then(Redacted::new)
+            Ok(value.and_then(Redacted::new))
         })
     }
 }
@@ -251,6 +252,7 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         .build();
     let err = scout
         .run(Command::Search(SearchParams {
+            provider: Some(Provider::Brave),
             query: Some("rust".into()),
             lang: Lang::Auto,
         }))
@@ -336,6 +338,84 @@ async fn for_test_resolves_no_secret() {
     let brave = scout.brave().await.map(|_| ()).unwrap_err();
     let slack = scout.slack().await.map(|_| ()).unwrap_err();
 
-    assert_eq!(brave.error_kind(), ErrorCode::UsageError);
+    assert_eq!(brave.classify().kind, ErrorCode::UsageError);
     assert_eq!(slack.error_kind(), ErrorCode::UsageError);
+}
+
+#[tokio::test]
+async fn search_mock_endpoints_are_independent_of_their_credentials() {
+    let Some(brave) = try_spawn_mock_server("builder::brave_endpoint").await else {
+        return;
+    };
+    let Some(parallel) = try_spawn_mock_server("builder::parallel_endpoint").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(header("x-subscription-token", "brave-fixture-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
+        .mount(&brave)
+        .await;
+    for brave_key_present in [false, true] {
+        let mut secrets = vec![("PARALLEL_API_KEY", "parallel-fixture-key")];
+        if brave_key_present {
+            secrets.push(("BRAVE_SEARCH_API_KEY", "brave-fixture-key"));
+        }
+        let parallel_uri = parallel.uri();
+        let scout = ScoutBuilder::for_test()
+            .with_secrets(&secrets)
+            .with_brave_endpoint(&brave.uri())
+            .with_parallel_endpoint(&parallel_uri)
+            .build();
+        assert_eq!(
+            scout.parallel_endpoint.as_deref(),
+            Some(parallel_uri.as_str())
+        );
+        if brave_key_present {
+            scout
+                .brave()
+                .await
+                .unwrap()
+                .search("fixture", Lang::Auto)
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(
+                scout.brave().await.unwrap_err().classify().kind,
+                ErrorCode::UsageError
+            );
+            assert!(brave.received_requests().await.unwrap().is_empty());
+        }
+    }
+    assert!(parallel.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fails() {
+    let Some(server) = try_spawn_mock_server("builder::github_lookup_unavailable").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut scout = ScoutBuilder::for_test()
+        .with_secret_source(Arc::new(FailedLookup(Credential::GitHub)))
+        .build();
+    scout.github().await;
+    let github = scout.github.take().unwrap().at_base_url(&server.uri());
+    let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
+    assert!(
+        !server.received_requests().await.unwrap()[0]
+            .headers
+            .contains_key("authorization")
+    );
+
+    let scout = ScoutBuilder::for_test()
+        .with_secret_source(Arc::new(FailedLookup(Credential::Slack)))
+        .build();
+    let error = scout.slack().await.map(|_| ()).unwrap_err();
+    assert_eq!(error.error_kind(), ErrorCode::UsageError);
+    assert!(error.message().contains("SLACK_TOKEN"));
 }

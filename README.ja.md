@@ -36,7 +36,7 @@ scout research "Next.js App Router authentication best practices" --depth 5
   - [Auth.js](https://authjs.dev/...)
 ```
 
-`search` は Brave Search から取得した生の URL を返し、`research` は上位 N ページをクリーン Markdown で取得します。一次ソースとの間に LLM の要約レイヤーは入りません。
+`search` は Parallel Search または Brave Search で見つけた URL を返します。`research` は上位 N ページの本文を Markdown で返すので、一次情報を直接読めます。
 
 ## scoutを使うべき場面（と使わなくていい場面）
 
@@ -70,17 +70,21 @@ cargo install --path .
 
 ### 環境変数
 
+利用する検索先の API キーを設定します。`search` と `research` はどちらも、いずれか一方のキーがあれば使えます。
+
 ```sh
-export BRAVE_SEARCH_API_KEY="..."   # search/researchに必要（無料枠: https://api-dashboard.search.brave.com/）
+export PARALLEL_API_KEY="..."       # Parallel Search の fast モード
+export BRAVE_SEARCH_API_KEY="..."   # Brave Search
 export GITHUB_TOKEN="..."           # 任意: 5,000回/時 vs 未設定60回/時
 export SLACK_TOKEN="..."            # 任意: Slackパーマリンクを `fetch` するときに必要（User OAuthトークン、xoxp-…）
 ```
 
 `GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token` の順で認証されます。
 
-macOS では、`BRAVE_SEARCH_API_KEY` か `SLACK_TOKEN` が未設定のとき、環境変数と同じ名前を service 名に持つ Keychain の項目を読みます。GUI アプリから起動した AI エージェントの shell は `~/.zshrc` を読まないので、その場合も秘密を渡せます。秘密は 1 回だけ登録します。値を付けない `-w` は入力を求め、`-U` は既にある項目を上書きします。
+macOS では、検索用のキーや `SLACK_TOKEN` が環境変数にない場合、scout は同じ名前のサービスを Keychain から読みます。シェルの設定を読み込まない GUI アプリでも利用できます。使いたいサービスのキーを登録してください。末尾の `-w` でキーを対話入力でき、`-U` は登録済みの項目を更新します。
 
 ```sh
+security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w
 security add-generic-password -s BRAVE_SEARCH_API_KEY -a "$USER" -U -w
 security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w
 ```
@@ -126,7 +130,7 @@ graceful drainを行い、fetchのFutureが破棄される場合は、別の非�
 ```markdown
 ## Tools
 
-- `scout search "query"` — BraveによるWeb検索（URLリスト）
+- `scout search "query"` — Web 検索で見つけた URL の一覧
 - `scout fetch URL` — WebページをクリーンなMarkdownに変換
 - `scout research "query" --depth N` — 複数ソース深掘り調査
 - `scout repo-tree owner/repo` — GitHubリポジトリのファイル一覧
@@ -148,9 +152,11 @@ scout は CLI なので、MCP の設定は要りません。
 
 ### `scout search` — ソースURLを返すWeb検索
 
-Brave Search API で検索し、1 行 1URL で stdout に出力します。Markdown 装飾・要約・回答は含まれません。結果を `scout fetch`（あるいはエージェント側のツール）に渡して実際のソースを読みます。
+検索結果の URL を標準出力に1行ずつ書き出します。`search` と `research` は、Parallel のキーがあれば Parallel の `fast`、Brave のキーだけなら Brave を使います。`--provider parallel` または `--provider brave` を指定した場合は、その検索先のキーが必要です。必要なキーがなければ終了コード 64 で設定方法を案内します。
 
-`search` と `research` は、Brave の検索結果のうち URL に CR または LF を含むものを除外します。残りの結果は元の順序を保ちます。
+アクセス拒否やタイムアウトなどで Keychain の照会自体が失敗した場合は、検索文を送る前にエラーを返します。どちらの検索 API でも、リダイレクトをたどるのはスキーム、ホスト名、ポートが元の送信先と同じ場合だけです。
+
+1回の呼び出しで使う検索先は1つです。検索が失敗したときや、結果が少ないとき、0件のときも同じです。別の結果を見たいときは、呼び出し側が検索先を指定して再検索します。どちらの検索先でも、URL に CR または LF を含む結果を除き、残りは元の順に返します。
 
 ```sh
 scout search "Next.js server actions security"
@@ -160,31 +166,38 @@ scout search "Next.js server actions security"
 ```
 
 ```sh
+scout search "StrykerJS bun test runner support"
+scout search "StrykerJS bun test runner support" --provider brave
 scout search "Rust async runtime" | head -3 | xargs -I _ scout fetch _
 ```
 
 | フラグ       | 説明                                                                                                            |
 | ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `-l, --lang` | `ja`、`en`、または `auto`（デフォルト）— Braveの `search_lang` パラメータにマップ（クエリ文字列は書き換えない） |
+| `--provider` | `parallel` または `brave`。省略すると、設定済みのキーから検索先を選ぶ |
+| `-l, --lang` | `ja` または `en`。Parallel では `objective` に希望言語を書き、Brave では `search_lang` で指定する。既定の `auto` は言語を指定しない |
 
-JSON エンベロープ: `data = {query, sources}`、各 `sources[i] = {url, title, description}`。`description` は検索エンジンのスニペット（LLM 要約ではなく、Brave 側で生成されたもの）。0 件結果時は `sources: []`（`null` ではなく空配列）。
+`--json` では `data = {query, sources}` を返します。`sources` の各要素には `url`、`title`、`description` が入ります。`description` は Parallel の場合は抜粋を空行でつないだもの、Brave の場合は検索結果のスニペットです。結果が0件なら `sources: []` を返します。
 
 ### `scout research` — 複数ソース深掘り調査
 
-Brave で Web 検索し、上位 N ページを取得してレポートにまとめます。取得したページ本文と URL リストを返します。`search` が URL 一覧のみ返すのに対し、`research` は実際にページを読みに行き本文を含めるため、一次ソースに基づいた判断ができます。
+選んだ検索先の上位 N ページを取得し、ページ本文、取得に失敗した URL、ソース一覧をレポートにまとめます。
 
 Markdownレポートの各ページ本文は4,500バイトを上限とし、可能な場合はUTF-8文字境界・改行位置で打ち切り、`(truncated: showing … / … bytes)` と表示します。YAMLマーカーの中和後に開いたコードフェンスを閉じ、次のページ、Failed URLs、Sourcesを独立したセクションに保ちます。
 
 ```sh
-scout research "Rust async runtime comparison" --depth 5 --lang ja
+scout research "Rust async runtime comparison" --depth 5
+scout research "Rust async runtime comparison" --depth 5 --provider brave
 ```
 
 | フラグ        | 説明                                                                    |
 | ------------- | ----------------------------------------------------------------------- |
 | `-d, --depth` | 取得するページ数（1〜10、デフォルト3）                                  |
-| `-l, --lang`  | `ja`、`en`、または `auto`（デフォルト）— Braveの `search_lang` にマップ |
+| `--provider`  | `parallel` または `brave`。省略時の選び方は `search` と同じ |
+| `-l, --lang`  | `ja`、`en`、`auto`（既定）。検索先への指定方法は `search` と同じ |
 
-JSON エンベロープ: `data = {query, sources, fetched_pages, failed_urls}`。配列フィールドは空のときも `[]`（`null` ではない）。
+JSON エンベロープは `data = {query, sources, fetched_pages, failed_urls}` です。配列が空のときは `[]` を返します。
+
+HTTP 503 などで検索を再試行しても一時的な失敗が続くと、`research` は空の縮退レポートを返します（終了コード 0）。Markdown の警告には検索先の名前が入ります。JSON には `degraded: true` と `notes` が付き、`degraded_reasons` に `PARALLEL_SEARCH_FAILED` または `BRAVE_SEARCH_FAILED` が入ります。検索に成功して結果が0件だった場合、この警告は付きません。認証に失敗すると終了コード 64 を返します。
 
 ### `scout fetch` — WebページをMarkdownに変換
 
@@ -284,9 +297,9 @@ Markdown 出力では、Issue・PR・リリースの見出しが README の内�
 
 | コマンド | 仕組み                                                                                                                                                         |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Research | Brave Search を1回呼び出し（`--lang` は `search_lang` にマップ）→ 最大Nページを並行取得（5並列）→ レポート組み立て                                             |
+| Research | 選択した検索先の上位 N ページを5件ずつ並行して取得し、レポートにまとめる |
 | Fetch    | SSRF多層防御（下記参照）                                                                                                                                       |
-| Search   | `GET https://api.search.brave.com/res/v1/web/search` を `X-Subscription-Token` 認証で呼び出し、`web.results[]` を `{url, title, description}` にマップして出力 |
+| Search   | Parallel は `POST /v1/search` に `x-api-key` を付け、元のクエリを `search_queries` に入れて `fast` モードで検索する。Brave は `GET /res/v1/web/search` に `X-Subscription-Token` を付け、元のクエリを `q` に入れる |
 | GitHub   | Git Trees APIでツリー全体を取得 → クライアント側でglobフィルタリング。大きなファイルにはContents APIのblobフォールバック                                       |
 
 ### Fetchパイプライン
@@ -302,11 +315,12 @@ URL検証 → DNS事前チェック → ダウンロード（リダイレクト�
 ```text
 src/
 ├── main.rs              バイナリのエントリーポイント（lib.rs を呼ぶ）
-├── lib.rs               CLI定義（clap）とコマンドの振り分け
+├── lib.rs               CLI の起動処理
+├── cli.rs               CLI 定義（clap）
 ├── tools/               コマンドハンドラー、パラメータ、エラー型
-├── search/
-│   ├── engine.rs        リサーチエンジン（検索 + 取得 + まとめ）
-│   └── lang.rs          Lang → Brave search_lang のマッピング
+├── search.rs            検索先と言語の指定
+├── search/engine.rs     検索結果の取り扱い、ページの取得、レポートの作成
+├── parallel.rs          Parallel Search API クライアントとレスポンス型
 ├── fetch/
 │   ├── extractor.rs     Readability記事抽出
 │   ├── converter.rs     HTML → Markdown変換
@@ -351,7 +365,7 @@ scout v2.0.0 は検索バックエンドを Gemini Grounding から Brave Search
 +export BRAVE_SEARCH_API_KEY="..."   # 取得先: https://api-dashboard.search.brave.com/
 ```
 
-`search` と `research` の両方が `BRAVE_SEARCH_API_KEY` を必要とします。Brave Search の無料枠詳細は制限事項を参照してください。
+v2.0.0 の `search` と `research` には `BRAVE_SEARCH_API_KEY` が必要でした。現在は `PARALLEL_API_KEY` でも使えます。[環境変数](#環境変数)
 
 **`scout search` の出力**
 
@@ -372,24 +386,24 @@ Sources は実際の到達先 URL（Google のリダイレクト経由ではな�
 
 `## Search Result` セクション（Gemini が生成した回答を載せていた箇所）は削除されました。`## Fetched Pages`（ページ本文）、`## Sources`（URL リスト）、および `## Failed URLs`（取得に失敗した source があるときだけ出ます）は維持されます。
 
-HTTP 503 などの縮退可能な Brave Search エラーが再試行後も続くと、`research` は空の縮退レポートを終了コード 0 で返します。既定の Markdown は `> Warning: Brave search failed; this is a degraded report, not a successful search with no results.` で始まり、検索に成功した 0 件にはこの注意書きが付きません。JSON は `degraded: true`、`notes`、`degraded_reasons: ["BRAVE_SEARCH_FAILED"]` を維持し、`sources`、`fetched_pages`、`failed_urls` は空配列です。認証失敗は縮退レポートにならず、従来どおりエラー（終了コード 64）を返します。
+現在の検索先ごとの警告と縮退レポートについては、[`scout research`](#scout-research--複数ソース深掘り調査) を参照してください。
 
 **`--json` スキーマ**
 
 - `data.answer` は廃止（v1 では Gemini の回答を載せていた）
-- `data.sources[i]` は `{url, title, description}` の 3 フィールド（v1 は `{url, title}` の 2 フィールド）。`description` は Brave 検索エンジンのスニペットで、LLM 要約ではない
+- v2.0.0 で `data.sources[i]` の `{url, title}` に `description`（Brave の検索結果のスニペット）が加わりました
 - `data.fetched_pages` と `data.failed_urls`（research のみ）は形は変わらず、空のときも `[]` を返す（`null` にはならない）
 
 **削除**
 
-- `Lang::apply_to_query`: クエリ末尾に `(日本語で回答)`/`(answer in English)` を追記する動作は廃止。`--lang ja/en` は Brave の `search_lang` パラメータにマップされ、クエリ文字列自体は変更されません
+- v2.0.0 で `Lang::apply_to_query` を削除し、クエリ末尾に `(日本語で回答)` や `(answer in English)` を付ける処理を廃止しました。Brave は `search_lang` で言語を指定します
 - `--lang auto` のバイリンガル展開: 日本語入力に対する英語クエリの追加発行は廃止。両方必要な場合は呼び出し側で 2 回 `scout` を実行してください
 
 ## 制限事項
 
 | 制限                         | 内容                                                                                                                            |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Brave Search APIキーが必要   | `search` と `research` には `BRAVE_SEARCH_API_KEY` が必要。無料枠: $5/月相当の継続クレジット（約1,000クエリ/月）                |
+| 検索用の API キーが必要 | `search` と `research` には `PARALLEL_API_KEY` か `BRAVE_SEARCH_API_KEY` が必要 |
 | JSレンダリングにChromeが必要 | `fetch` はSPAを自動検出。`--features js-rendering` でビルドするとヘッドレスChrome（CDP）でJSレンダリング。Chrome/Chromiumが必要 |
 | GitHubレート制限             | 未認証: 60回/時。トークンあり: 5,000回/時。`repo-overview` の通常経路は存在確認を含め5回、README の blob が必要なら6回。再試行分は別に加算                                        |
 | 取得サイズ上限               | ダウンロード10MB、出力100Kバイト                                                                                                |

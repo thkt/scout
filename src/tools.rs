@@ -1,3 +1,5 @@
+use crate::parallel::ParallelClient;
+
 mod builder;
 mod config;
 mod errors;
@@ -24,7 +26,7 @@ use tokio::sync::{OnceCell, watch};
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::brave::client::BraveClient;
+use crate::brave::client::{BraveClient, BraveError};
 use crate::clock::Clock;
 use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
@@ -45,8 +47,14 @@ const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
     http: Client,
+    search_http: Client,
     fetcher: Fetcher,
     brave: OnceCell<BraveClient>,
+    parallel: OnceCell<ParallelClient>,
+    #[cfg(test)]
+    brave_endpoint: Option<String>,
+    #[cfg(test)]
+    parallel_endpoint: Option<String>,
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
@@ -69,20 +77,33 @@ impl Scout {
     async fn github(&self) -> &GitHubClient {
         self.github
             .get_or_init(|| async {
-                let token = self.secret_source.fetch(Credential::GitHub).await;
+                let token = self
+                    .secret_source
+                    .fetch(Credential::GitHub)
+                    .await
+                    .ok()
+                    .flatten();
                 GitHubClient::from_secret(self.http.clone(), self.config.max_retries, token)
                     .with_clock(self.clock.clone())
             })
             .await
     }
 
-    async fn brave(&self) -> Result<&BraveClient, ScoutError> {
+    async fn brave(&self) -> Result<&BraveClient, BraveError> {
         self.brave
             .get_or_try_init(|| async {
-                let api_key = self.secret_source.fetch(Credential::Brave).await;
-                BraveClient::from_secret(self.http.clone(), self.config.max_retries, api_key)
-                    .map(|c| c.with_clock(self.clock.clone()))
-                    .map_err(ScoutError::from)
+                let api_key = self.secret_source.fetch(Credential::Brave).await?;
+                let client = BraveClient::from_secret(
+                    self.search_http.clone(),
+                    self.config.max_retries,
+                    api_key,
+                )?;
+                #[cfg(test)]
+                let client = match &self.brave_endpoint {
+                    Some(endpoint) => client.at_base_url(endpoint),
+                    None => client,
+                };
+                Ok(client.with_clock(self.clock.clone()))
             })
             .await
     }
@@ -90,7 +111,12 @@ impl Scout {
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
             .get_or_try_init(|| async {
-                let token = self.secret_source.fetch(Credential::Slack).await;
+                let token = self
+                    .secret_source
+                    .fetch(Credential::Slack)
+                    .await
+                    .ok()
+                    .flatten();
                 SlackClient::from_secret(self.http.clone(), self.config.max_retries, token)
                     .map(|c| c.with_clock(self.clock.clone()))
                     .map_err(ScoutError::from)
@@ -120,18 +146,22 @@ impl Scout {
     pub(crate) async fn run(&self, cmd: Command) -> Result<CommandOutput, ScoutError> {
         match cmd {
             Command::Search(params) => {
-                self.with_command_timeout("search", self.config.search_timeout, self.search(params))
+                let budget = self.config.search_timeout;
+                let mut selected = None;
+                timeout(budget, self.search(params, &mut selected))
                     .await
+                    .map_err(|_| ScoutError::search_timeout("search", budget, selected))?
             }
             Command::Fetch(params) => self.fetch(params).await,
             Command::Research(params) => {
                 let depth = params.depth;
                 let budget = self.config.research_timeout;
-                timeout(budget, self.research(params))
+                let mut selected = None;
+                timeout(budget, self.research(params, &mut selected))
                     .await
                     .unwrap_or_else(|_| {
                         warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
-                        Err(ScoutError::timeout("research", budget))
+                        Err(ScoutError::search_timeout("research", budget, selected))
                     })
             }
             Command::RepoTree(params) => {
@@ -186,6 +216,8 @@ mod builder_tests;
 mod concurrency_tests;
 #[cfg(test)]
 mod image_fetch_tests;
+#[cfg(test)]
+mod provider_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]

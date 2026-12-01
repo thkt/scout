@@ -6,8 +6,6 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::{OnceCell, watch};
 
-#[cfg(test)]
-use crate::brave::client::BraveClient;
 use crate::clock::{Clock, SystemClock};
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
@@ -28,9 +26,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 
+struct HttpClients {
+    api: Client,
+    search: Client,
+    fetch: Client,
+}
+
 pub(super) struct ScoutBuilder {
-    http: Client,
-    fetch_http: Client,
+    clients: HttpClients,
     #[cfg(test)]
     fetch_http_override: Option<Client>,
     clock: Arc<dyn Clock>,
@@ -45,6 +48,8 @@ pub(super) struct ScoutBuilder {
     #[cfg(test)]
     brave_endpoint: Option<String>,
     #[cfg(test)]
+    parallel_endpoint: Option<String>,
+    #[cfg(test)]
     slack_endpoint: Option<String>,
 }
 
@@ -52,27 +57,38 @@ pub(super) struct ScoutBuilder {
     clippy::disallowed_methods,
     reason = "the one production constructor; it sets each client's proxy policy itself"
 )]
-fn build_default_clients(egress: &EgressMode) -> Result<(Client, Client), ScoutError> {
+fn build_default_clients(egress: &EgressMode) -> Result<HttpClients, ScoutError> {
     build_clients_from(egress, Client::builder)
 }
 
 fn build_clients_from(
     egress: &EgressMode,
     base: fn() -> ClientBuilder,
-) -> Result<(Client, Client), ScoutError> {
-    let http = base()
-        .user_agent(crate::USER_AGENT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(HTTP_TIMEOUT)
-        .redirect(Policy::limited(MAX_REDIRECTS))
-        .build()
-        .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))?;
-
-    let fetch_builder = base()
-        .user_agent(crate::USER_AGENT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(HTTP_TIMEOUT)
-        .redirect(Policy::none());
+) -> Result<HttpClients, ScoutError> {
+    let client = || {
+        base()
+            .user_agent(crate::USER_AGENT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(HTTP_TIMEOUT)
+    };
+    let build = |builder: ClientBuilder| {
+        builder
+            .build()
+            .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))
+    };
+    let api = build(client().redirect(Policy::limited(MAX_REDIRECTS)))?;
+    let search = build(client().redirect(Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .first()
+            .is_some_and(|first| first.origin() == attempt.url().origin())
+        {
+            Policy::limited(MAX_REDIRECTS).redirect(attempt)
+        } else {
+            attempt.error("cross-origin search redirect refused")
+        }
+    })))?;
+    let fetch_builder = client().redirect(Policy::none());
     let fetch_builder = match egress {
         EgressMode::Proxied(url) => fetch_builder.proxy(
             Proxy::all(url).map_err(|e| ScoutError::io_error(format!("proxy init failed: {e}")))?,
@@ -81,20 +97,20 @@ fn build_clients_from(
             .no_proxy()
             .dns_resolver(Arc::new(SsrfResolver::new(TokioDnsResolver))),
     };
-    let fetch_http = fetch_builder
-        .build()
-        .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))?;
-    Ok((http, fetch_http))
+    Ok(HttpClients {
+        api,
+        search,
+        fetch: build(fetch_builder)?,
+    })
 }
 
 impl ScoutBuilder {
     pub(super) fn from_env() -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
-        let (http, fetch_http) = build_default_clients(&egress)?;
+        let clients = build_default_clients(&egress)?;
         Ok(Self {
-            http,
-            fetch_http,
+            clients,
             clock: Arc::new(SystemClock),
             secret_source: Arc::new(SystemSecrets),
             dns: Arc::new(TokioDnsResolver),
@@ -109,19 +125,20 @@ impl ScoutBuilder {
             #[cfg(test)]
             brave_endpoint: None,
             #[cfg(test)]
+            parallel_endpoint: None,
+            #[cfg(test)]
             slack_endpoint: None,
         })
     }
 
     #[cfg(test)]
     pub(super) fn for_test() -> Self {
-        let (http, fetch_http) =
+        let clients =
             build_clients_from(&EgressMode::Direct, test_client_builder).expect("test client init");
         Self {
-            http,
-            fetch_http,
+            clients,
             clock: Arc::new(SystemClock),
-            secret_source: Arc::new(StaticSecretSource(None)),
+            secret_source: Arc::new(StaticSecretSource::default()),
             dns: Arc::new(TokioDnsResolver),
             egress: EgressMode::Direct,
             cancel: watch::channel(false).0,
@@ -130,6 +147,7 @@ impl ScoutBuilder {
             fetch_http_override: None,
             github_endpoint: None,
             brave_endpoint: None,
+            parallel_endpoint: None,
             slack_endpoint: None,
         }
     }
@@ -138,6 +156,13 @@ impl ScoutBuilder {
     pub(super) fn with_secret_source(mut self, secret_source: Arc<dyn SecretSource>) -> Self {
         self.secret_source = secret_source;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_secrets(self, secrets: &[(&'static str, &'static str)]) -> Self {
+        self.with_secret_source(Arc::new(StaticSecretSource(
+            secrets.iter().copied().collect(),
+        )))
     }
 
     #[cfg(test)]
@@ -154,9 +179,9 @@ impl ScoutBuilder {
 
     #[cfg(test)]
     pub(super) fn with_egress(mut self, egress: EgressMode) -> Self {
-        let (_, fetch_http) =
-            build_clients_from(&egress, test_client_builder).expect("test client init");
-        self.fetch_http = fetch_http;
+        self.clients.fetch = build_clients_from(&egress, test_client_builder)
+            .expect("test client init")
+            .fetch;
         self.egress = egress;
         self
     }
@@ -203,6 +228,12 @@ impl ScoutBuilder {
     }
 
     #[cfg(test)]
+    pub(super) fn with_parallel_endpoint(mut self, endpoint: &str) -> Self {
+        self.parallel_endpoint = Some(endpoint.to_owned());
+        self
+    }
+
+    #[cfg(test)]
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
         self.github_endpoint = Some(endpoint.to_owned());
         self
@@ -219,7 +250,7 @@ impl ScoutBuilder {
         #[cfg(test)]
         if let Some(endpoint) = self.github_endpoint.as_deref() {
             let _ = github.set(
-                GitHubClient::with_base_url(self.http.clone(), endpoint)
+                GitHubClient::with_base_url(self.clients.api.clone(), endpoint)
                     .with_clock(self.clock.clone()),
             );
         }
@@ -227,26 +258,24 @@ impl ScoutBuilder {
         #[cfg(test)]
         if let Some(endpoint) = self.slack_endpoint.as_deref() {
             let _ = slack.set(
-                SlackClient::with_base_url(self.http.clone(), endpoint)
-                    .with_clock(self.clock.clone()),
-            );
-        }
-        let brave = OnceCell::new();
-        #[cfg(test)]
-        if let Some(endpoint) = self.brave_endpoint.as_deref() {
-            let _ = brave.set(
-                BraveClient::with_base_url(self.http.clone(), endpoint)
+                SlackClient::with_base_url(self.clients.api.clone(), endpoint)
                     .with_clock(self.clock.clone()),
             );
         }
         #[cfg(test)]
-        let fetch_http = self.fetch_http_override.unwrap_or(self.fetch_http);
+        let fetch_http = self.fetch_http_override.unwrap_or(self.clients.fetch);
         #[cfg(not(test))]
-        let fetch_http = self.fetch_http;
+        let fetch_http = self.clients.fetch;
         Scout {
-            http: self.http,
+            parallel: OnceCell::new(),
+            http: self.clients.api,
+            search_http: self.clients.search,
             fetcher: Fetcher::new(fetch_http, self.dns, self.egress, self.cancel),
-            brave,
+            brave: OnceCell::new(),
+            #[cfg(test)]
+            brave_endpoint: self.brave_endpoint,
+            #[cfg(test)]
+            parallel_endpoint: self.parallel_endpoint,
             github,
             slack,
             config: self.config,
@@ -282,10 +311,10 @@ mod tests {
             .respond_with(ResponseTemplate::new(302).insert_header("location", "/next"))
             .mount(&server)
             .await;
-        let (_, fetch_http) =
+        let clients =
             build_clients_from(&EgressMode::Direct, test_client_builder).expect("client builds");
 
-        let response = fetch_http.get(server.uri()).send().await.unwrap();
+        let response = clients.fetch.get(server.uri()).send().await.unwrap();
 
         assert_eq!(response.status(), StatusCode::FOUND);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -300,10 +329,10 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let (_, fetch_http) = build_clients_from(&EgressMode::Direct, builder_with_inherited_proxy)
+        let clients = build_clients_from(&EgressMode::Direct, builder_with_inherited_proxy)
             .expect("client builds");
 
-        let response = fetch_http.get(server.uri()).send().await.unwrap();
+        let response = clients.fetch.get(server.uri()).send().await.unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
     }

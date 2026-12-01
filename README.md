@@ -46,7 +46,7 @@ scout research "Next.js App Router authentication best practices" --depth 5
   - [Auth.js](https://authjs.dev/...)
 ```
 
-`search` returns raw source URLs from Brave Search. `research` fetches the top N pages as clean Markdown. No LLM summarization layer between you and the primary sources.
+`search` returns source URLs from Parallel Search or Brave Search. `research` fetches the top N pages as Markdown so you can read the primary sources.
 
 ## When to use scout (and when not to)
 
@@ -80,17 +80,21 @@ Pre-built binaries in [Releases](https://github.com/thkt/scout/releases) — mac
 
 ### Environment
 
+Configure an API key for each search provider you want to use. One key is enough for both `search` and `research`.
+
 ```sh
-export BRAVE_SEARCH_API_KEY="..."   # Required for search/research (free tier: https://api-dashboard.search.brave.com/)
+export PARALLEL_API_KEY="..."       # Parallel Search, fast mode
+export BRAVE_SEARCH_API_KEY="..."   # Brave Search
 export GITHUB_TOKEN="..."           # Optional: 5,000 req/hour vs 60/hour unauthenticated
 export SLACK_TOKEN="..."            # Optional: required for `fetch` on Slack permalinks (User OAuth token, xoxp-…)
 ```
 
 `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` are all supported, in that order.
 
-On macOS, when `BRAVE_SEARCH_API_KEY` or `SLACK_TOKEN` is unset, scout reads the Keychain item whose service name is the env var's name. This covers an AI agent started by a GUI app, whose shell never sources `~/.zshrc`. Store each secret once. `-w` with no value prompts for it, and `-U` replaces an existing item:
+On macOS, scout looks up each search key and `SLACK_TOKEN` in the Keychain when its environment variable is unset. The service name must match the variable name. This also works for GUI apps that do not read your shell configuration. Register the credentials you use. A final `-w` prompts for the secret, and `-U` updates an existing item.
 
 ```sh
+security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w
 security add-generic-password -s BRAVE_SEARCH_API_KEY -a "$USER" -U -w
 security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w
 ```
@@ -137,7 +141,7 @@ Add to your project's `CLAUDE.md`:
 ```markdown
 ## Tools
 
-- `scout search "query"` — web search via Brave (URL list)
+- `scout search "query"` — web search (one source URL per line)
 - `scout fetch URL` — web page to clean Markdown
 - `scout research "query" --depth N` — multi-source deep research
 - `scout repo-tree owner/repo` — list files in a GitHub repo
@@ -159,9 +163,11 @@ Use `scout --version` (or `-V`) to print the version and `scout --help` / `scout
 
 ### `scout search` — Web search returning source URLs
 
-Brave Search API. Returns one URL per line on stdout — no markdown decoration, no summary, no answer. Pipe the result into `scout fetch` (or your agent's tool of choice) to read the actual sources.
+Returns one URL per line on stdout. Both `search` and `research` use Parallel in `fast` mode when its key is available, or Brave when only the Brave key is available. An explicit `--provider parallel` or `--provider brave` requires the selected provider’s key. Missing credentials produce a usage error (exit 64).
 
-`search` and `research` skip Brave results whose URL contains a carriage return (CR) or line feed (LF). The remaining results keep their original order.
+If the search key lookup in Keychain fails or times out, scout stops before sending the query. Both search providers follow HTTP redirects only within the original origin (scheme, hostname, and port).
+
+Each invocation queries one provider, including when the search fails or finds few or zero results. To get another set of results, run the query again with the other provider. Both commands discard URLs containing a carriage return or line feed and preserve the order of the remaining results.
 
 ```sh
 scout search "Next.js server actions security"
@@ -171,31 +177,38 @@ scout search "Next.js server actions security"
 ```
 
 ```sh
+scout search "StrykerJS bun test runner support"
+scout search "StrykerJS bun test runner support" --provider brave
 scout search "Rust async runtime" | head -3 | xargs -I _ scout fetch _
 ```
 
 | Flag         | Description                                                                                               |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
-| `-l, --lang` | `ja`, `en`, or `auto` (default) — maps to Brave's `search_lang` parameter, no rewrite of the query string |
+| `--provider` | `parallel` or `brave`. Omit to select by available key. |
+| `-l, --lang` | `ja` or `en` adds a language preference to Parallel’s `objective` or sets Brave’s `search_lang`. The default `auto` sends no preference. |
 
-JSON envelope: `data = {query, sources}`, where each `sources[i] = {url, title, description}`. `description` is the search-engine snippet (Brave-provided, not an LLM summary). Zero-result responses return `sources: []`, not `null`.
+With `--json`, `data = {query, sources}` and each source has `{url, title, description}`. The description contains Parallel’s excerpts joined with a blank line or Brave’s snippet. An empty result set produces `sources: []`.
 
 ### `scout research` — Multi-source deep research
 
-Searches the web via Brave, fetches the top N source pages, and compiles a report — fetched page content plus the URL list. Unlike `search` which returns URLs only, `research` actually reads those pages so you (or your AI agent) can verify claims against primary sources.
+Fetches the top N pages from the selected provider’s results and compiles their content, source URLs, and any fetch failures into a report.
 
 Each page body in the Markdown report is limited to 4,500 bytes, cut at a UTF-8/line boundary where possible, with a `(truncated: showing … / … bytes)` note. An open code fence is closed after YAML marker neutralization so the next page, Failed URLs, and Sources remain separate sections.
 
 ```sh
-scout research "Rust async runtime comparison" --depth 5 --lang ja
+scout research "Rust async runtime comparison" --depth 5
+scout research "Rust async runtime comparison" --depth 5 --provider brave
 ```
 
 | Flag          | Description                                                     |
 | ------------- | --------------------------------------------------------------- |
 | `-d, --depth` | Pages to fetch (1–10, default 3)                                |
-| `-l, --lang`  | `ja`, `en`, or `auto` (default) — maps to Brave's `search_lang` |
+| `--provider`  | `parallel` or `brave`. Uses the same key selection as `search` when omitted. |
+| `-l, --lang`  | `ja`, `en`, or `auto` (default), as in `search`. |
 
-JSON envelope: `data = {query, sources, fetched_pages, failed_urls}`. All array fields are `[]` (never `null`) when empty.
+JSON envelope: `data = {query, sources, fetched_pages, failed_urls}`. All array fields are `[]` when empty.
+
+If a transient search failure such as HTTP 503 persists after retries, `research` returns an empty degraded report (exit 0). The Markdown warning names the provider. JSON includes `degraded: true`, `notes`, and either `PARALLEL_SEARCH_FAILED` or `BRAVE_SEARCH_FAILED` in `degraded_reasons`. A successful search with zero results has no search-failure warning. Authentication failures exit 64.
 
 ### `scout fetch` — Web page to Markdown
 
@@ -293,7 +306,7 @@ All GitHub commands accept `owner/repo`, full URLs (`https://github.com/denoland
 
 ## How it works
 
-**Research** — Single Brave Search call (respecting `--lang` via `search_lang`), then up to N URLs are fetched in parallel (5 at a time) and assembled into the report: fetched page content + failed URLs + source list.
+**Research** — Searches one provider, fetches up to N URLs (five at a time), and assembles the page content, failed URLs, and source list.
 
 **Fetch** — SSRF defense-in-depth:
 
@@ -303,7 +316,7 @@ URL validation → DNS pre-check → Download (per-hop redirect SSRF check) → 
 
 Literal private/loopback IPs are rejected at URL validation and on every redirect hop, in every mode. In the default direct-connection mode, scout resolves and dials the host itself and re-checks the connect-time IP, closing the DNS-rebinding gap between the pre-check and the actual connection. When a standard proxy environment variable (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`) is set, scout instead routes fetches through that proxy: it keeps rejecting literal private/loopback targets on every hop but skips its own DNS resolution and delegates name-resolution defenses (DNS rebinding included) to the proxy's egress control. Credentials are redacted from errors. See Limitations for size caps.
 
-**Search** — `GET https://api.search.brave.com/res/v1/web/search` with `X-Subscription-Token` auth. The response's `web.results[]` is mapped 1:1 to `{url, title, description}` and emitted verbatim.
+**Search** — Parallel sends `POST /v1/search` with `x-api-key`, the original query in `search_queries`, and `mode: "fast"`. Brave sends `GET /res/v1/web/search` with `X-Subscription-Token` and the original query in `q`. Both return ranked source records.
 
 **GitHub** — Git Trees API for full-tree retrieval with client-side glob filtering. Contents API with blob fallback for large files.
 
@@ -312,11 +325,12 @@ Literal private/loopback IPs are rejected at URL validation and on every redirec
 ```
 src/
 ├── main.rs              Binary entry point (calls lib.rs)
-├── lib.rs               CLI definition (clap) and command dispatch
+├── lib.rs               Entry point for running the CLI
+├── cli.rs               CLI definition (clap)
 ├── tools/               Command handlers, params, error types
-├── search/
-│   ├── engine.rs        Research engine (search + fetch + compile)
-│   └── lang.rs          Lang → Brave search_lang mapping
+├── search.rs            Search provider and language options
+├── search/engine.rs     Research engine (search results, fetching, report)
+├── parallel.rs          Parallel Search API client and response types
 ├── fetch/
 │   ├── extractor.rs     Readability article extraction
 │   ├── converter.rs     HTML → Markdown conversion
@@ -361,7 +375,7 @@ scout v2.0.0 switches the search backend from Gemini Grounding to Brave Search A
 +export BRAVE_SEARCH_API_KEY="..."   # Get one at https://api-dashboard.search.brave.com/
 ```
 
-`search` and `research` both need `BRAVE_SEARCH_API_KEY`. See Limitations for Brave Search free tier details.
+In v2.0.0, both commands required `BRAVE_SEARCH_API_KEY`. Current versions also accept `PARALLEL_API_KEY` (see [Environment](#environment)).
 
 **`scout search` output**
 
@@ -382,24 +396,24 @@ Sources are now the actual destination URLs (not Google redirect URLs).
 
 The `## Search Result` section (which carried the Gemini-generated answer) is removed. The report keeps `## Fetched Pages` (page content), `## Sources` (URL list), and `## Failed URLs` (shown only when a source could not be fetched).
 
-When a degradable Brave Search error (such as HTTP 503) persists after retry, `research` returns a degraded empty report with exit code 0. The default Markdown begins with `> Warning: Brave search failed; this is a degraded report, not a successful search with no results.` A successful search with zero results has no such warning. JSON retains `degraded: true`, `notes`, and `degraded_reasons: ["BRAVE_SEARCH_FAILED"]`, with empty `sources`, `fetched_pages`, and `failed_urls` arrays. Authentication failures remain errors (exit code 64), rather than degraded reports.
+For current provider-specific warnings and degraded reports, see [scout research](#scout-research--multi-source-deep-research).
 
 **`--json` schema**
 
 - `data.answer` is gone (v1 carried the Gemini answer)
-- `data.sources[i]` is now `{url, title, description}` instead of `{url, title}`. `description` is the Brave-provided search-engine snippet, not an LLM summary
+- v2.0.0 added `description` (the Brave snippet) to each `{url, title}` source record
 - `data.fetched_pages` and `data.failed_urls` (research only) are unchanged in shape; both default to `[]` (never `null`) when empty
 
 **Removed**
 
-- `Lang::apply_to_query`: queries are no longer suffixed with `(日本語で回答)` / `(answer in English)`. `--lang ja/en` now maps to Brave's `search_lang` parameter and the query string itself is unmodified
+- v2.0.0 removed `Lang::apply_to_query` and stopped appending `(日本語で回答)` / `(answer in English)` to the query. Brave uses `search_lang` for this setting.
 - Bilingual expansion for `--lang auto`: scout no longer issues a second English-only query for Japanese inputs. If you need both, call `scout` twice from the caller side
 
 ## Limitations
 
 | Limitation                  | Details                                                                                                                                   |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Brave Search API key needed | `search` and `research` need `BRAVE_SEARCH_API_KEY`. Free tier: $5/month recurring credit (~1,000 q/month)                                |
+| Search API key needed | Configure `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search` and `research`. |
 | JS rendering needs Chrome   | `fetch` auto-detects SPAs. With `--features js-rendering`, falls back to headless Chrome (CDP) for JS rendering. Requires Chrome/Chromium |
 | GitHub rate limits          | Unauthenticated: 60/hour. With token: 5,000/hour. `repo-overview` uses 5 requests on the normal path, including metadata (6 with a README blob). Retries add requests                                              |
 | Fetch size cap              | 10 MB download limit (response body), 100 KB output cap (markdown after extraction)                                                       |

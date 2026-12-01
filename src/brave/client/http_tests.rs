@@ -33,11 +33,9 @@ async fn search_sends_each_language_filter_with_the_key_and_logs_completion() {
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     for lang in [Lang::Auto, Lang::Ja, Lang::En] {
-        let result = crate::search::engine::SearchResults::lookup(&client, "foo", lang)
-            .await
-            .unwrap();
-        assert_eq!(result.sources.len(), 1);
-        assert_eq!(result.sources[0].url, "https://example.com");
+        let result = client.search("foo", lang).await.unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].url, "https://example.com");
         if matches!(lang, Lang::Auto) {
             for expected in [
                 "Brave search dispatching",

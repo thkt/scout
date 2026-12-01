@@ -5,13 +5,12 @@ use futures_util::stream::{self, StreamExt};
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::brave::client::{BraveClient, BraveError};
-use crate::brave::types::SearchResult;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PageDegradation};
 use crate::fetch::{FetchError, Fetcher, PageOptions};
 use crate::markdown::{escape_md_inline, md_link, sanitize_heading, truncate_with_note};
-use crate::search::Lang;
+use crate::search::Provider;
+use crate::search::SearchResult;
 use crate::yaml::{ReportBody, finish_report_body};
 
 pub(crate) const MAX_PAGE_BYTES: usize = 4_500;
@@ -31,7 +30,7 @@ pub(crate) struct ResearchReport<'q> {
     pub(crate) fetched_pages: Vec<FetchResult>,
     pub(crate) failed_urls: Vec<FailedUrl>,
     #[serde(skip)]
-    search_failure: Option<BraveError>,
+    search_failure: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -41,15 +40,6 @@ pub(crate) struct FailedUrl {
 }
 
 impl<'q> SearchResults<'q> {
-    pub(crate) async fn lookup(
-        brave: &BraveClient,
-        query: &'q str,
-        lang: Lang,
-    ) -> Result<Self, BraveError> {
-        let sources = brave.search(query, lang).await?;
-        Ok(Self { query, sources })
-    }
-
     pub(crate) async fn fetch_pages(
         self,
         fetcher: &Fetcher,
@@ -102,7 +92,7 @@ impl<'q> SearchResults<'q> {
 }
 
 impl<'q> ResearchReport<'q> {
-    pub(crate) fn search_failed(query: &'q str, error: BraveError) -> Self {
+    pub(crate) fn search_failed(query: &'q str, error: String) -> Self {
         Self {
             search: SearchResults {
                 query,
@@ -113,14 +103,20 @@ impl<'q> ResearchReport<'q> {
         }
     }
 
-    pub(crate) fn render(&self) -> (String, Degradation) {
+    pub(crate) fn render(&self, provider: Provider) -> (String, Degradation) {
         let mut out = String::new();
         let mut degradation = Degradation::default();
         if let Some(error) = &self.search_failure {
-            out.push_str("> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n");
+            let _ = writeln!(
+                out,
+                "> Warning: {provider} search failed; this is a degraded report, not a successful search with no results.\n"
+            );
             degradation.push(
-                format!("Brave search failed: {error}"),
-                DegradedReason::BraveSearchFailed,
+                format!("{provider} search failed: {error}"),
+                match provider {
+                    Provider::Brave => DegradedReason::BraveSearchFailed,
+                    Provider::Parallel => DegradedReason::ParallelSearchFailed,
+                },
             );
         }
         let _ = writeln!(out, "# Research: {}\n", sanitize_heading(self.search.query));
@@ -173,6 +169,12 @@ impl<'q> ResearchReport<'q> {
                 ),
             };
             degradation.push(note, page_degradation.reason());
+        }
+
+        if self.search_failure.is_none() && !degradation.is_empty() {
+            let note = format!("Search provider: {provider}");
+            out.insert_str(0, &format!("> {note}\n\n"));
+            degradation.add_note(note);
         }
 
         out.push_str("## Sources\n\n");

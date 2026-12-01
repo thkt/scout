@@ -13,6 +13,7 @@ pub(crate) enum DegradedReason {
     UrlFetchFailed,
     ReadabilityFallback,
     BraveSearchFailed,
+    ParallelSearchFailed,
     SlackThreadTruncated,
     SlackUsersCapped,
     SlackOutputTruncated,
@@ -30,6 +31,10 @@ impl Degradation {
     pub(crate) fn push(&mut self, message: String, reason: DegradedReason) {
         self.notes.push(message);
         self.reasons.push(reason);
+    }
+
+    pub(crate) fn add_note(&mut self, note: String) {
+        self.notes.push(note);
     }
 
     pub(crate) fn is_empty(&self) -> bool {

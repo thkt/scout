@@ -170,7 +170,7 @@ theorem research_accounts_for_each (outcomes : List Bool) :
   | nil => rfl
   | cons b rest ih => cases b <;> simp_all <;> omega
 
--- Scout::research after the Brave client is available. fetch_pages returns a
+-- Scout::research after the selected search client is available. fetch_pages returns a
 -- report even if individual pages fail. The model concerns completed awaits.
 theorem research_dispatch (lookup : Except ε α) (pages : α → β)
     (degradable : ε → Bool) (failed : ε → β) :
@@ -547,7 +547,7 @@ theorem blob_request_iff (size : Option Nat) :
     needsBlob size = true ↔ size = none ∨ size = some 0 := by
   cases size <;> simp [needsBlob]
 
--- search returns the Brave list as-is, including its order and duplicates.
+-- After filtering, search preserves result order and duplicates. A missing Brave web object yields no results.
 def searchResults (web : Option (List α)) : List α := web.getD []
 -- The Markdown payload before stdout framing is a newline join of URL bytes.
 -- Upstream JSON accepts arbitrary strings; LF-free rows are a real assumption.

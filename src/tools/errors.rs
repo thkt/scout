@@ -1,3 +1,5 @@
+use crate::parallel::ParallelError;
+
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
@@ -9,6 +11,7 @@ use crate::classify::Classification;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::FetchError;
 use crate::github;
+use crate::search::Provider;
 use crate::slack::SlackError;
 
 #[derive(Debug)]
@@ -48,6 +51,15 @@ impl ScoutError {
         Self::new(ErrorCode::UsageError, msg)
     }
 
+    pub(super) fn missing_search_keys() -> Self {
+        Self::from_classification(
+            Classification::new(ErrorCode::UsageError).with_hint(
+                "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
+            ),
+            "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
+        )
+    }
+
     pub(super) fn io_error(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::IoError, msg)
     }
@@ -61,6 +73,17 @@ impl ScoutError {
             ErrorCode::Timeout,
             format!("{label} timed out after {}s", budget.as_secs()),
         )
+    }
+
+    pub(super) fn search_timeout(
+        label: &str,
+        budget: Duration,
+        selected: Option<Provider>,
+    ) -> Self {
+        match selected {
+            Some(provider) => Self::timeout(&format!("{provider} {label}"), budget),
+            None => Self::timeout(label, budget),
+        }
     }
 
     fn from_classification(c: Classification, msg: impl Into<String>) -> Self {
@@ -117,6 +140,12 @@ impl From<SlackError> for ScoutError {
     fn from(e: SlackError) -> Self {
         let msg = e.to_string();
         Self::from_classification(e.classify(), msg)
+    }
+}
+
+impl From<ParallelError> for ScoutError {
+    fn from(e: ParallelError) -> Self {
+        Self::from_classification(e.classify(), e.to_string())
     }
 }
 
