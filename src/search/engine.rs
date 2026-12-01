@@ -133,6 +133,7 @@ impl<'q> ResearchReport<'q> {
             out.push_str("\n\n");
         }
 
+        let source = format_args!("Search provider: {provider}");
         if !self.failed_urls.is_empty() {
             out.push_str("## Failed URLs\n\n");
             for f in &self.failed_urls {
@@ -143,7 +144,7 @@ impl<'q> ResearchReport<'q> {
                     escape_md_inline(&f.reason)
                 );
                 degradation.push(
-                    format!("Failed to fetch {}: {}", f.url, f.reason),
+                    format!("Failed to fetch {}: {} ({source})", f.url, f.reason),
                     DegradedReason::UrlFetchFailed,
                 );
             }
@@ -162,19 +163,17 @@ impl<'q> ResearchReport<'q> {
             let urls = urls.join(", ");
             let note = match page_degradation {
                 PageDegradation::RawFallback => {
-                    format!("Readability extraction failed for: {urls}")
+                    format!("Readability extraction failed for: {urls} ({source})")
                 }
                 PageDegradation::DecodeUncertain => format!(
-                    "Character encoding could not be determined for: {urls}. The body is a best-effort decode and may be garbled."
+                    "Character encoding could not be determined for: {urls}. The body is a best-effort decode and may be garbled. ({source})"
                 ),
             };
             degradation.push(note, page_degradation.reason());
         }
 
         if self.search_failure.is_none() && !degradation.is_empty() {
-            let note = format!("Search provider: {provider}");
-            out.insert_str(0, &format!("> {note}\n\n"));
-            degradation.add_note(note);
+            out.insert_str(0, &format!("> {source}\n\n"));
         }
 
         out.push_str("## Sources\n\n");

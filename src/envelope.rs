@@ -33,10 +33,6 @@ impl Degradation {
         self.reasons.push(reason);
     }
 
-    pub(crate) fn add_note(&mut self, note: String) {
-        self.notes.push(note);
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.notes.is_empty()
     }

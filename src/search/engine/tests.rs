@@ -85,35 +85,38 @@ fn fetched_page_headings_nest_under_the_page_url() {
 }
 
 #[test]
-fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
-    let note = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
-    for (query, clean, uncertain) in [
-        ("test", "Readable content.", "Best-effort body."),
-        ("", "Readable.", "Best-effort."),
-    ] {
-        let pages = vec![
-            page("https://clean.example", clean),
-            page("https://garbled.example", uncertain).with_decode_uncertain(true),
-        ];
-        let (text, degradation) = report(query, pages).render(Provider::Brave);
-        assert!(text.starts_with("> Search provider: Brave\n\n"));
-        assert_eq!(text.matches(note).count(), 1, "{text}");
-        assert!(
-            text.contains(&format!(
-                "### https://garbled.example\n\n{note}\n\n{uncertain}"
-            )),
-            "{text}"
-        );
-        let (notes, reasons) = degradation.into_parts();
-        assert_eq!(reasons, [DegradedReason::DecodeUncertain]);
-        assert_eq!(
-            notes,
-            [
-                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled.",
-                "Search provider: Brave"
-            ]
-        );
-    }
+fn page_degradations_keep_each_note_paired_with_its_reason() {
+    let pages = vec![
+        page("https://clean.example", "Readable content."),
+        FetchResult::for_test(
+            "https://garbled.example".into(),
+            "Best-effort body.".into(),
+            true,
+        )
+        .with_decode_uncertain(true),
+    ];
+    let (text, degradation) = report("test", pages).render(Provider::Brave);
+    assert!(text.starts_with("> Search provider: Brave\n\n"));
+    let inline_notes = "> Note: Readability extraction failed. Showing raw page conversion.\n\n> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
+    assert_eq!(text.matches("> Note:").count(), 2);
+    assert!(text.contains(&format!(
+        "### https://garbled.example\n\n{inline_notes}\n\nBest-effort body."
+    )));
+    let (notes, reasons) = degradation.into_parts();
+    assert_eq!(
+        reasons,
+        [
+            DegradedReason::ReadabilityFallback,
+            DegradedReason::DecodeUncertain
+        ]
+    );
+    assert_eq!(
+        notes,
+        [
+            "Readability extraction failed for: https://garbled.example (Search provider: Brave)",
+            "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled. (Search provider: Brave)",
+        ]
+    );
 }
 
 #[test]
