@@ -147,6 +147,75 @@ example : signalState false 0 false = false := rfl
 theorem sticky_interrupt (receivers : Nat) (old : Bool) :
     signalState true receivers old = true := by simp [signalState]
 
+-- Each event supplies the line offset and the open state after track_fence.
+def savedOpener (opened : Bool) (saved : Option Nat) : List (Nat × Bool) → Option Nat
+  | [] => saved
+  | (pos, after) :: rest =>
+    let next := match opened, after with
+      | false, true => some pos
+      | true, false => none
+      | _, _ => saved
+    savedOpener after next rest
+
+def candidateOpener (opened : Bool) (pos : Nat) : List (Nat × Bool) → Option Nat
+  | [] => if opened then some pos else none
+  | (offset, after) :: rest => candidateOpener after (if opened then pos else offset) rest
+
+theorem candidate_opener_agrees (events : List (Nat × Bool)) (opened : Bool) (pos : Nat) :
+    candidateOpener opened pos events =
+      savedOpener opened (if opened then some pos else none) events := by
+  induction events generalizing opened pos with
+  | nil => rfl
+  | cons item rest ih =>
+    obtain ⟨offset, after⟩ := item
+    cases opened <;> cases after <;> simp [candidateOpener, savedOpener, ih]
+
+-- A returned offset comes from a real line opener, assuming any incoming open
+-- state already held a valid offset. Instantiate valid with UTF-8 line starts.
+theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Bool))
+    (lines : ∀ e ∈ events, valid e.1) (opened : Bool) (pos : Nat)
+    (initial : opened = true → valid pos) (k : Nat)
+    (result : candidateOpener opened pos events = some k) : valid k := by
+  induction events generalizing opened pos with
+  | nil => cases opened <;> simp_all [candidateOpener]
+  | cons e rest ih =>
+    obtain ⟨offset, after⟩ := e
+    apply ih (fun e h => lines e (List.mem_cons_of_mem _ h)) after
+      (if opened then pos else offset) _ result
+    intro _
+    cases opened
+    · exact lines (offset, after) (by simp)
+    · exact initial rfl
+
+def rewriteStart (fetched : Bool) (conservative actual : Option Nat) :=
+  ((conservative.map (fun start => if fetched then start else 0)).toList ++ actual.toList).min?
+
+theorem rewrite_start_cases (fetched : Bool) (c a : Option Nat) :
+    rewriteStart fetched c a = (match c, a with
+      | some i, some j => some (if fetched then min i j else 0)
+      | some i, none => some (if fetched then i else 0)
+      | none, a => a) := by
+  cases fetched <;> cases c <;> cases a <;> simp [rewriteStart, List.min?]
+
+-- Each line is either copied or has a recognized three-byte marker and a
+-- suffix whose bytes are kept or discarded. LF separator counts are unchanged.
+inductive YamlLineSize where
+  | literal (bytes : Nat)
+  | marker (suffixBytes : Nat) (keepSuffix : Bool)
+
+def YamlLineSize.bytes (rewritten : Bool) : YamlLineSize → Nat
+  | .literal n => n
+  | .marker n keep => 3 + (if rewritten && !keep then 0 else n)
+
+theorem yaml_suffix_fits (lines : List YamlLineSize) :
+    (lines.map (YamlLineSize.bytes true)).sum ≤ (lines.map (YamlLineSize.bytes false)).sum := by
+  induction lines with
+  | nil => simp
+  | cons line rest ih =>
+    cases line with
+    | literal n => simpa [YamlLineSize.bytes] using ih
+    | marker n keep => cases keep <;> simp_all [YamlLineSize.bytes] <;> omega
+
 -- A fence of width max(2,longest)+1 exceeds every backtick run of the body.
 theorem fence_wider (longest run : Nat) (h : run ≤ longest) :
     run < max 2 longest + 1 ∧ 3 ≤ max 2 longest + 1 := by omega
