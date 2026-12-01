@@ -22,6 +22,22 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | fetch/ssrf, cdp, agent_search, rendering_heuristics | Direct and proxy egress have different resolution boundaries. The browser path bounds pending checks and uses loader/frame events. | `pending_checks`, `dial_budget`, `loader_matches` and loopback/browser fixtures. These local properties do not certify network isolation, remote hosts or browser behavior. |
 | markdown, yaml, fetch/converter/html | Copy gaps between heading edits, bound marker repair, and preserve parser byte offsets across line-ending normalization. | `heading_gap_preserved`, `closes_fence_iff`, `yaml_suffix_fits`, `prefix_offsets_preserved`. HTML conversion, YAML neutralization and final Markdown reparsing have fixture coverage, not a grammar-wide equivalence proof. |
 
+## repo-read deadline transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> Validate
+    Validate --> Rejected: invalid local option
+    Validate --> RequestFile: options valid
+    RequestFile --> Timeout: budget expires before observed result
+    RequestFile --> Done: file or other primary result
+    RequestFile --> Missing: file 404, suggestions disabled
+    RequestFile --> LookupHints: file 404, suggestions enabled
+    LookupHints --> Missing: hints complete, fail, or run out of time
+```
+
+`Timeout` exits 124. `Missing` exits 66 for the original path. A completed hint lookup may attach candidates; a failed or expired lookup attaches none. The budget also covers earlier input and credential resolution. The proof starts at the pending primary operation and treats the observed ordering of events as input.
+
 ## Heading and fence transitions
 
 | Input seen by the heading editor | Result |
