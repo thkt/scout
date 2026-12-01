@@ -9,6 +9,13 @@ fn decoding_priority_and_metadata() {
     let (mixed, _, _) = encoding_rs::SHIFT_JIS.encode(source);
     for (bytes, hint, text, encoding_label) in [
         (sjis, Some("shift_jis"), "テスト", Some("shift_jis")),
+        (b"\xc2\xa3", Some("utf-8"), "£", Some("utf-8")),
+        (
+            b"\xc2\xa3",
+            Some("windows-1252"),
+            "Â£",
+            Some("windows-1252"),
+        ),
         (
             b"\xc6\xfc\xcb\xdc\xb8\xec",
             Some("euc-jp"),

@@ -66,6 +66,14 @@ fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
     let rewritten = close_self_closed_raw_text_tags("猫<STYLE/>犬<script q='>'/>末");
     assert!(matches!(rewritten, Cow::Owned(_)));
     assert_eq!(rewritten, "猫<STYLE></style>犬<script q='>'></script>末");
+    assert_eq!(
+        close_self_closed_raw_text_tags("<style>猫</styleX><script/></sTyLe>犬<title/>"),
+        "<style>猫</styleX><script/></sTyLe>犬<title></title>"
+    );
+    assert_eq!(
+        close_self_closed_raw_text_tags("<title/><style>猫</script><iframe/>"),
+        "<title></title><style>猫</script><iframe/>"
+    );
     let untouched = "猫<script>inner<style/></script>犬<style title='>";
     assert!(
         matches!(close_self_closed_raw_text_tags(untouched), Cow::Borrowed(s) if s == untouched)

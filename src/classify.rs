@@ -1,5 +1,6 @@
-use std::error::Error as _;
+use std::error::Error;
 use std::io;
+use std::iter::successors;
 
 use crate::envelope::ErrorCode;
 
@@ -57,17 +58,12 @@ impl Classification {
         if e.is_timeout() {
             return Self::timeout_retry();
         }
-        if e.is_connect() {
+        if e.is_connect()
+            || (e.is_decode()
+                && successors(e.source(), |&cause| cause.source())
+                    .any(<dyn Error>::is::<io::Error>))
+        {
             return Self::transient_network();
-        }
-        if e.is_decode() {
-            let mut source = e.source();
-            while let Some(cause) = source {
-                if cause.is::<io::Error>() {
-                    return Self::transient_network();
-                }
-                source = cause.source();
-            }
         }
         Self::new(ErrorCode::Unknown)
     }

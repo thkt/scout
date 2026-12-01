@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures_util::stream::{self, StreamExt};
@@ -296,23 +296,6 @@ impl SlackClient {
             }
         }
     }
-
-    async fn prefetch_users(&self, ids: HashSet<String>) -> (HashMap<String, String>, bool) {
-        let mut lookups_failed = false;
-        let names = stream::iter(ids)
-            .map(|id| async move {
-                let lookup = self.fetch_user_name(&id).await;
-                (id, lookup)
-            })
-            .buffer_unordered(SLACK_USERS_CONCURRENCY)
-            .map(|(id, (name, failed))| {
-                lookups_failed |= failed;
-                (id, name)
-            })
-            .collect()
-            .await;
-        (names, lookups_failed)
-    }
 }
 
 #[derive(Deserialize)]
@@ -464,8 +447,15 @@ impl SlackClient {
             user_ids.truncate(SLACK_MAX_USER_LOOKUPS);
         }
 
-        let (users, user_lookup_failed) = self
-            .prefetch_users(user_ids.into_iter().map(str::to_owned).collect())
+        let mut user_lookup_failed = false;
+        let users = stream::iter(user_ids)
+            .map(|id| async move { (id, self.fetch_user_name(id).await) })
+            .buffer_unordered(SLACK_USERS_CONCURRENCY)
+            .map(|(id, (name, failed))| {
+                user_lookup_failed |= failed;
+                (id.to_owned(), name)
+            })
+            .collect()
             .await;
         let mut resolved = resolve_messages(&fetched.messages, &users);
         let target = resolved.remove(target_index);

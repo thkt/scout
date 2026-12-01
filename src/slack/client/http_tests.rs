@@ -282,6 +282,30 @@ async fn authors_resolve_ahead_of_mentions_when_ids_exceed_the_lookup_cap() {
 }
 
 #[tokio::test]
+async fn timestamp_dedup_keeps_first_payload_and_each_untimed_message() {
+    let Some(server) = try_spawn_mock_server("slack::timestamp_dedup").await else {
+        return;
+    };
+    let ts = "1000.000001";
+    let out = render_complete_thread(
+        &server,
+        slack_url(ts, Some(ts)),
+        &json!([
+            {"ts": ts, "text": "first version"},
+            {"text": "untimed one"},
+            {"ts": ts, "text": "later version"},
+            {"text": "untimed two"}
+        ]),
+    )
+    .await;
+    assert!(out.contains("context_messages: 2"));
+    assert!(!out.contains("later version"));
+    let (_, replies) = out.split_once("first version").unwrap();
+    let (_, last_reply) = replies.split_once("untimed one").unwrap();
+    assert!(last_reply.contains("untimed two"));
+}
+
+#[tokio::test]
 async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;
@@ -302,7 +326,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .respond_with(replies_page(
             &json!([
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
-                {"user": "U2", "text": "first reply", "ts": "1000.000002"}
+                {"user": "U2", "text": "first reply to <@U1> and <@U1>", "ts": "1000.000002"}
             ]),
             "PAGE2",
         ))
@@ -331,6 +355,13 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .fetch_message(&url)
         .await
         .expect("thread spanning two pages resolves");
+    let requests = server.received_requests().await.unwrap();
+    let lookups = requests.iter().filter(|r| r.url.path() == "/users.info");
+    assert_eq!(
+        lookups.count(),
+        3,
+        "one lookup per distinct author or mention"
+    );
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),

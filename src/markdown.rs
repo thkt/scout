@@ -130,20 +130,13 @@ pub(crate) fn observe_report_fences(
 }
 
 pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
-    let has_lone_cr = text
-        .bytes()
-        .enumerate()
-        .any(|(i, b)| b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n'));
-    if !has_lone_cr {
-        return Cow::Borrowed(text);
-    }
-    let mut bytes = text.as_bytes().to_vec();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
-            bytes[i] = b'\n';
+    let mut normalized = Cow::Borrowed(text);
+    for (offset, _) in text.match_indices('\r') {
+        if text.as_bytes().get(offset + 1) != Some(&b'\n') {
+            normalized.to_mut().replace_range(offset..offset + 1, "\n");
         }
     }
-    Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
+    normalized
 }
 
 fn report_parser_input(body: &str) -> Cow<'_, str> {
@@ -258,6 +251,12 @@ mod tests {
 
     use super::*;
     use crate::yaml::{ReportBody, finish_report_body};
+
+    #[test]
+    fn lone_cr_edits_keep_source_offsets_and_only_copy_when_needed() {
+        assert_matches!(normalize_lone_cr("猫\r\n犬"), Cow::Borrowed(_));
+        assert_eq!(normalize_lone_cr("猫\r\r\n犬\r"), "猫\n\r\n犬\n");
+    }
 
     #[test]
     fn report_body_preserves_body_and_adds_only_a_valid_close() {

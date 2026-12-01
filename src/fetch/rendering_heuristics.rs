@@ -71,27 +71,21 @@ fn has_thin_body(html: &str) -> bool {
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
 pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
-    article.extraction == Extraction::RawFallback
-        || visible_text_len(&article.content_html, EXTRACT_TEXT_THRESHOLD) < EXTRACT_TEXT_THRESHOLD
-}
-
-fn visible_text_len(html: &str, limit: usize) -> usize {
-    let mut count = 0usize;
     let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if in_tag || ch.is_whitespace() => {}
-            _ => {
-                count += 1;
-                if count >= limit {
-                    return count;
+    article.extraction == Extraction::RawFallback
+        || article
+            .content_html
+            .chars()
+            .filter(|&ch| {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' if in_tag => in_tag = false,
+                    _ => return !in_tag && !ch.is_whitespace(),
                 }
-            }
-        }
-    }
-    count
+                false
+            })
+            .nth(EXTRACT_TEXT_THRESHOLD - 1)
+            .is_none()
 }
 
 #[cfg(test)]
@@ -208,6 +202,16 @@ mod tests {
             (&rich, Extraction::Readability, false),
             (&at_threshold, Extraction::Readability, false),
             (&below_threshold, Extraction::Readability, true),
+            (
+                &format!("{}<tag>\u{2003}>", "猫".repeat(49)),
+                Extraction::Readability,
+                false,
+            ),
+            (
+                &format!("{}<tag>\u{2003}<unfinished", "猫".repeat(49)),
+                Extraction::Readability,
+                true,
+            ),
             (
                 r#"<div class="very-long-class-name"><span>ab</span></div>"#,
                 Extraction::Readability,
