@@ -4,7 +4,6 @@ use globset::Glob;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use super::GitHubError;
-use super::encoding::DecodeResult;
 use super::types::{EntryType, TreeEntry};
 
 const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -63,14 +62,13 @@ pub(crate) fn parse_repo(repository: &str) -> Result<RepoRef<'_>, GitHubError> {
         .trim_end_matches('/');
     let repo_str = stripped.trim_suffix(".git");
 
-    let parts: Vec<&str> = repo_str.splitn(3, '/').collect();
-    if parts.len() < 2 || !is_valid_github_name(parts[0]) || !is_valid_github_name(parts[1]) {
+    let mut parts = repo_str.split('/');
+    let owner = parts.next().unwrap_or_default();
+    let name = parts.next().unwrap_or_default();
+    if !is_valid_github_name(owner) || !is_valid_github_name(name) {
         return Err(GitHubError::InvalidRepo(repository.to_owned()));
     }
-    Ok(RepoRef {
-        owner: parts[0],
-        name: parts[1],
-    })
+    Ok(RepoRef { owner, name })
 }
 
 #[derive(Debug, Clone)]
@@ -116,14 +114,6 @@ impl RepoPath {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-pub(crate) fn decode_content(
-    encoded: &str,
-    hint: Option<&str>,
-) -> Result<DecodeResult, GitHubError> {
-    let bytes = super::encoding::decode_base64(encoded)?;
-    super::encoding::decode_bytes(&bytes, hint)
 }
 
 pub(crate) fn parse_line_range(range: &str) -> Result<(usize, Option<usize>), GitHubError> {

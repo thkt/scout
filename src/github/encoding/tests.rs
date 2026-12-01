@@ -1,59 +1,41 @@
 use std::assert_matches;
 
 use super::*;
-use DetectionSource::{Bom, Detected, Explicit};
 
 #[test]
 fn decoding_priority_and_metadata() {
     let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67";
     let source = "// Copyright 2026 Example Corp.\n// Licensed under MIT\nfn main() {\n    let msg = \"テスト\";\n}\n";
     let (mixed, _, _) = encoding_rs::SHIFT_JIS.encode(source);
-    for (bytes, hint, text, encoding, via) in [
-        (sjis, Some("shift_jis"), "テスト", "shift_jis", Explicit),
+    for (bytes, hint, text, encoding_label) in [
+        (sjis, Some("shift_jis"), "テスト", Some("shift_jis")),
         (
             b"\xc6\xfc\xcb\xdc\xb8\xec",
             Some("euc-jp"),
             "日本語",
-            "euc-jp",
-            Explicit,
+            Some("euc-jp"),
         ),
-        (
-            b"\xef\xbb\xbfA",
-            Some("UTF-8"),
-            "\u{feff}A",
-            "utf-8",
-            Explicit,
-        ),
-        (b"A\0", Some("UTF-16LE"), "A", "utf-16le", Explicit),
-        (b"\xfe\xff\0A\0B", None, "AB", "utf-16be", Bom),
-        (b"\xfe\xff\0H\0i", None, "Hi", "utf-16be", Bom),
-        (sjis, None, "テスト", "shift_jis", Detected),
-        (&mixed, None, source, "shift_jis", Detected),
-        (
-            b"\x1b$B%F%9%H\x1b(B",
-            None,
-            "テスト",
-            "iso-2022-jp",
-            Detected,
-        ),
-        (b"", None, "", "utf-8", Detected),
-        (b"plain ascii\n", None, "plain ascii\n", "utf-8", Detected),
+        (b"\xef\xbb\xbfA", Some("UTF-8"), "\u{feff}A", Some("utf-8")),
+        (b"\xef\xbb\xbfA", None, "A", Some("utf-8")),
+        (b"A\0", Some("UTF-16LE"), "A", Some("utf-16le")),
+        (b"\xfe\xff\0A\0B", None, "AB", Some("utf-16be")),
+        (b"\xfe\xff\0H\0i", None, "Hi", Some("utf-16be")),
+        (sjis, None, "テスト", Some("shift_jis")),
+        (&mixed, None, source, Some("shift_jis")),
+        (b"\x1b$B%F%9%H\x1b(B", None, "テスト", Some("iso-2022-jp")),
+        (b"", None, "", None),
+        (b"plain ascii\n", None, "plain ascii\n", None),
         (
             "日本語と emoji 🎉 と café".as_bytes(),
             None,
             "日本語と emoji 🎉 と café",
-            "utf-8",
-            Detected,
+            None,
         ),
     ] {
         let result = decode_bytes(bytes, hint).unwrap();
         assert_eq!(
-            (
-                result.text.as_str(),
-                result.encoding.as_str(),
-                result.source
-            ),
-            (text, encoding, via),
+            (result.text.as_str(), result.encoding_label.as_deref()),
+            (text, encoding_label),
             "{bytes:?} {hint:?}"
         );
     }
@@ -73,6 +55,7 @@ fn rejection_and_retry_guidance() {
             Some("shift_jis"),
             &["shift_jis", "--encoding"],
         ),
+        (b"\xef\xbb\xbfA", Some("bad-hint"), &["bad-hint"]),
         (b"\x7fELF\x02\x01\x01\0\0\0", None, &["binary"]),
         (&[0xfd, 0xff].repeat(12), None, &[]),
         (b"\xfe\xff\xd8\0", None, &["UTF-16BE", "--encoding"]),
@@ -110,9 +93,16 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
 }
 
 #[test]
+fn content_decodes_from_plain_and_line_wrapped_base64() {
+    for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
+        assert_eq!(decode_content(encoded, None).unwrap().text, "hello world");
+    }
+}
+
+#[test]
 fn invalid_base64_returns_decode_error() {
     assert_matches!(
-        decode_base64("!!!not-base64!!!"),
+        decode_content("!!!not-base64!!!", None),
         Err(GitHubError::Decode(_))
     );
 }

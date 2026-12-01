@@ -14,6 +14,9 @@ fn repo_parses_from_slug_https_url_subpath_url_and_git_suffix() {
         ),
         ("https://github.com/facebook/react.git", "facebook", "react"),
         ("owner/repo.git", "owner", "repo"),
+        ("http://github.com/o/r.git///", "o", "r"),
+        ("o/r.git/tree/main", "o", "r.git"),
+        ("o/r.git.git", "o", "r.git"),
         ("user/user.github.io", "user", "user.github.io"),
     ] {
         let parsed = parse_repo(input).unwrap_or_else(|_| panic!("should parse: {input}"));
@@ -35,6 +38,9 @@ fn repo_is_rejected_when_empty_incomplete_or_unsafe() {
     for input in [
         "",
         "facebook",
+        "owner//subpath",
+        "owner/.git/",
+        "/repo",
         "owner?/repo",
         "../repo",
         "owner#/repo",
@@ -169,13 +175,6 @@ fn numbered_rows_share_the_width_of_the_largest_line_number() {
     let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999, Some(100_001));
     assert_eq!(total, 100_001);
     assert_eq!(text, " 99999\tx\n100000\tx\n100001\tx");
-}
-
-#[test]
-fn content_decodes_from_plain_and_line_wrapped_base64() {
-    for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
-        assert_eq!(decode_content(encoded, None).unwrap().text, "hello world");
-    }
 }
 
 #[test]

@@ -123,6 +123,18 @@ theorem research_accounts_for_each (outcomes : List Bool) :
   | nil => rfl
   | cons b rest ih => cases b <;> simp_all <;> omega
 
+-- Scout::research after the Brave client is available. fetch_pages returns a
+-- report even if individual pages fail. The model concerns completed awaits.
+theorem research_dispatch (lookup : Except ε α) (pages : α → β)
+    (degradable : ε → Bool) (failed : ε → β) :
+    (match lookup.map pages with
+     | .ok report => Except.ok report
+     | .error e => if degradable e then .ok (failed e) else .error e) =
+    (match lookup with
+     | .ok sources => .ok (pages sources)
+     | .error e => if degradable e then .ok (failed e) else .error e) := by
+  cases lookup <;> rfl
+
 -- Degradation starts with empty vectors. Each successful push grows both once.
 inductive Counts : Nat → Nat → Prop
   | empty : Counts 0 0
@@ -147,6 +159,82 @@ theorem repo_window (xs : List α) (skip stop : Nat) :
 
 theorem repo_window_count (xs : List α) (skip stop : Nat) :
     ((xs.take stop).drop skip).length = min stop xs.length - skip := by simp
+
+-- parse_repo: both splitn(3, '/') and split('/') expose the same first two
+-- fields, including empty ones. Neither parser inspects the remaining fields.
+def repoFields (input : String) : List String :=
+  let bare := ((input.dropPrefix? "https://github.com/").orElse
+    (fun _ => input.dropPrefix? "http://github.com/")).getD input.toSlice
+  ((bare.dropEndWhile '/').dropSuffix ".git").toString.splitOn "/"
+
+def repoName (s : String) : Bool :=
+  !s.isEmpty && s != "." && s != ".." &&
+    s.toList.all (fun c => c.isAlphanum || ['-', '_', '.'].contains c)
+
+def repoSlug (fields : List String) : Option (String × String) :=
+  let owner := fields[0]?.getD ""
+  let name := fields[1]?.getD ""
+  if repoName owner && repoName name then some (owner, name) else none
+
+theorem repo_slug_contract (fields : List String) (owner name : String) :
+    repoSlug fields = some (owner, name) ↔
+      (∃ tail, fields = owner :: name :: tail) ∧ repoName owner ∧ repoName name := by
+  cases fields with
+  | nil => simp [repoSlug, repoName]
+  | cons first rest =>
+    cases rest with
+    | nil => simp [repoSlug, repoName]
+    | cons second tail =>
+      simp [repoSlug]
+      grind
+
+-- Stripping .git once from the whole input makes display followed by parsing
+-- non-idempotent for some accepted names.
+example : repoSlug (repoFields "o/r.git.git") = some ("o", "r.git") ∧
+    repoSlug (repoFields "o/r.git") = some ("o", "r") := by
+  cbv
+  exact ⟨rfl, rfl⟩
+
+inductive RepoDecodePath | hint | bom | guess deriving DecidableEq
+
+-- Results abstract the actual decoder calls, including binary rejection in
+-- the guess path. encoding_rs supplies canonical names and identifies UTF-8.
+def decodePath (hint bom : Bool) : RepoDecodePath :=
+  if hint then .hint else if bom then .bom else .guess
+
+def labeledDecode {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
+    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
+    Except ε (Option enc × text) :=
+  let declared := fun (p : enc × text) => (some p.1, p.2)
+  if hint then (result .hint).map declared
+  else if bom then (result .bom).map declared
+  else (result .guess).map fun (e, t) => (if e = utf8 then none else some e, t)
+
+-- The previous caller projected (source, encoding, text) to the displayed
+-- label and text. This equality also preserves the exact selected error.
+theorem repo_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
+    (label : enc → String) (canonical : ∀ e, label e = "utf-8" ↔ e = utf8)
+    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
+    (labeledDecode utf8 hint bom result).map (fun (e, t) => (e.map label, t)) =
+      (result (decodePath hint bom)).map (fun (e, t) =>
+        (if decodePath hint bom = .guess ∧ label e = "utf-8" then none else some (label e), t)) := by
+  cases hint <;> cases bom <;> simp [labeledDecode, decodePath, canonical]
+  · cases result .guess with
+    | error => rfl
+    | ok p => by_cases h : p.1 = utf8 <;> simp [Except.map, h]
+  · cases result .bom <;> rfl
+  all_goals cases result .hint <;> rfl
+
+theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
+    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) (t : text) :
+    labeledDecode utf8 hint bom result = .ok (none, t) ↔
+      hint = false ∧ bom = false ∧ result .guess = .ok (utf8, t) := by
+  cases hint <;> cases bom <;> simp [labeledDecode]
+  · cases result .guess with
+    | error => simp [Except.map]
+    | ok p => obtain ⟨e, body⟩ := p; by_cases h : e = utf8 <;> simp [Except.map, h]
+  · cases result .bom <;> simp [Except.map]
+  all_goals cases result .hint <;> simp [Except.map]
 
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob

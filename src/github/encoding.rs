@@ -5,31 +5,25 @@ use tracing::debug;
 use super::GitHubError;
 use crate::charset::{Detection, detect};
 
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
-pub(crate) enum DetectionSource {
-    Explicit,
-    Bom,
-    Detected,
-}
-
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(Debug)]
 pub(crate) struct DecodeResult {
     pub(crate) text: String,
-    pub(crate) encoding: String,
-    pub(crate) source: DetectionSource,
+    pub(crate) encoding_label: Option<String>,
 }
 
-pub(super) fn decode_base64(encoded: &str) -> Result<Vec<u8>, GitHubError> {
+pub(crate) fn decode_content(
+    encoded: &str,
+    hint: Option<&str>,
+) -> Result<DecodeResult, GitHubError> {
     let without_whitespace: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
-    STANDARD
+    let bytes = STANDARD
         .decode(&without_whitespace)
-        .map_err(|e| GitHubError::Decode(e.to_string()))
+        .map_err(|e| GitHubError::Decode(e.to_string()))?;
+    decode_bytes(&bytes, hint)
 }
 
-pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
-    let (encoding, text, source) = if let Some(label) = hint {
+fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeResult, GitHubError> {
+    let (encoding_label, text) = if let Some(label) = hint {
         let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
             GitHubError::NonUtf8(format!(
                 "Unknown encoding: '{label}'. Valid examples: utf-8, shift_jis, euc-jp, gbk"
@@ -41,7 +35,7 @@ pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeRes
                 "Could not decode content as '{label}'. Retry with --encoding <label>."
             )));
         }
-        (encoding, text.into_owned(), DetectionSource::Explicit)
+        (Some(encoding), text.into_owned())
     } else if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
         let (text, had_errors) = encoding.decode_without_bom_handling(&bytes[bom_len..]);
         if had_errors {
@@ -54,7 +48,7 @@ pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeRes
                 encoding.name()
             )));
         }
-        (encoding, text.into_owned(), DetectionSource::Bom)
+        (Some(encoding), text.into_owned())
     } else {
         if bytes.contains(&0) {
             return Err(GitHubError::NonUtf8(
@@ -64,7 +58,9 @@ pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeRes
             ));
         }
         match detect(bytes) {
-            Detection::Decoded(encoding, text) => (encoding, text, DetectionSource::Detected),
+            Detection::Decoded(encoding, text) => {
+                ((encoding != encoding_rs::UTF_8).then_some(encoding), text)
+            }
             failure => {
                 let retry = if let Detection::Untrusted(encoding) = failure {
                     format!(
@@ -83,8 +79,7 @@ pub(super) fn decode_bytes(bytes: &[u8], hint: Option<&str>) -> Result<DecodeRes
     };
     Ok(DecodeResult {
         text,
-        encoding: encoding.name().to_ascii_lowercase(),
-        source,
+        encoding_label: encoding_label.map(|encoding| encoding.name().to_ascii_lowercase()),
     })
 }
 
