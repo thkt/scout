@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 pub(crate) fn md_link(text: &str, url: &str) -> String {
     let lower = url.to_ascii_lowercase();
@@ -64,43 +64,6 @@ pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{shown}{}", truncation_note(shown.len(), s.len())))
 }
 
-fn frontmatter_len(markdown: &str) -> usize {
-    let mut lines = markdown.lines();
-    if lines.next() == Some("---") {
-        lines.position(|line| line == "---").map_or(0, |i| i + 2)
-    } else {
-        0
-    }
-}
-
-// source: https://spec.commonmark.org/0.31.2/#setext-headings
-fn setext_heading_level(text: &str, underline: &str) -> Option<usize> {
-    let text = text.trim();
-    if text.is_empty() || text.starts_with(['#', '-', '*', '+', '>', '|', '=']) {
-        return None;
-    }
-    if text.starts_with("```") || text.starts_with("~~~") {
-        return None;
-    }
-    let underline = underline.trim_end();
-    let mut chars = underline.chars();
-    let first = chars.next()?;
-    if !matches!(first, '=' | '-') || !chars.all(|c| c == first) {
-        return None;
-    }
-    Some(if first == '=' { 1 } else { 2 })
-}
-
-// source: https://spec.commonmark.org/0.31.2/#atx-headings
-fn atx_heading_level(trimmed: &str) -> Option<usize> {
-    let hashes = trimmed.len() - trimmed.trim_start_matches('#').len();
-    if hashes == 0 || hashes > 6 {
-        return None;
-    }
-    let rest = &trimmed[hashes..];
-    (rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t')).then_some(hashes)
-}
-
 pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
     content
         .as_bytes()
@@ -115,15 +78,16 @@ pub(crate) fn fence_delimiter(content: &str) -> String {
 }
 
 pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool {
-    let marker = fence_marker(line.trim_start());
-    match (*fence, marker) {
-        (None, Some((c, len))) => *fence = Some((c, len)),
-        (Some((open_c, open_len)), Some((c, len))) if c == open_c && len >= open_len => {
+    let trimmed = line.trim_start();
+    if let Some(open) = *fence {
+        if closes_fence(line, open) {
             *fence = None;
         }
-        _ => {}
+        true
+    } else {
+        *fence = fence_marker(trimmed);
+        fence.is_some()
     }
-    fence.is_some() || marker.is_some()
 }
 
 pub(crate) fn dangling_report_fence(body: &str) -> Option<(usize, char, usize)> {
@@ -145,16 +109,7 @@ pub(crate) fn observe_report_fences(
                     let closing_line = block
                         .split_once('\n')
                         .and_then(|(_, rest)| rest.lines().last())
-                        .filter(|line| {
-                            let indent = line.bytes().take_while(|&b| b == b' ').count();
-                            let trimmed = &line[indent..];
-                            indent <= 3
-                                && fence_marker(trimmed).is_some_and(|(c, len)| {
-                                    c == marker
-                                        && len >= width
-                                        && trimmed[len..].trim_matches([' ', '\t', '\r']).is_empty()
-                                })
-                        });
+                        .filter(|line| closes_fence(line, (marker, width)));
                     if let Some(line) = closing_line {
                         let end = range.end
                             - usize::from(block.ends_with('\n'))
@@ -217,44 +172,83 @@ fn fence_marker(trimmed: &str) -> Option<(char, usize)> {
     (run >= 3).then_some((c, run))
 }
 
+fn closes_fence(line: &str, (marker, width): (char, usize)) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    let run = trimmed.trim_end_matches([' ', '\t', '\r']);
+    line.len() - trimmed.len() <= 3 && run.len() >= width && run.chars().all(|c| c == marker)
+}
+
 pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
     if levels == 0 {
         return markdown.to_owned();
     }
-    let body_start = frontmatter_len(markdown);
-    let mut lines = markdown.lines().enumerate().peekable();
-    let mut fence = None;
-    let mut out = String::with_capacity(markdown.len() + levels * 40);
-    while let Some((i, line)) = lines.next() {
-        if i > 0 {
-            out.push('\n');
-        }
-        if i < body_start || track_fence(&mut fence, line) {
-            out.push_str(line);
-            continue;
-        }
-
-        let trimmed = line.trim_start();
-        if let Some(level) = lines
-            .peek()
-            .and_then(|(_, next)| setext_heading_level(line, next))
-        {
-            let _setext_underline = lines.next();
-            out.push_str(&"######"[..(level + levels).min(6)]);
-            out.push(' ');
-            out.push_str(line.trim());
-        } else if let Some(orig_hashes) = atx_heading_level(trimmed) {
-            let indent = &line[..line.len() - trimmed.len()];
-            let new_level = (orig_hashes + levels).min(6);
-            let heading_text = &trimmed[orig_hashes..];
-            out.push_str(indent);
-            out.push_str(&"######"[..new_level]);
-            out.push_str(heading_text);
-        } else {
-            out.push_str(line);
+    let parsed = report_parser_input(markdown);
+    let mut lines = parsed.split_inclusive('\n');
+    let mut body_start = 0;
+    if let Some(first) = lines.next()
+        && first.trim_end_matches(['\r', '\n']) == "---"
+    {
+        let mut offset = first.len();
+        for line in lines {
+            offset += line.len();
+            if line.trim_end_matches(['\r', '\n']) == "---" {
+                body_start = offset;
+                break;
+            }
         }
     }
-
+    let mut out = String::with_capacity(markdown.len());
+    let mut copied = 0;
+    let mut depth = 0;
+    let mut hard_break = false;
+    for (event, range) in
+        Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES).into_offset_iter()
+    {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    hard_break = false;
+                }
+                depth += 1;
+            }
+            Event::HardBreak => hard_break = true,
+            Event::End(end_tag) => {
+                depth -= 1;
+                let TagEnd::Heading(level) = end_tag else {
+                    continue;
+                };
+                if depth != 0 || hard_break {
+                    continue;
+                }
+                let start = body_start + range.start;
+                let end = body_start + range.end;
+                let heading = parsed[start..end].trim_end_matches(['\r', '\n']);
+                let rank = level as usize;
+                let hashes = &"######"[..rank.saturating_add(levels).min(6)];
+                let setext = heading.rsplit_once('\n').map(|(title, _)| title);
+                out.push_str(&markdown[copied..start]);
+                out.push_str(hashes);
+                if let Some(title) = setext {
+                    out.push(' ');
+                    for (i, line) in title.lines().enumerate() {
+                        if i > 0 {
+                            out.push(' ');
+                        }
+                        out.push_str(line.trim_matches([' ', '\t']));
+                    }
+                    let content = out.trim_end_matches('#');
+                    if content.len() < out.len() && content.ends_with([' ', '\t']) {
+                        out.insert(content.len(), '\\');
+                    }
+                    copied = start + heading.len();
+                } else {
+                    copied = start + rank;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.push_str(&markdown[copied..]);
     out
 }
 
@@ -352,6 +346,13 @@ mod tests {
                 2,
                 "```\nTitle\n=====\n```\n### Real",
             ),
+            (
+                "~~~\r\n    ~~~\r\n# literal\r\n~~~\r\n# H\r\n",
+                2,
+                "~~~\r\n    ~~~\r\n# literal\r\n~~~\r\n### H\r\n",
+            ),
+            ("    # code\n\n# H", 2, "    # code\n\n### H"),
+            ("a\nb ##\n---", 2, "#### a b \\##"),
             ("Deep\n----", 5, "###### Deep"),
             (
                 "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n# Heading",
@@ -372,7 +373,7 @@ mod tests {
             (
                 "    ```\n# not a heading\n    ```\n# heading\n",
                 1,
-                "    ```\n# not a heading\n    ```\n## heading",
+                "    ```\n## not a heading\n    ```\n## heading\n",
             ),
             ("# Already ATX\n---", 2, "### Already ATX\n---"),
         ] {
@@ -381,6 +382,7 @@ mod tests {
 
         for (input, levels) in [
             ("# Title\nBody", 0),
+            ("a  \nb\n---", 2),
             ("No headings here\nJust text", 3),
             ("Para\n\n---\n\nNext", 2),
             ("````\n```\n## Not a heading\n````", 2),

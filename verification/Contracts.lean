@@ -503,6 +503,40 @@ theorem yaml_suffix_fits (lines : List YamlLineSize) :
     | literal n => simpa [YamlLineSize.bytes] using ih
     | marker n keep => cases keep <;> simp_all [YamlLineSize.bytes] <;> omega
 
+-- markdown::closes_fence. indent counts leading ASCII spaces; run is the
+-- remainder after removing trailing space, tab and CR. Markers are ASCII, so
+-- for an all-marker run its character count equals Rust's byte length.
+def closesFence (indent width : Nat) (marker : UInt8) (run : List UInt8) : Bool :=
+  decide (indent ≤ 3 ∧ width ≤ run.length) && run.all (· == marker)
+
+theorem closes_fence_iff (indent width : Nat) (marker : UInt8) (run : List UInt8) :
+    closesFence indent width marker run = true ↔
+      indent ≤ 3 ∧ ∃ extra, run = List.replicate (width + extra) marker := by
+  simp only [closesFence, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+    beq_iff_eq]
+  constructor
+  · rintro ⟨⟨hi, hw⟩, hall⟩
+    exact ⟨hi, run.length - width, List.eq_replicate_iff.mpr ⟨by omega, hall⟩⟩
+  · rintro ⟨hi, extra, rfl⟩
+    exact ⟨⟨hi, by simp⟩, fun _ h => List.eq_of_mem_replicate h⟩
+
+-- shift_headings appends markdown[copied..start] after the edits already
+-- emitted. For each byte in this gap, locate that same byte in the final
+-- output, even when earlier edits changed its offset. Rust copies original
+-- Markdown using ordered heading offsets from report_parser_input: its CR/LF
+-- and tab/space substitutions preserve byte widths and UTF-8 boundaries.
+-- The first gap includes frontmatter. Code-block bytes are protected when
+-- the parser places them outside every edited heading range.
+theorem heading_gap_preserved (source emitted later : List UInt8) (copied start i : Nat)
+    (lo : copied ≤ i) (hi : i < start) (bound : start ≤ source.length) :
+    (emitted ++ ((source.drop copied).take (start - copied) ++ later))[emitted.length + (i - copied)]? = source[i]? := by
+  rw [List.getElem?_append_right (by omega)]
+  simp only [Nat.add_sub_cancel_left]
+  rw [List.getElem?_append_left (by simp only [List.length_take, List.length_drop]; omega),
+      List.getElem?_take_of_lt (by omega), List.getElem?_drop]
+  congr 1
+  omega
+
 -- A fence of width max(2,longest)+1 exceeds every backtick run of the body.
 theorem fence_wider (longest run : Nat) (h : run ≤ longest) :
     run < max 2 longest + 1 ∧ 3 ≤ max 2 longest + 1 := by omega
@@ -515,7 +549,12 @@ theorem blob_request_iff (size : Option Nat) :
 
 -- search returns the Brave list as-is, including its order and duplicates.
 def searchResults (web : Option (List α)) : List α := web.getD []
-theorem search_order (rows : List α) : searchResults (some rows) = rows := rfl
+-- The Markdown payload before stdout framing is a newline join of URL bytes.
+-- Upstream JSON accepts arbitrary strings; LF-free rows are a real assumption.
+theorem search_lines_roundtrip (urls : List (List UInt8)) (nonempty : urls ≠ [])
+    (clean : ∀ url ∈ urls, 10 ∉ url) :
+    (([10] : List UInt8).intercalate (searchResults (some urls))).splitOn 10 = urls :=
+  List.splitOn_intercalate 10 clean nonempty
 example : searchResults (α := Nat) none = searchResults (some []) := rfl
 
 -- normalization is one input character to one output character. The byte
