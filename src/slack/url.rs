@@ -28,18 +28,13 @@ pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
         return None;
     }
 
-    let segments: Vec<&str> = parsed.path_segments()?.collect();
-    if segments.len() != 3 || segments[0] != "archives" {
+    let (channel, timestamp) = parsed.path().strip_prefix("/archives/")?.split_once('/')?;
+    if channel.is_empty() {
         return None;
     }
-
-    if segments[1].is_empty() {
-        return None;
-    }
-    let channel = segments[1].to_owned();
 
     const TS_MICROS_DIGITS: usize = 6;
-    let ts_raw = segments[2].strip_prefix('p')?;
+    let ts_raw = timestamp.strip_prefix('p')?;
     if ts_raw.len() <= TS_MICROS_DIGITS || !ts_raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -53,7 +48,7 @@ pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
 
     Some(SlackUrl {
         workspace: workspace.to_owned(),
-        channel,
+        channel: channel.to_owned(),
         ts,
         thread_ts,
         raw_url: url.to_owned(),
