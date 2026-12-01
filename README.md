@@ -151,6 +151,8 @@ scout is a CLI, so no MCP configuration is needed.
 
 All commands accept the query/URL/repo as a positional argument, piped stdin, or `-` to read stdin interactively (e.g., `echo "query" | scout search`, `scout search -`).
 
+Stdin is limited to 1 MiB (1,048,576 bytes), measured before trimming whitespace. Larger input is rejected with an input error before the command's main processing begins.
+
 Add `--json` to any command for a one-line JSON envelope instead of Markdown — useful for `jq` pipelines and feeding structured data back to AI agents. Successful output goes to stdout; errors emit a JSON envelope on stderr.
 
 Use `scout --version` (or `-V`) to print the version and `scout --help` / `scout <command> --help` for built-in help.
