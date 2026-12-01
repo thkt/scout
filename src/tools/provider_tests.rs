@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
@@ -5,10 +6,12 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::test_helpers::FailedLookup;
 use super::{Command, ScoutBuilder};
 use crate::cli::Cli;
 use crate::envelope::ErrorCode;
 use crate::fetch::EgressMode;
+use crate::secret_source::Credential;
 use crate::test_support::try_spawn_mock_server;
 
 const BRAVE: (&str, &str) = ("BRAVE_SEARCH_API_KEY", "brave-mock-key");
@@ -204,7 +207,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     assert_eq!(req.headers["x-api-key"], PARALLEL.1);
                     let body: Value = serde_json::from_slice(&req.body).unwrap();
                     assert_eq!(body["mode"], "fast");
-                    assert!(body.to_string().contains(QUERY));
+                    assert_eq!(body["search_queries"], json!([QUERY]));
                     let objective = body["objective"]
                         .as_str()
                         .unwrap_or_default()
@@ -373,6 +376,90 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                 Some(&json!(note))
             );
             pages.verify().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_search_credential_lookup_is_reported_before_any_provider_is_contacted() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    for command_name in ["search", "research"] {
+        for (failed, key, name) in [
+            (Credential::Parallel, PARALLEL.0, "parallel"),
+            (Credential::Brave, BRAVE.0, "brave"),
+        ] {
+            for selected in [None, Some(name)] {
+                let scout = servers
+                    .builder(&[])
+                    .with_secret_source(Arc::new(FailedLookup(failed)))
+                    .build();
+                let error = scout
+                    .run(command(command_name, selected, None))
+                    .await
+                    .unwrap_err();
+                assert_ne!(error.error_kind(), ErrorCode::UsageError, "{error}");
+                assert!(error.message().contains(key), "{error}");
+                assert!(error.message().contains("test lookup denied"), "{error}");
+                assert_eq!(servers.counts().await, (0, 0));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different_origin() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    let Some(other) = try_spawn_mock_server("provider_tests::outside_origin").await else {
+        return;
+    };
+    for (provider, server, verb, entry, empty) in [
+        (
+            "brave",
+            &servers.brave,
+            "GET",
+            "/res/v1/web/search",
+            json!({"web":{"results":[]}}),
+        ),
+        (
+            "parallel",
+            &servers.parallel,
+            "POST",
+            "/v1/search",
+            json!({"results":[]}),
+        ),
+    ] {
+        for local in [true, false] {
+            server.reset().await;
+            let next = if local {
+                "/same-origin".to_owned()
+            } else {
+                other.uri()
+            };
+            Mock::given(method(verb))
+                .and(path(entry))
+                .respond_with(ResponseTemplate::new(307).insert_header("Location", next))
+                .expect(1)
+                .mount(server)
+                .await;
+            Mock::given(method(verb))
+                .and(path("/same-origin"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&empty))
+                .expect(if local { 1 } else { 0 })
+                .mount(server)
+                .await;
+            let scout = servers.builder(&[BRAVE, PARALLEL]).build();
+            let result = scout.run(command("search", Some(provider), None)).await;
+            if local {
+                assert_eq!(result.unwrap().data()["sources"], json!([]));
+            } else {
+                assert!(result.is_err());
+            }
+            server.verify().await;
+            assert!(other.received_requests().await.unwrap().is_empty());
         }
     }
 }

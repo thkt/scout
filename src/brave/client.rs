@@ -14,6 +14,7 @@ use crate::redacted::Redacted;
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
 use crate::search::Lang;
+use crate::secret_source::SecretLookupError;
 
 use super::types::WebSearchResponse;
 use crate::search::SearchResult;
@@ -25,6 +26,8 @@ const BODY_SNIPPET_BYTES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BraveError {
+    #[error(transparent)]
+    CredentialLookup(#[from] SecretLookupError),
     #[error("BRAVE_SEARCH_API_KEY not set. Get one at https://api-dashboard.search.brave.com/")]
     ApiKeyNotSet,
 
@@ -59,6 +62,7 @@ impl From<reqwest::Error> for BraveError {
 impl BraveError {
     pub(crate) fn classify(&self) -> Classification {
         match self {
+            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",

@@ -96,7 +96,7 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
         )
         .await;
         assert_eq!(observed.into_inner(), reads);
-        assert_eq!(answer.as_ref().map(Redacted::expose), expected);
+        assert_eq!(answer.unwrap().as_ref().map(Redacted::expose), expected);
     }
 }
 
@@ -116,7 +116,7 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
             "from-keychain\n",
             Some("from-keychain"),
         ),
-        (Brave, &[], " \n", None),
+        (Slack, &[], " \n", None),
         (Slack, &[(DISABLE, "0")], "xoxp-user\n", Some("xoxp-user")),
         (GitHub, &[], "gho_abc123\n", Some("gho_abc123")),
         (GitHub, &[(DISABLE, "1")], "  \n", None),
@@ -160,7 +160,7 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
         .await;
         assert!(called.get());
         assert_eq!(observed.into_inner(), reads);
-        assert_eq!(answer.as_ref().map(Redacted::expose), expected);
+        assert_eq!(answer.unwrap().as_ref().map(Redacted::expose), expected);
     }
 }
 
@@ -197,7 +197,11 @@ async fn failed_children_withhold_output_and_report_the_exit() {
             |_| ready(output(code, "unused-secret", stderr)),
         )
         .await;
-        assert!(answer.is_none());
+        if provider == Brave && code == 44 {
+            assert!(answer.unwrap().is_none());
+        } else {
+            assert!(answer.is_err());
+        }
         let expected_code = if provider == GitHub {
             format!("(code {code})")
         } else {
@@ -226,8 +230,8 @@ async fn failed_children_withhold_output_and_report_the_exit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unavailable_fallback_command_or_one_running_past_five_seconds_yields_no_credential() {
-    for provider in [Brave, GitHub] {
+async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence() {
+    for provider in [Parallel, Brave, GitHub, Slack] {
         let answer = resolve(
             provider,
             |_| None,
@@ -235,7 +239,7 @@ async fn unavailable_fallback_command_or_one_running_past_five_seconds_yields_no
             |_| ready(Err(io::ErrorKind::NotFound.into())),
         )
         .await;
-        assert!(answer.is_none());
+        assert!(answer.is_err());
         let start = Instant::now();
         let answer = resolve(
             provider,
@@ -251,7 +255,32 @@ async fn unavailable_fallback_command_or_one_running_past_five_seconds_yields_no
             },
         )
         .await;
-        assert!(answer.is_none());
+        assert!(answer.is_err());
         assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
+}
+
+#[tokio::test]
+async fn search_keychain_reports_absent_only_when_the_item_is_missing() {
+    for (provider, key) in [(Parallel, PARALLEL_KEY), (Brave, KEY)] {
+        let missing = resolve(provider, |_| None, true, |_| ready(output(44, "", ""))).await;
+        assert!(missing.unwrap().is_none());
+        for (exit, bytes) in [(1, &b""[..]), (0, b" \n"), (0, &[0xff])] {
+            let failure = resolve(
+                provider,
+                |_| None,
+                true,
+                |_| {
+                    let mut result = output(exit, "", "private-keychain-error").unwrap();
+                    result.stdout = bytes.to_vec();
+                    ready(Ok(result))
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(failure.contains(key), "{failure}");
+            assert!(!failure.contains("private-keychain-error"), "{failure}");
+        }
     }
 }

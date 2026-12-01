@@ -5,7 +5,7 @@ use std::path::Path;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use crate::brave::client::BraveClient;
+use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::converter::PageDegradation;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
@@ -52,14 +52,17 @@ impl Scout {
         provider: Option<Provider>,
     ) -> Result<SelectedClient<'_>, ScoutError> {
         if provider == Some(Provider::Brave) {
-            return self.brave().await.map(SelectedClient::Brave);
+            return Ok(SelectedClient::Brave(self.brave().await?));
         }
         let parallel = self
             .parallel
             .get_or_try_init(|| async {
-                let key = self.secret_source.fetch(Credential::Parallel).await;
-                let client =
-                    ParallelClient::from_secret(self.http.clone(), self.config.max_retries, key)?;
+                let key = self.secret_source.fetch(Credential::Parallel).await?;
+                let client = ParallelClient::from_secret(
+                    self.search_http.clone(),
+                    self.config.max_retries,
+                    key,
+                )?;
                 #[cfg(test)]
                 let client = match &self.parallel_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
@@ -74,7 +77,10 @@ impl Scout {
                 .brave()
                 .await
                 .map(SelectedClient::Brave)
-                .map_err(|_| ScoutError::missing_search_keys()),
+                .map_err(|error| match error {
+                    BraveError::ApiKeyNotSet => ScoutError::missing_search_keys(),
+                    other => other.into(),
+                }),
             Err(error) => Err(error.into()),
         }
     }

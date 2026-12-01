@@ -165,6 +165,8 @@ Use `scout --version` (or `-V`) to print the version and `scout --help` / `scout
 
 Returns one URL per line on stdout. Both `search` and `research` use Parallel in `fast` mode when its key is available, or Brave when only the Brave key is available. An explicit `--provider parallel` or `--provider brave` requires the selected provider’s key. Missing credentials produce a usage error (exit 64).
 
+If the search key lookup in Keychain fails or times out, scout stops before sending the query. Both search providers follow HTTP redirects only within the original origin (scheme, hostname, and port).
+
 Each invocation queries one provider, including when the search fails or finds few or zero results. To get another set of results, run the query again with the other provider. Both commands discard URLs containing a carriage return or line feed and preserve the order of the remaining results.
 
 ```sh

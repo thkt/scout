@@ -8,6 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fetch::StaticDnsResolver;
+use crate::redacted::Redacted;
+use crate::secret_source::{SecretFuture, SecretLookupError};
 use crate::test_support::test_client_builder;
 
 pub(super) async fn mount_repo_info(server: &MockServer) {
@@ -64,4 +66,20 @@ pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
         .with_dns(Arc::new(StaticDnsResolver::public()))
         .with_fetch_http(fetch_http)
         .build()
+}
+
+pub(super) struct FailedLookup(pub(super) Credential);
+
+impl SecretSource for FailedLookup {
+    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
+        Box::pin(async move {
+            if credential == self.0 {
+                Err(SecretLookupError::new(credential, "test lookup denied"))
+            } else if credential == Credential::Brave {
+                Ok(Redacted::new("brave-mock-key"))
+            } else {
+                Ok(None)
+            }
+        })
+    }
 }

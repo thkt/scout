@@ -26,7 +26,7 @@ use tokio::sync::{OnceCell, watch};
 use tokio::time::timeout;
 use tracing::warn;
 
-use crate::brave::client::BraveClient;
+use crate::brave::client::{BraveClient, BraveError};
 use crate::clock::Clock;
 use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
@@ -47,6 +47,7 @@ const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
     http: Client,
+    search_http: Client,
     fetcher: Fetcher,
     brave: OnceCell<BraveClient>,
     parallel: OnceCell<ParallelClient>,
@@ -76,19 +77,27 @@ impl Scout {
     async fn github(&self) -> &GitHubClient {
         self.github
             .get_or_init(|| async {
-                let token = self.secret_source.fetch(Credential::GitHub).await;
+                let token = self
+                    .secret_source
+                    .fetch(Credential::GitHub)
+                    .await
+                    .ok()
+                    .flatten();
                 GitHubClient::from_secret(self.http.clone(), self.config.max_retries, token)
                     .with_clock(self.clock.clone())
             })
             .await
     }
 
-    async fn brave(&self) -> Result<&BraveClient, ScoutError> {
+    async fn brave(&self) -> Result<&BraveClient, BraveError> {
         self.brave
             .get_or_try_init(|| async {
-                let api_key = self.secret_source.fetch(Credential::Brave).await;
-                let client =
-                    BraveClient::from_secret(self.http.clone(), self.config.max_retries, api_key)?;
+                let api_key = self.secret_source.fetch(Credential::Brave).await?;
+                let client = BraveClient::from_secret(
+                    self.search_http.clone(),
+                    self.config.max_retries,
+                    api_key,
+                )?;
                 #[cfg(test)]
                 let client = match &self.brave_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
@@ -102,7 +111,12 @@ impl Scout {
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
             .get_or_try_init(|| async {
-                let token = self.secret_source.fetch(Credential::Slack).await;
+                let token = self
+                    .secret_source
+                    .fetch(Credential::Slack)
+                    .await
+                    .ok()
+                    .flatten();
                 SlackClient::from_secret(self.http.clone(), self.config.max_retries, token)
                     .map(|c| c.with_clock(self.clock.clone()))
                     .map_err(ScoutError::from)

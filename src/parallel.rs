@@ -13,11 +13,14 @@ use crate::redacted::Redacted;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
 use crate::search::Lang;
 use crate::search::SearchResult;
+use crate::secret_source::SecretLookupError;
 
 const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ParallelError {
+    #[error(transparent)]
+    CredentialLookup(#[from] SecretLookupError),
     #[error("PARALLEL_API_KEY not set. Get one at https://platform.parallel.ai/")]
     ApiKeyNotSet,
     #[error("Parallel API unauthorized: check your PARALLEL_API_KEY")]
@@ -43,6 +46,7 @@ impl From<reqwest::Error> for ParallelError {
 impl ParallelError {
     pub(crate) fn classify(&self) -> Classification {
         match self {
+            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
