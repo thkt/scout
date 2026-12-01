@@ -161,6 +161,8 @@ Use `scout --version` (or `-V`) to print the version and `scout --help` / `scout
 
 Brave Search API. Returns one URL per line on stdout — no markdown decoration, no summary, no answer. Pipe the result into `scout fetch` (or your agent's tool of choice) to read the actual sources.
 
+`search` and `research` skip Brave results whose URL contains a carriage return (CR) or line feed (LF). The remaining results keep their original order.
+
 ```sh
 scout search "Next.js server actions security"
 

@@ -24,7 +24,11 @@ pub(super) struct WebSearch {
 impl WebSearchResponse {
     pub(super) fn into_results(self) -> Vec<SearchResult> {
         match self.web {
-            Some(web) => web.results,
+            Some(mut web) => {
+                web.results
+                    .retain(|result| !result.url.contains(['\r', '\n']));
+                web.results
+            }
             None => {
                 warn!("Brave returned 200 with no `web` object; reporting zero results");
                 Vec::new()
