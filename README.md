@@ -91,7 +91,7 @@ export SLACK_TOKEN="..."            # Optional: required for `fetch` on Slack pe
 
 `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` are all supported, in that order.
 
-On macOS, scout looks up each search key and `SLACK_TOKEN` in the Keychain when its environment variable is unset. The service name must match the variable name. This also works for GUI apps that do not read your shell configuration. Register the credentials you use. A final `-w` prompts for the secret, and `-U` updates an existing item.
+On macOS, scout looks up each search key and `SLACK_TOKEN` in the Keychain when its environment variable is unset, empty, or contains only whitespace. The service name must match the variable name. This also works for GUI apps that do not read your shell configuration. Register the credentials you use. A final `-w` prompts for the secret, and `-U` updates an existing item.
 
 ```sh
 security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w

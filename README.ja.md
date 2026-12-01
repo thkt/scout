@@ -81,7 +81,7 @@ export SLACK_TOKEN="..."            # 任意: Slackパーマリンクを `fetch`
 
 `GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token` の順で認証されます。
 
-macOS では、検索用のキーや `SLACK_TOKEN` が環境変数にない場合、scout は同じ名前のサービスを Keychain から読みます。シェルの設定を読み込まない GUI アプリでも利用できます。使いたいサービスのキーを登録してください。末尾の `-w` でキーを対話入力でき、`-U` は登録済みの項目を更新します。
+macOS では、検索用のキーや `SLACK_TOKEN` の環境変数が未設定、空、または空白文字だけの場合、scout は同じ名前のサービスを Keychain から読みます。シェルの設定を読み込まない GUI アプリでも利用できます。使いたいサービスのキーを登録してください。末尾の `-w` でキーを対話入力でき、`-U` は登録済みの項目を更新します。
 
 ```sh
 security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w

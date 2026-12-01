@@ -22,15 +22,14 @@ fn jittered_backoff(attempt: u32, sample: impl FnOnce(RangeTo<u64>) -> u64) -> u
 }
 
 impl Classification {
-    fn delay(&self, attempt: u32) -> Option<Duration> {
+    fn delay_ms(&self, attempt: u32) -> Option<u64> {
         if !self.kind.is_retryable() {
             return None;
         }
         if let Some(secs) = self.retry_after {
-            return (secs <= MAX_RETRY_AFTER_SECS).then(|| Duration::from_secs(secs));
+            return (secs <= MAX_RETRY_AFTER_SECS).then(|| secs * 1000);
         }
-        let backoff = Duration::from_millis(jittered_backoff(attempt, fastrand::u64));
-        Some(backoff.min(Duration::from_secs(MAX_RETRY_AFTER_SECS)))
+        Some(jittered_backoff(attempt, fastrand::u64).min(MAX_RETRY_AFTER_SECS * 1000))
     }
 }
 
@@ -49,16 +48,16 @@ where
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        let Some(delay) = classify(&error).delay(attempt) else {
+        let Some(delay_ms) = classify(&error).delay_ms(attempt) else {
             return Err(error);
         };
         warn!(
             attempt = attempt + 1,
-            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            delay_ms,
             error = %error,
             "retrying after transient error"
         );
-        sleep(delay).await;
+        sleep(Duration::from_millis(delay_ms)).await;
     }
     operation().await
 }
