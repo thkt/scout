@@ -123,6 +123,8 @@ fn usage_errors_select_plain_or_json_stderr() {
     let message = String::from_utf8(plain.stderr).unwrap();
     assert!(message.starts_with("error: unexpected argument"));
     assert!(message.contains(unknown));
+    let positional = run_with_invalid_runtime_config(scout().args([unknown, "--", "--json"]), 64);
+    assert_eq!(positional.stderr, message.as_bytes());
     let plain_usage = "Usage: scout [OPTIONS] <COMMAND>";
     assert!(message.contains(plain_usage));
     for (args, usage) in [

@@ -5,9 +5,9 @@ use std::process::ExitCode;
 use clap::Parser;
 use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
 
-use crate::bare_error_line;
+use crate::emit_error;
 use crate::envelope::ErrorCode;
-use crate::tools::Command;
+use crate::tools::{Command, ScoutError};
 
 #[derive(Parser)]
 #[command(
@@ -82,13 +82,16 @@ pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
         return Break(ExitCode::SUCCESS);
     }
 
-    if env::args_os().any(|arg| arg == "--json") {
-        eprintln!(
-            "{}",
-            bare_error_line(ErrorCode::UsageError, err.to_string().trim())
-        );
-    } else {
-        let _ = err.print();
+    if env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--json")
+    {
+        return Break(emit_error(
+            &ScoutError::user_error(err.to_string().trim()),
+            true,
+        ));
     }
+    let _ = err.print();
     Break(ExitCode::from(ErrorCode::UsageError.exit_code()))
 }
