@@ -150,6 +150,8 @@ scout は CLI なので、MCP の設定は要りません。
 
 Brave Search API で検索し、1 行 1URL で stdout に出力します。Markdown 装飾・要約・回答は含まれません。結果を `scout fetch`（あるいはエージェント側のツール）に渡して実際のソースを読みます。
 
+`search` と `research` は、Brave の検索結果のうち URL に CR または LF を含むものを除外します。残りの結果は元の順序を保ちます。
+
 ```sh
 scout search "Next.js server actions security"
 

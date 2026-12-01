@@ -84,6 +84,52 @@ fn emitted(result: CommandOutput, json_mode: bool) -> String {
 }
 
 #[tokio::test]
+async fn search_omits_results_with_multiline_urls_from_stdout_and_json() {
+    let Some(server) = try_spawn_mock_server("tools::multiline_search_urls").await else {
+        return;
+    };
+    let first = json!({"url":"https://a.example/%0A", "title":"A\nB", "description":"first"});
+    let second = json!({"url":"https://b.example/", "title":"B", "description":"last"});
+    let lf = json!({"url":"https://one.example/\nhttps://two.example/", "title":"one result"});
+    let cr = json!({"url":"https://three.example/\rfour", "title":"CR"});
+    let crlf = json!({"url":"https://five.example/\r\nsix", "title":"CRLF"});
+    for (received, expected_sources, expected_stdout) in [
+        (
+            json!([first, lf, cr, crlf, second]),
+            json!([first, second]),
+            "https://a.example/%0A\nhttps://b.example/\n",
+        ),
+        (json!([lf]), json!([]), ""),
+    ] {
+        server.reset().await;
+        expect_auto_search(
+            &server,
+            "query",
+            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":received}})),
+            1,
+        )
+        .await;
+        let result = scout_with_brave(&server.uri())
+            .run(Command::Search(SearchParams {
+                query: Some("query".into()),
+                lang: Lang::Auto,
+            }))
+            .await
+            .unwrap();
+        let envelope: serde_json::Value =
+            serde_json::from_str(&emitted(result.clone(), true)).unwrap();
+        let stdout = emitted(result, false);
+        assert_eq!(envelope["data"]["sources"], expected_sources);
+        assert_eq!(stdout, expected_stdout);
+        assert_eq!(
+            stdout.lines().count(),
+            envelope["data"]["sources"].as_array().unwrap().len()
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
 async fn research_search_failure_is_distinct_from_successful_zero_results() {
     const WARNING: &str = "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n";
     let Some(server) = try_spawn_mock_server("tools::research_search").await else {
