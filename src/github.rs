@@ -4,7 +4,6 @@ pub(crate) mod format;
 mod helpers;
 pub(crate) mod types;
 
-use std::fmt;
 use std::sync::Arc;
 
 use reqwest::header::HeaderMap;
@@ -232,11 +231,10 @@ impl GitHubClient {
     pub(crate) async fn get_issues(
         &self,
         repo: RepoRef<'_>,
-        per_page: PerPage,
     ) -> Result<Vec<IssueInfo>, GitHubError> {
         let issues: Vec<IssueInfo> = self
             .get_json(&format!(
-                "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page={per_page}"
+                "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=5"
             ))
             .await?;
         Ok(issues
@@ -245,13 +243,9 @@ impl GitHubClient {
             .collect())
     }
 
-    pub(crate) async fn get_pulls(
-        &self,
-        repo: RepoRef<'_>,
-        per_page: PerPage,
-    ) -> Result<Vec<PullInfo>, GitHubError> {
+    pub(crate) async fn get_pulls(&self, repo: RepoRef<'_>) -> Result<Vec<PullInfo>, GitHubError> {
         self.get_json(&format!(
-            "/repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page={per_page}"
+            "/repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=5"
         ))
         .await
     }
@@ -259,29 +253,9 @@ impl GitHubClient {
     pub(crate) async fn get_releases(
         &self,
         repo: RepoRef<'_>,
-        per_page: PerPage,
     ) -> Result<Vec<ReleaseInfo>, GitHubError> {
-        self.get_json(&format!("/repos/{repo}/releases?per_page={per_page}"))
+        self.get_json(&format!("/repos/{repo}/releases?per_page=3"))
             .await
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PerPage(u8);
-
-impl PerPage {
-    pub(crate) const fn new(value: u8) -> Self {
-        assert!(
-            value >= 1 && value <= 100,
-            "PerPage must be 1..=100 (GitHub API limit)"
-        );
-        Self(value)
-    }
-}
-
-impl fmt::Display for PerPage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 

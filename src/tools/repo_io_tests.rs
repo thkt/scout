@@ -31,13 +31,13 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
             .await;
 
         let result = scout
-            .repo_read(RepoReadParams {
+            .run(Command::RepoRead(RepoReadParams {
                 repository: Some("owner/repo".into()),
                 path: Some("test.txt".into()),
                 ref_: None,
                 lines: None,
                 encoding: hint.map(str::to_owned),
-            })
+            }))
             .await
             .unwrap();
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
@@ -113,7 +113,7 @@ async fn repo_read_invalid_line_range_fails_before_any_request() {
     };
 
     let err = s
-        .repo_read(params)
+        .run(Command::RepoRead(params))
         .await
         .expect_err("a malformed --lines must fail");
 

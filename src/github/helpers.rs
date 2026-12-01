@@ -100,15 +100,19 @@ impl GitRef {
 pub(crate) struct RepoPath(String);
 
 impl RepoPath {
+    pub(crate) fn accepts(path: &str) -> bool {
+        !path.is_empty()
+            && !path.starts_with('/')
+            && !path.contains(['\0', '\n', '\r'])
+            && !path.split('/').any(|s| s == "..")
+    }
+
     pub(crate) fn parse(path: &str) -> Result<Self, GitHubError> {
-        if path.is_empty()
-            || path.starts_with('/')
-            || path.contains(['\0', '\n', '\r'])
-            || path.split('/').any(|s| s == "..")
-        {
-            return Err(GitHubError::InvalidPath(path.to_owned()));
+        if Self::accepts(path) {
+            Ok(Self(path.to_owned()))
+        } else {
+            Err(GitHubError::InvalidPath(path.to_owned()))
         }
-        Ok(Self(path.to_owned()))
     }
 
     pub(crate) fn as_str(&self) -> &str {
