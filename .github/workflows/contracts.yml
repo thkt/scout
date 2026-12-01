@@ -1,0 +1,32 @@
+name: Formal contracts
+
+on:
+  push:
+    branches: [main]
+    paths: ['verification/**', '.github/workflows/contracts.yml']
+  pull_request:
+    branches: [main]
+    paths: ['verification/**', '.github/workflows/contracts.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes elan
+
+      - name: Check every contract
+        run: |
+          for file in verification/*.lean; do
+            lean +leanprover/lean4:v4.36.0 -DwarningAsError=true "$file"
+          done

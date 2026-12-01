@@ -57,6 +57,18 @@ A quoted attribute can contain `>`. For example, an otherwise empty
 threshold because the first `>` leaves the scanner outside. This limits what
 the heuristic establishes about text a reader would see.
 
+## Rechecking the proofs
+
+With elan installed, run the same command as the Formal contracts workflow from the repository root:
+
+```sh
+for file in verification/*.lean; do
+  lean +leanprover/lean4:v4.36.0 -DwarningAsError=true "$file" || exit 1
+done
+```
+
+Each file checks independently using the Lean standard library. Warnings are errors, so a placeholder proof using `sorry` fails the check.
+
 ## Contracts across command boundaries
 
 The claims below extend the route inventory above. “Returned page” and
