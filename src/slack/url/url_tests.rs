@@ -33,30 +33,28 @@ fn parse_rejects_non_slack_url() {
 }
 
 #[test]
-fn parse_rejects_non_archives_path() {
-    assert!(parse_slack_url("https://team.slack.com/messages/C123/p111111222222333").is_none());
-}
-
-#[test]
-fn timestamp_shorter_than_microsecond_precision_is_rejected() {
-    assert!(parse_slack_url("https://team.slack.com/archives/C123/p12345").is_none());
-}
-
-#[test]
-fn parse_rejects_empty_channel() {
-    assert!(parse_slack_url("https://team.slack.com/archives//p1234567890123456").is_none());
-}
-
-#[test]
-fn non_numeric_timestamp_is_not_a_permalink() {
-    for url in [
-        "https://team.slack.com/archives/C123/pabcdefgh",
-        "https://team.slack.com/archives/C123/p1234567890abcdef",
-        "https://team.slack.com/archives/C123/p12345678901234-6",
+fn archive_path_requires_one_channel_and_at_least_seven_ascii_digits() {
+    for path in [
+        "messages/C/p1234567",
+        "archives//p1234567",
+        "archives/C/p12345",
+        "archives/C/p123456",
+        "archives/C/1234567",
+        "archives/C/pabcdefgh",
+        "archives/C/p1234567890abcdef",
+        "archives/C/p12345678901234-6",
+        "archives/C/p1234567/",
+        "archives/C/p1234567/other",
+        "archives/C/p１２３４５６７",
     ] {
         assert!(
-            parse_slack_url(url).is_none(),
-            "a non-numeric timestamp must not parse: {url}"
+            parse_slack_url(&format!("https://team.slack.com/{path}")).is_none(),
+            "{path}"
         );
     }
+    let parsed = parse_slack_url("https://team.slack.com/archives/C%2FD/p0000001").unwrap();
+    assert_eq!(
+        (parsed.channel.as_str(), parsed.ts.as_str()),
+        ("C%2FD", "0.000001")
+    );
 }

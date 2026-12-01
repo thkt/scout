@@ -45,6 +45,20 @@ Let `n` be the source byte length, `B` the budget, and `e` the retained source e
 3. A synthetic close costs exactly one LF, `width` ASCII delimiters, and one LF. It is emitted only after the fit check. CR/LF and tab/space substitutions preserve byte widths and offsets. The retained body therefore fits `B` by `slack_closed_body_fits`. The truncation note counts retained **source** bytes, and is appended outside this budget. `cr_width` and `remaining_cr` formalize the one-character substitution. `prefix_offsets_preserved` lifts byte widths to every prefix of every character list by induction. In the forward Rust loop the next byte has not yet been modified.
 4. `every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close` exercises the actual formatter at every budget of four UTF-8/line-ending fixtures. Parser acceptance of a synthetic close is covered by integration with pulldown-cmark on the test cases. The arithmetic proof assumes the parser's offsets designate the reported fences.
 
+## Slack permalink routing
+
+The path checks below run on the path serialized by `url::Url`, after workspace validation.
+
+| Consumed prefix | Required next input | Value retained |
+| --- | --- | --- |
+| Start | Literal `/archives/` | Remaining path |
+| `/archives/` | Nonempty channel followed by the first literal slash | Channel as encoded, including any `%2F` |
+| Channel and slash | Literal `p`, then at least seven ASCII digits through end of path | Seconds and the last six digits, joined by a dot |
+
+Failure at any step returns `None` to the fetch dispatcher. In the locked `url` 2.5.9, `path_segments()` strips the leading slash and splits the remaining path on every literal slash. Thus every path accepted by the three-segment check at `1f740f2` passes the steps above with identical slices. Conversely, the first-slash split excludes slashes from the channel, and ASCII digits exclude them from the timestamp. A successful parse therefore has exactly the three original segments. Query and fragment are outside the serialized path. Host validation and query selection use the same parsed URL in both versions.
+
+Run `cargo test --locked slack::url::` for the Rust boundary cases, including six versus seven digits, a literal trailing slash, and an encoded slash in the channel.
+
 ## Slack mention scanning
 
 | From the current cursor | IDs emitted | Text replacement |
