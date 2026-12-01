@@ -189,11 +189,12 @@ fn filter_tree_paths_and_types() {
         ("README.md", "blob"),
         ("README.md.bak", "blob"),
         ("submodule", "commit"),
+        ("src/main.rs", "blob"),
     ]
     .map(|(path, kind)| {
         serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
     });
-    let src = ["src/main.rs", "src/lib.ts", "src/lib.rs"];
+    let src = ["src/main.rs", "src/lib.ts", "src/lib.rs", "src/main.rs"];
     let cases: &[(Option<&str>, Option<&str>, &[&str])] = &[
         (
             None,
@@ -206,6 +207,7 @@ fn filter_tree_paths_and_types() {
                 "src-old/legacy.rs",
                 "README.md",
                 "README.md.bak",
+                "src/main.rs",
             ],
         ),
         (Some("src/"), None, &src),
@@ -219,10 +221,19 @@ fn filter_tree_paths_and_types() {
                 "src/lib.rs",
                 "src2/other.rs",
                 "src-old/legacy.rs",
+                "src/main.rs",
             ],
         ),
-        (None, Some("src/*.rs"), &["src/main.rs", "src/lib.rs"]),
-        (Some("src"), Some("*.rs"), &["src/main.rs", "src/lib.rs"]),
+        (
+            None,
+            Some("src/*.rs"),
+            &["src/main.rs", "src/lib.rs", "src/main.rs"],
+        ),
+        (
+            Some("src"),
+            Some("*.rs"),
+            &["src/main.rs", "src/lib.rs", "src/main.rs"],
+        ),
         (Some("missing"), None, &[]),
     ];
     for &(path, glob, expected) in cases {

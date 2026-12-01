@@ -74,6 +74,35 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
     }
 }
 
+#[tokio::test]
+async fn counterexample_one_brave_result_can_emit_two_stdout_lines() {
+    let Some(server) = try_spawn_mock_server("tools::search_lines").await else {
+        return;
+    };
+    let url = "https://one.example/\nhttps://two.example/";
+    expect_auto_search(
+        &server,
+        "q",
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"web": {"results": [{"url": url, "title": "one result"}]}})),
+        1,
+    )
+    .await;
+    let result = scout_with_brave(&server.uri())
+        .run(Command::Search(SearchParams {
+            query: Some("q".into()),
+            lang: Lang::Auto,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result.data()["sources"].as_array().unwrap().len(), 1);
+    let stdout = emitted(result, false);
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        ["https://one.example/", "https://two.example/"]
+    );
+}
+
 fn emitted(result: CommandOutput, json_mode: bool) -> String {
     let mut stdout = Vec::new();
     assert_eq!(

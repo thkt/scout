@@ -80,6 +80,7 @@ pub(super) async fn closest_matches<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::iter::repeat_n;
     use tokio::time::{advance, timeout};
 
@@ -97,6 +98,58 @@ mod tests {
         let within =
             |d| async move { !closest_matches(target, [candidate], d, 1).await.is_empty() };
         within(distance).await && (distance == 0 || !within(distance - 1).await)
+    }
+
+    #[tokio::test]
+    async fn short_path_scores_match_non_overlapping_edit_scripts() {
+        // Generate outputs from edit scripts without consulting a target or a distance matrix.
+        // A transposition consumes both input characters in one step.
+        const ALPHABET: [char; 2] = ['a', '猫'];
+        fn generate(input: &[char], prefix: &str, left: usize, outputs: &mut HashSet<String>) {
+            if let Some((&first, rest)) = input.split_first() {
+                generate(rest, &format!("{prefix}{first}"), left, outputs);
+                if left > 0 {
+                    generate(rest, prefix, left - 1, outputs);
+                    for replacement in ALPHABET {
+                        generate(rest, &format!("{prefix}{replacement}"), left - 1, outputs);
+                    }
+                    if let Some((&second, tail)) = rest.split_first() {
+                        generate(tail, &format!("{prefix}{second}{first}"), left - 1, outputs);
+                    }
+                }
+            } else {
+                outputs.insert(prefix.to_owned());
+            }
+            if left > 0 {
+                for inserted in ALPHABET {
+                    generate(input, &format!("{prefix}{inserted}"), left - 1, outputs);
+                }
+            }
+        }
+
+        let words: Vec<String> = (1u32..32)
+            .map(|n| {
+                (0..n.ilog2())
+                    .map(|bit| if n & (1 << bit) == 0 { 'a' } else { '猫' })
+                    .collect()
+            })
+            .collect();
+        for source in &words {
+            let input: Vec<_> = source.chars().collect();
+            for budget in 0..=3 {
+                let mut reachable = HashSet::new();
+                generate(&input, "", budget, &mut reachable);
+                for target in &words {
+                    let distance =
+                        osa_distance_chars(&input, &target.chars().collect::<Vec<_>>()).await;
+                    assert_eq!(
+                        distance <= budget,
+                        reachable.contains(target),
+                        "{source:?} -> {target:?} within {budget}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]

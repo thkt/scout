@@ -303,7 +303,49 @@ fn readme_section(output: &str) -> &str {
         .unwrap()
 }
 
+fn list_headings(output: &str) -> Vec<&str> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    Parser::new(output)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H2,
+                ..
+            }) => output[range].trim_end().strip_prefix("## Recent "),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn counterexample_truncating_a_complete_html_comment_hides_list_headings() {
+    let mut report = overview_with_lists();
+    for (padding, truncated) in [(1, false), (MAX_README_BYTES, true)] {
+        report.readme = Some(format!("<!--\n{}\n-->\n", "x".repeat(padding)));
+        let output = report.markdown();
+        assert!(output.contains("## Recent Issues"));
+        let headings = list_headings(&output);
+        if truncated {
+            assert!(headings.is_empty());
+        } else {
+            assert_eq!(headings, ["Issues", "Pull Requests", "Releases"]);
+        }
+    }
+}
+
 fn assert_overview_lists(output: &str, prefix: &str) {
+    // These two fixtures preserve original delimiter bytes. pulldown-cmark
+    // reading that output directly disagrees with the normalized fence scan.
+    if matches!(prefix, "```\rcode\r```\n" | "```\ncode\n```\t\nprose\n") {
+        assert!(list_headings(output).is_empty(), "{prefix:?}");
+    } else {
+        assert_eq!(
+            list_headings(output),
+            ["Issues", "Pull Requests", "Releases"],
+            "{prefix:?}"
+        );
+    }
     let sections = concat!(
         "\n\n## Recent Issues\n\n- [#1](https://example.com/issue) Issue\n",
         "\n## Recent Pull Requests\n\n- [#2](https://example.com/pull) Pull\n",

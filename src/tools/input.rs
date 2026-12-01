@@ -110,6 +110,17 @@ mod tests {
         (value.map(str::to_owned), "query", QUERY)
     }
 
+    #[tokio::test]
+    async fn counterexample_piped_input_can_succeed_with_a_missing_suffix() {
+        let limit = usize::try_from(MAX_STDIN_BYTES).unwrap();
+        let original = format!("{}z", "x".repeat(limit));
+        let [value] = read_args([query(None)], false, io::Cursor::new(original.clone()))
+            .await
+            .unwrap();
+        assert_ne!(value, original);
+        assert_eq!(value, original[..limit]);
+    }
+
     const GUIDANCE: &str =
         "Pass <QUERY>, pipe it via stdin, or use `-` to read stdin interactively";
 
