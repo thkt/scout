@@ -6,6 +6,14 @@ fn first_nonempty_charset_parameter_is_lowercased() {
         ("text/html; charset=utf-8", Some("utf-8")),
         ("text/html; charset=Shift_JIS", Some("shift_jis")),
         ("text/html; charset=\"EUC-KR\"", Some("euc-kr")),
+        (
+            r#"text/plain; note="a\";charset=bad"; charset=UTF-8"#,
+            Some("utf-8"),
+        ),
+        (r#"text/plain; note="a\\"; charset=Big5"#, Some("big5")),
+        (r#"text/plain; note=x\; charset=UTF-8"#, Some("utf-8")),
+        (r#"text/plain; note="unterminated; charset=UTF-8"#, None),
+        ("text/plain; charset='UTF-8'", Some("'utf-8'")),
         ("text/html", None),
         ("text/plain; boundary=something", None),
         (

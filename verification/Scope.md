@@ -33,6 +33,10 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 
 The parser supplies heading ranges. The conservative YAML scan has a separate purpose and accepts additional apparent openers. Once open, a fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean close theorem starts after whitespace separation; Rust regression cases cover the separation itself.
 
+## Content-Type parameter boundaries
+
+The response-header scanner splits on semicolons only outside a double-quoted parameter. A backslash inside a quoted value escapes the next byte. An unclosed quote keeps the remainder in that field. Given any sequence of quoted payload pieces and an arbitrary suffix, `Charset.quoted_separators` in [Charset.lean](Charset.lean) proves that every delimiter within the quoted field is suppressed and scanning resumes outside after the closing quote. The downloaded `£` fixture uses an apparent Windows-1252 label inside a quoted field before the actual UTF-8 label. The theorem covers field boundaries only. The encoding of the response bytes remains a separate question.
+
 ## Extracted article rendering heuristic
 
 For `is_thin_extract`, raw fallback immediately counts as thin. Other
