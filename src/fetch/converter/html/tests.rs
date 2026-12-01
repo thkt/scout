@@ -10,6 +10,14 @@ fn renders_inline_formatting_and_link_destinations() {
 }
 
 #[test]
+fn image_alt_preserves_one_space_at_each_edge_and_non_ascii_spaces() {
+    assert_eq!(
+        convert("<img src='a' alt=' \t文\u{a0}\u{3000}字\n\x0c'>"),
+        "![ 文\u{a0}\u{3000}字 ](a)"
+    );
+}
+
+#[test]
 fn renders_nested_lists_and_ordered_start() {
     let markdown =
         convert("<ol start=3><li>first<ul><li>nested</li></ul></li><li>second</li></ol>");

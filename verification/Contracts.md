@@ -36,6 +36,20 @@ Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`
 | Signals | Once the interrupt branch is selected, cancellation must be observable by both existing and later subscribers. The previous sender lost the update with zero receivers. The regression test starts with the builder's sender-only state, drives SIGINT and subscribes afterwards. `sticky_interrupt` proves persistence across receiver counts given the `send_replace` operation and the absence of subsequent resets. Simultaneous readiness does not imply signal priority in the unbiased select. |
 | CI and release | The CI job requests loopback tests and builds both feature configurations. The release job depends on the build job and validates a version before publication. Workflow order supplies prerequisites; it does not establish that a remote runner ran this checkout, that artifacts exist, or that publication succeeded. |
 
+## HTML whitespace in ordinary text and image alt text
+
+`html::collapse` starts with empty output. In the table, whitespace means exactly Rust's `char::is_ascii_whitespace`: space, TAB, LF, FF and CR. Vertical tab and nonbreaking space are copied literally.
+
+| Output suffix before the character | Next character | Append | New suffix |
+| --- | --- | --- | --- |
+| Either | Non-whitespace | The character itself | No space |
+| Empty or ends in a non-space | Whitespace | One ASCII space | Space |
+| Ends in a space | Whitespace | Nothing | Space |
+
+At `1bc120f`, the separate flag starts false, matching the empty output. A non-whitespace character cannot be an ASCII space, so appending it clears both the old flag and the suffix condition. A whitespace character leaves one space at the end and sets the old flag. By induction the flag equals the suffix condition after every prefix and both implementations emit the same string, including leading and trailing runs. This is a contract of the text helper. Its callers may subsequently trim or escape that string.
+
+To reproduce the transition comparison, run both versions of `collapse` on each of the prefixes `""`, `"x"` and `"x "` followed by each `char::from_u32` value from 0 through 0x10FFFF, skipping invalid scalars. All 3,336,192 outputs matched. The Rust test `image_alt_preserves_one_space_at_each_edge_and_non_ascii_spaces` checks the rendered Markdown through the HTML parser.
+
 ## Slack truncation proof
 
 Let `n` be the source byte length, `B` the budget, and `e` the retained source end. When `n ≤ B`, the function returns `None` and the caller uses the original string. Otherwise both requests to the common prefix helper use budgets at most `B < n`. Under precisely that condition it implements the old Slack rule. At equality the two helpers can differ: with source `a\nb` and budget 3 the whole string fits, whereas the old cut helper alone returns 2.

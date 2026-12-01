@@ -381,16 +381,11 @@ fn block(value: &str) -> String {
 
 fn collapse(text: &str) -> String {
     let mut out = String::new();
-    let mut whitespace = false;
     for ch in text.chars() {
-        if ch.is_ascii_whitespace() {
-            if !whitespace {
-                out.push(' ');
-            }
-            whitespace = true;
-        } else {
+        if !ch.is_ascii_whitespace() {
             out.push(ch);
-            whitespace = false;
+        } else if !out.ends_with(' ') {
+            out.push(' ');
         }
     }
     out
