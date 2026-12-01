@@ -283,7 +283,7 @@ scout repo-overview denoland/deno
 
 Repo metadata, README, the 5 open issues and 5 open pull requests GitHub returns first, and the 3 most recent releases. Verifies the repo exists first, then fetches the rest in parallel.
 
-In Markdown output, the README body is limited to 24,000 bytes before heading shifts, with the same UTF-8/line-boundary truncation note. After YAML marker neutralization, an open code fence is closed so Recent Issues, Pull Requests, and Releases remain separate sections.
+Markdown output places the README last so its contents cannot hide issue, pull request, or release headings. The README body is limited to 24,000 bytes before heading shifts, with the same UTF-8/line-boundary truncation note. After neutralizing YAML markers, scout closes any open code fence it detects.
 
 Scout requests one page per list, with page sizes of 5 issues, 5 pull requests, and 3 releases. It removes pull requests from the issues response without fetching replacements.
 
