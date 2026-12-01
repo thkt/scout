@@ -5,12 +5,17 @@ use super::find_ascii_ci;
 
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
 
+fn may_contain_endpoint_name(markup: &str) -> bool {
+    // Only numeric references and &colon; can encode part of "agent:endpoint".
+    markup.contains("&#")
+        || markup.contains("&colon;")
+        || find_ascii_ci(markup.as_bytes(), b"agent:endpoint").is_some()
+}
+
 pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
     let first_meta = find_ascii_ci(html.as_bytes(), b"<meta")?;
-    let markup = &html[first_meta..];
-    // Character references in attribute values can spell the entire name.
-    if !markup.contains('&') {
-        find_ascii_ci(markup.as_bytes(), b"agent:endpoint")?;
+    if !may_contain_endpoint_name(&html[first_meta..]) {
+        return None;
     }
     let document = Document::from(html);
     let metas = document.select("meta");
@@ -57,6 +62,8 @@ fn authority_reads_alike_in_every_parser(endpoint: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use html5ever::data::NAMED_ENTITIES;
+
     use super::*;
 
     const TEMPLATE: &str = "https://developers.example.com/.well-known/search?q={query}";
@@ -70,6 +77,28 @@ mod tests {
     fn announced(head: &str) -> Option<String> {
         let page = Url::parse("https://developers.example.com/docs/page").unwrap();
         endpoint(&format!("<html><head>{head}</head></html>"), &page)
+    }
+
+    #[test]
+    fn endpoint_prefilter_covers_the_html_tokenizers_character_references() {
+        assert!(!may_contain_endpoint_name(
+            "<meta charset=utf-8><p>Tom &amp; Jerry</p>"
+        ));
+        assert!(may_contain_endpoint_name("agent&#x3a;endpoint"));
+        for (name, &(first, second)) in NAMED_ENTITIES.entries() {
+            if first == 0 {
+                continue; // The tokenizer also records incomplete name prefixes.
+            }
+            let decoded: String = [first, second]
+                .into_iter()
+                .filter(|&point| point != 0)
+                .map(|point| char::from_u32(point).unwrap().to_ascii_lowercase())
+                .collect();
+            if "agent:endpoint".contains(&decoded) {
+                let encoded = "agent:endpoint".replacen(&decoded, &format!("&{name}"), 1);
+                assert!(may_contain_endpoint_name(&encoded), "{encoded}");
+            }
+        }
     }
 
     #[test]
