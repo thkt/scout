@@ -46,34 +46,18 @@ pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
     out
 }
 
-pub(crate) fn reneutralize_dangling_fence(truncated: &str) -> Cow<'_, str> {
-    let dangling_start = conservative_dangling_start(truncated);
-    match dangling_start {
-        Some(start) => {
-            let mut out = String::with_capacity(truncated.len());
-            out.push_str(&truncated[..start]);
-            out.push_str(&neutralize_yaml_markers(&truncated[start..]));
-            Cow::Owned(out)
-        }
-        None => Cow::Borrowed(truncated),
-    }
-}
-
 fn conservative_dangling_start(truncated: &str) -> Option<usize> {
     let mut fence: Option<(char, usize)> = None;
-    let mut dangling_start: Option<usize> = None;
-    let mut offset = 0usize;
+    let mut start = 0;
+    let mut offset = 0;
     for line in truncated.split('\n') {
-        let was_open = fence.is_some();
-        track_fence(&mut fence, line);
-        match (was_open, fence.is_some()) {
-            (false, true) => dangling_start = Some(offset),
-            (true, false) => dangling_start = None,
-            _ => {}
+        if fence.is_none() {
+            start = offset;
         }
+        track_fence(&mut fence, line);
         offset += line.len() + 1;
     }
-    dangling_start
+    fence.map(|_| start)
 }
 
 #[derive(Clone, Copy)]
@@ -86,13 +70,11 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     let actual = dangling_report_fence(body);
     let conservative = conservative_dangling_start(body);
     let fetched = matches!(kind, ReportBody::Fetched);
-    let rewrite_from = match (conservative, actual) {
-        (Some(_), _) if !fetched => Some(0),
-        (Some(start), Some((actual_start, _, _))) => Some(start.min(actual_start)),
-        (Some(start), None) => Some(start),
-        (None, Some((start, _, _))) => Some(start),
-        (None, None) => None,
-    };
+    let rewrite_from = conservative
+        .map(|start| if fetched { start } else { 0 })
+        .into_iter()
+        .chain(actual.map(|(start, _, _)| start))
+        .min();
     if fetched && rewrite_from.is_none() {
         return Cow::Borrowed(body);
     }
@@ -122,14 +104,15 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
 }
 
 pub(crate) fn truncate_and_reneutralize(s: &str, max_bytes: usize) -> Cow<'_, str> {
-    let truncated = match truncate_with_note(s, max_bytes) {
+    let mut truncated = match truncate_with_note(s, max_bytes) {
         unchanged @ Cow::Borrowed(_) => return unchanged,
         Cow::Owned(truncated) => truncated,
     };
-    match reneutralize_dangling_fence(&truncated) {
-        Cow::Borrowed(_) => Cow::Owned(truncated),
-        Cow::Owned(rewritten) => Cow::Owned(rewritten),
+    if let Some(start) = conservative_dangling_start(&truncated) {
+        let suffix = neutralize_yaml_markers(&truncated[start..]);
+        truncated.replace_range(start.., &suffix);
     }
+    Cow::Owned(truncated)
 }
 
 fn yaml_marker_rest(line: &str) -> Option<&str> {
@@ -197,6 +180,18 @@ mod tests {
         let output = truncate_and_reneutralize(body, body.len());
         assert_matches!(output, Cow::Borrowed(_));
         assert_eq!(output, body);
+    }
+
+    #[test]
+    fn truncation_rewrites_only_from_the_last_unclosed_fence() {
+        let kept = "猫\n~~~\n---\n~~~\n````\n```\n... \t\n";
+        let body = format!("{kept}discard");
+        let expected = format!(
+            "猫\n~~~\n---\n~~~\n````\n```\n***\n\n\n(truncated: showing {} / {} bytes)",
+            kept.len(),
+            body.len()
+        );
+        assert_eq!(truncate_and_reneutralize(&body, kept.len()), expected);
     }
 
     #[test]

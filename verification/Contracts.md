@@ -2,7 +2,7 @@
 
 This audit follows all six CLI entry points on the working tree based on `bdecbf2`, including Slack, images, and optional browser rendering. The Lean file models discrete decisions, lengths and loop transitions. The mapping below is a source review. Rust, its dependencies, and the OS have not been translated into Lean. A test name denotes executable evidence for particular inputs.
 
-The proof file contains 35 named theorems and five concrete examples. The original audit runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
+The proof file contains 39 named theorems and five concrete examples. The original audit runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
 
 Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`. Run the Rust suites with `SCOUT_NETWORK_TESTS=1 cargo nextest run --locked` and again with `--all-features --run-ignored all`. The latter requires a supported browser.
 
@@ -35,6 +35,23 @@ Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`
 | Candidates | The candidate loop starts with a fixed cell budget and uses checked subtraction before each eligible distance computation. A failed subtraction returns no candidates. `dp_budget` proves conservation of the remaining budget over every admitted sequence. Stable sorting preserves source order among ties, then `take(top_n)` bounds output count. This bounds DP cells evaluated inside the recurrence, not total allocated bytes. |
 | Signals | Once the interrupt branch is selected, cancellation must be observable by both existing and later subscribers. The previous sender lost the update with zero receivers. The regression test starts with the builder's sender-only state, drives SIGINT and subscribes afterwards. `sticky_interrupt` proves persistence across receiver counts given the `send_replace` operation and the absence of subsequent resets. Simultaneous readiness does not imply signal priority in the unbiased select. |
 | CI and release | The CI job requests loopback tests and builds both feature configurations. The release job depends on the build job and validates a version before publication. Workflow order supplies prerequisites; it does not establish that a remote runner ran this checkout, that artifacts exist, or that publication succeeded. |
+
+## Report fences and YAML marker rewriting
+
+| Conservative scan before the line | After the line | Candidate byte offset | Result if input ends here |
+| --- | --- | --- | --- |
+| Closed | Closed | Current line start | None |
+| Closed | Open | Current line start | Current opener |
+| Open | Open | Retain previous candidate | Same opener |
+| Open | Closed | Retain previous candidate | None |
+
+The initial fence is closed. Each finite line sequence terminates because the Rust loop visits each segment of LF-split text once. The first line starts at byte zero, and every later start follows an ASCII LF, so all visited offsets are UTF-8 slice boundaries. The increment after the last line is unused. For arbitrary scan transitions, `candidate_opener_agrees` proves that observing the candidate only in the open state reproduces the original optional offset. `candidate_opener_valid` lifts the validity of input line starts to every returned offset.
+
+When finishing a report, a conservative opener contributes its own offset for fetched pages and zero for a README. The parser's opener contributes its own offset in both modes. Take the earliest available offset, or none when both are absent. `rewrite_start_cases` proves this rule for all offsets, both modes and both optional signals. Only the parser's opener requests a synthetic closing fence. A four-space indent followed by three backticks, LF and three hyphens is a counterexample to agreement of the two scanners: the conservative offset is zero and the parser reports no dangling fence.
+
+After truncation, an owned string can keep its prefix and replace the suffix at the returned offset. A rewritten marker replaces three ASCII bytes with three asterisks and either preserves its remainder or discards whitespace. Other lines and LF separators are copied unchanged. `yaml_suffix_fits` proves the sum of line byte lengths never increases, so the replacement fits the existing string capacity. An uncut input still returns the original borrow.
+
+Compared with `cd9203a`, all 16,105 sequences of zero to four lines over the fixtures below matched on the conservative offset and on the fetched-page and README output bytes and ownership. For every byte budget from zero through input length plus one, truncation also matched (307,316 comparisons). To reproduce, join each sequence with LF. Use the empty line, 猫, three hyphens, three dots followed by space and TAB, three and four tildes, three and four backticks, four spaces followed by three backticks, three backticks followed by lang, and CR. The test `truncation_rewrites_only_from_the_last_unclosed_fence` covers a closed block followed by a wider unclosed block after multibyte text.
 
 ## Byte caps and line windows
 
