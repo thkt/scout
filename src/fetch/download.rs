@@ -39,8 +39,7 @@ impl PageFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageFormat {
     Png,
     Jpeg,
@@ -69,17 +68,14 @@ impl ImageFormat {
     }
 
     fn from_signature(head: &[u8]) -> Option<Self> {
-        [Self::Png, Self::Jpeg, Self::Gif, Self::Webp]
-            .into_iter()
-            .find(|format| format.matches_signature(head))
-    }
-
-    fn matches_signature(self, body: &[u8]) -> bool {
-        match self {
-            Self::Png => body.starts_with(b"\x89PNG\r\n\x1a\n"),
-            Self::Jpeg => body.starts_with(b"\xff\xd8\xff"),
-            Self::Gif => body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a"),
-            Self::Webp => body.starts_with(b"RIFF") && body.get(RIFF_FORM_TYPE) == Some(b"WEBP"),
+        match head.first()? {
+            0x89 if head.starts_with(b"\x89PNG\r\n\x1a\n") => Some(Self::Png),
+            0xff if head.starts_with(b"\xff\xd8\xff") => Some(Self::Jpeg),
+            b'G' if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") => Some(Self::Gif),
+            b'R' if head.starts_with(b"RIFF") && head.get(RIFF_FORM_TYPE) == Some(b"WEBP") => {
+                Some(Self::Webp)
+            }
+            _ => None,
         }
     }
 }
@@ -187,7 +183,7 @@ pub(super) async fn download_image(
         FetchError::from,
     )
     .await?;
-    if !format.matches_signature(&bytes) {
+    if ImageFormat::from_signature(&bytes) != Some(format) {
         return Err(FetchError::ImageSignatureMismatch(format.mime()));
     }
     Ok(DownloadedImage {

@@ -26,7 +26,11 @@ pub(in crate::fetch::converter) fn close_self_closed_raw_text_tags(html: &str) -
             out.push('>');
             copied_to = cursor;
         } else {
-            cursor = end_tag_at_or_after(bytes, cursor, tag).unwrap_or(bytes.len());
+            cursor = html[cursor..]
+                .match_indices("</")
+                .map(|(offset, _)| cursor + offset + 2)
+                .find(|&start| raw_text_tag_at(bytes, start) == Some(tag))
+                .unwrap_or(bytes.len());
         }
     }
 
@@ -46,14 +50,6 @@ fn raw_text_tag_at(bytes: &[u8], from: usize) -> Option<&'static str> {
                 bytes[end],
                 b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'>'
             )
-    })
-}
-
-fn end_tag_at_or_after(bytes: &[u8], from: usize, tag: &str) -> Option<usize> {
-    (from..bytes.len().saturating_sub(1)).find(|&index| {
-        bytes[index] == b'<'
-            && bytes[index + 1] == b'/'
-            && raw_text_tag_at(bytes, index + 2) == Some(tag)
     })
 }
 
