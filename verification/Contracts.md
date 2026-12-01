@@ -45,6 +45,18 @@ Let `n` be the source byte length, `B` the budget, and `e` the retained source e
 3. A synthetic close costs exactly one LF, `width` ASCII delimiters, and one LF. It is emitted only after the fit check. CR/LF and tab/space substitutions preserve byte widths and offsets. The retained body therefore fits `B` by `slack_closed_body_fits`. The truncation note counts retained **source** bytes, and is appended outside this budget. `cr_width` and `remaining_cr` formalize the one-character substitution. `prefix_offsets_preserved` lifts byte widths to every prefix of every character list by induction. In the forward Rust loop the next byte has not yet been modified.
 4. `every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close` exercises the actual formatter at every budget of four UTF-8/line-ending fixtures. Parser acceptance of a synthetic close is covered by integration with pulldown-cmark on the test cases. The arithmetic proof assumes the parser's offsets designate the reported fences.
 
+## Slack mention scanning
+
+| From the current cursor | IDs emitted | Text replacement |
+| --- | --- | --- |
+| No `<@`, or no following `>` | Stop | Copy the remaining text |
+| Empty ID, whitespace in ID, or `<` in ID | Skip through the first `>` | Preserve the entire candidate |
+| Valid ID | Emit once, in source order | Prefix `@` to the first nonempty cached name, embedded label, or the ID |
+
+The eager scanner at `6ca9417` and the iterator start at byte zero. Given equal cursors, both choose the first opener and the first subsequent closer, split once at the first pipe, and apply the same ID predicate. Both stop on an incomplete candidate. Otherwise the next cursor is one byte past the ASCII closer, including when the ID is invalid. This strictly advances to a UTF-8 boundary. Induction over candidates gives the same ordered spans. The renderer copies each gap and the final suffix, which also covers input with zero spans.
+
+For a differential check against that revision, compare both the ID iterator and the replacement string with cache entries `U → 名` and `V → ""`. Exhaust lengths 0–7 over `["<", "@", ">", "|", "U", "文", " "]` and lengths 0–5 over `["<@U>", "<@V|v>", "<@Z|>", "<@>", "<@", "<@bad<@U>", "🦀", ">"]`. All 998,249 generated cases matched.
+
 ## Other reproducible contract limits
 
 Two parser comments previously claimed rejection of control characters in general. Both accept an embedded TAB. In a shell supporting ANSI-C quoting, run `scout --json repo-read o/r file --ref $'a\tb' --lines 0` and `scout --json repo-read o/r $'a\tb' --lines 0`. Both reach the later invalid-line-range error. Ref and path validation run before range parsing, so these observations require no network or credentials. The upstream cleanup removed both comments.

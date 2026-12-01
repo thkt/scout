@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::iter::from_fn;
 
 struct MentionSpan<'a> {
     user_id: &'a str,
@@ -7,38 +8,29 @@ struct MentionSpan<'a> {
     end: usize,
 }
 
-fn parse_mentions(text: &str) -> Vec<MentionSpan<'_>> {
-    let mut spans = Vec::new();
-    let mut search_from = 0;
-    while let Some(rel) = text[search_from..].find("<@") {
-        let abs_start = search_from + rel;
-        let after = abs_start + 2;
-        let Some(rel_end) = text[after..].find('>') else {
-            break;
-        };
-        let abs_end = after + rel_end + 1;
-        let inner = &text[after..after + rel_end];
-        let (user_id, label) = match inner.split_once('|') {
-            Some((id, label)) => (id, Some(label).filter(|l| !l.is_empty())),
-            None => (inner, None),
-        };
-        if user_id.is_empty() || user_id.chars().any(|c| c.is_whitespace() || c == '<') {
-            search_from = abs_end;
-            continue;
-        }
-        spans.push(MentionSpan {
+fn parse_mentions(text: &str) -> impl Iterator<Item = MentionSpan<'_>> {
+    let mut cursor = 0;
+    from_fn(move || {
+        let start = cursor + text[cursor..].find("<@")?;
+        let inner_start = start + 2;
+        let close = inner_start + text[inner_start..].find('>')?;
+        cursor = close + 1;
+        let inner = &text[inner_start..close];
+        let (user_id, label) = inner.split_once('|').unwrap_or((inner, ""));
+        Some(MentionSpan {
             user_id,
-            label,
-            start: abs_start,
-            end: abs_end,
-        });
-        search_from = abs_end;
-    }
-    spans
+            label: (!label.is_empty()).then_some(label),
+            start,
+            end: cursor,
+        })
+    })
+    .filter(|span| {
+        !span.user_id.is_empty() && !span.user_id.chars().any(|c| c.is_whitespace() || c == '<')
+    })
 }
 
 pub(in crate::slack) fn mention_ids(text: &str) -> impl Iterator<Item = &str> {
-    parse_mentions(text).into_iter().map(|span| span.user_id)
+    parse_mentions(text).map(|span| span.user_id)
 }
 
 pub(in crate::slack) fn resolved_display_name<'a>(
@@ -52,13 +44,9 @@ pub(in crate::slack) fn resolved_display_name<'a>(
 }
 
 pub(in crate::slack) fn substitute_mentions(text: &str, cache: &HashMap<String, String>) -> String {
-    let spans = parse_mentions(text);
-    if spans.is_empty() {
-        return text.to_owned();
-    }
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    for span in &spans {
+    for span in parse_mentions(text) {
         out.push_str(&text[pos..span.start]);
         out.push('@');
         out.push_str(
