@@ -113,13 +113,13 @@ impl Overview {
             let _ = writeln!(out, "{}\n", escape_md_inline(desc));
         }
         format_metadata_table(repo, &mut out);
-        format_readme_section(self.readme.as_deref(), &mut out);
         format_list(&mut out, "Recent Issues", &self.issues, write_issue);
         format_list(&mut out, "Recent Pull Requests", &self.pulls, write_pull);
         format_list(&mut out, "Recent Releases", &self.releases, write_release);
         if !self.degradation.is_empty() {
             let _ = writeln!(out, "\n> Note: {}.", self.degradation.notes().join(". "));
         }
+        format_readme_section(self.readme.as_deref(), &mut out);
         out
     }
 }

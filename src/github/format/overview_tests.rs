@@ -1,4 +1,5 @@
 use super::*;
+use crate::envelope::DegradedReason;
 use crate::github::types::{LabelInfo, LicenseInfo, UserInfo};
 
 fn sample_repo() -> RepoInfo {
@@ -319,26 +320,62 @@ const CONTAINER_FENCE_PREFIXES: [&str; 6] = [
     "```\ncode\n```\t\nprose\n",
 ];
 
-fn readme_section(output: &str) -> &str {
-    output
-        .split("## README\n\n")
-        .nth(1)
-        .unwrap()
-        .split("\n\n## Recent Issues\n")
-        .next()
-        .unwrap()
-}
-
 fn assert_overview_lists(output: &str, prefix: &str) {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    let headings: Vec<_> = Parser::new(output)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H2,
+                ..
+            }) => Some(output[range].trim_end()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "## Recent Issues",
+            "## Recent Pull Requests",
+            "## Recent Releases",
+            "## README"
+        ],
+        "{prefix:?}"
+    );
     let sections = concat!(
         "\n\n## Recent Issues\n\n- [#1](https://example.com/issue) Issue\n",
         "\n## Recent Pull Requests\n\n- [#2](https://example.com/pull) Pull\n",
         "\n## Recent Releases\n\n- [v1](https://example.com/release) — —\n\n",
     );
     assert!(
-        output.ends_with(sections),
-        "incorrect overview lists after README: {prefix:?}\n{output}"
+        output.contains(sections),
+        "incorrect overview lists before README: {prefix:?}\n{output}"
     );
+}
+
+#[test]
+fn truncated_html_comment_leaves_list_headings_visible() {
+    let mut report = overview_with_lists();
+    report.readme = Some(format!("<!--\n{}\n-->\n", "x".repeat(MAX_README_BYTES)));
+    let output = report.markdown();
+    assert!(output.contains("(truncated: showing"));
+    assert_overview_lists(&output, "truncated HTML comment");
+}
+
+#[test]
+fn partial_overview_puts_the_note_before_the_readme() {
+    let mut report = overview_with_lists();
+    report.issues.clear();
+    report.degradation.push(
+        "Could not fetch issues".into(),
+        DegradedReason::IssuesFetchFailed,
+    );
+    report.readme = Some("<!-- open comment".into());
+    let output = report.markdown();
+    let (before_readme, body) = output.split_once("## README\n\n").unwrap();
+    assert!(before_readme.contains("> Note: Could not fetch issues."));
+    assert_eq!(body.trim_end(), "<!-- open comment");
 }
 
 #[test]
@@ -365,7 +402,8 @@ fn container_fences_keep_the_readme_separate_from_lists() {
                 output.matches("(truncated: showing").count(),
                 usize::from(truncated)
             );
-            let section = readme_section(&output);
+            let (_, section) = output.split_once("## README\n\n").unwrap();
+            let section = section.strip_suffix("\n\n").unwrap();
             assert_eq!(
                 if truncated {
                     section
@@ -388,7 +426,7 @@ fn truncated_fences_keep_overview_sections_independent() {
     report.readme = Some(invalid_fence_syntax_still_gets_the_whole_body_yaml_defense.into());
     let output = report.markdown();
     assert!(output.contains("```\n***\n```"));
-    assert!(output.contains("*** tail\n\n## Recent Issues\n"));
+    assert!(output.ends_with("*** tail\n\n"));
     for (opening, decoy, closing) in [
         ("```rust", "~~~", "```"),
         ("~~~~rust", "~~~", "~~~~"),
@@ -405,8 +443,8 @@ fn truncated_fences_keep_overview_sections_independent() {
         assert!(shown > 0 && shown <= MAX_README_BYTES);
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
         assert!(
-            output.contains(&format!(")\n{closing}\n\n## Recent Issues\n")),
-            "README must close before issues: {opening:?}"
+            output.ends_with(&format!(")\n{closing}\n\n")),
+            "README must close its fence: {opening:?}"
         );
         assert_overview_lists(&output, opening);
     }
