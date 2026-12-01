@@ -64,6 +64,26 @@ fn empty_report_keeps_the_sanitized_heading_and_marks_no_results() {
 }
 
 #[test]
+fn generic_type_names_stay_visible_in_research_headings_and_sources() {
+    use pulldown_cmark::{Event, Parser};
+
+    let mut report = report("Vec<T> vs Vec<U>", vec![]);
+    report
+        .search
+        .sources
+        .push(make_source("https://example.org", "Using Vec<T>"));
+    let markdown = report.render(Provider::Brave).0;
+    let visible: String = Parser::new(&markdown)
+        .filter_map(|event| match event {
+            Event::Text(text) => Some(text.into_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(visible.contains("Research: Vec<T> vs Vec<U>"), "{visible}");
+    assert!(visible.contains("Using Vec<T>"), "{visible}");
+}
+
+#[test]
 fn non_http_source_url_is_rendered_as_inert_text() {
     let mut report = report("q", vec![]);
     report

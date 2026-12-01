@@ -42,28 +42,32 @@ theorem cut_prefers_complete (rev : List UInt8) (next : Option UInt8) :
 -- Model the link formatter's explicit escape alphabet. The surrounding
 -- CommonMark parser also recognizes other inline syntax; delimiter roundtrip
 -- here makes no claim about arbitrary Markdown parsing.
-def mark (pipe : Bool) (b : UInt8) :=
-  [92, 91, 93, 40, 41].contains b || (pipe && b == 124)
+def mark (inlineText reference : Bool) (b : UInt8) :=
+  [92, 91, 93, 40, 41].contains b || (reference && b == 38) || (inlineText && (b == 124 || b == 60))
 
 def foldLine (b : UInt8) : UInt8 := if b = 10 ∨ b = 13 then 32 else b
 
-def escaped (pipe : Bool) (b : UInt8) := if mark pipe b then [92, b] else [foldLine b]
+-- Tag each byte with the result of the reference lookahead. Decoding works
+-- for any such tags, including when adjacent ampersands have different tags.
+def escaped (inlineText : Bool) (item : UInt8 × Bool) :=
+  if mark inlineText item.2 item.1 then [92, item.1] else [foldLine item.1]
 
 def readEscapes : List UInt8 → List UInt8
   | 92 :: x :: rest => x :: readEscapes rest
   | x :: rest => x :: readEscapes rest
   | [] => []
 
-theorem read_escaped (pipe : Bool) (xs : List UInt8) :
-    readEscapes (xs.flatMap (escaped pipe)) = xs.map foldLine := by
+theorem read_escaped (inlineText : Bool) (xs : List (UInt8 × Bool)) :
+    readEscapes (xs.flatMap (escaped inlineText)) = xs.map (fun item => foldLine item.1) := by
   induction xs with
   | nil => rfl
-  | cons b bs ih =>
-    by_cases h : mark pipe b = true
-    · have nlf : b ≠ 10 := by rintro rfl; cases pipe <;> simp [mark] at h
-      have ncr : b ≠ 13 := by rintro rfl; cases pipe <;> simp [mark] at h
+  | cons item bs ih =>
+    obtain ⟨b, reference⟩ := item
+    by_cases h : mark inlineText reference b = true
+    · have nlf : b ≠ 10 := by rintro rfl; cases inlineText <;> cases reference <;> simp [mark] at h
+      have ncr : b ≠ 13 := by rintro rfl; cases inlineText <;> cases reference <;> simp [mark] at h
       simp [escaped, h, readEscapes, ih, foldLine, nlf, ncr]
-    · have nback : b ≠ 92 := by rintro rfl; cases pipe <;> simp [mark] at h
+    · have nback : b ≠ 92 := by rintro rfl; cases inlineText <;> cases reference <;> simp [mark] at h
       have single : foldLine b ≠ 92 := by unfold foldLine; split <;> simp_all
       simp [escaped, h, readEscapes, single, ih]
 

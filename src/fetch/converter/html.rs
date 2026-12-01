@@ -8,7 +8,9 @@ use html5ever::tendril::TendrilSink;
 use html5ever::tree_builder::TreeBuilderOpts;
 use html5ever::{ParseOpts, parse_document};
 
-use crate::markdown::{backtick_runs, escape_md_inline, fence_delimiter};
+use crate::markdown::{
+    backtick_runs, escape_md_inline, fence_delimiter, starts_character_reference,
+};
 
 pub(super) fn convert(source: &str) -> String {
     let source = xhtml::close_self_closed_raw_text_tags(source);
@@ -265,11 +267,11 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
         return if empty {
             String::new()
         } else {
-            let inert = escape_md_inline(&href)
+            let inert = href
                 .replace('<', "%3C")
                 .replace('>', "%3E")
                 .replace('`', "%60");
-            format!("{label} ({inert}){trailing}")
+            format!("{label} ({}){trailing}", escape_md_inline(&inert))
         };
     }
     let title = if empty {
@@ -305,6 +307,7 @@ fn normalize_title(node: NodeRef<'_>) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .replace('\\', "\\\\")
+        .replace('&', "\\&")
         .replace('"', "\\\"");
     format!(" \"{escaped}\"")
 }
@@ -312,6 +315,7 @@ fn normalize_title(node: NodeRef<'_>) -> String {
 fn destination(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
+        .replace('&', "\\&")
         .replace('(', "\\(")
         .replace(')', "\\)")
         .replace('<', "%3C")
@@ -411,7 +415,8 @@ fn escape_text(text: &str) -> String {
                 .chars()
                 .next()
                 .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-        if matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']')
+        if (ch == '&' && starts_character_reference(&text[offset + 1..]))
+            || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']')
             || html
             || (ordered > indent
                 && offset == ordered

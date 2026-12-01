@@ -22,22 +22,25 @@ pub(crate) fn escape_md_inline(s: &str) -> String {
     escape_md_link(s, true)
 }
 
-fn escape_md_link(s: &str, escape_pipe: bool) -> String {
+pub(crate) fn starts_character_reference(after_amp: &str) -> bool {
+    let name = after_amp.strip_prefix('#').unwrap_or(after_amp);
+    let suffix = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    suffix.len() < name.len() && suffix.starts_with(';')
+}
+
+fn escape_md_link(s: &str, inline: bool) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '\\' | '[' | ']' | '(' | ')') || (escape_pipe && c == '|') {
+    for (offset, c) in s.char_indices() {
+        let reference = c == '&' && starts_character_reference(&s[offset + 1..]);
+        if reference
+            || matches!(c, '\\' | '[' | ']' | '(' | ')')
+            || (inline && matches!(c, '|' | '<'))
+        {
             out.push('\\');
         }
         out.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
     }
     out
-}
-
-pub(crate) fn sanitize_heading(s: &str) -> Cow<'_, str> {
-    if !s.contains(['\n', '\r']) {
-        return Cow::Borrowed(s);
-    }
-    Cow::Owned(s.replace(['\n', '\r'], " "))
 }
 
 pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
@@ -317,7 +320,7 @@ mod tests {
     #[test]
     fn escapes_link_delimiters_in_text_and_destinations() {
         for (source, expected) in [
-            ("normal text", "normal text"),
+            ("plain & ordinary ?x=1&y=2", "plain & ordinary ?x=1&y=2"),
             ("a[b]c(d)e", r"a\[b\]c\(d\)e"),
             ("a\n## h", "a ## h"),
             ("line1\nline2", "line1 line2"),
@@ -329,17 +332,6 @@ mod tests {
         }
         assert_eq!(escape_md_inline("col1 | col2"), r"col1 \| col2");
         assert_eq!(md_link("x|y", "http://e/a|b"), r"[x\|y](http://e/a|b)");
-    }
-
-    #[test]
-    fn sanitize_heading_replaces_newlines() {
-        assert_eq!(sanitize_heading("line1\nline2\rline3"), "line1 line2 line3");
-        assert_eq!(sanitize_heading("no newlines"), "no newlines");
-    }
-
-    #[test]
-    fn sanitize_heading_borrows_when_no_newline() {
-        assert_matches!(sanitize_heading("plain heading"), Cow::Borrowed(_));
     }
 
     #[test]
@@ -432,7 +424,7 @@ mod tests {
         );
         assert_eq!(
             md_link("x", "data:text/html,<script>"),
-            "x (data:text/html,<script>)"
+            r"x (data:text/html,\<script>)"
         );
     }
 
@@ -448,7 +440,15 @@ mod tests {
     #[test]
     fn md_link_escapes_text() {
         assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
-        for suffix in [r"a\[b]", r"a\]", r"a\\]", r"a\(b)", r"猫\"] {
+        for suffix in [
+            "?symbol=&copy;",
+            "?literal=&#38;",
+            r"a\[b]",
+            r"a\]",
+            r"a\\]",
+            r"a\(b)",
+            r"猫\",
+        ] {
             let url = format!("https://example.org/{suffix}");
             let output = md_link(suffix, &url);
             let mut targets = Vec::new();
