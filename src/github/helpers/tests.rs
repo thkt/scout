@@ -152,6 +152,7 @@ fn numbered_range_and_total() {
     let content = "a\nb\nc\nd\ne";
     for (start, end, expected) in [
         (2, Some(4), "    2\tb\n    3\tc\n    4\td"),
+        (0, Some(1), "    1\ta"),
         (3, None, "    3\tc\n    4\td\n    5\te"),
         (2, Some(2), "    2\tb"),
         (5, Some(99), "    5\te"),

@@ -77,7 +77,7 @@ async fn diagnostic_snippet_of_a_close_delimited_body_stops_at_the_limit() {
 }
 
 #[tokio::test]
-async fn diagnostic_snippet_of_a_body_shorter_than_the_limit_is_whole() {
+async fn diagnostic_snippet_returns_exact_prefix_at_each_limit() {
     let Some(server) = try_spawn_mock_server("body_limit::snippet_short").await else {
         return;
     };
@@ -86,16 +86,14 @@ async fn diagnostic_snippet_of_a_body_shorter_than_the_limit_is_whole() {
         .mount(&server)
         .await;
 
-    let response = test_client()
-        .get(server.uri())
-        .send()
-        .await
-        .expect("request");
-    let body = read_body_snippet(response, 1024)
-        .await
-        .expect("snippet read");
-
-    assert_eq!(body, b"nope");
+    for (limit, expected) in [(0, &b""[..]), (2, b"no"), (4, b"nope"), (1024, b"nope")] {
+        let response = test_client()
+            .get(server.uri())
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(read_body_snippet(response, limit).await.unwrap(), expected);
+    }
 }
 
 #[tokio::test]

@@ -9,12 +9,12 @@ async fn read_body_snippet(
 ) -> Result<Vec<u8>, reqwest::Error> {
     let mut body = Vec::new();
     while body.len() < limit {
-        match response.chunk().await? {
-            Some(chunk) => body.extend_from_slice(&chunk),
-            None => break,
-        }
+        let Some(chunk) = response.chunk().await? else {
+            break;
+        };
+        let take = chunk.len().min(limit - body.len());
+        body.extend_from_slice(&chunk[..take]);
     }
-    body.truncate(limit);
     Ok(body)
 }
 
@@ -42,7 +42,7 @@ pub(crate) async fn read_body_capped<E>(
 }
 
 pub(crate) async fn read_rest_capped<E>(
-    response: reqwest::Response,
+    mut response: reqwest::Response,
     mut body: Vec<u8>,
     content_length: Option<u64>,
     cap: usize,
@@ -55,12 +55,11 @@ pub(crate) async fn read_rest_capped<E>(
     }
     let capacity = declared.unwrap_or(UNDECLARED_LENGTH_INITIAL_CAPACITY);
     body.reserve(capacity.saturating_sub(body.len()));
-    let mut stream = response;
-    while let Some(chunk) = stream.chunk().await.map_err(&network)? {
-        body.extend_from_slice(&chunk);
-        if body.len() > cap {
+    while let Some(chunk) = response.chunk().await.map_err(&network)? {
+        if chunk.len() > cap - body.len() {
             return Err(too_large());
         }
+        body.extend_from_slice(&chunk);
     }
     Ok(body)
 }
