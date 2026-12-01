@@ -2,7 +2,7 @@
 
 This audit follows all six CLI entry points on the working tree based on `bdecbf2`, including Slack, images, and optional browser rendering. The Lean file models discrete decisions, lengths and loop transitions. The mapping below is a source review. Rust, its dependencies, and the OS have not been translated into Lean. A test name denotes executable evidence for particular inputs.
 
-The proof file contains 39 named theorems and five concrete examples. The original audit runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
+The proof file contains 45 named theorems and five concrete examples. The original audit runs executed 538 cases with default features and 568 with all features including ignored cases. Both runs had zero skips. Before the interrupt fix, the late-subscriber assertion failed under paused Tokio time.
 
 Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`. Run the Rust suites with `SCOUT_NETWORK_TESTS=1 cargo nextest run --locked` and again with `--all-features --run-ignored all`. The latter requires a supported browser.
 
@@ -35,6 +35,33 @@ Run the proofs with `lean +leanprover/lean4:v4.36.0 verification/Contracts.lean`
 | Candidates | The candidate loop starts with a fixed cell budget and uses checked subtraction before each eligible distance computation. A failed subtraction returns no candidates. `dp_budget` proves conservation of the remaining budget over every admitted sequence. Stable sorting preserves source order among ties, then `take(top_n)` bounds output count. This bounds DP cells evaluated inside the recurrence, not total allocated bytes. |
 | Signals | Once the interrupt branch is selected, cancellation must be observable by both existing and later subscribers. The previous sender lost the update with zero receivers. The regression test starts with the builder's sender-only state, drives SIGINT and subscribes afterwards. `sticky_interrupt` proves persistence across receiver counts given the `send_replace` operation and the absence of subsequent resets. Simultaneous readiness does not imply signal priority in the unbiased select. |
 | CI and release | The CI job requests loopback tests and builds both feature configurations. The release job depends on the build job and validates a version before publication. Workflow order supplies prerequisites; it does not establish that a remote runner ran this checkout, that artifacts exist, or that publication succeeded. |
+
+## XHTML raw-text preprocessing
+
+| Input at or after cursor | Next scan position | Output action |
+| --- | --- | --- |
+| No literal less-than sign remains | Stop | Finish with the uncommitted suffix |
+| Less-than sign, unrecognized name or boundary | After the less-than sign | Leave source pending |
+| Recognized name, missing unquoted closing angle bracket | Stop | Leave all remaining bytes unchanged |
+| Recognized start tag ending in a slash immediately before the unquoted closing bracket | After that bracket | Copy the pending prefix before the slash and emit an explicit closing tag with the canonical lowercase name |
+| Other recognized start tag | At the next matching raw-text end-tag prefix, or EOF | Leave the entire skipped span pending |
+
+The lookup accepts seven ASCII names case-insensitively. A longer name is excluded by the delimiter test. Inside a recognized start tag, single and double quotes mask angle brackets until the same quote appears. A rewrite consumes a positive number of bytes. Consequently zero copied bytes means exactly zero edits, and the borrowed/owned result can be selected by the committed offset alone (`xhtml_owned_iff`). An empty output buffer allocates on its first write.
+
+For a UTF-8 input, every new slice starts at zero, EOF, an ASCII less-than sign, or just after an ASCII delimiter. A closing-tag search begins after the start tag and never goes backwards. Each continuing transition strictly reduces remaining bytes (`xhtml_cursor_progress`). `first_lt_after_prefix` and `first_lt_absent` cover both outcomes of skipping directly to the next literal less-than sign. Inductively both scanners choose the same candidate, append the same pending bytes on edits, and copy the same suffix on exit. The preprocessor can also rewrite text inside an HTML comment: `<!-- <STYLE/> -->` becomes `<!-- <STYLE></style> -->` before DOM parsing.
+
+The differential run against `e75f107` compared both bytes and Cow variants for all 204,205 concatenations of zero to four tokens from this alphabet: `猫`, `<`, `<script`, `<STYLE`, `<title`, `<scriptlet`, `>`, `/>`, `</script>`, `</style`, `<textarea/>`, `<iframe/>`, `<noscript/>`, `<template/>`, form feed, equals followed by a single quote, equals followed by a double quote, single quote, double quote, slash, and space. The Rust suppression tests cover multiple edits, UTF-8 gaps, quoted brackets and an incomplete final tag.
+
+## Shared network error classification
+
+| First matching condition | Error kind | Inspect nested causes? |
+| --- | --- | --- |
+| Timeout | Timeout | No explicit decode-cause scan |
+| Connection failure | Temporary failure | No explicit decode-cause scan |
+| Decode error with an I/O cause | Temporary failure | Stop at the first I/O cause |
+| Other error | Unknown | Only decode errors start the scan |
+
+Brave, Slack, GitHub and the general fetcher use this classifier for reqwest errors. The old transient predicate rechecked timeout after the caller had excluded it. `network_classification_agrees` compares the old and new decisions for all sixteen combinations of the flags, including overlaps. `decode_io_iff` proves first-match search succeeds precisely when a finite source chain contains an I/O cause. These results assume stable reqwest predicates and a finite source chain. Retry execution also depends on the configured budget. The loopback tests distinguish a dropped response body from malformed JSON: both can fail during decoding, but only the former fixture yields a temporary failure.
 
 ## Report fences and YAML marker rewriting
 

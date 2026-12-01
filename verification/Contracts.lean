@@ -29,6 +29,65 @@ theorem slack_closed_body_fits (budget endPos width : Nat)
     (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
     endPos + 1 + width + 1 ≤ budget := by omega
 
+-- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
+-- ends at positive byte offset n+1. The old Option<String> tracks any edit.
+def copiedThrough (initial : Nat) : List (Option Nat) → Nat
+  | [] => initial
+  | e :: rest => copiedThrough (e.elim initial (· + 1)) rest
+
+theorem xhtml_owned_iff (events : List (Option Nat)) (initial : Nat) :
+    copiedThrough initial events ≠ 0 ↔ initial ≠ 0 ∨ ∃ k, some k ∈ events := by
+  induction events generalizing initial with
+  | nil => simp [copiedThrough]
+  | cons e rest ih => cases e <;> simp [copiedThrough, ih]
+
+-- A byte-wise search visits exactly the prefix skipped by str::find('<').
+def firstLt : List UInt8 → Option Nat
+  | [] => none
+  | b :: rest => if b == 60 then some 0 else (firstLt rest).map (· + 1)
+
+theorem first_lt_after_prefix (pre tail : List UInt8) (clear : 60 ∉ pre) :
+    firstLt (pre ++ 60 :: tail) = some pre.length := by
+  induction pre with
+  | nil => simp [firstLt]
+  | cons b bs ih =>
+    have hb : b ≠ 60 := fun h => clear (by simp [h])
+    have hbs : 60 ∉ bs := fun h => clear (List.mem_cons_of_mem _ h)
+    simp [firstLt, hb, ih hbs]
+
+theorem first_lt_absent (bytes : List UInt8) : firstLt bytes = none ↔ 60 ∉ bytes := by
+  induction bytes with
+  | nil => simp [firstLt]
+  | cons b rest ih =>
+    by_cases h : b = 60
+    · simp [h, firstLt]
+    · simp [firstLt, h, Ne.symm h, ih]
+
+-- pos + skipped identifies an ASCII '<'. For an ordinary recognized tag, the
+-- closing-tag search resumes at or beyond the byte following the start tag.
+theorem xhtml_cursor_progress (pos skipped next size : Nat)
+    (found : pos + skipped < size) (advanced : pos + skipped + 1 ≤ next) (bound : next ≤ size) :
+    next ≤ size ∧ size - next < size - pos := by omega
+
+-- An error-source chain records whether each cause downcasts to std::io::Error.
+def ioCause : List Bool → Bool
+  | [] => false
+  | head :: tail => if head then true else ioCause tail
+
+theorem decode_io_iff (causes : List Bool) : ioCause causes = true ↔ true ∈ causes := by
+  induction causes with
+  | nil => simp [ioCause]
+  | cons c cs ih => cases c <;> simp [ioCause, ih]
+
+inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
+
+theorem network_classification_agrees (timeout connect decode io : Bool) :
+    (if timeout then NetworkKind.timeout else if connect || timeout || (decode && io)
+      then .temporary else .unknown) =
+    (if timeout then .timeout else if connect then .temporary else if decode && io
+      then .temporary else .unknown) := by
+  cases timeout <;> cases connect <;> cases decode <;> cases io <;> decide
+
 -- retry_with_rate_limit. The last attempt returns its own result.
 def attempts (again : Nat → Bool) : Nat → Nat
   | 0 => 1

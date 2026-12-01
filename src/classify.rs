@@ -1,5 +1,7 @@
+use std::error::Error as _;
+use std::io;
+
 use crate::envelope::ErrorCode;
-use crate::retry::is_transient_network;
 
 const HINT_RETRY_DELAY: &str = "Retry after a short delay";
 const HINT_CHECK_NETWORK: &str = "Check your network connection";
@@ -55,8 +57,17 @@ impl Classification {
         if e.is_timeout() {
             return Self::timeout_retry();
         }
-        if is_transient_network(e) {
+        if e.is_connect() {
             return Self::transient_network();
+        }
+        if e.is_decode() {
+            let mut source = e.source();
+            while let Some(cause) = source {
+                if cause.is::<io::Error>() {
+                    return Self::transient_network();
+                }
+                source = cause.source();
+            }
         }
         Self::new(ErrorCode::Unknown)
     }

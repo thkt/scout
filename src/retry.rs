@@ -1,11 +1,8 @@
-use std::error::Error as _;
 use std::fmt;
 use std::future::Future;
-use std::io;
 use std::ops::RangeTo;
 use std::time::{Duration, UNIX_EPOCH};
 
-use reqwest::Error;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::time::sleep;
 use tracing::warn;
@@ -22,24 +19,6 @@ fn jittered_backoff(attempt: u32, sample: impl FnOnce(RangeTo<u64>) -> u64) -> u
     let base = INITIAL_BACKOFF_MS.saturating_mul(2u64.saturating_pow(attempt));
     let half = base / 2;
     half + sample(..half)
-}
-
-pub(crate) fn is_transient_network(e: &Error) -> bool {
-    e.is_connect() || e.is_timeout() || is_transient_decode(e)
-}
-
-fn is_transient_decode(e: &Error) -> bool {
-    if !e.is_decode() {
-        return false;
-    }
-    let mut src = e.source();
-    while let Some(cur) = src {
-        if cur.downcast_ref::<io::Error>().is_some() {
-            return true;
-        }
-        src = cur.source();
-    }
-    false
 }
 
 impl Classification {

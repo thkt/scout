@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::Extraction;
 use super::html::xhtml::close_self_closed_raw_text_tags;
 use super::test_helpers::{assert_bodies, convert};
@@ -61,6 +63,13 @@ fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
 
 #[test]
 fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
+    let rewritten = close_self_closed_raw_text_tags("猫<STYLE/>犬<script q='>'/>末");
+    assert!(matches!(rewritten, Cow::Owned(_)));
+    assert_eq!(rewritten, "猫<STYLE></style>犬<script q='>'></script>末");
+    let untouched = "猫<script>inner<style/></script>犬<style title='>";
+    assert!(
+        matches!(close_self_closed_raw_text_tags(untouched), Cow::Borrowed(s) if s == untouched)
+    );
     assert_eq!(
         close_self_closed_raw_text_tags("<scriptlet a=\"b\" />x"),
         "<scriptlet a=\"b\" />x",

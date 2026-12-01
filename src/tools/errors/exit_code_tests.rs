@@ -120,7 +120,6 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
 
 #[tokio::test]
 async fn refused_connection_is_a_retryable_fetch_error() {
-    use crate::retry::is_transient_network;
     use crate::test_support::connection_refused_error;
 
     let Some(reqwest_err) = connection_refused_error("fetch_error_http_connection_refused").await
@@ -129,7 +128,7 @@ async fn refused_connection_is_a_retryable_fetch_error() {
     };
 
     assert!(
-        is_transient_network(&reqwest_err),
+        reqwest_err.is_connect(),
         "expected transient network error, got: {reqwest_err}"
     );
 
@@ -153,7 +152,6 @@ async fn refused_connection_is_a_retryable_fetch_error() {
 )]
 #[tokio::test]
 async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
-    use crate::retry::is_transient_network;
     use crate::test_support::try_spawn_mock_server;
     use wiremock::matchers::method;
     use wiremock::{Mock, ResponseTemplate};
@@ -175,7 +173,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
             .json::<serde_json::Value>()
             .await
             .unwrap_err();
-        assert!(!err.is_timeout() && !is_transient_network(&err));
+        assert!(err.is_decode() && !err.is_timeout() && !err.is_connect());
         err
     };
     check_errors(

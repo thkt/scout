@@ -6,42 +6,35 @@ pub(super) const RAW_TEXT_TAGS: [&str; 7] = [
 
 pub(in crate::fetch::converter) fn close_self_closed_raw_text_tags(html: &str) -> Cow<'_, str> {
     let bytes = html.as_bytes();
-    let mut rewritten: Option<String> = None;
+    let mut out = String::new();
     let mut copied_to = 0;
     let mut cursor = 0;
 
-    while cursor < bytes.len() {
-        if bytes[cursor] != b'<' {
-            cursor += 1;
-            continue;
-        }
-        let Some(tag) = raw_text_tag_at(bytes, cursor + 1) else {
-            cursor += 1;
+    while let Some(next) = html[cursor..].find('<') {
+        cursor += next + 1;
+        let Some(tag) = raw_text_tag_at(bytes, cursor) else {
             continue;
         };
-        let Some(tag_end) = start_tag_end(bytes, cursor + 1 + tag.len()) else {
+        let Some(tag_end) = start_tag_end(bytes, cursor + tag.len()) else {
             break;
         };
+        cursor = tag_end + 1;
         if bytes[tag_end - 1] == b'/' {
-            let out = rewritten.get_or_insert_with(String::new);
             out.push_str(&html[copied_to..tag_end - 1]);
             out.push_str("></");
             out.push_str(tag);
             out.push('>');
-            copied_to = tag_end + 1;
-            cursor = tag_end + 1;
-            continue;
+            copied_to = cursor;
+        } else {
+            cursor = end_tag_at_or_after(bytes, cursor, tag).unwrap_or(bytes.len());
         }
-        cursor = end_tag_at_or_after(bytes, tag_end + 1, tag).unwrap_or(bytes.len());
     }
 
-    match rewritten {
-        Some(mut out) => {
-            out.push_str(&html[copied_to..]);
-            Cow::Owned(out)
-        }
-        None => Cow::Borrowed(html),
+    if copied_to == 0 {
+        return Cow::Borrowed(html);
     }
+    out.push_str(&html[copied_to..]);
+    Cow::Owned(out)
 }
 
 fn raw_text_tag_at(bytes: &[u8], from: usize) -> Option<&'static str> {

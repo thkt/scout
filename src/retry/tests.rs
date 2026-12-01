@@ -6,6 +6,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::clock::FixedClock;
+use crate::envelope::ErrorCode;
 use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, spawn_mid_stream_drop_server, try_spawn_mock_server,
@@ -123,8 +124,9 @@ async fn body_dropped_mid_stream_is_a_transient_network_failure() {
     let result: Result<serde_json::Value, _> = resp.json().await;
     let err = result.expect_err("mid-stream drop must fail body decode");
 
-    assert!(
-        is_transient_network(&err),
+    assert_eq!(
+        Classification::from_reqwest(&err).kind,
+        ErrorCode::TempFailure,
         "mid-stream drop must classify as transient (is_body={}, is_decode={}, is_connect={}, is_timeout={}): {err}",
         err.is_body(),
         err.is_decode(),
@@ -154,8 +156,9 @@ async fn malformed_json_body_is_not_a_transient_network_failure() {
     let result: Result<serde_json::Value, _> = resp.json().await;
     let err = result.expect_err("malformed JSON must fail body decode");
 
-    assert!(
-        !is_transient_network(&err),
+    assert_eq!(
+        Classification::from_reqwest(&err).kind,
+        ErrorCode::Unknown,
         "schema fail must not classify as transient (is_decode={}): {err}",
         err.is_decode()
     );
