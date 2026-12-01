@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self, Write};
 
 use globset::Glob;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -148,8 +148,8 @@ pub(crate) fn parse_line_range(range: &str) -> Result<(usize, Option<usize>), Gi
 }
 
 pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) -> (usize, String) {
-    let lines: Vec<&str> = content.lines().collect();
-    let total = lines.len();
+    let lines = content.lines();
+    let total = lines.clone().count();
     let start_idx = start.saturating_sub(1);
     if start_idx >= total {
         return (
@@ -157,14 +157,12 @@ pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) 
             format!("(file has {total} lines, requested start at {start})"),
         );
     }
-    let end_idx = end.unwrap_or(total).clamp(start_idx, total);
     let width = total.to_string().len().max(5);
-    let numbered = lines[start_idx..end_idx]
-        .iter()
-        .enumerate()
-        .map(|(i, line)| format!("{:>width$}\t{}", start_idx + i + 1, line))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut numbered = String::new();
+    for (i, line) in lines.take(end.unwrap_or(total)).enumerate().skip(start_idx) {
+        let separator = if i == start_idx { "" } else { "\n" };
+        let _ = write!(numbered, "{separator}{:>width$}\t{line}", i + 1);
+    }
     (total, numbered)
 }
 

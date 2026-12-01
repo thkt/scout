@@ -69,10 +69,29 @@ theorem repo_slice (start stop total : Nat) (hs : 1 ≤ start)
     (hin : start ≤ total) (ordered : start ≤ stop) :
     start - 1 < min stop total ∧ min stop total ≤ total := by omega
 
+-- Ordered line selection agrees even for inverted or out-of-file endpoints.
+theorem repo_window (xs : List α) (skip stop : Nat) :
+    (xs.take stop).drop skip = xs.extract skip (max skip (min stop xs.length)) := by
+  simp only [List.drop_take, List.extract_eq_take_drop, List.take_eq_take_iff, List.length_drop]
+  omega
+
+theorem repo_window_count (xs : List α) (skip stop : Nat) :
+    ((xs.take stop).drop skip).length = min stop xs.length - skip := by simp
+
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob
 theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔
     b = true ∧ p = true ∧ g = true := by cases b <;> cases p <;> cases g <;> decide
+
+-- Repeated stable filters preserve occurrence order, including equal entries.
+theorem tree_order (xs : List α) (blob path glob : α → Bool) :
+    List.Sublist (((xs.filter blob).filter path).filter glob) xs :=
+  List.filter_sublist.trans (List.filter_sublist.trans List.filter_sublist)
+
+-- Applies to the ranked outcomes after sorting and to section failures in processing order.
+theorem outcome_order (xs : List α) (succeeded : α → Bool) :
+    List.Sublist (xs.filter succeeded) xs ∧ List.Sublist (xs.filter (! succeeded ·)) xs :=
+  ⟨List.filter_sublist, List.filter_sublist⟩
 
 -- repo-overview: a list section records one note/reason for a failed query.
 theorem failed_sections (flags : List Bool) :
@@ -85,6 +104,19 @@ theorem accepted_chunk_bounded {cap used chunk next : Nat}
     (h : acceptChunk cap used chunk = some next) : next ≤ cap := by
   unfold acceptChunk at h
   split at h <;> simp_all
+
+-- A checked head makes subtraction exact. The guard tests the chunk before copying it.
+theorem chunk_room (cap used chunk : Nat) (bounded : used ≤ cap) :
+    chunk ≤ cap - used ↔ used + chunk ≤ cap := by omega
+
+theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length ≤ cap) :
+    body ++ chunk.take (cap - body.length) = (body ++ chunk).take cap := by
+  rw [List.take_append, List.take_of_length_le bounded]
+
+-- A post-copy check can reject an oversized accumulator. UTF-8 loss replacement
+-- can also expand a one-byte diagnostic (U+FFFD is three bytes).
+example : 3 + 2 > 4 ∧ acceptChunk 4 3 2 = none := by decide
+example : '�'.utf8Size > 1 := by decide
 
 -- Bounded page iteration: MoreWithoutCursor terminates even on the last page.
 inductive PageAction | done | missing | cap | next deriving DecidableEq
