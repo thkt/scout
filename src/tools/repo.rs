@@ -80,11 +80,9 @@ impl Scout {
                 let mut err =
                     ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
                 if self.not_found_candidates {
-                    let candidates =
-                        collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await;
-                    if !candidates.is_empty() {
-                        err = err.with_candidates(candidates);
-                    }
+                    err = err.with_candidates(
+                        collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await,
+                    );
                 }
                 return Err(err);
             }

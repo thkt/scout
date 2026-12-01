@@ -244,6 +244,32 @@ fn only_readme_headings_shift_and_the_truncation_note_is_no_heading() {
 }
 
 #[test]
+fn readme_code_and_following_heading_survive_decoy_fences() {
+    for marker in ["~~~", "````"] {
+        for decoy in [
+            format!("{marker}text"),
+            format!("    {marker}"),
+            marker[1..].to_owned(),
+            if marker.starts_with('~') {
+                "```"
+            } else {
+                "~~~"
+            }
+            .to_owned(),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let block = [marker, &decoy, "# sample", "---", marker].join(newline);
+                let output = overview_with_readme(&format!("{block}{newline}# Outside"));
+                assert!(
+                    output.contains(&format!("{block}{newline}### Outside")),
+                    "{output}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
     let padding = make_readme_bytes(MAX_README_BYTES + 1_000);
     for (body, kept, truncated) in [

@@ -6,40 +6,34 @@ use crate::markdown::{dangling_report_fence, track_fence, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
+    rewrite_markers(body, |_, _| true)
+}
+
+fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
-    for (i, line) in body.split('\n').enumerate() {
-        if i > 0 {
+    let mut offset = 0;
+    for line in body.split('\n') {
+        if offset > 0 {
             out.push('\n');
         }
-        append_marker_rewritten(&mut out, line);
+        if rewrite(offset, line)
+            && let Some(rest) = yaml_marker_rest(line)
+        {
+            out.push_str("***");
+            if !rest.trim_matches([' ', '\t', '\r']).is_empty() {
+                out.push_str(rest);
+            }
+        } else {
+            out.push_str(line);
+        }
+        offset += line.len() + 1;
     }
     out
 }
 
-fn append_marker_rewritten(out: &mut String, line: &str) {
-    match yaml_marker_rest(line) {
-        Some(rest) if rest.trim_matches([' ', '\t', '\r']).is_empty() => out.push_str("***"),
-        Some(rest) => {
-            out.push_str("***");
-            out.push_str(rest);
-        }
-        None => out.push_str(line),
-    }
-}
-
 pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut fence: Option<(char, usize)> = None;
-    for (i, line) in body.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        if track_fence(&mut fence, line) {
-            out.push_str(line);
-        } else {
-            append_marker_rewritten(&mut out, line);
-        }
-    }
+    let mut fence = None;
+    let out = rewrite_markers(body, |_, line| !track_fence(&mut fence, line));
     if fence.is_some() {
         return neutralize_yaml_markers(body);
     }
@@ -78,22 +72,11 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     if fetched && rewrite_from.is_none() {
         return Cow::Borrowed(body);
     }
-    let mut out = String::with_capacity(body.len() + 8);
     let mut fence = None;
-    let mut offset = 0;
-    for (i, line) in body.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        if rewrite_from.is_some_and(|start| offset >= start)
+    let mut out = rewrite_markers(body, |offset, line| {
+        rewrite_from.is_some_and(|start| offset >= start)
             || (!fetched && !track_fence(&mut fence, line))
-        {
-            append_marker_rewritten(&mut out, line);
-        } else {
-            out.push_str(line);
-        }
-        offset += line.len() + 1;
-    }
+    });
     if let Some((_, marker, width)) = actual {
         if !out.ends_with('\n') {
             out.push('\n');
