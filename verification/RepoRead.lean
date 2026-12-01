@@ -55,3 +55,23 @@ theorem candidate_tree_bound (entries : List α) (isBlob readable : α → Bool)
   Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..) bounded)
 
 end Scout.RepoRead
+
+namespace Scout.RepoOverview
+
+-- After decoding, only the empty text suppresses the README section.
+def visibleReadme (decoded : Except ε String) : Except ε (Option String) :=
+  decoded.map fun text => if text = "" then none else some text
+
+theorem readme_absent_iff (decoded : Except ε String) :
+    visibleReadme decoded = .ok none ↔ decoded = .ok "" := by
+  cases decoded with
+  | error e => simp [visibleReadme, Except.map]
+  | ok text => by_cases empty : text = "" <;> simp [visibleReadme, Except.map, empty]
+
+theorem readme_view_preserves_decoded (decoded : Except ε String) :
+    (visibleReadme decoded).map (fun text => text.getD "") = decoded := by
+  cases decoded with
+  | error e => rfl
+  | ok text => by_cases empty : text = "" <;> simp [visibleReadme, Except.map, empty]
+
+end Scout.RepoOverview

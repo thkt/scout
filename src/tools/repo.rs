@@ -229,7 +229,6 @@ async fn fetch_readme(
         }
     };
     let encoded = match github.file_body(repo, entry).await {
-        Ok(body) if body.is_empty() => return None,
         Ok(body) => body,
         Err(e) => {
             warn!(%e, "failed to fetch README blob");
@@ -240,7 +239,7 @@ async fn fetch_readme(
         }
     };
     match github::decode_content(&encoded, None) {
-        Ok(result) => Some(result.text),
+        Ok(result) => (!result.text.is_empty()).then_some(result.text),
         Err(e) => {
             warn!(%e, "failed to decode README");
             failed(
@@ -516,26 +515,35 @@ mod tests {
         let body = |content| {
             ResponseTemplate::new(200).set_body_json(json!({"sha":"readme","content":content}))
         };
-        for (entry, blob, expected) in [
+        let decode_failure = Some(("README could not be decoded", "README_DECODE_FAILED"));
+        for (entry, blob, text, expected) in [
             (
                 body(None),
                 Some(ResponseTemplate::new(422)),
+                None,
                 Some(("README could not be fetched", "README_BLOB_FETCH_FAILED")),
             ),
-            (
-                body(Some("%%%")),
-                None,
-                Some(("README could not be decoded", "README_DECODE_FAILED")),
-            ),
-            (body(Some("")), Some(body(Some(""))), None),
+            (body(Some("%%%")), None, None, decode_failure),
+            (body(Some("//7/")), None, None, decode_failure), // incomplete UTF-16LE code unit
+            (body(Some("")), Some(body(Some(""))), None, None),
+            (body(Some("77u/")), None, None, None), // UTF-8 BOM only
+            (body(Some("\n")), None, None, None),   // Base64 wrapping around an empty body
+            (body(Some("IA==")), None, Some(" "), None),
         ] {
             let lists = array::from_fn(|_| ResponseTemplate::new(200).set_body_json(json!([])));
             let Some(output) = run_overview(entry, blob, lists).await else {
                 return;
             };
-            assert!(!output.markdown().contains("## README"));
+            assert_eq!(output.markdown().contains("## README"), text.is_some());
+            if let Some(text) = text {
+                assert!(
+                    output
+                        .markdown()
+                        .ends_with(&format!("## README\n\n{text}\n\n"))
+                );
+            }
             let wire = serde_json::to_value(output.into_envelope()).unwrap();
-            assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
+            assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
             assert_eq!(wire["degraded"], expected.is_some());
             if let Some((note, reason)) = expected {
                 assert_eq!(wire["notes"], json!([note]));
