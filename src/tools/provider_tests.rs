@@ -371,10 +371,9 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             let envelope = serde_json::to_value(output.into_envelope()).unwrap();
             assert_eq!(envelope["degraded"], true);
             assert_eq!(envelope["degraded_reasons"], json!([reason]));
-            assert_eq!(
-                envelope["notes"].as_array().unwrap().last(),
-                Some(&json!(note))
-            );
+            let notes = envelope["notes"].as_array().unwrap();
+            assert_eq!(notes.len(), 1, "each degradation reason has one note");
+            assert!(notes[0].as_str().unwrap().contains(&note));
             pages.verify().await;
         }
     }

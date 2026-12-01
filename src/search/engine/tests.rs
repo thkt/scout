@@ -109,8 +109,7 @@ fn decode_uncertain_page_gets_one_inline_note_and_one_degraded_reason() {
         assert_eq!(
             notes,
             [
-                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled.",
-                "Search provider: Brave"
+                "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled. (Search provider: Brave)"
             ]
         );
     }
