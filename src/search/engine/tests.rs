@@ -329,6 +329,36 @@ fn truncated_fences_keep_research_sections_independent() {
 }
 
 #[test]
+fn closing_fence_tabs_leave_sources_visible_and_fetched_page_data_intact() {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    let body = "~~~\ncode\tline\t\n~~~\t";
+    let report = report(
+        "q",
+        vec![plain_text_result(body, "https://example.com".into(), false)],
+    );
+    let text = report.render(Provider::Brave).0;
+    assert!(
+        Parser::new(&text).into_offset_iter().any(|(event, range)| {
+            matches!(
+                event,
+                Event::Start(Tag::Heading {
+                    level: HeadingLevel::H2,
+                    ..
+                })
+            ) && text[range].trim_end() == "## Sources"
+        }),
+        "{text}"
+    );
+    assert!(text.contains("~~~\ncode\tline\t\n~~~ \n"));
+    let data = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        data["fetched_pages"][0]["markdown"],
+        format!("---\n---\n\n{body}")
+    );
+}
+
+#[test]
 fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
     let text = report(
         "test",

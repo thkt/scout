@@ -94,43 +94,64 @@ pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool
     }
 }
 
-pub(crate) fn dangling_report_fence(body: &str) -> Option<(usize, char, usize)> {
-    observe_report_fences(body, |_| {})
+#[derive(Default)]
+pub(crate) struct ReportFences {
+    closing_tabs: Vec<Range<usize>>,
+    pub(crate) dangling: Option<(usize, char, usize)>,
 }
 
-pub(crate) fn observe_report_fences(
-    body: &str,
-    mut on_close: impl FnMut(Range<usize>),
-) -> Option<(usize, char, usize)> {
-    let parsed = report_parser_input(body);
-    let mut depth = 0;
-    for (event, range) in Parser::new(&parsed).into_offset_iter() {
-        match event {
-            Event::Start(tag) => {
-                if depth == 0 && matches!(tag, Tag::CodeBlock(CodeBlockKind::Fenced(_))) {
+impl ReportFences {
+    pub(crate) fn observe(body: &str) -> Self {
+        let parsed = report_parser_input(body);
+        let mut fences = Self::default();
+        let mut depth = 0;
+        for (event, range) in Parser::new(&parsed).into_offset_iter() {
+            match event {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
+                    depth += 1;
                     let block = &parsed[range.clone()];
-                    let (marker, width) = fence_marker(block)?;
+                    let Some((marker, width)) = fence_marker(block) else {
+                        break;
+                    };
                     let closing_line = block
                         .split_once('\n')
                         .and_then(|(_, rest)| rest.lines().last())
                         .filter(|line| closes_fence(line, (marker, width)));
-                    if let Some(line) = closing_line {
-                        let end = range.end
-                            - usize::from(block.ends_with('\n'))
-                            - usize::from(block.ends_with("\r\n"));
-                        on_close(end - line.len()..end);
-                    } else {
-                        let line_start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                        return Some((line_start, marker, width));
+                    let Some(line) = closing_line else {
+                        let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
+                        fences.dangling = Some((start, marker, width));
+                        break;
+                    };
+                    let end = range.end
+                        - usize::from(block.ends_with('\n'))
+                        - usize::from(block.ends_with("\r\n"));
+                    let close = end - line.len()..end;
+                    if body[close.clone()].contains('\t') {
+                        fences.closing_tabs.push(close);
                     }
                 }
-                depth += 1;
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
             }
-            Event::End(_) => depth -= 1,
-            _ => {}
         }
+        fences
     }
-    None
+
+    pub(crate) fn normalize_closing_tabs<'a>(&self, body: Cow<'a, str>) -> Cow<'a, str> {
+        if self.closing_tabs.is_empty() {
+            return body;
+        }
+        let mut bytes = body.into_owned().into_bytes();
+        for close in &self.closing_tabs {
+            for byte in &mut bytes[close.clone()] {
+                if *byte == b'\t' {
+                    *byte = b' ';
+                }
+            }
+        }
+        Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
+    }
 }
 
 pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
@@ -263,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn report_body_preserves_body_and_adds_only_a_valid_close() {
+    fn fetched_body_repairs_dangling_fences_and_normalizes_closing_tabs() {
         for (body, expected) in [
             ("plain", "plain"),
             ("```", "```\n```"),
@@ -280,10 +301,10 @@ mod tests {
             ("\t~~~\ncode", "\t~~~\ncode"),
             ("\u{a0}```\ncode", "\u{a0}```\ncode"),
             ("```bad`info\ncode", "```bad`info\ncode"),
-            ("   ~~~~\ncode\n ~~~~~\t", "   ~~~~\ncode\n ~~~~~\t"),
+            ("   ~~~~\ncode\n ~~~~~\t", "   ~~~~\ncode\n ~~~~~ "),
             ("```\r\ncode\r\n```\r\n", "```\r\ncode\r\n```\r\n"),
             ("```\rcode\r```", "```\rcode\r```"),
-            ("```\ncode\n```\t\nprose", "```\ncode\n```\t\nprose"),
+            ("```\ncode\n```\t\nprose", "```\ncode\n``` \nprose"),
         ] {
             assert_eq!(
                 finish_report_body(body, ReportBody::Fetched),

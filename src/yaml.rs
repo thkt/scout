@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::iter::repeat_n;
 
-use crate::markdown::{dangling_report_fence, track_fence, truncate_with_note};
+use crate::markdown::{ReportFences, track_fence, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
@@ -65,23 +65,27 @@ pub(crate) enum ReportBody {
 }
 
 pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
-    let actual = dangling_report_fence(body);
+    let fences = ReportFences::observe(body);
     let conservative = conservative_dangling_start(body);
     let fetched = matches!(kind, ReportBody::Fetched);
     let rewrite_from = conservative
         .map(|start| if fetched { start } else { 0 })
         .into_iter()
-        .chain(actual.map(|(start, _, _)| start))
+        .chain(fences.dangling.map(|(start, _, _)| start))
         .min();
-    if fetched && rewrite_from.is_none() {
-        return Cow::Borrowed(body);
+    let mut body = Cow::Borrowed(body);
+    if fetched {
+        body = fences.normalize_closing_tabs(body);
+        if rewrite_from.is_none() {
+            return body;
+        }
     }
     let mut fence = None;
-    let mut out = rewrite_markers(body, |offset, line| {
+    let mut out = rewrite_markers(&body, |offset, line| {
         rewrite_from.is_some_and(|start| offset >= start)
             || (!fetched && !track_fence(&mut fence, line))
     });
-    if let Some((_, marker, width)) = actual {
+    if let Some((_, marker, width)) = fences.dangling {
         if !out.ends_with('\n') {
             out.push('\n');
         }
