@@ -12,7 +12,7 @@ use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
 use crate::search::Lang;
-use crate::search::SearchResult;
+use crate::search::{SearchResult, is_search_url_line};
 use crate::secret_source::SecretLookupError;
 
 const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
@@ -128,7 +128,7 @@ impl ParallelClient {
         Ok(response
             .results
             .into_iter()
-            .filter(|result| !result.url.contains(['\r', '\n']))
+            .filter(|result| is_search_url_line(&result.url))
             .map(|result| SearchResult {
                 url: result.url,
                 title: result.title.unwrap_or_default(),

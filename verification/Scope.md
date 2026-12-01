@@ -4,7 +4,7 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 
 | Route and modules | Observable contract | Evidence and boundary |
 | --- | --- | --- |
-| search · brave, tools/query | Brave results with CR or LF in the URL are discarded. The Markdown payload joins the remaining URLs in response order. JSON retains the same source records. | `search_lines_roundtrip` recovers the same nonempty list, including duplicates, when every URL is LF-free. The theorem precedes stdout framing. Mock Brave responses exercise the emitted URL lines and JSON sources for mixed and fully discarded results ([#642](https://github.com/thkt/scout/issues/642)). |
+| search · brave, parallel, tools/query | Search results from either provider with an empty URL or a URL containing CR or LF are discarded. The Markdown payload joins the remaining URLs in response order. JSON retains the same source records. | `search_lines_roundtrip` recovers the same nonempty list, including duplicates, after filtering, before stdout framing. Mock Brave responses exercise the emitted URL lines and JSON sources for mixed and fully discarded results ([#642](https://github.com/thkt/scout/issues/642)). |
 | research · search/engine, tools/query | Fetch at most the requested prefix, partition outcomes by success, and retain rank within both groups. Distinguish lookup failure from zero results. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. The concurrency tests exercise five active requests, refill, and out-of-order completion. The model assumes each selected request produces an outcome. |
 | fetch · fetch/download, extractor, converter, charset, body_limit | Enforce the byte cap before appending, render at most once, and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
 | fetch --output · tools/save | A successful save creates a new file with the received image bytes. An existing file survives. Cancellation observed before the save prevents creation. | `saved_verbatim_iff`, `existing_file_preserved`, `interrupted_image_fetch_writes_no_file`. The file model assumes a single writer. A failed cleanup can leave a partial file. |
@@ -17,7 +17,7 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 
 | Modules | Checked behavior | Boundary |
 | --- | --- | --- |
-| main, lib, cli, envelope, signals, tools/input, errors, config, builder | One stdin consumer; stdin over 1 MiB is rejected before command processing; interrupt notification stays set; exit classification, JSON envelopes and stdout framing have Rust tests. | `stdin_bound`, `sticky_interrupt`, `transport_exit_contract`. Rust stdin boundary tests check full input at 1 MiB, rejection above it with at most one probe byte, and stopping before search processing ([#614](https://github.com/thkt/scout/issues/614)); `stdin_bound` only models consumer count. Clap, OS signals, write failures and process scheduling have no end-to-end proof. |
+| main, lib, cli, envelope, signals, tools/input, errors, config, builder | One stdin consumer; stdin over 1 MiB is rejected before command processing; interrupt notification stays set; exit classification, JSON envelopes and stdout framing have Rust tests. | `stdin_bound`, `sticky_interrupt`, `transport_exit_contract`. Rust stdin boundary tests check full input at 1 MiB, rejection above it with at most one probe byte, and stopping before search processing ([#614](https://github.com/thkt/scout/issues/614)); `stdin_bound` only models consumer count. `stdin_probe_exact` covers the byte probe on completed reads. Clap, OS signals, write failures and process scheduling have no end-to-end proof. |
 | classify, retry, clock, secret_source, redacted | Retry only eligible outcomes with remaining budget; credential resolution obeys environment precedence. | `retry_reaches`, `retry_budget`, `expired_hint`; secret-source tests use injected commands and clocks. No live credential-store or wall-clock guarantee. |
 | fetch/ssrf, cdp, agent_search, rendering_heuristics | Direct and proxy egress have different resolution boundaries. The browser path bounds pending checks and uses loader/frame events. | `pending_checks`, `dial_budget`, `loader_matches` and loopback/browser fixtures. These local properties do not certify network isolation, remote hosts or browser behavior. |
 | markdown, yaml, fetch/converter/html | Copy gaps between heading edits, bound marker repair, and preserve parser byte offsets across line-ending normalization. | `heading_gap_preserved`, `closes_fence_iff`, `yaml_suffix_fits`, `prefix_offsets_preserved`. HTML conversion, YAML neutralization and final Markdown reparsing have fixture coverage, not a grammar-wide equivalence proof. |
@@ -32,3 +32,59 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | Setext heading with an explicit hard break | Preserve its source. For example, `a␠␠\nb\n---` keeps level two even with an offset of two. A single ATX line cannot encode that break using its original Markdown spelling. |
 
 The parser supplies heading ranges. The conservative YAML scan has a separate purpose and accepts additional apparent openers. Once open, a fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean close theorem starts after whitespace separation; Rust regression cases cover the separation itself.
+
+## Extracted article rendering heuristic
+
+For `is_thin_extract`, raw fallback immediately counts as thin. Other
+extractions start outside a tag and scan Rust Unicode scalar values in order.
+Each cell gives the next state and whether this scalar counts.
+
+| Current state | `<` | `>` | Unicode whitespace | Other scalar |
+| --- | --- | --- | --- | --- |
+| Outside | Inside, skip | Outside, count | Outside, skip | Outside, count |
+| Inside | Inside, skip | Outside, skip | Inside, skip | Inside, skip |
+
+The 50th counted scalar ends the scan with a non-thin result. Earlier EOF
+means thin. `ExtractText.nth_agrees` proves that selecting the threshold
+element agrees with the old early-exit counter for every finite classified
+input and every positive threshold. `ExtractText.thin_iff` characterizes the
+result including the raw fallback. Rust tests exercise the actual scalar
+classification. The separate pre-extraction body scan has different whitespace
+and script handling.
+
+A quoted attribute can contain `>`. For example, an otherwise empty
+`<i title=">…"></i>` with 50 letters in place of the ellipsis reaches the
+threshold because the first `>` leaves the scanner outside. This limits what
+the heuristic establishes about text a reader would see.
+
+## Contracts across command boundaries
+
+The claims below extend the route inventory above. “Returned page” and
+“completed request” are inputs to these proofs. A counterexample describes
+a possible input, without estimating how often a provider sends it.
+
+| Route | Property checked in Lean | Connection to Rust |
+| --- | --- | --- |
+| All commands · stdin | `stdin_probe_exact` accepts exactly the original bytes through the cap and rejects every longer finite input, including cap + 1. At most one extra byte is read. | `read_args` applies `Read::take` before UTF-8 decoding or trimming. The counting-reader tests cover the actual cap; a stalled or failed read takes a separate path. |
+| All commands · success JSON | `degraded_wire_agrees` proves that the flag is set and the reasons field is present exactly when at least one degradation was pushed. | Uses the append-only construction of `Degradation` and Serde's empty-vector omission rule. |
+| Service clients | `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and when fallback determines the result. `retry_wait_bounded` bounds each admitted sleep at 300 seconds, including provider hints. | The credential input has already been trimmed and validated. The bound concerns the requested delay; OS scheduling and request duration are outside it. |
+| search | `search_retains_in_order` preserves the order of the accepted rows. `search_lines_roundtrip` now derives the LF-free precondition from that guard. `retained_urls_nonempty` rules out empty URL rows. | The mock Brave test exercises `emit_success` with only an empty URL and with empty URLs surrounding a valid result. It checks the same filtered sources in JSON and stdout. |
+| research | `research_restores_order` establishes the missing step between unordered completion and the success/failure partitions. Every sorted permutation of the completed rank/payload pairs equals the expected order when ranks identify occurrences uniquely. | `enumerate` assigns ranks before launch. The sort must return a sorted permutation; URLs and payloads may repeat. The existing five-slot concurrency test drives out-of-order completions. |
+| fetch · image output | `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. The later download limit is a separate check. |
+| fetch · browser command | `unrelated_replies_preserve` shows that any sequence of other IDs/sessions preserves the stored successful reply. `command_returns_iff` characterizes release of that reply. | In `Connection::command`, both pending collections must be empty. Processing a message can still fail, as exercised by `interception_failure_is_not_hidden_by_a_ready_command_reply`. The gate proves no deadline or eventual delivery. |
+| fetch · Slack | `slack_first_payload` proves first occurrence wins for each present timestamp, for any prior seen set. `slack_untimed` proves every untimed payload survives, in order. | Covers the fetched pages together, before selecting the target. `slack_lookup_once` applies the same first-occurrence rule to authors and mentions: the capped list can go directly to concurrent lookups. `timestamp_dedup_keeps_first_payload_and_each_untimed_message` exercises both properties through rendered thread output. |
+| repo-tree → repo-read | `tree_rows_collision` and `listed_path_unreadable` refute unique recovery from fenced rows and universal reuse of a listed path. | Two size-less blobs with paths `["a\nb","c"]` and `["a","b\nc"]` give identical full Markdown, including the count. `RepoPath::parse` rejects the LF in the first path. Structured tree entries preserve the distinction. |
+| repo-read · decoding | `encoding_intent_ambiguous` refutes universal recovery of intended text from bytes alone. | The same bytes `C2 A3` decode to `£` under UTF-8 and `Â£` under Windows-1252. Both explicit decodes succeed in `decoding_priority_and_metadata`. Numbered line rendering also discards the distinction between `a\r\nb\r\n` and `a\nb`. |
+| repo-overview | `overview_first_page` bounds ordinary issues by the size of the first mixed page. The adjacent witness has five PRs followed by five ordinary issues and returns zero issues. | Assumes the API respects the requested page size. A mocked first page of five PRs produced an empty issue list with one request. The README documents that no replacement page is fetched. |
+
+`unseen_suffix_ambiguous` gives a precise limit to completeness claims.
+A consumer observing only the first *n* rows gets the same input from a list
+of length *n* and from that list with one more row. No reconstruction function
+of that page alone can return both originals. Additional requests or trustworthy
+out-of-band information change the premise.
+
+These results leave external-service completeness, byte-to-intended-text
+inference, arbitrary HTML/Markdown parser behavior, OS failure and scheduling,
+and the correspondence of all Rust paths to the Lean models outside a whole-program
+proof. The byte and path collisions above specifically rule out inferring the
+original structured values from the corresponding Markdown output alone.

@@ -79,6 +79,11 @@ theorem xhtml_cursor_progress (pos skipped next size : Nat)
     (found : pos + skipped < size) (advanced : pos + skipped + 1 ≤ next) (bound : next ≤ size) :
     next ≤ size ∧ size - next < size - pos := by omega
 
+-- After recognizing a closing "</", the old scanner resumed its next
+-- '<' search at '/'. Starting just beyond '/' reaches the same candidate.
+theorem xhtml_after_closing_slash (tail : List UInt8) :
+    firstLt (47 :: tail) = (firstLt tail).map (· + 1) := rfl
+
 -- Classification::from_reqwest follows a finite Error::source chain. Each
 -- element records whether the cause downcasts to std::io::Error.
 def ioCause : List Bool → Bool
@@ -547,19 +552,30 @@ theorem blob_request_iff (size : Option Nat) :
     needsBlob size = true ↔ size = none ∨ size = some 0 := by
   cases size <;> simp [needsBlob]
 
--- After filtering, search preserves result order and duplicates. A missing Brave web object yields no results.
-def searchResults (web : Option (List α)) : List α := web.getD []
--- The Markdown payload before stdout framing is a newline join of URL bytes.
--- Upstream JSON accepts arbitrary strings; LF-free rows are a real assumption.
-theorem search_lines_roundtrip (urls : List (List UInt8)) (nonempty : urls ≠ [])
-    (clean : ∀ url ∈ urls, 10 ∉ url) :
-    (([10] : List UInt8).intercalate (searchResults (some urls))).splitOn 10 = urls :=
-  List.splitOn_intercalate 10 clean nonempty
-example : searchResults (α := Nat) none = searchResults (some []) := rfl
+-- Both providers discard empty URLs and filter CR/LF before search or research consumes the rows.
+-- A missing Brave web object is modeled by none; Parallel supplies a list.
+def cleanUrl (u : List UInt8) := !(u.isEmpty || u.contains 13 || u.contains 10)
+def searchResults (web : Option (List (List UInt8))) := (web.getD []).filter cleanUrl
+
+example : searchResults none = searchResults (some []) := rfl
+
+theorem search_retains_in_order (web) :
+    Selection cleanUrl (web.getD []) (searchResults web) := filter_selection _ _
+
+theorem search_lines_roundtrip (web) (nonempty : searchResults web ≠ []) :
+    (([10] : List UInt8).intercalate (searchResults web)).splitOn 10 = searchResults web := by
+  apply List.splitOn_intercalate 10 _ nonempty
+  intro url h
+  have clean := (List.mem_filter.mp h).2
+  simpa [cleanUrl] using (show url.contains 10 = false from by
+    simp_all [cleanUrl])
+
+theorem retained_urls_nonempty (web) : [] ∉ searchResults web := by
+  simp [searchResults, cleanUrl]
 
 -- normalization is one input character to one output character. The byte
--- widths also agree, so every following source offset remains usable. The forward
--- loop in normalize_lone_cr reads the next byte before it has been changed.
+-- widths also agree, so every following source offset remains usable. Each replacement
+-- uses an offset and a lookahead byte from the original string.
 def normalizeCR (c : Char) (next : Option Char) : Char :=
   if c = '\r' ∧ next ≠ some '\n' then '\n' else c
 
@@ -681,6 +697,19 @@ example : saveFile none [1, 2] [1] true false false false = (false, some [1]) :=
 def imageFirst (fmt : Fin 4) : Nat := [0x89, 0xff, 0x47, 0x52][fmt.val]!
 theorem unique_image_prefix : ∀ a b : Fin 4, imageFirst a = imageFirst b → a = b := by decide
 
+-- from_signature checks the complete signature after dispatch on byte zero.
+-- Once a format matches, comparing it to the declared format replaces running
+-- the declared format's matcher. If no format matches, all declarations fail.
+theorem image_declared_agrees (first : Nat) (valid : Fin 4 → Prop)
+    (firstByte : ∀ f, valid f → imageFirst f = first)
+    (actual declared : Fin 4) (found : valid actual) :
+    valid declared ↔ actual = declared := by
+  constructor
+  · intro h
+    exact unique_image_prefix actual declared ((firstByte actual found).trans (firstByte declared h).symm)
+  · rintro rfl
+    exact found
+
 -- A paused request arriving at capacity waits for one pending check before
 -- inserting its own. No other branch can push a pending check.
 theorem pending_checks (n cap : Nat) (positive : 0 < cap) (bounded : n ≤ cap) :
@@ -689,5 +718,254 @@ theorem pending_checks (n cap : Nat) (positive : 0 < cap) (bounded : n ≤ cap) 
 
 -- GitHub reset and HTTP-date Retry-After use the same saturating difference.
 theorem expired_hint (target now : Nat) : target - now = 0 ↔ target ≤ now := by omega
+
+-- is_thin_extract consumes Rust char values. Classify '<' and '>' first,
+-- then use char::is_whitespace. This scanner has no HTML parser or entity state.
+namespace ExtractText
+inductive Symbol where
+  | lt | gt | space | other
+  deriving DecidableEq
+
+-- Each entry gives (inside tag after this scalar, emit this scalar).
+def step : Bool → Symbol → Bool × Bool
+  | _, .lt => (true, false)
+  | inside, .gt => (false, !inside)
+  | inside, .space => (inside, false)
+  | inside, .other => (inside, !inside)
+
+def emitted (inside : Bool) : List Symbol → List Symbol
+  | [] => []
+  | x :: xs =>
+    let (next, keep) := step inside x
+    if keep then x :: emitted next xs else emitted next xs
+
+-- Previous loop, with k+1 characters still needed. The counter advanced
+-- only on the emitting branch and returned immediately at the threshold.
+def oldThin (inside : Bool) (k : Nat) : List Symbol → Bool
+  | [] => true
+  | x :: xs =>
+    let (next, keep) := step inside x
+    if keep then
+      match k with
+      | 0 => false
+      | k' + 1 => oldThin next k' xs
+    else oldThin next k xs
+
+-- nth(k).is_none() in the new scanner. For every suffix and initial scan
+-- state it agrees with the early return, including at the exact threshold.
+theorem nth_agrees (xs : List Symbol) (inside : Bool) (k : Nat) :
+    oldThin inside k xs = ((emitted inside xs)[k]?).isNone := by
+  induction xs generalizing inside k with
+  | nil => simp [oldThin, emitted]
+  | cons x xs ih =>
+    cases inside <;> cases x <;> cases k <;> simp [oldThin, emitted, step, ih]
+
+theorem thin_iff (rawFallback : Bool) (xs : List Symbol) :
+    (rawFallback || ((emitted false xs)[49]?).isNone) = true ↔
+      rawFallback = true ∨ (emitted false xs).length < 50 := by
+  simp [Option.isNone_iff_eq_none, Nat.lt_succ_iff]
+
+-- The ASCII tag delimiters alone cannot identify HTML-visible text.
+-- This empty element is already non-thin. Its attribute contains the only
+-- letters after the first '>'. Space is the only whitespace in this witness.
+example :
+    let html := "<i title=\" >" ++ String.ofList (List.replicate 50 'x') ++ "\"></i>"
+    let xs := html.toList.map fun c => match c with
+      | '<' => Symbol.lt | '>' => .gt | ' ' => .space | _ => .other
+    oldThin false 49 xs = false := by decide
+
+end ExtractText
+
+-- Successful finite read_to_end through Read::take(cap+1), before UTF-8
+-- validation and whitespace trimming. The oversized branch precedes decoding.
+def stdinProbe (cap : Nat) (bytes : List UInt8) :=
+  let probe := bytes.take (cap + 1)
+  if probe.length > cap then none else some probe
+
+theorem stdin_probe_exact (cap : Nat) (bytes : List UInt8) :
+    stdinProbe cap bytes = (if bytes.length ≤ cap then some bytes else none) ∧
+    (bytes.take (cap+1)).length ≤ cap+1 := by
+  by_cases h : bytes.length ≤ cap
+  · simp [stdinProbe, h, List.take_of_length_le (by omega : bytes.length ≤ cap+1)] <;> omega
+  · simp [stdinProbe, h, Nat.min_eq_left (by omega : cap+1 ≤ bytes.length)]
+
+-- Source ranks come from enumerate; each completed future keeps its own rank.
+-- sort_unstable_by_key supplies a sorted permutation. No sort stability is needed.
+theorem research_restores_order (expected actual : List (Nat × α))
+    (same : actual.Perm expected)
+    (sorted : actual.Pairwise (fun a b => a.1 ≤ b.1))
+    (ranked : expected.Pairwise (fun a b => a.1 ≤ b.1))
+    (unique : ∀ a ∈ expected, ∀ b ∈ expected, a.1 = b.1 → a = b) :
+    actual = expected :=
+  same.eq_of_pairwise (fun a b ha hb ab ba =>
+    unique a (same.subset ha) b hb (Nat.le_antisymm ab ba)) sorted ranked
+
+-- Slack conversations.replies, across all received pages. Missing timestamps
+-- are kept on every occurrence; known timestamps identify the first payload.
+def slackKeep (seen : List Nat) : List (Option Nat × α) → List (Option Nat × α)
+  | [] => []
+  | (none, v) :: xs => (none, v) :: slackKeep seen xs
+  | (some t, v) :: xs =>
+      if t ∈ seen then slackKeep seen xs else (some t, v) :: slackKeep (t :: seen) xs
+
+theorem slack_first_payload (xs : List (Option Nat × α)) (t : Nat) (seen : List Nat) :
+    (slackKeep seen xs).filter (fun x => x.1 == some t) =
+      (if t ∈ seen then [] else (xs.filter (fun x => x.1 == some t)).take 1) := by
+  induction xs generalizing seen with
+  | nil => simp [slackKeep]
+  | cons x xs ih =>
+    obtain ⟨key, v⟩ := x
+    cases key with
+    | none => simp [slackKeep, ih]
+    | some k =>
+      by_cases same : k = t <;> by_cases known : k ∈ seen <;>
+        simp_all [slackKeep, Ne.symm]
+
+-- The authors-then-mentions scan uses the same seen.insert step, with
+-- every ID present. Truncating its result cannot schedule a second lookup.
+theorem slack_lookup_once (ids : List Nat) (id cap : Nat) :
+    let selected := slackKeep [] (ids.map (fun k => (some k, ())))
+    (((selected.take cap).filter (fun x => x.1 == some id)).length) ≤ 1 := by
+  dsimp only
+  apply Nat.le_trans ((List.take_sublist cap _).filter _).length_le
+  rw [slack_first_payload]
+  exact List.length_take_le 1 _
+
+theorem slack_untimed (xs : List (Option Nat × α)) (seen : List Nat) :
+    (slackKeep seen xs).filter (fun x => x.1.isNone) = xs.filter (fun x => x.1.isNone) := by
+  induction xs generalizing seen with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨key, v⟩ := x
+    cases key with
+    | none => simp [slackKeep, ih]
+    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, h, ih]
+
+-- repo-overview asks for one mixed issues page, then drops pull requests.
+-- True denotes an ordinary issue. Even five available issues need not appear.
+theorem overview_first_page (rows : List Bool) (n : Nat) :
+    ((rows.take n).filter id).length ≤ min n rows.length := by
+  simpa using List.length_filter_le (p := id) (l := rows.take n)
+
+example : let rows := List.replicate 5 false ++ List.replicate 5 true
+          (rows.take 5).filter id = [] ∧ ((rows.filter id).take 5).length = 5 := by decide
+
+-- A consumer that sees only the first n entries cannot reconstruct the
+-- rest of a remote list. Keep all observed metadata fixed. This applies when
+-- no independent length, continuation data, or later entries are available.
+theorem unseen_suffix_ambiguous (page : List α) (extra : α) (recover : List α → List α) :
+    ¬ (recover (page.take page.length) = page ∧
+       recover ((page ++ [extra]).take page.length) = page ++ [extra]) := by
+  simp only [List.take_length, List.take_left]
+  rintro ⟨a, b⟩
+  have impossible := congrArg List.length (a.symm.trans b)
+  simp at impossible
+
+-- repo-tree emits raw paths in its fenced block. Size-less entries append LF.
+-- Two lists with the same file count and different paths can produce identical bytes.
+def treePathRows (paths : List (List UInt8)) := paths.flatMap (· ++ [10])
+theorem tree_rows_collision :
+    treePathRows [[97,10,98],[99]] = treePathRows [[97],[98,10,99]] := by decide
+
+-- RepoPath::parse rejects before get_contents. TreeEntry::path is a plain
+-- string from the response and never passes through this positional parser.
+def readablePath (path : String) : Bool :=
+  let chars := path.toList
+  !(chars.isEmpty || chars.head? == some '/' || chars.contains (Char.ofNat 0) ||
+    chars.contains '\n' || chars.contains '\r' || (chars.splitOn '/').contains ['.', '.'])
+
+theorem listed_path_unreadable : let path := "a\nb"
+    treePathRows [path.toUTF8.data.toList] = [97,10,98,10] ∧ readablePath path = false := by decide
+
+-- Generic MIME sniffing appends entire reqwest chunks until 12 bytes or EOF.
+-- The later read_rest_capped receives the full head and the untouched tail.
+def sniffHead (head : List UInt8) (chunks : List (List UInt8)) :
+    List UInt8 × List (List UInt8) :=
+  match chunks with
+  | [] => (head, [])
+  | next :: rest => if head.length < 12 then sniffHead (head ++ next) rest
+                    else (head, next :: rest)
+
+theorem sniff_conserves_bytes (head : List UInt8) (chunks : List (List UInt8)) :
+    (sniffHead head chunks).1 ++ (sniffHead head chunks).2.flatten = head ++ chunks.flatten := by
+  induction chunks generalizing head with
+  | nil => simp [sniffHead]
+  | cons x xs ih =>
+    by_cases h : head.length < 12 <;> simp [sniffHead, h, ih]
+
+theorem sniff_overshoot (extra : Nat) :
+    (sniffHead [] [List.replicate (12 + extra) 0]).1.length = 12 + extra := by
+  simp [sniffHead]
+
+-- Shared retry gate. Retry-After is seconds, jitter/backoff is milliseconds.
+def delayMs (eligible : Bool) (hint : Option Nat) (jitter : Nat) : Option Nat :=
+  if !eligible then none else match hint with
+    | some s => if s ≤ 300 then some (1000*s) else none
+    | none => some (min jitter 300000)
+
+theorem retry_wait_bounded (eligible hint jitter ms) (h : delayMs eligible hint jitter = some ms) :
+    ms ≤ 300000 := by
+  cases eligible <;> cases hint <;> simp_all [delayMs] <;> omega
+
+-- decode_content: C2 A3 is valid under both explicit labels. Rust tests of
+-- encoding_rs supply the two decoded strings. A byte-only selector cannot
+-- always recover which of these texts the author intended.
+theorem encoding_intent_ambiguous (decode : List UInt8 → String) :
+    ¬ (decode [0xc2, 0xa3] = "£" ∧ decode [0xc2, 0xa3] = "Â£") := by
+  rintro ⟨a, b⟩
+  exact (by decide : "£" ≠ "Â£") (a.symm.trans b)
+
+-- Connection::command on the success path. A matching reply can be stored
+-- while work is pending. Other IDs and sessions cannot replace it. Receive,
+-- process, a matching error and deserialization may independently fail.
+structure CommandReply where
+  id : Nat
+  session : Option Nat
+  value : Nat
+
+def acceptReply (id : Nat) (session : Option Nat) (saved : Option Nat) (r : CommandReply) :=
+  if r.id = id ∧ r.session = session then some r.value else saved
+
+theorem unrelated_replies_preserve (id session saved) (rs : List CommandReply)
+    (foreign : ∀ r ∈ rs, ¬ (r.id = id ∧ r.session = session)) :
+    rs.foldl (acceptReply id session) saved = saved := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    have miss := foreign r (by simp)
+    simp only [List.foldl_cons, acceptReply, miss, ↓reduceIte]
+    exact ih (fun q h => foreign q (by simp [h]))
+
+def readyReply (saved : Option Nat) (checks interceptions : Nat) :=
+  if interceptions = 0 ∧ checks = 0 then saved else none
+
+theorem command_returns_iff (saved checks interceptions value) :
+    readyReply saved checks interceptions = some value ↔
+    saved = some value ∧ checks = 0 ∧ interceptions = 0 := by
+  by_cases h : interceptions = 0 ∧ checks = 0 <;> simp_all [readyReply, and_comm]
+
+-- Secrets are abstract opaque values. Each entry is the result *after*
+-- Redacted::new rejects missing/blank values and trims the rest. The fallback
+-- decision here is its resulting value, not a claim the command was executed.
+def firstSecret (fallback : Option α) : List (Option α) → Option α
+  | [] => fallback
+  | some value :: _ => some value
+  | none :: rest => firstSecret fallback rest
+
+theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
+    firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by
+  induction blank <;> simp_all [List.replicate_succ, firstSecret]
+
+theorem credentials_exhausted (blank : Nat) (fallback : Option α) :
+    firstSecret fallback (List.replicate blank none) = fallback := by
+  induction blank <;> simp_all [List.replicate_succ, firstSecret]
+
+-- SuccessEnvelope sets degraded from notes and omits the reasons field exactly
+-- when empty. Compose both decisions with the separate append-only trace proof.
+theorem degraded_wire_agrees {events : List (α × β)} {notes reasons}
+    (h : NotePushes events notes reasons) :
+    (!notes.isEmpty) = (!events.isEmpty) ∧ reasons.isEmpty = events.isEmpty := by
+  obtain ⟨rfl, rfl⟩ := notes_and_reasons h
+  cases events <;> simp
 
 end Scout

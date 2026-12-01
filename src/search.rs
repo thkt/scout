@@ -33,3 +33,7 @@ pub(crate) struct SearchResult {
     #[serde(default)]
     pub(crate) description: String,
 }
+
+pub(crate) fn is_search_url_line(url: &str) -> bool {
+    !url.is_empty() && !url.contains(['\r', '\n'])
+}

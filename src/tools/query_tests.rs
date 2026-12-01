@@ -85,12 +85,13 @@ fn emitted(result: CommandOutput, json_mode: bool) -> String {
 }
 
 #[tokio::test]
-async fn search_omits_results_with_multiline_urls_from_stdout_and_json() {
+async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
     let Some(server) = try_spawn_mock_server("tools::multiline_search_urls").await else {
         return;
     };
     let first = json!({"url":"https://a.example/%0A", "title":"A\nB", "description":"first"});
     let second = json!({"url":"https://b.example/", "title":"B", "description":"last"});
+    let empty = json!({"url":"", "title":"Empty URL", "description":""});
     let lf = json!({"url":"https://one.example/\nhttps://two.example/", "title":"one result"});
     let cr = json!({"url":"https://three.example/\rfour", "title":"CR"});
     let crlf = json!({"url":"https://five.example/\r\nsix", "title":"CRLF"});
@@ -101,6 +102,12 @@ async fn search_omits_results_with_multiline_urls_from_stdout_and_json() {
             "https://a.example/%0A\nhttps://b.example/\n",
         ),
         (json!([lf]), json!([]), ""),
+        (json!([empty]), json!([]), ""),
+        (
+            json!([empty, second, empty]),
+            json!([second]),
+            "https://b.example/\n",
+        ),
     ] {
         server.reset().await;
         expect_auto_search(
@@ -123,10 +130,6 @@ async fn search_omits_results_with_multiline_urls_from_stdout_and_json() {
         let stdout = emitted(result, false);
         assert_eq!(envelope["data"]["sources"], expected_sources);
         assert_eq!(stdout, expected_stdout);
-        assert_eq!(
-            stdout.lines().count(),
-            envelope["data"]["sources"].as_array().unwrap().len()
-        );
         server.verify().await;
     }
 }
