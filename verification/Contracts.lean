@@ -877,6 +877,16 @@ def readablePath (path : String) : Bool :=
 theorem listed_path_unreadable : let path := "a\nb"
     treePathRows [path.toUTF8.data.toList] = [97,10,98,10] ∧ readablePath path = false := by decide
 
+-- Successful candidate matching selects near blobs from the same path language
+-- as repo-read, ranks them, and returns at most the requested prefix. An aborted
+-- scan returns no candidates. Neither the score nor ties can admit a rejected path.
+theorem suggested_path_readable (blobs : List String) (near : String → Bool)
+    (le : String → String → Bool) (n : Nat) {path : String}
+    (hint : path ∈ ((((blobs.filter readablePath).filter near).mergeSort le).take n)) :
+    readablePath path = true := by
+  have kept := List.mem_mergeSort.mp (List.mem_of_mem_take hint)
+  exact (List.mem_filter.mp (List.mem_filter.mp kept).1).2
+
 -- Generic MIME sniffing appends entire reqwest chunks until 12 bytes or EOF.
 -- The later read_rest_capped receives the full head and the untouched tail.
 def sniffHead (head : List UInt8) (chunks : List (List UInt8)) :

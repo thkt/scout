@@ -154,24 +154,6 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
     }
 }
 
-#[test]
-fn per_page_accepts_1_and_100() {
-    assert_eq!(super::PerPage::new(1).to_string(), "1");
-    assert_eq!(super::PerPage::new(100).to_string(), "100");
-}
-
-#[test]
-#[should_panic(expected = "PerPage must be 1..=100")]
-fn per_page_of_zero_is_rejected() {
-    let _ = super::PerPage::new(0);
-}
-
-#[test]
-#[should_panic(expected = "PerPage must be 1..=100")]
-fn per_page_over_100_is_rejected() {
-    let _ = super::PerPage::new(101);
-}
-
 #[tokio::test]
 async fn success_response_with_malformed_json_is_a_decode_error() {
     let Some(server) = try_spawn_mock_server("github::http").await else {

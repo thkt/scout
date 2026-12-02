@@ -5,14 +5,11 @@ use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::github::format::Overview;
-use crate::github::{self, GitHubClient, GitRef, PerPage, RepoPath, RepoRef};
+use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
 
 use super::errors::OverviewList;
 use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
 use super::{Scout, ScoutError, input, typo};
-
-const OVERVIEW_ITEMS: PerPage = PerPage::new(5);
-const OVERVIEW_RELEASES: PerPage = PerPage::new(3);
 
 impl Scout {
     pub(super) async fn repo_tree(
@@ -27,6 +24,11 @@ impl Scout {
 
         let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
         let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let matcher = params
+            .pattern
+            .as_deref()
+            .map(github::parse_pattern)
+            .transpose()?;
 
         let github = self.github().await;
 
@@ -34,8 +36,7 @@ impl Scout {
 
         let tree = github.get_tree(repo, &ref_).await?;
 
-        let filtered =
-            github::filter_tree_entries(&tree.tree, path.as_ref(), params.pattern.as_deref())?;
+        let filtered = github::filter_tree_entries(&tree.tree, path.as_ref(), matcher.as_ref());
 
         let markdown = github::format::format_tree(repo, ref_.as_str(), &filtered, tree.truncated);
         let data = serde_json::json!({
@@ -53,6 +54,7 @@ impl Scout {
     pub(super) async fn repo_read(
         &self,
         params: RepoReadParams,
+        missing: &mut Option<ScoutError>,
     ) -> Result<CommandOutput, ScoutError> {
         let [repository, path] = input::resolve([
             (params.repository, "repository", OWNER_REPO),
@@ -71,25 +73,33 @@ impl Scout {
             .as_deref()
             .map(github::parse_line_range)
             .transpose()?;
+        let hint = params
+            .encoding
+            .as_deref()
+            .map(EncodingHint::parse)
+            .transpose()?;
 
         let github = self.github().await;
 
         let contents = match github.get_contents(repo, &path, ref_.as_ref()).await {
             Ok(c) => c,
             Err(github::GitHubError::NotFound(_)) => {
-                let mut err =
-                    ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
-                if self.not_found_candidates {
-                    err = err.with_candidates(
-                        collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await,
-                    );
+                let err = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
+                if !self.not_found_candidates {
+                    return Err(err);
                 }
-                return Err(err);
+                // If the outer deadline drops this lookup, run still owns the confirmed 404.
+                *missing = Some(err);
+                let candidates =
+                    collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await;
+                return Err(missing
+                    .take()
+                    .expect("missing path recorded before lookup")
+                    .with_candidates(candidates));
             }
             Err(e) => return Err(ScoutError::from(e)),
         };
 
-        let hint = params.encoding.as_deref();
         let encoded = github.file_body(repo, contents).await?;
         let decode_result = github::decode_content(&encoded, hint)?;
         let (start, end) = line_range.unwrap_or((1, None));
@@ -129,9 +139,9 @@ impl Scout {
         let mut degradation = Degradation::default();
         let (readme, issues, pulls, releases) = tokio::join!(
             fetch_readme(github, repo, &mut degradation),
-            github.get_issues(repo, OVERVIEW_ITEMS),
-            github.get_pulls(repo, OVERVIEW_ITEMS),
-            github.get_releases(repo, OVERVIEW_RELEASES),
+            github.get_issues(repo),
+            github.get_pulls(repo),
+            github.get_releases(repo),
         );
         let overview = Overview {
             repository,
@@ -162,6 +172,7 @@ pub(super) const CANDIDATE_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CANDIDATE_MAX_DISTANCE: usize = 3;
 const CANDIDATE_TOP_N: usize = 3;
+const MAX_CANDIDATE_TREE_ENTRIES: usize = 4_096;
 
 async fn collect_path_candidates(
     github: &GitHubClient,
@@ -184,17 +195,15 @@ async fn collect_path_candidates(
                 return Vec::new();
             }
         };
-        if tree.truncated {
-            return Vec::new();
-        }
-        if tree.tree.len() > typo::MAX_POOL_ENTRIES {
+        if tree.truncated || tree.tree.len() > MAX_CANDIDATE_TREE_ENTRIES {
             return Vec::new();
         }
         let entries = tree
             .tree
             .iter()
             .filter(|e| matches!(e.entry_type, github::types::EntryType::Blob))
-            .map(|e| e.path.as_str());
+            .map(|e| e.path.as_str())
+            .filter(|path| RepoPath::accepts(path));
         typo::closest_matches(target, entries, CANDIDATE_MAX_DISTANCE, CANDIDATE_TOP_N).await
     };
     timeout(CANDIDATE_FETCH_TIMEOUT, fut)
@@ -220,7 +229,6 @@ async fn fetch_readme(
         }
     };
     let encoded = match github.file_body(repo, entry).await {
-        Ok(body) if body.is_empty() => return None,
         Ok(body) => body,
         Err(e) => {
             warn!(%e, "failed to fetch README blob");
@@ -231,7 +239,7 @@ async fn fetch_readme(
         }
     };
     match github::decode_content(&encoded, None) {
-        Ok(result) => Some(result.text),
+        Ok(result) => (!result.text.is_empty()).then_some(result.text),
         Err(e) => {
             warn!(%e, "failed to decode README");
             failed(
@@ -260,13 +268,14 @@ mod tests {
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/contents/"))
             .respond_with(ResponseTemplate::new(404))
-            .expect(4)
+            .expect(5)
             .mount(&server)
             .await;
 
         let blob = |p: &str| serde_json::json!({"path": p, "type": "blob"});
         let small = vec![
             serde_json::json!({"path": "REDME.md", "type": "tree"}),
+            blob("REDME.md\n"),
             blob("REDXX.md"),
             blob("README.md"),
             blob("REDAME.md"),
@@ -275,11 +284,13 @@ mod tests {
         ];
         let long_path = "a".repeat(400);
         let long = vec![blob(&long_path); 100];
-        let mut large = vec![blob("README.md")];
-        large.extend(
-            (0..4_096)
+        let mut full = vec![blob("README.md")];
+        full.extend(
+            (1..4_096)
                 .map(|i| serde_json::json!({"path": format!("directory-{i}"), "type": "tree"})),
         );
+        let mut large = full.clone();
+        large.push(serde_json::json!({"path": "last-directory", "type": "tree"}));
 
         let scout = scout_with_github("http://localhost:0", &server.uri());
         for (ref_, target, tree, truncated, candidates) in [
@@ -291,6 +302,7 @@ mod tests {
                 Some(vec!["README.md", "REDAME.md", "REDME.mx"]),
             ),
             ("long", long_path.as_str(), long, false, None),
+            ("full", "REDME.md", full, false, Some(vec!["README.md"])),
             ("large", "REDME.md", large, false, None),
             ("truncated", "REDME.md", small, true, None),
         ] {
@@ -503,26 +515,35 @@ mod tests {
         let body = |content| {
             ResponseTemplate::new(200).set_body_json(json!({"sha":"readme","content":content}))
         };
-        for (entry, blob, expected) in [
+        let decode_failure = Some(("README could not be decoded", "README_DECODE_FAILED"));
+        for (entry, blob, text, expected) in [
             (
                 body(None),
                 Some(ResponseTemplate::new(422)),
+                None,
                 Some(("README could not be fetched", "README_BLOB_FETCH_FAILED")),
             ),
-            (
-                body(Some("%%%")),
-                None,
-                Some(("README could not be decoded", "README_DECODE_FAILED")),
-            ),
-            (body(Some("")), Some(body(Some(""))), None),
+            (body(Some("%%%")), None, None, decode_failure),
+            (body(Some("//7/")), None, None, decode_failure), // incomplete UTF-16LE code unit
+            (body(Some("")), Some(body(Some(""))), None, None),
+            (body(Some("77u/")), None, None, None), // UTF-8 BOM only
+            (body(Some("\n")), None, None, None),   // Base64 wrapping around an empty body
+            (body(Some("IA==")), None, Some(" "), None),
         ] {
             let lists = array::from_fn(|_| ResponseTemplate::new(200).set_body_json(json!([])));
             let Some(output) = run_overview(entry, blob, lists).await else {
                 return;
             };
-            assert!(!output.markdown().contains("## README"));
+            assert_eq!(output.markdown().contains("## README"), text.is_some());
+            if let Some(text) = text {
+                assert!(
+                    output
+                        .markdown()
+                        .ends_with(&format!("## README\n\n{text}\n\n"))
+                );
+            }
             let wire = serde_json::to_value(output.into_envelope()).unwrap();
-            assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
+            assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
             assert_eq!(wire["degraded"], expected.is_some());
             if let Some((note, reason)) = expected {
                 assert_eq!(wire["notes"], json!([note]));

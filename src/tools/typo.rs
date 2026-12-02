@@ -1,6 +1,5 @@
 use tokio::task::yield_now;
 
-pub(super) const MAX_POOL_ENTRIES: usize = 4_096;
 const MAX_PATH_CHARS: usize = 512;
 const MAX_DISTANCE_CELLS: usize = 1_000_000;
 const DP_ROWS_PER_YIELD: usize = 16;
@@ -48,10 +47,7 @@ pub(super) async fn closest_matches<'a>(
     }
     let mut remaining_cells = MAX_DISTANCE_CELLS;
     let mut scored = Vec::new();
-    for (index, c) in pool.into_iter().enumerate() {
-        if index == MAX_POOL_ENTRIES {
-            return Vec::new();
-        }
+    for c in pool {
         let candidate: Vec<char> = c.chars().take(MAX_PATH_CHARS + 1).collect();
         if candidate.len() > MAX_PATH_CHARS {
             return Vec::new();
@@ -211,7 +207,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn path_and_pool_limits_omit_hints_only_above_boundary() {
+    async fn path_limit_omits_hints_only_above_boundary() {
         let path = "猫".repeat(512);
         assert_eq!(
             closest_matches(&path, [&*path], 3, 3).await,
@@ -232,20 +228,6 @@ mod tests {
         assert_eq!(visited, 0);
         assert!(
             closest_matches(&path, [&*path, &*oversized], 3, 3)
-                .await
-                .is_empty()
-        );
-        assert_eq!(
-            closest_matches("", repeat_n("", 4_096), 3, 3).await,
-            ["", "", ""]
-        );
-        assert!(
-            closest_matches("", repeat_n("", 4_097), 3, 3)
-                .await
-                .is_empty()
-        );
-        assert!(
-            closest_matches("", repeat_n("long", 4_097), 3, 3)
                 .await
                 .is_empty()
         );

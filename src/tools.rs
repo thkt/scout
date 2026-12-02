@@ -173,12 +173,14 @@ impl Scout {
                 .await
             }
             Command::RepoRead(params) => {
+                let mut missing = None;
                 self.with_command_timeout(
                     "repo-read",
                     self.config.github_timeout,
-                    self.repo_read(params),
+                    self.repo_read(params, &mut missing),
                 )
                 .await
+                .map_err(|error| missing.unwrap_or(error))
             }
             Command::RepoOverview(params) => {
                 self.with_command_timeout(

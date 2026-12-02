@@ -2,7 +2,7 @@ use super::test_helpers::*;
 use super::*;
 use crate::test_support::try_spawn_mock_server;
 use std::time::Duration;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 async fn assert_github_timeout(test_name: &str, command: Command) {
@@ -47,6 +47,51 @@ async fn repo_read_exits_124_when_github_answers_after_the_timeout() {
     });
 
     assert_github_timeout("tools::repo_read_timeout", cmd).await;
+}
+
+#[tokio::test]
+async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
+    let Some(server) = try_spawn_mock_server("repo_read_hint_deadline").await else {
+        return;
+    };
+    for (route, parameter, value, reply) in [
+        (
+            "/repos/owner/repo/contents/REDME.md",
+            "ref",
+            "feature",
+            ResponseTemplate::new(404),
+        ),
+        (
+            "/repos/owner/repo/git/trees/feature",
+            "recursive",
+            "1",
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(query_param(parameter, value))
+            .respond_with(reply)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let scout = scout_with_github_timeout(&server.uri(), &server.uri(), Duration::from_millis(250));
+    let cmd = Command::RepoRead(RepoReadParams {
+        repository: Some("owner/repo".into()),
+        path: Some("REDME.md".into()),
+        ref_: Some("feature".into()),
+        lines: None,
+        encoding: None,
+    });
+    let err = timeout(Duration::from_secs(2), scout.run(cmd))
+        .await
+        .expect("the command deadline also bounds the optional lookup")
+        .unwrap_err();
+    assert_eq!(err.exit_code(), 66);
+    assert_eq!(err.message(), "Not found: REDME.md");
+    assert!(err.candidates().is_empty());
+    server.verify().await;
 }
 
 #[tokio::test]

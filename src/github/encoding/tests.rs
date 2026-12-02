@@ -39,7 +39,8 @@ fn decoding_priority_and_metadata() {
             None,
         ),
     ] {
-        let result = decode_bytes(bytes, hint).unwrap();
+        let result =
+            decode_bytes(bytes, hint.map(|label| EncodingHint::parse(label).unwrap())).unwrap();
         assert_eq!(
             (result.text.as_str(), result.encoding_label.as_deref()),
             (text, encoding_label),
@@ -53,23 +54,19 @@ fn rejection_and_retry_guidance() {
     let single_byte = b"caf\xe9 cr\xe8me br\xfbl\xe9e \xe0 la fran\xe7aise, d\xe9j\xe0 vu";
     let cases: &[(&[u8], Option<&str>, &[&str])] = &[
         (
-            b"any",
-            Some("zzz-invalid-encoding"),
-            &["zzz-invalid-encoding", "shift_jis"],
-        ),
-        (
             &[0x83, 0x3f].repeat(8),
             Some("shift_jis"),
             &["shift_jis", "--encoding"],
         ),
-        (b"\xef\xbb\xbfA", Some("bad-hint"), &["bad-hint"]),
+        (b"\xff", Some("UtF8"), &["'UtF8'", "--encoding"]),
         (b"\x7fELF\x02\x01\x01\0\0\0", None, &["binary"]),
         (&[0xfd, 0xff].repeat(12), None, &[]),
         (b"\xfe\xff\xd8\0", None, &["UTF-16BE", "--encoding"]),
         (single_byte, None, &["Retry with --encoding windows-1252"]),
     ];
     for &(bytes, hint, required) in cases {
-        let Err(GitHubError::NonUtf8(message)) = decode_bytes(bytes, hint) else {
+        let parsed = hint.map(|label| EncodingHint::parse(label).unwrap());
+        let Err(GitHubError::NonUtf8(message)) = decode_bytes(bytes, parsed) else {
             panic!("expected NonUtf8 for {bytes:?}, {hint:?}");
         };
         for part in required {

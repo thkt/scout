@@ -238,14 +238,11 @@ fn filter_tree_paths_and_types() {
     ];
     for &(path, glob, expected) in cases {
         let path = path.map(|p| RepoPath::parse(p).unwrap());
-        let filtered = filter_tree_entries(&entries, path.as_ref(), glob).unwrap();
+        let matcher = glob.map(|p| parse_pattern(p).unwrap());
+        let filtered = filter_tree_entries(&entries, path.as_ref(), matcher.as_ref());
         let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, expected, "{path:?} {glob:?}");
     }
-    assert_matches!(
-        filter_tree_entries(&entries, None, Some("[")),
-        Err(GitHubError::InvalidPattern(_))
-    );
 }
 
 #[test]
