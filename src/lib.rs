@@ -28,7 +28,7 @@ use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use envelope::{CommandOutput, ErrorCode, ErrorEnvelope, ErrorPayload, to_json_line};
+use envelope::{CommandOutput, ErrorEnvelope, ErrorPayload, to_json_line};
 use signals::{InterruptSignal, wait_for_signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -39,12 +39,6 @@ use tracing_subscriber::filter::{Directive, LevelFilter};
 const SUBPROCESS_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration =
     fetch::BROWSER_CLOSE_TIMEOUT.saturating_add(SUBPROCESS_CLEANUP_GRACE);
-
-#[cfg_attr(test, derive(Debug))]
-enum Outcome<T> {
-    Completed(T),
-    Interrupted(InterruptSignal),
-}
 
 fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
     if output.is_empty() {
@@ -92,14 +86,14 @@ async fn drive<C, S>(
     cmd_fut: C,
     signal_fut: S,
     cancel: &watch::Sender<bool>,
-) -> Outcome<Result<CommandOutput, ScoutError>>
+) -> Result<CommandOutput, ScoutError>
 where
     C: Future<Output = Result<CommandOutput, ScoutError>>,
     S: Future<Output = InterruptSignal>,
 {
     tokio::pin!(cmd_fut);
     tokio::select! {
-        res = &mut cmd_fut => Outcome::Completed(res),
+        res = &mut cmd_fut => res,
         sig = signal_fut => {
             tracing::info!(signal = %sig, "interrupted, draining for graceful close");
             cancel.send_replace(true);
@@ -109,7 +103,7 @@ where
                     "drain timed out; in-flight command was dropped before completion"
                 );
             }
-            Outcome::Interrupted(sig)
+            Err(sig.into())
         }
     }
 }
@@ -128,15 +122,9 @@ pub async fn run() -> ExitCode {
         Err(e) => return emit_error(&e, json_mode),
     };
     let cancel = scout.cancel_handle();
-    let outcome = drive(scout.run(cli.command), wait_for_signal(), &cancel).await;
-    match outcome {
-        Outcome::Completed(Ok(output)) => emit_success(output, json_mode, &mut stdout().lock()),
-        Outcome::Completed(Err(e)) => emit_error(&e, json_mode),
-        Outcome::Interrupted(sig) => {
-            let (exit, line) = interruption_output(sig, json_mode);
-            eprintln!("{line}");
-            exit
-        }
+    match drive(scout.run(cli.command), wait_for_signal(), &cancel).await {
+        Ok(output) => emit_success(output, json_mode, &mut stdout().lock()),
+        Err(e) => emit_error(&e, json_mode),
     }
 }
 
@@ -146,76 +134,39 @@ fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W
     } else {
         output.into_markdown()
     };
-    match write_output(writer, &rendered) {
+    stdout_exit(write_output(writer, &rendered), json_mode)
+}
+
+fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{}", write_failure_line(&e, json_mode));
-            ExitCode::from(ErrorCode::IoError.exit_code())
-        }
+        Err(e) => emit_error(&ScoutError::io_error(e.to_string()), json_mode),
     }
 }
 
 fn render_json_error(err: &ScoutError) -> String {
-    error_line(
-        err.error_kind(),
-        err.message(),
-        err.next_step(),
-        err.candidates(),
-    )
-}
-
-fn bare_error_line(code: ErrorCode, message: &str) -> String {
-    error_line(code, message, None, &[])
-}
-
-fn error_line(
-    code: ErrorCode,
-    message: &str,
-    next_step: Option<&str>,
-    candidates: &[String],
-) -> String {
     to_json_line(&ErrorEnvelope {
         error: ErrorPayload {
-            code,
-            message,
-            next_step,
-            candidates,
-            retryable: code.is_retryable(),
+            code: err.error_kind(),
+            message: err.message(),
+            next_step: err.next_step(),
+            candidates: err.candidates(),
+            retryable: err.retryable(),
         },
     })
 }
 
-fn write_failure_line(err: &io::Error, json_mode: bool) -> String {
+fn diagnostic_line(err: &ScoutError, json_mode: bool) -> String {
     if json_mode {
-        bare_error_line(ErrorCode::IoError, &err.to_string())
+        render_json_error(err)
     } else {
         format!("error: {err}")
     }
 }
 
-fn interruption_output(sig: InterruptSignal, json_mode: bool) -> (ExitCode, String) {
-    let code = match sig {
-        InterruptSignal::Sigint => ErrorCode::InterruptedSigint,
-        #[cfg(unix)]
-        InterruptSignal::Sigterm => ErrorCode::InterruptedSigterm,
-    };
-    let message = format!("interrupted ({sig})");
-    let line = if json_mode {
-        bare_error_line(code, &message)
-    } else {
-        format!("error: {message}")
-    };
-    (ExitCode::from(code.exit_code()), line)
-}
-
 fn emit_error(err: &ScoutError, json_mode: bool) -> ExitCode {
-    if json_mode {
-        let line = render_json_error(err);
-        eprintln!("{line}");
-    } else {
-        eprintln!("error: {err}");
-    }
+    let _ = writeln!(stderr().lock(), "{}", diagnostic_line(err, json_mode));
     ExitCode::from(err.exit_code())
 }
 
@@ -229,9 +180,8 @@ mod tests {
     use tokio::sync::watch;
 
     use super::{
-        CommandOutput, ErrorCode, InterruptSignal, Outcome, ScoutError, bare_error_line, drive,
-        emit_success, init_tracing, interruption_output, sets_scout_level, write_failure_line,
-        write_output,
+        CommandOutput, InterruptSignal, ScoutError, diagnostic_line, drive, emit_success,
+        init_tracing, sets_scout_level, write_output,
     };
 
     #[tokio::test(start_paused = true)]
@@ -243,7 +193,7 @@ mod tests {
             &cancel,
         )
         .await;
-        assert_matches!(outcome, Outcome::Interrupted(InterruptSignal::Sigint));
+        assert_matches!(outcome, Err(e) if e.exit_code() == 130);
         assert!(
             *cancel.subscribe().borrow(),
             "late subscribers must see SIGINT"
@@ -275,7 +225,7 @@ mod tests {
             &cancel,
         )
         .await;
-        assert_matches!(outcome, Outcome::Completed(Ok(_)));
+        assert!(outcome.is_ok());
         assert!(
             !*rx.borrow(),
             "cancel must not fire when the command completes normally"
@@ -370,7 +320,7 @@ mod tests {
     #[test]
     fn write_failure_is_an_envelope_under_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
-        let line = write_failure_line(&err, true);
+        let line = diagnostic_line(&ScoutError::io_error(err.to_string()), true);
         let parsed: serde_json::Value =
             serde_json::from_str(&line).expect("write failure must be valid JSON under --json");
         assert_eq!(parsed["error"]["code"], "IO_ERROR");
@@ -380,7 +330,7 @@ mod tests {
     #[test]
     fn write_failure_is_a_plain_line_without_json() {
         let err = io::Error::from(io::ErrorKind::StorageFull);
-        let line = write_failure_line(&err, false);
+        let line = diagnostic_line(&ScoutError::io_error(err.to_string()), false);
         assert!(
             line.starts_with("error: "),
             "plain mode keeps the human-readable prefix, got: {line}"
@@ -404,34 +354,16 @@ mod tests {
                 "interrupted (SIGTERM)",
             ),
         ] {
-            let (status, plain) = interruption_output(sig, false);
-            assert_eq!(status, ExitCode::from(exit));
-            assert_eq!(plain, format!("error: {message}"));
-            let (status, line) = interruption_output(sig, true);
-            assert_eq!(status, ExitCode::from(exit));
+            let err = ScoutError::from(sig);
+            assert_eq!(err.exit_code(), exit);
+            assert_eq!(diagnostic_line(&err, false), format!("error: {message}"));
+            let line = diagnostic_line(&err, true);
             let json: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(
                 json["error"],
                 serde_json::json!({
                     "code": tag, "message": message, "retryable": false,
                 })
-            );
-        }
-    }
-
-    #[test]
-    fn bare_error_line_derives_retryable_from_the_code() {
-        for (code, expected) in [
-            (ErrorCode::UsageError, false),
-            (ErrorCode::IoError, false),
-            (ErrorCode::TempFailure, true),
-            (ErrorCode::Timeout, true),
-        ] {
-            let parsed: serde_json::Value =
-                serde_json::from_str(&bare_error_line(code, "boom")).expect("valid JSON");
-            assert_eq!(
-                parsed["error"]["retryable"], expected,
-                "retryable for {code:?} should follow ErrorCode::is_retryable"
             );
         }
     }

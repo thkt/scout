@@ -1,13 +1,14 @@
 use std::env;
+use std::io::{Write, stderr};
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
 
-use crate::bare_error_line;
 use crate::envelope::ErrorCode;
-use crate::tools::Command;
+use crate::tools::{Command, ScoutError};
+use crate::{emit_error, stdout_exit};
 
 #[derive(Parser)]
 #[command(
@@ -73,22 +74,25 @@ pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
         Err(err) => err,
     };
 
+    let json_mode = env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--json");
     let kind = err.kind();
     if matches!(kind, DisplayHelp | DisplayVersion) {
-        let _ = err.print();
-        if kind == DisplayVersion {
-            eprintln!("{AGENT_HELP_HINT}");
+        let status = stdout_exit(err.print(), json_mode);
+        if kind == DisplayVersion && status == ExitCode::SUCCESS {
+            let _ = writeln!(stderr().lock(), "{AGENT_HELP_HINT}");
         }
-        return Break(ExitCode::SUCCESS);
+        return Break(status);
     }
 
-    if env::args_os().any(|arg| arg == "--json") {
-        eprintln!(
-            "{}",
-            bare_error_line(ErrorCode::UsageError, err.to_string().trim())
-        );
-    } else {
-        let _ = err.print();
+    if json_mode {
+        return Break(emit_error(
+            &ScoutError::user_error(err.to_string().trim()),
+            true,
+        ));
     }
+    let _ = err.print();
     Break(ExitCode::from(ErrorCode::UsageError.exit_code()))
 }

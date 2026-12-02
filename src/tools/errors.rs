@@ -12,6 +12,7 @@ use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::FetchError;
 use crate::github;
 use crate::search::Provider;
+use crate::signals::InterruptSignal;
 use crate::slack::SlackError;
 
 #[derive(Debug)]
@@ -47,7 +48,7 @@ impl ScoutError {
         }
     }
 
-    pub(super) fn user_error(msg: impl Into<String>) -> Self {
+    pub(crate) fn user_error(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::UsageError, msg)
     }
 
@@ -60,7 +61,7 @@ impl ScoutError {
         )
     }
 
-    pub(super) fn io_error(msg: impl Into<String>) -> Self {
+    pub(crate) fn io_error(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::IoError, msg)
     }
 
@@ -119,6 +120,17 @@ impl ScoutError {
 
     pub(crate) fn candidates(&self) -> &[String] {
         &self.candidates
+    }
+}
+
+impl From<InterruptSignal> for ScoutError {
+    fn from(signal: InterruptSignal) -> Self {
+        let code = match signal {
+            InterruptSignal::Sigint => ErrorCode::InterruptedSigint,
+            #[cfg(unix)]
+            InterruptSignal::Sigterm => ErrorCode::InterruptedSigterm,
+        };
+        Self::new(code, format!("interrupted ({signal})"))
     }
 }
 

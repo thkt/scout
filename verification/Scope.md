@@ -88,3 +88,15 @@ inference, arbitrary HTML/Markdown parser behavior, OS failure and scheduling,
 and the correspondence of all Rust paths to the Lean models outside a whole-program
 proof. The byte and path collisions above specifically rule out inferring the
 original structured values from the corresponding Markdown output alone.
+
+## Command termination and error output
+
+| First completed operation | Next step | Observable result |
+| --- | --- | --- |
+| Command returns a value or an error | Finish immediately | Its Markdown/JSON output or diagnostic |
+| SIGINT or SIGTERM | Set cancellation and drain the command up to the shutdown deadline | Signal diagnostic and exit 130 or 143, including when the command completes during the drain |
+| Writing a command result, help or version to stdout reports a broken pipe | Stop writing | Exit 0 |
+| The stdout writer reports another error | Try to report the error on stderr | Exit 74 |
+| Writing a diagnostic or the version hint to stderr fails | Keep the primary exit status | The diagnostic or hint may be missing |
+
+When a signal and command are both ready, the scheduler supplies the winner. The browser cleanup fixture exercises cancellation, the shutdown deadline, and the resulting process exit status. [Cli.lean](Cli.lean) proves that only an exact `--json` before the first `--` affects usage-error formatting. The executable regression in `tests/cli_integration/display.rs` covers both an option following a parse error and a positional spelling after the delimiter.
