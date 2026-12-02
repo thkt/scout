@@ -58,7 +58,7 @@ pub(crate) struct Scout {
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
     secret_source: Arc<dyn SecretSource>,
     not_found_candidates: bool,
 }
@@ -83,8 +83,12 @@ impl Scout {
                     .await
                     .ok()
                     .flatten();
-                GitHubClient::from_secret(self.http.clone(), self.config.max_retries, token)
-                    .with_clock(self.clock.clone())
+                GitHubClient::from_secret(
+                    self.http.clone(),
+                    self.config.max_retries,
+                    token,
+                    self.clock,
+                )
             })
             .await
     }
@@ -97,13 +101,14 @@ impl Scout {
                     self.search_http.clone(),
                     self.config.max_retries,
                     api_key,
+                    self.clock,
                 )?;
                 #[cfg(test)]
                 let client = match &self.brave_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
                     None => client,
                 };
-                Ok(client.with_clock(self.clock.clone()))
+                Ok(client)
             })
             .await
     }
@@ -117,9 +122,13 @@ impl Scout {
                     .await
                     .ok()
                     .flatten();
-                SlackClient::from_secret(self.http.clone(), self.config.max_retries, token)
-                    .map(|c| c.with_clock(self.clock.clone()))
-                    .map_err(ScoutError::from)
+                SlackClient::from_secret(
+                    self.http.clone(),
+                    self.config.max_retries,
+                    token,
+                    self.clock,
+                )
+                .map_err(ScoutError::from)
             })
             .await
     }

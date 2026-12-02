@@ -1,5 +1,4 @@
 use std::fmt;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url};
@@ -7,7 +6,7 @@ use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped, read_error_text};
 use crate::classify::Classification;
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 #[cfg(test)]
@@ -83,7 +82,7 @@ pub(crate) struct BraveClient {
     api_key: Redacted,
     base_url: Url,
     max_retries: u32,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
 }
 
 impl fmt::Debug for BraveClient {
@@ -101,6 +100,7 @@ impl BraveClient {
         http: Client,
         max_retries: u32,
         api_key: Option<Redacted>,
+        clock: Clock,
     ) -> Result<Self, BraveError> {
         let api_key = api_key.ok_or(BraveError::ApiKeyNotSet)?;
         Ok(Self {
@@ -108,19 +108,20 @@ impl BraveClient {
             api_key,
             base_url: api_base(),
             max_retries,
-            clock: Arc::new(SystemClock),
+            clock,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self {
+        Self::from_secret(
             http,
-            api_key: Redacted::new("test-key").expect("static literal is non-empty"),
-            base_url: Url::parse(base_url).expect("test base URL must parse"),
-            max_retries: DEFAULT_MAX_RETRIES,
-            clock: Arc::new(SystemClock),
-        }
+            DEFAULT_MAX_RETRIES,
+            Redacted::new("test-key"),
+            Clock::System,
+        )
+        .expect("valid test credential")
+        .at_base_url(base_url)
     }
 
     #[cfg(test)]
@@ -133,11 +134,6 @@ impl BraveClient {
     pub(crate) fn at_base_url_enforcing_https(self, base_url: &str) -> Option<Self> {
         let client = self.at_base_url(base_url);
         (client.base_url.scheme() == "https").then_some(client)
-    }
-
-    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
     }
 
     async fn send_request(&self, query: &str, lang: Lang) -> Result<WebSearchResponse, BraveError> {
@@ -156,7 +152,7 @@ impl BraveClient {
             .send()
             .await?;
 
-        let response = classify_response(response, self.clock.as_ref()).await?;
+        let response = classify_response(response, self.clock).await?;
         let bytes = read_body_capped(
             response,
             MAX_API_RESPONSE_BYTES,
@@ -196,7 +192,7 @@ fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
 
 async fn classify_response(
     response: reqwest::Response,
-    clock: &dyn Clock,
+    clock: Clock,
 ) -> Result<reqwest::Response, BraveError> {
     let status = response.status();
     let error = match status.as_u16() {

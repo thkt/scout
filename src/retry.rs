@@ -63,7 +63,7 @@ where
 }
 
 // source: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3
-pub(crate) fn parse_retry_after(headers: &HeaderMap, clock: &dyn Clock) -> Option<u64> {
+pub(crate) fn parse_retry_after(headers: &HeaderMap, clock: Clock) -> Option<u64> {
     let raw = headers.get(RETRY_AFTER).and_then(|v| v.to_str().ok())?;
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(secs);

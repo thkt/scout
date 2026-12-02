@@ -1,6 +1,6 @@
 use super::test_helpers::FailedLookup;
 use super::*;
-use crate::clock::FixedClock;
+use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};
 use crate::github::parse_repo;
@@ -75,7 +75,7 @@ async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_req
         .await;
 
     let scout = ScoutBuilder::for_test()
-        .with_clock(Arc::new(FixedClock(1000)))
+        .with_clock(Clock::Fixed(1000))
         .with_github_endpoint(&server.uri())
         .build();
 

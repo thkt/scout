@@ -7,9 +7,14 @@ use super::*;
 use crate::test_support::{connection_refused_error, test_client, try_spawn_mock_server};
 
 fn client_at(uri: &str) -> ParallelClient {
-    ParallelClient::from_secret(test_client(), 2, Redacted::new("parallel-test"))
-        .unwrap()
-        .at_base_url(uri)
+    ParallelClient::from_secret(
+        test_client(),
+        2,
+        Redacted::new("parallel-test"),
+        Clock::System,
+    )
+    .unwrap()
+    .at_base_url(uri)
 }
 
 #[tokio::test]

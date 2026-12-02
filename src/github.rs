@@ -4,15 +4,13 @@ pub(crate) mod format;
 mod helpers;
 pub(crate) mod types;
 
-use std::sync::Arc;
-
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
 use crate::body_limit::{read_body_capped, read_error_text};
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
@@ -41,11 +39,16 @@ pub(crate) struct GitHubClient {
     token: Option<Redacted>,
     base_url: Url,
     max_retries: u32,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
 }
 
 impl GitHubClient {
-    pub(crate) fn from_secret(http: Client, max_retries: u32, token: Option<Redacted>) -> Self {
+    pub(crate) fn from_secret(
+        http: Client,
+        max_retries: u32,
+        token: Option<Redacted>,
+        clock: Clock,
+    ) -> Self {
         if token.is_some() {
             debug!("GitHub token configured");
         } else {
@@ -58,29 +61,18 @@ impl GitHubClient {
             token,
             base_url: api_base(),
             max_retries,
-            clock: Arc::new(SystemClock),
+            clock,
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self {
-            http,
-            token: None,
-            base_url: Url::parse(base_url).expect("test base URL must parse"),
-            max_retries: DEFAULT_MAX_RETRIES,
-            clock: Arc::new(SystemClock),
-        }
+    pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
+        Self::from_secret(http, DEFAULT_MAX_RETRIES, None, clock).at_base_url(base_url)
     }
 
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
         self.base_url = Url::parse(base_url).expect("test base URL must parse");
-        self
-    }
-
-    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
         self
     }
 
@@ -126,11 +118,11 @@ impl GitHubClient {
         }
         if status == 403 || status == 429 {
             let headers = response.headers();
-            let retry_after = parse_retry_after(headers, self.clock.as_ref());
+            let retry_after = parse_retry_after(headers, self.clock);
             let quota_exhausted = header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0;
             if status == 429 || retry_after.is_some() || quota_exhausted {
-                let retry_after = retry_after
-                    .or_else(|| secs_until_ratelimit_reset(headers, self.clock.as_ref()));
+                let retry_after =
+                    retry_after.or_else(|| secs_until_ratelimit_reset(headers, self.clock));
                 if status == 429 {
                     warn!(retry_after_secs = retry_after, "GitHub API rate limited");
                 } else {
@@ -288,7 +280,7 @@ fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.parse().ok()
 }
 
-fn secs_until_ratelimit_reset(headers: &HeaderMap, clock: &dyn Clock) -> Option<u64> {
+fn secs_until_ratelimit_reset(headers: &HeaderMap, clock: Clock) -> Option<u64> {
     let reset_ts = header_number(headers, "x-ratelimit-reset")?;
     Some(reset_ts.saturating_sub(clock.now_secs()))
 }

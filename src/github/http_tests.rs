@@ -2,14 +2,18 @@ use std::assert_matches;
 use std::sync::atomic::Ordering;
 
 use super::*;
-use crate::clock::FixedClock;
+use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::test_support::test_client;
 use crate::test_support::{
     join_server_thread, mount_get, spawn_mid_stream_drop_server, try_spawn_mock_server,
 };
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn client_at(server: &MockServer) -> GitHubClient {
+    GitHubClient::with_base_url(test_client(), &server.uri(), Clock::System)
+}
 
 #[tokio::test]
 async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
@@ -26,7 +30,7 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let err = client
         .get_contents(
             parse_repo("owner/repo").unwrap(),
@@ -97,8 +101,8 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             response = response.set_body_json(serde_json::json!({"message":message}));
         }
         mount_get(&server, "/repos/owner/repo", response).await;
-        let mut client = GitHubClient::with_base_url(test_client(), &server.uri())
-            .with_clock(Arc::new(FixedClock(now)));
+        let mut client =
+            GitHubClient::with_base_url(test_client(), &server.uri(), Clock::Fixed(now));
         client.max_retries = 1;
         let err = client
             .get_json::<RepoInfo>("/repos/owner/repo")
@@ -126,7 +130,7 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
     let Some(server) = try_spawn_mock_server("github::http_failures").await else {
         return;
     };
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     for (route, status, body, attempts) in [
         ("/repos/owner/repo", 404, "", 1),
         ("/repos/owner/repo", 403, "access denied", 1),
@@ -166,7 +170,7 @@ async fn success_response_with_malformed_json_is_a_decode_error() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert_matches!(
         result,
@@ -183,7 +187,7 @@ async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent(
         return;
     };
 
-    let client = GitHubClient::with_base_url(test_client(), &url);
+    let client = GitHubClient::with_base_url(test_client(), &url, Clock::System);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
 
     assert_matches!(
@@ -217,7 +221,7 @@ async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
         .mount(&server)
         .await;
 
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
     assert_matches!(
         result,
@@ -246,7 +250,7 @@ async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     )
     .await;
 
-    let client = GitHubClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let result: Result<serde_json::Value, _> = client.get_json("/repos/owner/repo").await;
     assert!(
         result.is_ok(),

@@ -62,13 +62,14 @@ impl Scout {
                     self.search_http.clone(),
                     self.config.max_retries,
                     key,
+                    self.clock,
                 )?;
                 #[cfg(test)]
                 let client = match &self.parallel_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
                     None => client,
                 };
-                Ok(client.with_clock(self.clock.clone()))
+                Ok(client)
             })
             .await;
         match parallel {

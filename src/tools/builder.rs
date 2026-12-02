@@ -6,7 +6,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::{OnceCell, watch};
 
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
@@ -36,7 +36,7 @@ pub(super) struct ScoutBuilder {
     clients: HttpClients,
     #[cfg(test)]
     fetch_http_override: Option<Client>,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
@@ -111,7 +111,7 @@ impl ScoutBuilder {
         let clients = build_default_clients(&egress)?;
         Ok(Self {
             clients,
-            clock: Arc::new(SystemClock),
+            clock: Clock::System,
             secret_source: Arc::new(SystemSecrets),
             dns: Arc::new(TokioDnsResolver),
             egress,
@@ -137,7 +137,7 @@ impl ScoutBuilder {
             build_clients_from(&EgressMode::Direct, test_client_builder).expect("test client init");
         Self {
             clients,
-            clock: Arc::new(SystemClock),
+            clock: Clock::System,
             secret_source: Arc::new(StaticSecretSource::default()),
             dns: Arc::new(TokioDnsResolver),
             egress: EgressMode::Direct,
@@ -166,7 +166,7 @@ impl ScoutBuilder {
     }
 
     #[cfg(test)]
-    pub(super) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+    pub(super) fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
     }
@@ -249,18 +249,20 @@ impl ScoutBuilder {
         let github = OnceCell::new();
         #[cfg(test)]
         if let Some(endpoint) = self.github_endpoint.as_deref() {
-            let _ = github.set(
-                GitHubClient::with_base_url(self.clients.api.clone(), endpoint)
-                    .with_clock(self.clock.clone()),
-            );
+            let _ = github.set(GitHubClient::with_base_url(
+                self.clients.api.clone(),
+                endpoint,
+                self.clock,
+            ));
         }
         let slack = OnceCell::new();
         #[cfg(test)]
         if let Some(endpoint) = self.slack_endpoint.as_deref() {
-            let _ = slack.set(
-                SlackClient::with_base_url(self.clients.api.clone(), endpoint)
-                    .with_clock(self.clock.clone()),
-            );
+            let _ = slack.set(SlackClient::with_base_url(
+                self.clients.api.clone(),
+                endpoint,
+                self.clock,
+            ));
         }
         #[cfg(test)]
         let fetch_http = self.fetch_http_override.unwrap_or(self.clients.fetch);

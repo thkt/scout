@@ -7,7 +7,8 @@ use wiremock::{Mock, ResponseTemplate};
 
 #[test]
 fn missing_token_is_rejected_as_token_not_set() {
-    let result = SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None).map(|_| ());
+    let result = SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None, Clock::System)
+        .map(|_| ());
     assert_matches!(
         result,
         Err(SlackError::TokenNotSet),
@@ -28,9 +29,10 @@ async fn user_token_is_sent_as_bearer_authorization() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::from_secret(test_client(), 0, Redacted::new("xoxp-real"))
-        .expect("expected Ok(client) from valid token")
-        .at_base_url(&server.uri());
+    let client =
+        SlackClient::from_secret(test_client(), 0, Redacted::new("xoxp-real"), Clock::System)
+            .expect("expected Ok(client) from valid token")
+            .at_base_url(&server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     result.expect("the request carrying the resolved token must be answered");
 }
@@ -38,8 +40,12 @@ async fn user_token_is_sent_as_bearer_authorization() {
 #[test]
 fn bot_and_unrecognized_tokens_are_rejected_as_wrong_type() {
     for token in ["xoxb-bot-token", "garbage"] {
-        let result =
-            SlackClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, Redacted::new(token));
+        let result = SlackClient::from_secret(
+            test_client(),
+            DEFAULT_MAX_RETRIES,
+            Redacted::new(token),
+            Clock::System,
+        );
         assert!(matches!(result, Err(SlackError::TokenWrongType)));
     }
 }

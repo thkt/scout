@@ -228,7 +228,10 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
         return;
     };
     for name in ["search", "research"] {
-        for (explicit, selected) in [(None, "parallel"), (Some("brave"), "brave")] {
+        for (explicit, selected, failure_reason) in [
+            (None, "parallel", "PARALLEL_SEARCH_FAILED"),
+            (Some("brave"), "brave", "BRAVE_SEARCH_FAILED"),
+        ] {
             for status in [401, 503] {
                 servers.respond(status, false).await;
                 let scout = servers.builder(&[BRAVE, PARALLEL]).build();
@@ -246,6 +249,10 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
                     assert!(output.markdown().to_lowercase().contains(selected));
                     let envelope = serde_json::to_value(output.into_envelope()).unwrap();
                     assert_eq!(envelope["degraded"], true);
+                    for field in ["sources", "fetched_pages", "failed_urls"] {
+                        assert_eq!(envelope["data"][field], json!([]), "{selected}: {field}");
+                    }
+                    assert_eq!(envelope["degraded_reasons"], json!([failure_reason]));
                     assert!(
                         envelope["notes"]
                             .to_string()
