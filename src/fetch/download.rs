@@ -243,16 +243,30 @@ async fn final_response(
 }
 
 fn extract_charset(content_type: &str) -> Option<String> {
-    content_type.split(';').skip(1).find_map(|param| {
-        let param = param.trim();
-        let lower = param.to_ascii_lowercase();
-        if let Some(value) = lower.strip_prefix("charset=") {
-            let value = value.trim().trim_matches('"');
-            if !value.is_empty() {
-                return Some(value.to_owned());
-            }
-        }
-        None
+    enum State {
+        Outside,
+        Quoted,
+        Escaped,
+    }
+    use State::{Escaped, Outside, Quoted};
+
+    let (_, parameters) = content_type.split_once(';')?;
+    let mut state = Outside;
+    let separator = |ch| {
+        state = match (&state, ch) {
+            (Outside, ';') => return true,
+            (Outside, '"') | (Escaped, _) => Quoted,
+            (Quoted, '"') => Outside,
+            (Quoted, '\\') => Escaped,
+            _ => return false,
+        };
+        false
+    };
+    parameters.split(separator).find_map(|param| {
+        let (name, value) = param.trim().split_once('=')?;
+        let value = value.trim().trim_matches('"');
+        (name.eq_ignore_ascii_case("charset") && !value.is_empty())
+            .then(|| value.to_ascii_lowercase())
     })
 }
 

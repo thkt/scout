@@ -50,6 +50,30 @@ async fn a_successful_html_response_returns_its_url_and_text() {
 }
 
 #[tokio::test]
+async fn charset_inside_a_quoted_parameter_does_not_change_the_page_text() {
+    let Some(server) = try_spawn_mock_server("fetch::quoted_parameter").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/quoted"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "content-type",
+                    r#"text/plain; name="x;charset=windows-1252"; charset=UTF-8"#,
+                )
+                .set_body_bytes("£".as_bytes().to_vec()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let page = download_default(&server.uri(), "/quoted").await.unwrap();
+    assert_eq!(page.text, "£");
+    assert!(!page.decode_uncertain);
+}
+
+#[tokio::test]
 async fn windows_1252_body_labeled_utf8_returns_lossy_text_flagged_decode_uncertain() {
     let Some(server) = try_spawn_mock_server("fetch::download").await else {
         return;
