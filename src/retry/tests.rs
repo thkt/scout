@@ -100,9 +100,9 @@ fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
 
 #[test]
 fn backoff_from_attempt_10_on_equals_the_retry_after_cap() {
-    let cap = Duration::from_secs(MAX_RETRY_AFTER_SECS);
+    let cap = MAX_RETRY_AFTER_SECS * 1000;
     for attempt in 0..=12 {
-        let delay = Classification::transient_retry().delay(attempt).unwrap();
+        let delay = Classification::transient_retry().delay_ms(attempt).unwrap();
         assert!(delay <= cap, "attempt {attempt}: {delay:?}");
         if attempt >= 10 {
             assert_eq!(delay, cap);

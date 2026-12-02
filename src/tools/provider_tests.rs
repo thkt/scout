@@ -47,11 +47,11 @@ impl Providers {
             (
                 json!([
                     {"url": ARTICLE, "title": "Notes", "description": "Brave snippet"},
-                    {"url": OUTSIDE_DEPTH, "title": "Older notes", "description": "Previous release"}
+                    {"url": OUTSIDE_DEPTH, "title": "  ", "description": "Previous release"}
                 ]),
                 json!([
                     {"url": ARTICLE, "title": "Notes", "excerpts": ["Parallel snippet"]},
-                    {"url": OUTSIDE_DEPTH, "title": "Older notes", "excerpts": ["Previous release"]}
+                    {"url": OUTSIDE_DEPTH, "title": null, "excerpts": ["Previous release"]}
                 ]),
             )
         } else {
@@ -143,12 +143,16 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
     };
     for name in ["search", "research"] {
         for provider in ["brave", "parallel"] {
-            let snippet = if provider == "brave" {
-                "Brave snippet"
+            let (snippet, second_title) = if provider == "brave" {
+                ("Brave snippet", "  ")
             } else {
-                "Parallel snippet"
+                ("Parallel snippet", "")
             };
-            for language in [None, Some("ja"), Some("en")] {
+            for (language, objective) in [
+                (None, None),
+                (Some("ja"), Some("Prefer sources written in Japanese.")),
+                (Some("en"), Some("Prefer sources written in English.")),
+            ] {
                 servers.respond(200, true).await;
                 pages.reset().await;
                 Mock::given(method("GET"))
@@ -172,7 +176,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     output.data()["sources"],
                     json!([
                         {"url": ARTICLE, "title": "Notes", "description": snippet},
-                        {"url": OUTSIDE_DEPTH, "title": "Older notes", "description": "Previous release"}
+                        {"url": OUTSIDE_DEPTH, "title": second_title, "description": "Previous release"}
                     ])
                 );
                 if name == "search" {
@@ -181,6 +185,9 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 } else {
                     assert_eq!(output.data()["fetched_pages"][0]["url"], ARTICLE);
                     assert!(output.markdown().contains("Primary source body"));
+                    assert!(output.markdown().ends_with(&format!(
+                        "## Sources\n\n- [Notes]({ARTICLE})\n- [{OUTSIDE_DEPTH}]({OUTSIDE_DEPTH})\n"
+                    )));
                     assert_eq!(pages.received_requests().await.unwrap().len(), 1);
                 }
 
@@ -208,17 +215,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     let body: Value = serde_json::from_slice(&req.body).unwrap();
                     assert_eq!(body["mode"], "fast");
                     assert_eq!(body["search_queries"], json!([QUERY]));
-                    let objective = body["objective"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase();
-                    let japanese = ["japanese", "日本語"].iter().any(|s| objective.contains(s));
-                    let english = ["english", "英語"].iter().any(|s| objective.contains(s));
-                    assert_eq!(
-                        (japanese, english),
-                        (language == Some("ja"), language == Some("en")),
-                        "{body}"
-                    );
+                    assert_eq!(body.get("objective"), objective.map(Value::from).as_ref());
                 }
             }
         }

@@ -181,7 +181,12 @@ impl<'q> ResearchReport<'q> {
             out.push_str("(no results)\n");
         }
         for source in &self.search.sources {
-            let _ = writeln!(out, "- {}", md_link(&source.title, &source.url));
+            let label = if source.title.trim().is_empty() {
+                &source.url
+            } else {
+                &source.title
+            };
+            let _ = writeln!(out, "- {}", md_link(label, &source.url));
         }
         (out, degradation)
     }

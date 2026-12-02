@@ -573,6 +573,50 @@ theorem search_lines_roundtrip (web) (nonempty : searchResults web ≠ []) :
 theorem retained_urls_nonempty (web) : [] ∉ searchResults web := by
   simp [searchResults, cleanUrl]
 
+-- write_output only appends a line terminator when the payload needs one.
+def stdoutBytes (payload : List UInt8) : List UInt8 :=
+  if payload.isEmpty || payload.getLast? == some 10 then payload else payload ++ [10]
+
+-- The last retained URL is nonempty and LF-free, so its joined payload is
+-- also nonempty and does not already end in LF.
+private theorem joined_last (u : List UInt8) (tail : List (List UInt8))
+    (clean : ∀ row ∈ u :: tail, row ≠ [] ∧ 10 ∉ row) :
+    ∃ last, (([10] : List UInt8).intercalate (u :: tail)).getLast? = some last ∧ last ≠ 10 := by
+  induction tail generalizing u with
+  | nil =>
+    have ⟨ne, noLF⟩ := clean u (by simp)
+    refine ⟨u.getLast ne, ?_, ?_⟩
+    · simp [List.getLast?_eq_some_getLast ne]
+    · exact fun h => noLF (h ▸ List.getLast_mem ne)
+  | cons v vs ih =>
+    obtain ⟨x, last, ne⟩ := ih v (fun r hr => clean r (List.mem_cons_of_mem _ hr))
+    refine ⟨x, ?_, ne⟩
+    rw [List.intercalate_cons_cons, List.getLast?_append, last]
+    rfl
+
+-- Drop the final split field corresponding to the terminator. This also
+-- decodes zero output bytes to zero rows.
+theorem search_stdout_roundtrip (web) :
+    ((stdoutBytes (([10] : List UInt8).intercalate (searchResults web))).splitOn 10).dropLast =
+      searchResults web := by
+  cases rows : searchResults web with
+  | nil => rfl
+  | cons u us =>
+    have clean : ∀ r ∈ u :: us, r ≠ [] ∧ 10 ∉ r := by
+      intro r hr
+      rw [← rows] at hr
+      have guard := (List.mem_filter.mp hr).2
+      simp [cleanUrl] at guard
+      exact ⟨guard.1.1, guard.2⟩
+    obtain ⟨x, last, ne⟩ := joined_last u us clean
+    have notEmpty : ([10] : List UInt8).intercalate (u :: us) ≠ [] := by
+      intro nilPayload
+      simp [nilPayload] at last
+    have split := search_lines_roundtrip web (by simp [rows])
+    rw [rows] at split
+    simp [stdoutBytes, notEmpty, last, ne, List.splitOn_append_cons_self, split]
+    exact List.dropLast_concat (l₁ := u :: us) (b := [])
+
 -- normalization is one input character to one output character. The byte
 -- widths also agree, so every following source offset remains usable. Each replacement
 -- uses an offset and a lookahead byte from the original string.

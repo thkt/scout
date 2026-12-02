@@ -90,10 +90,5 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].url, "https://one.example/%0A");
     assert!(results[0].title.is_empty());
-    let excerpts: Vec<_> = results[0]
-        .description
-        .lines()
-        .filter(|line| !line.is_empty())
-        .collect();
-    assert_eq!(excerpts, ["first excerpt", "second excerpt"]);
+    assert_eq!(results[0].description, "first excerpt\n\nsecond excerpt");
 }

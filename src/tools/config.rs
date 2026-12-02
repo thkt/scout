@@ -38,18 +38,24 @@ impl RuntimeConfig {
         Self::from_env_with(|_| Err(env::VarError::NotPresent)).expect("defaults are in range")
     }
 
-    fn from_env_with<F>(get_var: F) -> Result<Self, ScoutError>
-    where
-        F: Fn(&str) -> Result<String, env::VarError>,
-    {
-        let timeout = |setting| parse_timeout(&get_var, setting);
+    fn from_env_with(
+        get_var: impl Fn(&str) -> Result<String, env::VarError>,
+    ) -> Result<Self, ScoutError> {
+        let read = |key| match get_var(key) {
+            Ok(value) => Ok(Some(value)),
+            Err(env::VarError::NotPresent) => Ok(None),
+            Err(env::VarError::NotUnicode(_)) => {
+                Err(ScoutError::user_error(format!("{key} must be valid UTF-8")))
+            }
+        };
+        let timeout = |(key, default)| parse_timeout(key, default, read(key)?);
         let config = Self {
             fetch_timeout: timeout(FETCH_TIMEOUT)?,
             search_timeout: timeout(SEARCH_TIMEOUT)?,
             research_timeout: timeout(RESEARCH_TIMEOUT)?,
             slack_timeout: timeout(SLACK_TIMEOUT)?,
             github_timeout: timeout(GITHUB_TIMEOUT)?,
-            max_retries: parse_max_retries(&get_var)?,
+            max_retries: parse_max_retries(read(ENV_MAX_RETRIES)?)?,
         };
         config.surface_overrides();
         Ok(config)
@@ -79,24 +85,8 @@ impl RuntimeConfig {
     }
 }
 
-fn read_env_raw<F>(get_var: &F, key: &str) -> Result<Option<String>, ScoutError>
-where
-    F: Fn(&str) -> Result<String, env::VarError>,
-{
-    match get_var(key) {
-        Ok(v) => Ok(Some(v)),
-        Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => {
-            Err(ScoutError::user_error(format!("{key} must be valid UTF-8")))
-        }
-    }
-}
-
-fn parse_timeout<F>(get_var: &F, (key, default): (&str, u64)) -> Result<Duration, ScoutError>
-where
-    F: Fn(&str) -> Result<String, env::VarError>,
-{
-    let Some(raw) = read_env_raw(get_var, key)? else {
+fn parse_timeout(key: &str, default: u64, raw: Option<String>) -> Result<Duration, ScoutError> {
+    let Some(raw) = raw else {
         return Ok(Duration::from_secs(default));
     };
     let secs: u64 = raw.trim().parse().map_err(|_| {
@@ -112,11 +102,8 @@ where
     Ok(Duration::from_secs(secs))
 }
 
-fn parse_max_retries<F>(get_var: &F) -> Result<u32, ScoutError>
-where
-    F: Fn(&str) -> Result<String, env::VarError>,
-{
-    let Some(raw) = read_env_raw(get_var, ENV_MAX_RETRIES)? else {
+fn parse_max_retries(raw: Option<String>) -> Result<u32, ScoutError> {
+    let Some(raw) = raw else {
         return Ok(DEFAULT_MAX_RETRIES);
     };
     let n: u32 = raw.trim().parse().map_err(|_| {
@@ -210,6 +197,7 @@ mod tests {
             ("SCOUT_FETCH_TIMEOUT_SECS", "0", "between"),
             ("SCOUT_RESEARCH_TIMEOUT_SECS", "601", "between"),
             ("SCOUT_MAX_RETRIES", "11", "at most"),
+            ("SCOUT_MAX_RETRIES", "4294967296", "an integer"),
             ("SCOUT_SLACK_TIMEOUT_SECS", "-5", "an integer"),
             ("SCOUT_GITHUB_TIMEOUT_SECS", "0", "between"),
         ] {
@@ -266,6 +254,9 @@ mod tests {
     #[tracing_test::traced_test]
     #[test]
     fn override_logs_match_the_configured_fields_in_order() {
+        RuntimeConfig::from_env_with(single_env(ENV_MAX_RETRIES, " 02 ")).unwrap();
+        assert!(!logs_contain("override applied"));
+
         let settings = [
             ("SCOUT_FETCH_TIMEOUT_SECS", "120", "fetch_timeout_secs"),
             ("SCOUT_SEARCH_TIMEOUT_SECS", "102", "search_timeout_secs"),
