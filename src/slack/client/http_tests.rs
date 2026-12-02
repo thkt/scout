@@ -16,6 +16,10 @@ use tracing_test::traced_test;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn client_at(server: &MockServer) -> SlackClient {
+    SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
+}
+
 fn slack_url(ts: &str, thread_ts: Option<&str>) -> SlackUrl {
     let p = ts.replace('.', "");
     SlackUrl {
@@ -39,7 +43,7 @@ fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
 async fn render_complete_thread(server: &MockServer, url: SlackUrl, messages: &Value) -> String {
     mount_get(server, "/conversations.replies", replies_page(messages, "")).await;
     mount_users_info_resolving(server).await;
-    SlackClient::with_base_url(test_client(), &server.uri())
+    client_at(server)
         .fetch_message(&url)
         .await
         .expect("complete thread resolves")
@@ -52,7 +56,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
     let Some(server) = try_spawn_mock_server("slack::rate_limit").await else {
         return;
     };
-    let mut client = SlackClient::with_base_url(test_client(), &server.uri());
+    let mut client = client_at(&server);
     client.max_retries = 1;
     for (status, hint, expected_delay, attempts) in [
         (429, None, None, 2),
@@ -93,7 +97,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
     let Some(server) = try_spawn_mock_server("slack::http_failures").await else {
         return;
     };
-    let mut client = SlackClient::with_base_url(test_client(), &server.uri());
+    let mut client = client_at(&server);
     client.max_retries = 1;
     let missing = r#"{"ok":false,"error":"channel_not_found"}"#;
     let gateway = "<html><body>502 Bad Gateway</body></html>";
@@ -146,7 +150,7 @@ async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     match result {
         Err(SlackError::Decode(msg)) => assert!(
@@ -171,7 +175,7 @@ async fn channel_info_without_a_name_warns_and_falls_back_to_the_channel_id() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let (name, failed) = client.resolve_channel("C123").await;
     assert_eq!(name, "C123", "falls back to the raw channel ID");
     assert!(
@@ -198,7 +202,7 @@ async fn user_info_without_a_user_warns_and_falls_back_to_the_user_id() {
     )
     .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let (name, failed) = client.fetch_user_name("U123").await;
     assert_eq!(name, "U123", "falls back to the raw user ID");
     assert!(
@@ -245,7 +249,7 @@ async fn target_reply_on_the_second_replies_page_is_found() {
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let url = slack_url(target_ts, Some(parent_ts));
     let out = client
         .fetch_message(&url)
@@ -349,7 +353,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
     let outcome = client
         .fetch_message(&url)
@@ -403,7 +407,7 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
         .await;
     mount_users_info_resolving(&server).await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let url = slack_url("9999.999999", Some(parent_ts));
     let Err(err) = client.fetch_message(&url).await else {
         panic!("a target absent from every fetched page cannot resolve");
@@ -464,7 +468,7 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
         .await;
         mount_users_info_resolving(&server).await;
 
-        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let client = client_at(&server);
         let outcome = client
             .fetch_message(&slack_url(parent_ts, Some(parent_ts)))
             .await
@@ -512,7 +516,7 @@ async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() 
             })),
         )
         .await;
-        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let client = client_at(&server);
         let url = slack_url("9999.999999", Some(parent_ts));
         let Err(err) = client.fetch_message(&url).await else {
             panic!("a target absent from the fetched page cannot resolve");
@@ -652,7 +656,7 @@ async fn slack_internal_error_is_retried_and_the_following_success_is_returned()
     )
     .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
     assert!(
         result.is_ok(),
@@ -692,7 +696,7 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
     let result = client.fetch_message(&url).await;
 
@@ -720,7 +724,7 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
         .redirect(Policy::limited(1))
         .build()
         .expect("client builds");
-    let client = SlackClient::with_base_url(redirect_limit_1, &server.uri());
+    let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), Clock::System);
     let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
     let err = result.expect_err("a redirect loop must not resolve to a body");
     assert_matches!(
@@ -749,7 +753,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
     let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
         return;
     };
-    let client = SlackClient::with_base_url(test_client(), &url);
+    let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a mid-stream drop must not resolve to a body");
     assert_matches!(
@@ -781,7 +785,7 @@ async fn slack_request_timeout_maps_to_exit_code_124() {
         .timeout(Duration::from_millis(50))
         .build()
         .expect("client build");
-    let client = SlackClient::with_base_url(http, &server.uri());
+    let client = SlackClient::with_base_url(http, &server.uri(), Clock::System);
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a response slower than the client timeout must fail");
     assert_matches!(
@@ -818,7 +822,7 @@ async fn optional_name_lookups_do_not_retry_a_500() {
             .expect(1)
             .mount(&server)
             .await;
-        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let client = client_at(&server);
         let (name, failed) = if param == "user" {
             client.fetch_user_name(id).await
         } else {

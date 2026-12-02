@@ -5,7 +5,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
-use crate::clock::FixedClock;
+use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::test_support::test_client;
 use crate::test_support::{
@@ -180,7 +180,7 @@ fn retry_after_header_and_clock() {
             headers.insert(RETRY_AFTER, value.parse().unwrap());
         }
         assert_eq!(
-            parse_retry_after(&headers, &FixedClock(now)),
+            parse_retry_after(&headers, Clock::Fixed(now)),
             delay,
             "{value:?}"
         );

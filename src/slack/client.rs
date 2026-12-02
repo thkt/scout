@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use futures_util::stream::{self, StreamExt};
 use reqwest::{Client, Url};
@@ -8,7 +7,7 @@ use serde::de::DeserializeOwned;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::redacted::Redacted;
 #[cfg(test)]
@@ -71,7 +70,7 @@ pub(crate) struct SlackClient {
     token: Redacted,
     base_url: Url,
     max_retries: u32,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
 }
 
 const API_BASE: &str = "https://slack.com/api";
@@ -89,47 +88,35 @@ const SLACK_MAX_REPLY_PAGES: usize = 50;
 const SLACK_MAX_USER_LOOKUPS: usize = 50;
 
 impl SlackClient {
-    fn new(http: Client, token: Redacted, max_retries: u32) -> Self {
-        Self {
-            http,
-            token,
-            base_url: api_base(),
-            max_retries,
-            clock: Arc::new(SystemClock),
-        }
-    }
-
     pub(crate) fn from_secret(
         http: Client,
         max_retries: u32,
         token: Option<Redacted>,
+        clock: Clock,
     ) -> Result<Self, SlackError> {
         let token = token.ok_or(SlackError::TokenNotSet)?;
         if !token.expose().starts_with(USER_TOKEN_PREFIX) {
             return Err(SlackError::TokenWrongType);
         }
-        Ok(Self::new(http, token, max_retries))
+        Ok(Self {
+            http,
+            token,
+            base_url: api_base(),
+            max_retries,
+            clock,
+        })
     }
 
     #[cfg(test)]
-    pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self {
-            http,
-            token: Redacted::new("xoxp-test").expect("static literal is non-empty"),
-            base_url: Url::parse(base_url).expect("test base URL must parse"),
-            max_retries: DEFAULT_MAX_RETRIES,
-            clock: Arc::new(SystemClock),
-        }
+    pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
+        Self::from_secret(http, DEFAULT_MAX_RETRIES, Redacted::new("xoxp-test"), clock)
+            .expect("valid test credential")
+            .at_base_url(base_url)
     }
 
     #[cfg(test)]
     pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
         self.base_url = Url::parse(base_url).expect("test base URL must parse");
-        self
-    }
-
-    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
         self
     }
 
@@ -158,7 +145,7 @@ impl SlackClient {
             .send()
             .await?;
 
-        let retry_after = parse_retry_after(resp.headers(), self.clock.as_ref());
+        let retry_after = parse_retry_after(resp.headers(), self.clock);
         let rate_limited = || {
             warn!(retry_after_secs = retry_after, "Slack API rate limited");
             SlackError::RateLimited { retry_after }
@@ -512,6 +499,7 @@ mod target_validation_tests {
     use wiremock::{Mock, ResponseTemplate};
 
     use super::SlackClient;
+    use crate::clock::Clock;
     use crate::envelope::ErrorCode;
     use crate::slack::SlackUrl;
     use crate::test_support::{test_client, try_spawn_mock_server};
@@ -552,7 +540,7 @@ mod target_validation_tests {
             raw_url: "https://acme.slack.com/archives/C1/p1000000002".into(),
         };
 
-        let err = SlackClient::with_base_url(test_client(), &server.uri())
+        let err = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
             .fetch_message(&url)
             .await
             .err()

@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
@@ -30,7 +30,7 @@ fn save_new_file_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result<(), ScoutError> {
-    let mut file = OpenOptions::new()
+    let mut file = File::options()
         .write(true)
         .create_new(true)
         .open(path)

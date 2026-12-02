@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{Client, Url};
@@ -7,7 +6,7 @@ use serde_json::json;
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
 use crate::classify::Classification;
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 use crate::retry::{parse_retry_after, retry_with_rate_limit};
@@ -78,7 +77,7 @@ pub(crate) struct ParallelClient {
     api_key: Redacted,
     endpoint: Url,
     max_retries: u32,
-    clock: Arc<dyn Clock>,
+    clock: Clock,
 }
 
 impl ParallelClient {
@@ -86,19 +85,15 @@ impl ParallelClient {
         http: Client,
         max_retries: u32,
         api_key: Option<Redacted>,
+        clock: Clock,
     ) -> Result<Self, ParallelError> {
         Ok(Self {
             http,
             api_key: api_key.ok_or(ParallelError::ApiKeyNotSet)?,
             endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
             max_retries,
-            clock: Arc::new(SystemClock),
+            clock,
         })
-    }
-
-    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
     }
 
     #[cfg(test)]
@@ -152,7 +147,7 @@ impl ParallelClient {
             401 | 403 => return Err(ParallelError::Unauthorized),
             429 => {
                 return Err(ParallelError::RateLimited {
-                    retry_after: parse_retry_after(response.headers(), self.clock.as_ref()),
+                    retry_after: parse_retry_after(response.headers(), self.clock),
                 });
             }
             status => return Err(ParallelError::Http(status)),

@@ -1,6 +1,7 @@
 use std::assert_matches;
 
 use super::*;
+use crate::clock::Clock;
 use crate::fetch::DeclaredType;
 use crate::github::GitHubError;
 use crate::test_support::test_client;
@@ -210,7 +211,7 @@ async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint
         .mount(&server)
         .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
+    let client = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System);
     let url = parse_slack_url("https://acme.slack.com/archives/C1/p1000000001")
         .expect("valid slack permalink parses");
     let result = client.fetch_message(&url).await;
