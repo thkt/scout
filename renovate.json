@@ -18,9 +18,8 @@
       "commitMessageTopic": "rust-version (MSRV)"
     },
     {
-      "description": "Review HTML extraction, DOM, and parser dependency updates together.",
       "matchManagers": ["cargo"],
-      "matchDepNames": ["dom_smoothie", "dom_query", "html5ever"],
+      "matchDepNames": ["dom_query", "dom_smoothie", "html5ever"],
       "groupName": "HTML extraction + DOM parser"
     }
   ]

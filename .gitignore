@@ -1,9 +1,8 @@
+*.profraw
 .DS_Store
 .claude/
+.codegraph/
 /.venv/
+/lcov.info
 docs/*
 target/
-workspace/
-*.profraw
-/lcov.info
-.codegraph/
