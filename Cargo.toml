@@ -8,96 +8,88 @@ license = "MIT"
 repository = "https://github.com/thkt/scout"
 
 [dependencies]
+base64 = "0.23"
+chardetng = "1"
 clap = { version = "4", features = ["derive"] }
-# reqwest 0.13's defaults minus `charset`, which only backs `Response::text`
-# (banned in clippy.toml) and pulls `mime`.
+dom_query = { version = "0.30", default-features = false }
+dom_smoothie = "0.20"
+encoding_rs = "0.8"
+fastrand = "2"
+# Avoid the unused executor and I/O dependencies of the futures facade.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+globset = "0.4"
+# Keep html5ever aligned with dom_query's TreeSink API.
+html5ever = "0.40.1"
+httpdate = "1"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13.4", default-features = false }
+# Omit charset because scout decodes response bytes itself.
 reqwest = { version = "0.13", default-features = false, features = [
+  "brotli",
   "default-tls",
+  "deflate",
+  "gzip",
   "http2",
   "system-proxy",
-  "gzip",
-  "brotli",
-  "deflate",
   "zstd",
 ] }
-dom_smoothie = "0.20"
-# Keep the parser aligned with dom_query's TreeSink API.
-dom_query = { version = "0.30", default-features = false }
-html5ever = "0.40.1"
-# `full` also pulls `fs` (no call site) and `parking_lot` (swaps tokio's
-# internal Mutex). The list below is what the crate actually calls; adding a
-# call site for a feature outside it fails to compile, which is the signal we
-# want over a silent dependency.
+rustix = { version = "1", features = ["process"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = { version = "3", optional = true }
+thiserror = "2"
+# List Tokio features explicitly to avoid enabling unused fs and parking_lot.
 tokio = { version = "1", features = [
   "io-util",
   "macros",
   "net",
   "process",
-  "rt",
   "rt-multi-thread",
   "signal",
   "sync",
   "time",
 ] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-url = "2"
-# Not the `futures` facade: it adds `futures-executor` and `futures-io`,
-# which have no call site here.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-base64 = "0.23"
-globset = "0.4"
-percent-encoding = "2"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"], optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-encoding_rs = "0.8"
-chardetng = "1"
-fastrand = "2"
-httpdate = "1"
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"], optional = true }
-rustix = { version = "1", features = ["process"], optional = true }
-tempfile = { version = "3", optional = true }
-pulldown-cmark = { version = "0.13.4", default-features = false }
+url = "2"
 
 [features]
-js-rendering = ["tokio-tungstenite", "rustix", "tempfile", "futures-util/sink"]
+js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 
 [dev-dependencies]
+flate2 = "1"
+# `poll!` in tests.
+futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
 # `Response::json` is banned in production (clippy.toml); only retry tests call it.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-# `poll!` in tests.
-futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
 tracing-test = "0.2"
 wiremock = "0.6"
-flate2 = "1"
 
 [lints.rust]
-unsafe_code = "forbid"
 # `lib::run` is the crate's only external entry point, so a `pub` anywhere
 # else claims a reach it does not have. Fields are outside this lint's scope.
 unreachable_pub = "deny"
+unsafe_code = "forbid"
 
 [lints.clippy]
 absolute_paths = "deny"
 cast_possible_truncation = "deny"
 cast_precision_loss = "deny"
-redundant_closure_for_method_calls = "deny"
+disallowed_methods = "deny"
+enum_glob_use = "deny"
 filter_map_next = "deny"
 flat_map_option = "deny"
 manual_filter_map = "deny"
 manual_find_map = "deny"
-wildcard_imports = "deny"
-enum_glob_use = "deny"
-str_to_string = "deny"
 needless_pass_by_value = "deny"
-# uncapped reads (list and rationale in clippy.toml)
-disallowed_methods = "deny"
+redundant_closure_for_method_calls = "deny"
+str_to_string = "deny"
+wildcard_imports = "deny"
 
 [profile.release]
-opt-level = 3
-lto = true
 codegen-units = 1
+lto = true
 strip = true

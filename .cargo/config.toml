@@ -1,8 +1,3 @@
-# Hold back crate versions younger than 1 day on `cargo update`. Renovate keeps
-# its own 7-day `minimumReleaseAge` through github>thkt/renovate-config; this
-# shorter local window still skips releases yanked within hours of publishing.
-# A full `cargo update` also downgrades locked versions still under 1 day old;
-# plain builds keep Cargo.lock as is.
-# Override one update with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow.
+# Give maintainers time to yank problematic releases.
 [registry]
 global-min-publish-age = "1 day"
