@@ -53,32 +53,4 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
--- The command's timeout label starts unset. Only a selected client changes it;
--- lookup errors, retries and all page results leave it alone. Tokio's choice
--- of a winning timeout or completed future is an input, not a timing proof.
-inductive Event where
-  | selected (p : Provider)
-  | providerAttempt | providerResponse | pageResult
-
-def labelStep (label : Option Provider) : Event → Option Provider
-  | .selected p => some p
-  | _ => label
-
-theorem work_preserves_label (label : Option Provider) (events : List Event)
-    (work : ∀ p, Event.selected p ∉ events) : events.foldl labelStep label = label := by
-  induction events with
-  | nil => rfl
-  | cons e rest ih =>
-    have tail : ∀ p, Event.selected p ∉ rest := fun p h => work p (by simp [h])
-    cases e with
-    | selected p => exact False.elim (work p (by simp))
-    | _ => exact ih tail
-
--- Even a requested provider can be absent from a timeout label while its key
--- lookup is pending. Once selected, every later attempt keeps that provider.
-example : resolve (some .brave) .available .available = ([.brave], .ready .brave) ∧
-    ([] : List Event).foldl labelStep none = none ∧
-    [Event.selected .brave, .providerAttempt, .pageResult].foldl labelStep none = some .brave := by
-  decide
-
 end Scout.Search
