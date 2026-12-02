@@ -111,12 +111,17 @@ pub(super) fn to_fetch_result(
     url: String,
     decode_uncertain: bool,
 ) -> FetchResult {
+    let document = html::parse(&article.content_html);
+    let raw_title = match article.extraction {
+        Extraction::RawRequested | Extraction::RawFallback => html::document_title(&document),
+        Extraction::Readability => None,
+    };
     let mut fields = String::new();
 
     for (key, value) in [
-        ("title", &article.title),
-        ("author", &article.byline),
-        ("date", &article.published_time),
+        ("title", article.title.as_ref().or(raw_title.as_ref())),
+        ("author", article.byline.as_ref()),
+        ("date", article.published_time.as_ref()),
     ] {
         if let Some(value) = value {
             write_yaml_str(&mut fields, key, value);
@@ -130,7 +135,7 @@ pub(super) fn to_fetch_result(
 
     FetchResult {
         url,
-        markdown: format_body(&fields, &html::convert(&article.content_html)),
+        markdown: format_body(&fields, &html::markdown(&document)),
         is_plain_text: false,
         used_raw_fallback: article.extraction == Extraction::RawFallback,
         decode_uncertain,

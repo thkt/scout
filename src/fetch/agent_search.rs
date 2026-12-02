@@ -5,8 +5,18 @@ use super::find_ascii_ci;
 
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
 
+fn may_contain_endpoint_name(markup: &str) -> bool {
+    // Only numeric references and &colon; can encode part of "agent:endpoint".
+    markup.contains("&#")
+        || markup.contains("&colon;")
+        || find_ascii_ci(markup.as_bytes(), b"agent:endpoint").is_some()
+}
+
 pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
-    find_ascii_ci(html.as_bytes(), b"agent:endpoint")?;
+    let first_meta = find_ascii_ci(html.as_bytes(), b"<meta")?;
+    if !may_contain_endpoint_name(&html[first_meta..]) {
+        return None;
+    }
     let document = Document::from(html);
     let metas = document.select("meta");
     let first_content = |name: &str| {
@@ -52,6 +62,8 @@ fn authority_reads_alike_in_every_parser(endpoint: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use html5ever::data::NAMED_ENTITIES;
+
     use super::*;
 
     const TEMPLATE: &str = "https://developers.example.com/.well-known/search?q={query}";
@@ -68,11 +80,39 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_prefilter_covers_the_html_tokenizers_character_references() {
+        assert!(!may_contain_endpoint_name(
+            "<meta charset=utf-8><p>Tom &amp; Jerry</p>"
+        ));
+        assert!(may_contain_endpoint_name("agent&#x3a;endpoint"));
+        for (name, &(first, second)) in NAMED_ENTITIES.entries() {
+            if first == 0 {
+                continue; // The tokenizer also records incomplete name prefixes.
+            }
+            let decoded: String = [first, second]
+                .into_iter()
+                .filter(|&point| point != 0)
+                .map(|point| char::from_u32(point).unwrap().to_ascii_lowercase())
+                .collect();
+            if "agent:endpoint".contains(&decoded) {
+                let encoded = "agent:endpoint".replacen(&decoded, &format!("&{name}"), 1);
+                assert!(may_contain_endpoint_name(&encoded), "{encoded}");
+            }
+        }
+    }
+
+    #[test]
     fn accepted_templates_preserve_the_announced_text() {
         let default_port = "https://developers.example.com:443/search?q={query}";
         let decoded = "https://developers.example.com/search?q={query}&lang=en";
         for (head, expected) in [
             (meta(TEMPLATE, "GET"), TEMPLATE),
+            (
+                format!(
+                    r#"<meta name="&#97;GeNt&colon;eNdPoInT" content="{TEMPLATE}"><meta name="agent&#58;method" content="GET">"#
+                ),
+                TEMPLATE,
+            ),
             (
                 format!(
                     "<META NAME=\"Agent:Endpoint\" CONTENT=\"  {TEMPLATE}\n\"><meta name=\"AGENT:METHOD\" content=\" get \">"

@@ -1,8 +1,7 @@
-use dom_query::Document;
 use dom_smoothie::{Config, Readability};
 use tracing::warn;
 
-use super::{RedactedLogUrl, find_ascii_ci};
+use super::RedactedLogUrl;
 
 pub(super) struct ExtractedArticle {
     pub(super) title: Option<String>,
@@ -24,15 +23,7 @@ pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
         keep_classes: true,
         ..Config::default()
     };
-    let mut readability = match Readability::new(html, Some(url), Some(config)) {
-        Ok(r) => r,
-        Err(e) => {
-            warn!(url = %RedactedLogUrl(url), error = %e, "readability init failed, using raw fallback");
-            return make_raw(html, Extraction::RawFallback);
-        }
-    };
-
-    match readability.parse() {
+    match Readability::new(html, Some(url), Some(config)).and_then(|mut reader| reader.parse()) {
         Ok(article) => {
             let title = (!article.title.is_empty()).then(|| article.title.to_string());
 
@@ -45,7 +36,7 @@ pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
             }
         }
         Err(e) => {
-            warn!(url = %RedactedLogUrl(url), error = %e, "readability parse failed, using raw fallback");
+            warn!(url = %RedactedLogUrl(url), error = %e, "readability failed, using raw fallback");
             make_raw(html, Extraction::RawFallback)
         }
     }
@@ -57,25 +48,12 @@ pub(super) fn extract_raw(html: &str) -> ExtractedArticle {
 
 fn make_raw(html: &str, extraction: Extraction) -> ExtractedArticle {
     ExtractedArticle {
-        title: extract_title_from_html(html),
+        title: None,
         byline: None,
         published_time: None,
         content_html: html.to_owned(),
         extraction,
     }
-}
-
-fn extract_title_from_html(html: &str) -> Option<String> {
-    let bytes = html.as_bytes();
-    let tag_start = find_ascii_ci(bytes, b"<title")?;
-    let content_start = tag_start + bytes[tag_start..].iter().position(|&b| b == b'>')? + 1;
-    let content_end = content_start + find_ascii_ci(&bytes[content_start..], b"</title>")?;
-    let raw = &html[content_start..content_end];
-    let decoded = Document::from(format!("<title>{raw}</title>"))
-        .select("title")
-        .text();
-    let title = decoded.trim();
-    (!title.is_empty()).then(|| title.to_owned())
 }
 
 #[cfg(test)]
@@ -134,7 +112,6 @@ mod tests {
         let result = extract_raw(BLOG_HTML);
 
         assert_eq!(result.extraction, Extraction::RawRequested);
-        assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
         assert_eq!(result.content_html, BLOG_HTML);
     }
 
@@ -154,63 +131,6 @@ mod tests {
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title, Some("Minimal Page".to_owned()));
-    }
-
-    #[test]
-    fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
-        for (html, expected) in [
-            (
-                "<html><head><title>My Page</title></head><body></body></html>",
-                Some("My Page"),
-            ),
-            (
-                "<html><head><title></title></head><body></body></html>",
-                None,
-            ),
-            ("<html><head></head><body></body></html>", None),
-            (
-                r#"<html><head><title lang="en">Attributed Title</title></head></html>"#,
-                Some("Attributed Title"),
-            ),
-            (
-                "<html><head><title>日本語タイトル</title></head><body></body></html>",
-                Some("日本語タイトル"),
-            ),
-            (
-                "<html><head><TITLE>My Title</TITLE></head><body>İİİ</body></html>",
-                Some("My Title"),
-            ),
-            ("<html><head><title>&nbsp;</title></head></html>", None),
-        ] {
-            assert_eq!(extract_title_from_html(html).as_deref(), expected, "{html}");
-        }
-    }
-
-    #[test]
-    fn raw_title_decodes_character_references() {
-        let cases = [
-            ("R&D", "R&D"),
-            ("AT&T rules", "AT&T rules"),
-            ("&", "&"),
-            ("&amp", "&"),
-            ("A &amp; B", "A & B"),
-            ("&lt;script&gt;", "<script>"),
-            ("it&#39;s", "it's"),
-            ("&quot;quoted&quot;", "\"quoted\""),
-            ("&#x3042;", "\u{3042}"),
-            ("A &unknownref; B", "A &unknownref; B"),
-            ("Tom &amp; Jerry &lt;3", "Tom & Jerry <3"),
-            ("&copy; 2026", "\u{a9} 2026"),
-            ("Wait&hellip;", "Wait\u{2026}"),
-        ];
-        for (input, expected) in cases {
-            let html = format!("<html><head><title>{input}</title></head></html>");
-            assert_eq!(
-                extract_title_from_html(&html).as_deref(),
-                Some(expected),
-                "input: {input}"
-            );
-        }
     }
 
     #[tracing_test::traced_test]

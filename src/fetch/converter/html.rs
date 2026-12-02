@@ -10,9 +10,9 @@ use html5ever::{ParseOpts, parse_document};
 
 use crate::markdown::{backtick_runs, escape_md_inline, fence_delimiter};
 
-pub(super) fn convert(source: &str) -> String {
+pub(super) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
-    let document = parse_document(
+    parse_document(
         Document::default(),
         ParseOpts {
             tree_builder: TreeBuilderOpts {
@@ -22,11 +22,28 @@ pub(super) fn convert(source: &str) -> String {
             ..Default::default()
         },
     )
-    .one(&*source);
+    .one(&*source)
+}
+
+pub(super) fn markdown(document: &Document) -> String {
     children(document.root(), false)
         .trim_matches('\n')
         .trim_end_matches([' ', '\t', '\r'])
         .to_owned()
+}
+
+pub(super) fn document_title(document: &Document) -> Option<String> {
+    let title = document
+        .root()
+        .descendants_it()
+        .find(|node| {
+            node.qual_name_ref().is_some_and(|name| {
+                &*name.local == "title" && &*name.ns == "http://www.w3.org/1999/xhtml"
+            })
+        })?
+        .text();
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 fn tag(node: NodeRef<'_>) -> String {

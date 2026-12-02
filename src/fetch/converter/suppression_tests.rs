@@ -49,7 +49,7 @@ fn rendered_body_keeps_visible_siblings_of_suppressed_nodes() {
 
 #[test]
 fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
-    let html = "<html><head><title>Page</title></head><body>\
+    let html = "<html><head><!-- <title>draft</title> --><title data-label='>'>Page</title></head><body>\
          <p>Visible text</p>\
          <script>var rawPathSecret = 'do-not-show';</script>\
          </body></html>";

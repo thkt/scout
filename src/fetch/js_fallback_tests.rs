@@ -8,11 +8,13 @@ use std::assert_matches;
 use std::io;
 use std::thread::JoinHandle;
 
-const SCRIPT_SHELL: &str = "<html><body><div id=\"root\">Loading shell</div>\
+const SCRIPT_SHELL: &str = "<html><head></head><body><div id=\"root\">Loading shell</div>\
     <script src=\"/bundle.js\"></script></body></html>";
 
 const THIN_ARTICLE: &str =
     "<html><head><title>T</title></head><body><article><p>Brief note.</p></article></body></html>";
+
+const AGENT_METADATA: &str = r#"<meta name="agent:endpoint" content="http://example.com/search?q={query}"><meta name="agent:method" content="GET">"#;
 
 const RICH_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
     enough to clear the thin-body and thin-extract thresholds so that only the explicit \
@@ -47,10 +49,13 @@ async fn fetch_via_proxy(
 #[ignore = "requires chromium and access to example.com"]
 async fn script_shell_page_returns_the_browser_rendered_content() {
     let Some((result, handle)) = fetch_via_proxy(
-        SCRIPT_SHELL,
+        &SCRIPT_SHELL.replace("</head>", &format!("{AGENT_METADATA}</head>")),
         "http://example.com/",
         real_resolver(),
-        PageOptions::default(),
+        PageOptions {
+            agent_search: true,
+            ..Default::default()
+        },
     )
     .await
     else {
@@ -63,6 +68,11 @@ async fn script_shell_page_returns_the_browser_rendered_content() {
         page.markdown()
     );
     assert!(!page.markdown().contains("Loading shell"));
+    assert!(
+        !page
+            .markdown()
+            .contains("http://example.com/search?q={query}")
+    );
     join_server_thread(handle);
 }
 
@@ -119,10 +129,13 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
 #[ignore = "requires chromium and access to example.com"]
 async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
     let Some((result, handle)) = fetch_via_proxy(
-        THIN_ARTICLE,
+        &THIN_ARTICLE.replace("</head>", &format!("{AGENT_METADATA}</head>")),
         "http://example.com/",
         real_resolver(),
-        PageOptions::default(),
+        PageOptions {
+            agent_search: true,
+            ..Default::default()
+        },
     )
     .await
     else {
@@ -135,6 +148,10 @@ async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
         page.markdown()
     );
     assert!(!page.markdown().contains("Brief note."));
+    assert!(
+        page.markdown()
+            .contains("http://example.com/search?q={query}")
+    );
     join_server_thread(handle);
 }
 
