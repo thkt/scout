@@ -1,15 +1,12 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::iter::repeat_n;
-use std::ops::Range;
 
 use serde::Deserialize;
 use tracing::{debug, warn};
 
 use super::{SlackUrl, resolved_display_name, substitute_mentions};
-use crate::markdown::{
-    line_bounded_prefix, normalize_lone_cr, observe_report_fences, truncation_note,
-};
+use crate::markdown::{ReportFences, line_bounded_prefix, normalize_lone_cr, truncation_note};
 use crate::yaml::{neutralize_yaml_markers, write_yaml_str};
 
 #[derive(Deserialize)]
@@ -98,8 +95,8 @@ pub(in crate::slack) fn format_slack_output(
 fn finish_message(text: &str) -> String {
     let text = normalize_lone_cr(text);
     let mut out = neutralize_yaml_markers(&text);
-    let fences = observe_slack_fences(&out);
-    out = normalize_closing_tabs(out, &fences.closes);
+    let fences = ReportFences::observe(&out);
+    out = fences.normalize_closing_tabs(out.into()).into_owned();
     if let Some((_, marker, width)) = fences.dangling {
         if !out.ends_with('\n') {
             out.push('\n');
@@ -107,36 +104,6 @@ fn finish_message(text: &str) -> String {
         out.extend(repeat_n(marker, width));
     }
     out
-}
-
-struct SlackFences {
-    closes: Vec<Range<usize>>,
-    dangling: Option<(usize, char, usize)>,
-}
-
-fn observe_slack_fences(body: &str) -> SlackFences {
-    let mut closes = Vec::new();
-    let dangling = observe_report_fences(body, |close| {
-        if body[close.clone()].contains('\t') {
-            closes.push(close);
-        }
-    });
-    SlackFences { closes, dangling }
-}
-
-fn normalize_closing_tabs(body: String, closes: &[Range<usize>]) -> String {
-    if closes.is_empty() {
-        return body;
-    }
-    let mut bytes = body.into_bytes();
-    for range in closes {
-        for byte in &mut bytes[range.clone()] {
-            if *byte == b'\t' {
-                *byte = b' ';
-            }
-        }
-    }
-    String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8")
 }
 
 fn reply_label(text: &str) -> String {
@@ -160,7 +127,7 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
     }
     let mut end = line_bounded_prefix(source, max_bytes).len();
     let fences = loop {
-        let fences = observe_slack_fences(&source[..end]);
+        let fences = ReportFences::observe(&source[..end]);
         let Some((start, _, width)) = fences.dangling else {
             break fences;
         };
@@ -171,10 +138,9 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
         let reduced = line_bounded_prefix(source, max_bytes.saturating_sub(overhead)).len();
         end = start.max(reduced);
     };
-    let mut out = normalize_closing_tabs(
-        normalize_lone_cr(&source[..end]).into_owned(),
-        &fences.closes,
-    );
+    let mut out = fences
+        .normalize_closing_tabs(normalize_lone_cr(&source[..end]))
+        .into_owned();
     if let Some((_, marker, width)) = fences.dangling {
         out.push('\n');
         out.extend(repeat_n(marker, width));

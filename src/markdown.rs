@@ -4,19 +4,17 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 pub(crate) fn md_link(text: &str, url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
-    let scheme_ok = lower.starts_with("http://") || lower.starts_with("https://");
+    let scheme_ok = url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
     let clean = !url
         .bytes()
         .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+    let label = escape_md_inline(text);
     if scheme_ok && clean {
-        format!(
-            "[{}]({})",
-            escape_md_inline(text),
-            escape_md_link(url, false)
-        )
+        format!("[{label}]({})", escape_md_link(url, false))
     } else {
-        format!("{} ({})", escape_md_inline(text), escape_md_inline(url))
+        format!("{label} ({})", escape_md_inline(url))
     }
 }
 
@@ -24,24 +22,25 @@ pub(crate) fn escape_md_inline(s: &str) -> String {
     escape_md_link(s, true)
 }
 
-fn escape_md_link(s: &str, escape_pipe: bool) -> String {
+pub(crate) fn starts_character_reference(after_amp: &str) -> bool {
+    let name = after_amp.strip_prefix('#').unwrap_or(after_amp);
+    let suffix = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    suffix.len() < name.len() && suffix.starts_with(';')
+}
+
+fn escape_md_link(s: &str, inline: bool) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '[' | ']' | '(' | ')') || (escape_pipe && c == '|') {
+    for (offset, c) in s.char_indices() {
+        let reference = c == '&' && starts_character_reference(&s[offset + 1..]);
+        if reference
+            || matches!(c, '\\' | '[' | ']' | '(' | ')')
+            || (inline && matches!(c, '|' | '<'))
+        {
             out.push('\\');
         }
         out.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
     }
     out
-}
-
-pub(crate) fn sanitize_heading(s: &str) -> Cow<'_, str> {
-    if !s.contains(['\n', '\r']) {
-        return Cow::Borrowed(s);
-    }
-    s.chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect()
 }
 
 pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
@@ -53,7 +52,15 @@ pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
         return s;
     }
     let prefix = &s[..s.floor_char_boundary(max_bytes)];
-    prefix.rfind('\n').map_or(prefix, |i| &prefix[..=i])
+    // A CR at the cut is a complete line ending only if it is not half of CRLF.
+    let complete = if s[prefix.len()..].starts_with('\n') {
+        prefix.strip_suffix('\r').unwrap_or(prefix)
+    } else {
+        prefix
+    };
+    complete
+        .rfind(['\r', '\n'])
+        .map_or(prefix, |i| &prefix[..=i])
 }
 
 pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
@@ -90,43 +97,64 @@ pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool
     }
 }
 
-pub(crate) fn dangling_report_fence(body: &str) -> Option<(usize, char, usize)> {
-    observe_report_fences(body, |_| {})
+#[derive(Default)]
+pub(crate) struct ReportFences {
+    closing_tabs: Vec<Range<usize>>,
+    pub(crate) dangling: Option<(usize, char, usize)>,
 }
 
-pub(crate) fn observe_report_fences(
-    body: &str,
-    mut on_close: impl FnMut(Range<usize>),
-) -> Option<(usize, char, usize)> {
-    let parsed = report_parser_input(body);
-    let mut depth = 0;
-    for (event, range) in Parser::new(&parsed).into_offset_iter() {
-        match event {
-            Event::Start(tag) => {
-                if depth == 0 && matches!(tag, Tag::CodeBlock(CodeBlockKind::Fenced(_))) {
+impl ReportFences {
+    pub(crate) fn observe(body: &str) -> Self {
+        let parsed = report_parser_input(body);
+        let mut fences = Self::default();
+        let mut depth = 0;
+        for (event, range) in Parser::new(&parsed).into_offset_iter() {
+            match event {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
+                    depth += 1;
                     let block = &parsed[range.clone()];
-                    let (marker, width) = fence_marker(block)?;
+                    let Some((marker, width)) = fence_marker(block) else {
+                        break;
+                    };
                     let closing_line = block
                         .split_once('\n')
                         .and_then(|(_, rest)| rest.lines().last())
                         .filter(|line| closes_fence(line, (marker, width)));
-                    if let Some(line) = closing_line {
-                        let end = range.end
-                            - usize::from(block.ends_with('\n'))
-                            - usize::from(block.ends_with("\r\n"));
-                        on_close(end - line.len()..end);
-                    } else {
-                        let line_start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                        return Some((line_start, marker, width));
+                    let Some(line) = closing_line else {
+                        let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
+                        fences.dangling = Some((start, marker, width));
+                        break;
+                    };
+                    let end = range.end
+                        - usize::from(block.ends_with('\n'))
+                        - usize::from(block.ends_with("\r\n"));
+                    let close = end - line.len()..end;
+                    if body[close.clone()].contains('\t') {
+                        fences.closing_tabs.push(close);
                     }
                 }
-                depth += 1;
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
             }
-            Event::End(_) => depth -= 1,
-            _ => {}
         }
+        fences
     }
-    None
+
+    pub(crate) fn normalize_closing_tabs<'a>(&self, body: Cow<'a, str>) -> Cow<'a, str> {
+        if self.closing_tabs.is_empty() {
+            return body;
+        }
+        let mut bytes = body.into_owned().into_bytes();
+        for close in &self.closing_tabs {
+            for byte in &mut bytes[close.clone()] {
+                if *byte == b'\t' {
+                    *byte = b' ';
+                }
+            }
+        }
+        Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
+    }
 }
 
 pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
@@ -259,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn report_body_preserves_body_and_adds_only_a_valid_close() {
+    fn fetched_body_repairs_dangling_fences_and_normalizes_closing_tabs() {
         for (body, expected) in [
             ("plain", "plain"),
             ("```", "```\n```"),
@@ -276,10 +304,10 @@ mod tests {
             ("\t~~~\ncode", "\t~~~\ncode"),
             ("\u{a0}```\ncode", "\u{a0}```\ncode"),
             ("```bad`info\ncode", "```bad`info\ncode"),
-            ("   ~~~~\ncode\n ~~~~~\t", "   ~~~~\ncode\n ~~~~~\t"),
+            ("   ~~~~\ncode\n ~~~~~\t", "   ~~~~\ncode\n ~~~~~ "),
             ("```\r\ncode\r\n```\r\n", "```\r\ncode\r\n```\r\n"),
             ("```\rcode\r```", "```\rcode\r```"),
-            ("```\ncode\n```\t\nprose", "```\ncode\n```\t\nprose"),
+            ("```\ncode\n```\t\nprose", "```\ncode\n``` \nprose"),
         ] {
             assert_eq!(
                 finish_report_body(body, ReportBody::Fetched),
@@ -292,7 +320,7 @@ mod tests {
     #[test]
     fn escapes_link_delimiters_in_text_and_destinations() {
         for (source, expected) in [
-            ("normal text", "normal text"),
+            ("plain & ordinary ?x=1&y=2", "plain & ordinary ?x=1&y=2"),
             ("a[b]c(d)e", r"a\[b\]c\(d\)e"),
             ("a\n## h", "a ## h"),
             ("line1\nline2", "line1 line2"),
@@ -304,17 +332,6 @@ mod tests {
         }
         assert_eq!(escape_md_inline("col1 | col2"), r"col1 \| col2");
         assert_eq!(md_link("x|y", "http://e/a|b"), r"[x\|y](http://e/a|b)");
-    }
-
-    #[test]
-    fn sanitize_heading_replaces_newlines() {
-        assert_eq!(sanitize_heading("line1\nline2\rline3"), "line1 line2 line3");
-        assert_eq!(sanitize_heading("no newlines"), "no newlines");
-    }
-
-    #[test]
-    fn sanitize_heading_borrows_when_no_newline() {
-        assert_matches!(sanitize_heading("plain heading"), Cow::Borrowed(_));
     }
 
     #[test]
@@ -407,7 +424,7 @@ mod tests {
         );
         assert_eq!(
             md_link("x", "data:text/html,<script>"),
-            "x (data:text/html,<script>)"
+            r"x (data:text/html,\<script>)"
         );
     }
 
@@ -423,6 +440,29 @@ mod tests {
     #[test]
     fn md_link_escapes_text() {
         assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
+        for suffix in [
+            "?symbol=&copy;",
+            "?literal=&#38;",
+            r"a\[b]",
+            r"a\]",
+            r"a\\]",
+            r"a\(b)",
+            r"猫\",
+        ] {
+            let url = format!("https://example.org/{suffix}");
+            let output = md_link(suffix, &url);
+            let mut targets = Vec::new();
+            let mut text = String::new();
+            for event in Parser::new(&output) {
+                match event {
+                    Event::Start(Tag::Link { dest_url, .. }) => targets.push(dest_url.to_string()),
+                    Event::Text(part) => text.push_str(&part),
+                    _ => {}
+                }
+            }
+            assert_eq!(targets, [url], "{output}");
+            assert_eq!(text, suffix, "{output}");
+        }
     }
 
     #[test]
@@ -435,14 +475,18 @@ mod tests {
 
     #[test]
     fn prefix_keeps_the_best_available_boundary_for_each_budget() {
-        for a in ["", "\n", "a", "é", "猫", "🦀"] {
-            for b in ["", "\n", "é", "猫", "🦀"] {
-                for c in ["", "\n", "x", "🦀"] {
+        for a in ["", "\r", "\r\n", "\n", "a", "é", "猫", "🦀"] {
+            for b in ["", "\r", "\r\n", "\n", "é", "猫", "🦀"] {
+                for c in ["", "\r", "\r\n", "\n", "x", "🦀"] {
                     let source = format!("{a}{b}{c}");
                     for cap in 0..=source.len() + 1 {
                         let expected = (0..=cap)
                             .filter_map(|n| source.get(..n))
-                            .max_by_key(|p| (*p == source, p.ends_with('\n'), p.len()))
+                            .max_by_key(|p| {
+                                let complete_line = p.ends_with('\n')
+                                    || (p.ends_with('\r') && !source[p.len()..].starts_with('\n'));
+                                (*p == source, complete_line, p.len())
+                            })
                             .unwrap();
                         assert_eq!(
                             line_bounded_prefix(&source, cap),

@@ -452,13 +452,13 @@ async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
 #[test]
 fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
     let result = plain_text_result(
-        "Title\n=====\n# comment\nbody\n\n",
+        "Title\n=====\n# comment\n~~~\nbody\n~~~\t\n\n",
         "https://example.com".into(),
         false,
     );
     assert_eq!(
         format_fetch_output(&result),
-        "---\n---\n\nTitle\n=====\n# comment\nbody\n\n"
+        "---\n---\n\nTitle\n=====\n# comment\n~~~\nbody\n~~~\t\n\n"
     );
 }
 

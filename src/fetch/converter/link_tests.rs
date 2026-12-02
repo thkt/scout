@@ -52,6 +52,24 @@ fn body_events(markdown: &str) -> Vec<Event<'_>> {
     Parser::new(body).collect()
 }
 
+#[test]
+fn visible_text_preserves_literal_character_references() {
+    for html in [
+        r#"<img src="x.png" alt="&amp;copy; &amp;#38;">"#,
+        r#"<a href="x">&amp;copy; &amp;#38;</a>"#,
+    ] {
+        let page = convert(&article(html));
+        let text: String = body_events(page.markdown())
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text.into_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "&copy; &#38;", "{html}");
+    }
+}
+
 fn lone_paragraph(element: Tag<'_>) -> Vec<Event<'_>> {
     let end = element.to_end();
     vec![
@@ -86,22 +104,25 @@ fn image_and_empty_anchor_titles_round_trip() {
     for (attribute, title) in LINE_BREAK_TITLES_AS_CHARACTER_REFERENCES
         .into_iter()
         .chain(BACKSLASH_TITLES)
+        .chain([("literal &amp;copy; &amp;#38;", "literal &copy; &#38;")])
     {
+        let url_attribute = "../symbols?name=&amp;copy;&amp;number=&amp;#38;&amp;x=2";
+        let url = "../symbols?name=&copy;&number=&#38;&x=2";
         for (html, expected) in [
             (
-                format!("<p><img src=\"https://example.com/x.png\" title=\"{attribute}\"></p>"),
+                format!("<p><img src=\"{url_attribute}\" title=\"{attribute}\"></p>"),
                 Tag::Image {
                     link_type: LinkType::Inline,
-                    dest_url: "https://example.com/x.png".into(),
+                    dest_url: url.into(),
                     title: title.into(),
                     id: "".into(),
                 },
             ),
             (
-                format!("<p><a href=\"https://example.com/target\" title=\"{attribute}\"></a></p>"),
+                format!("<p><a href=\"{url_attribute}\" title=\"{attribute}\"></a></p>"),
                 Tag::Link {
                     link_type: LinkType::Inline,
-                    dest_url: "https://example.com/target".into(),
+                    dest_url: url.into(),
                     title: title.into(),
                     id: "".into(),
                 },

@@ -8,7 +8,7 @@ use tracing::warn;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PageDegradation};
 use crate::fetch::{FetchError, Fetcher, PageOptions};
-use crate::markdown::{escape_md_inline, md_link, sanitize_heading, truncate_with_note};
+use crate::markdown::{escape_md_inline, md_link, truncate_with_note};
 use crate::search::Provider;
 use crate::search::SearchResult;
 use crate::yaml::{ReportBody, finish_report_body};
@@ -119,13 +119,13 @@ impl<'q> ResearchReport<'q> {
                 },
             );
         }
-        let _ = writeln!(out, "# Research: {}\n", sanitize_heading(self.search.query));
+        let _ = writeln!(out, "# Research: {}\n", escape_md_inline(self.search.query));
 
         if !self.fetched_pages.is_empty() {
             out.push_str("***\n\n## Fetched Pages\n\n");
         }
         for page in &self.fetched_pages {
-            let _ = writeln!(out, "### {}\n", sanitize_heading(page.url()));
+            let _ = writeln!(out, "### {}\n", escape_md_inline(page.url()));
             page.push_markdown_notes(&mut out);
             let content = page.with_heading_offset(3);
             let body = truncate_with_note(&content, MAX_PAGE_BYTES);

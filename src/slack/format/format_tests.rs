@@ -1,5 +1,5 @@
 use super::*;
-use crate::markdown::dangling_report_fence;
+use crate::markdown::ReportFences;
 use crate::slack::parse_slack_url;
 
 fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
@@ -360,7 +360,7 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
             assert!(source.is_char_boundary(shown));
             assert!(shown <= body.len() && body.len() <= budget);
             assert_eq!(total.parse::<usize>().unwrap(), source.len());
-            assert!(dangling_report_fence(body).is_none());
+            assert!(ReportFences::observe(body).dangling.is_none());
         }
     }
 }

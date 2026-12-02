@@ -2,31 +2,35 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::iter::repeat_n;
 
-use crate::markdown::{dangling_report_fence, track_fence, truncate_with_note};
+use crate::markdown::{ReportFences, track_fence, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
     rewrite_markers(body, |_, _| true)
 }
 
+fn marker_lines(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    // For CRLF the LF chunk has an empty line. It cannot open or close a fence.
+    body.split_inclusive(['\r', '\n'])
+        .map(|chunk| chunk.split_at(chunk.trim_end_matches(['\r', '\n']).len()))
+}
+
 fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
     let mut offset = 0;
-    for line in body.split('\n') {
-        if offset > 0 {
-            out.push('\n');
-        }
+    for (line, ending) in marker_lines(body) {
         if rewrite(offset, line)
             && let Some(rest) = yaml_marker_rest(line)
         {
             out.push_str("***");
-            if !rest.trim_matches([' ', '\t', '\r']).is_empty() {
+            if !rest.trim_matches([' ', '\t']).is_empty() {
                 out.push_str(rest);
             }
         } else {
             out.push_str(line);
         }
-        offset += line.len() + 1;
+        out.push_str(ending);
+        offset += line.len() + ending.len();
     }
     out
 }
@@ -44,12 +48,12 @@ fn conservative_dangling_start(truncated: &str) -> Option<usize> {
     let mut fence: Option<(char, usize)> = None;
     let mut start = 0;
     let mut offset = 0;
-    for line in truncated.split('\n') {
+    for (line, ending) in marker_lines(truncated) {
         if fence.is_none() {
             start = offset;
         }
         track_fence(&mut fence, line);
-        offset += line.len() + 1;
+        offset += line.len() + ending.len();
     }
     fence.map(|_| start)
 }
@@ -61,23 +65,27 @@ pub(crate) enum ReportBody {
 }
 
 pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
-    let actual = dangling_report_fence(body);
+    let fences = ReportFences::observe(body);
     let conservative = conservative_dangling_start(body);
     let fetched = matches!(kind, ReportBody::Fetched);
     let rewrite_from = conservative
         .map(|start| if fetched { start } else { 0 })
         .into_iter()
-        .chain(actual.map(|(start, _, _)| start))
+        .chain(fences.dangling.map(|(start, _, _)| start))
         .min();
-    if fetched && rewrite_from.is_none() {
-        return Cow::Borrowed(body);
+    let mut body = Cow::Borrowed(body);
+    if fetched {
+        body = fences.normalize_closing_tabs(body);
+        if rewrite_from.is_none() {
+            return body;
+        }
     }
     let mut fence = None;
-    let mut out = rewrite_markers(body, |offset, line| {
+    let mut out = rewrite_markers(&body, |offset, line| {
         rewrite_from.is_some_and(|start| offset >= start)
             || (!fetched && !track_fence(&mut fence, line))
     });
-    if let Some((_, marker, width)) = actual {
+    if let Some((_, marker, width)) = fences.dangling {
         if !out.ends_with('\n') {
             out.push('\n');
         }
@@ -102,42 +110,30 @@ fn yaml_marker_rest(line: &str) -> Option<&str> {
     let token = line
         .strip_prefix("---")
         .or_else(|| line.strip_prefix("..."))?;
-    (token.is_empty() || token.starts_with([' ', '\t', '\r'])).then_some(token)
+    (token.is_empty() || token.starts_with([' ', '\t'])).then_some(token)
 }
 
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
 const FRONTMATTER_FIELDS: usize = 3;
-const WORST_CASE_ESCAPE_GROWTH: usize = 2;
+const MAX_ESCAPED_FIELD_BYTES: usize = 2 * MAX_FIELD_BYTES;
 const _: () =
-    assert!(FRONTMATTER_FIELDS * WORST_CASE_ESCAPE_GROWTH * MAX_FIELD_BYTES < MAX_PAGE_BYTES);
-
-fn truncate_field(value: &str) -> Cow<'_, str> {
-    if value.len() <= MAX_FIELD_BYTES {
-        return Cow::Borrowed(value);
-    }
-    let boundary = value.floor_char_boundary(MAX_FIELD_BYTES);
-    let mut out = value[..boundary].to_string();
-    out.push('…');
-    Cow::Owned(out)
-}
+    assert!(FRONTMATTER_FIELDS * (MAX_ESCAPED_FIELD_BYTES + '…'.len_utf8()) < MAX_PAGE_BYTES);
 
 pub(crate) fn write_yaml_str(out: &mut String, key: &str, value: &str) {
-    write_yaml_str_whole(out, key, &truncate_field(value));
+    write_yaml_field(out, key, value, MAX_FIELD_BYTES, MAX_ESCAPED_FIELD_BYTES);
 }
 
 pub(crate) fn write_yaml_str_whole(out: &mut String, key: &str, value: &str) {
-    let _ = writeln!(out, "{key}: \"{}\"", escape_yaml(value));
+    write_yaml_field(out, key, value, value.len(), usize::MAX);
 }
 
-fn escape_yaml(s: &str) -> Cow<'_, str> {
-    if !s
-        .bytes()
-        .any(|b| matches!(b, b'\\' | b'"' | b'\n' | b'\r' | b'\t' | b'\0'))
-    {
-        return Cow::Borrowed(s);
-    }
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize, escaped_limit: usize) {
+    let prefix = &value[..value.floor_char_boundary(limit)];
+    let mut truncated = prefix.len() < value.len();
+    let _ = write!(out, "{key}: \"");
+    let start = out.len();
+    for c in prefix.chars() {
+        let before = out.len();
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -145,10 +141,24 @@ fn escape_yaml(s: &str) -> Cow<'_, str> {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\0' => {}
+            c if c.is_control() => {
+                let _ = write!(out, "\\x{:02X}", u32::from(c));
+            }
+            '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
             _ => out.push(c),
         }
+        if out.len() - start > escaped_limit {
+            out.truncate(before);
+            truncated = true;
+            break;
+        }
     }
-    Cow::Owned(out)
+    if truncated {
+        out.push('…');
+    }
+    out.push_str("\"\n");
 }
 
 #[cfg(test)]
@@ -178,26 +188,49 @@ mod tests {
     }
 
     #[test]
-    fn escapes_yaml_special_chars() {
-        assert_eq!(escape_yaml(r#"He said "hello""#), r#"He said \"hello\""#);
-        assert_eq!(escape_yaml(r"back\slash"), r"back\\slash");
-        assert_eq!(escape_yaml("line\nbreak"), "line\\nbreak");
-        assert_eq!(escape_yaml("cr\rreturn"), "cr\\rreturn");
-        assert_eq!(escape_yaml("tab\there"), "tab\\there");
-        assert_eq!(escape_yaml("null\0byte"), "nullbyte");
-    }
-
-    #[test]
-    fn escapes_combined_special_chars() {
+    fn quoted_fields_escape_once_and_append_to_the_destination() {
+        let mut fields = String::from("---\n");
+        write_yaml_str_whole(&mut fields, "whole", "猫\\\"\n\r\t\0犬");
+        write_yaml_str(&mut fields, "short", "plain");
         assert_eq!(
-            escape_yaml("She said \"hi\"\nand left\\"),
-            "She said \\\"hi\\\"\\nand left\\\\"
+            fields,
+            "---\nwhole: \"猫\\\\\\\"\\n\\r\\t犬\"\nshort: \"plain\"\n"
         );
     }
 
     #[test]
-    fn escape_yaml_borrows_when_no_escape_needed() {
-        assert_matches!(escape_yaml("plain title 2026"), Cow::Borrowed(_));
+    fn quoted_fields_escape_yaml_controls_and_line_separators() {
+        let mut line = String::new();
+        write_yaml_str_whole(
+            &mut line,
+            "value",
+            "\u{1}\u{c}\u{1f}\u{7f}\u{80}\u{85}\u{9f}\u{a0}\u{2028}\u{2029}\u{fffe}\u{ffff}猫",
+        );
+        assert_eq!(
+            line,
+            "value: \"\\x01\\x0C\\x1F\\x7F\\x80\\x85\\x9F\u{a0}\\u2028\\u2029\\uFFFE\\uFFFF猫\"\n"
+        );
+    }
+
+    #[test]
+    fn encoded_cap_keeps_only_complete_escapes_and_whole_fields_keep_the_tail() {
+        let prefix = "\u{1}".repeat(MAX_ESCAPED_FIELD_BYTES / 4);
+        let escapes = "\\x01".repeat(MAX_ESCAPED_FIELD_BYTES / 4);
+        let mut fields = String::new();
+        write_yaml_str(&mut fields, "exact", &prefix);
+        let over = format!("{prefix}x");
+        write_yaml_str(&mut fields, "cut", &over);
+        write_yaml_str_whole(&mut fields, "whole", &over);
+        assert_eq!(
+            fields,
+            format!("exact: \"{escapes}\"\ncut: \"{escapes}…\"\nwhole: \"{escapes}x\"\n")
+        );
+
+        // Three bytes remain when a four-byte escape is encountered.
+        let value = format!("x{prefix}");
+        let mut field = String::new();
+        write_yaml_str(&mut field, "cut", &value);
+        assert_eq!(field, format!("cut: \"x{}…\"\n", &escapes[4..]));
     }
 
     #[test]
@@ -207,7 +240,7 @@ mod tests {
             "before\n***\nmiddle\n***\nafter"
         );
         assert_eq!(neutralize_yaml_markers("---  "), "***");
-        assert_eq!(neutralize_yaml_markers("...\r"), "***");
+        assert_eq!(neutralize_yaml_markers("...\r"), "***\r");
     }
 
     #[test]
@@ -266,15 +299,19 @@ mod tests {
     }
 
     #[test]
-    fn truncates_title_over_the_cap() {
-        let long_title = "A".repeat(10_000);
-        let mut fields = String::new();
-        write_yaml_str(&mut fields, "title", &long_title);
-
-        assert!(
-            fields.len() < long_title.len(),
-            "a title over the cap must be truncated, not passed through whole"
-        );
+    fn field_cap_applies_before_escaping_at_utf8_boundaries() {
+        let prefix = "\\".repeat(MAX_FIELD_BYTES - 2);
+        for (tail, expected_tail) in [("é", "é"), ("éx", "é…"), ("猫", "…")] {
+            let value = format!("{prefix}{tail}");
+            let mut fields = String::new();
+            write_yaml_str(&mut fields, "title", &value);
+            write_yaml_str_whole(&mut fields, "whole", &value);
+            let escaped = "\\\\".repeat(MAX_FIELD_BYTES - 2);
+            assert_eq!(
+                fields,
+                format!("title: \"{escaped}{expected_tail}\"\nwhole: \"{escaped}{tail}\"\n")
+            );
+        }
     }
 
     #[test]

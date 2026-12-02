@@ -64,6 +64,26 @@ fn empty_report_keeps_the_sanitized_heading_and_marks_no_results() {
 }
 
 #[test]
+fn generic_type_names_stay_visible_in_research_headings_and_sources() {
+    use pulldown_cmark::{Event, Parser};
+
+    let mut report = report("Vec<T> vs Vec<U>", vec![]);
+    report
+        .search
+        .sources
+        .push(make_source("https://example.org", "Using Vec<T>"));
+    let markdown = report.render(Provider::Brave).0;
+    let visible: String = Parser::new(&markdown)
+        .filter_map(|event| match event {
+            Event::Text(text) => Some(text.into_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(visible.contains("Research: Vec<T> vs Vec<U>"), "{visible}");
+    assert!(visible.contains("Using Vec<T>"), "{visible}");
+}
+
+#[test]
 fn non_http_source_url_is_rendered_as_inert_text() {
     let mut report = report("q", vec![]);
     report
@@ -326,6 +346,36 @@ fn truncated_fences_keep_research_sections_independent() {
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
         assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
     }
+}
+
+#[test]
+fn closing_fence_tabs_leave_sources_visible_and_fetched_page_data_intact() {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    let body = "~~~\ncode\tline\t\n~~~\t";
+    let report = report(
+        "q",
+        vec![plain_text_result(body, "https://example.com".into(), false)],
+    );
+    let text = report.render(Provider::Brave).0;
+    assert!(
+        Parser::new(&text).into_offset_iter().any(|(event, range)| {
+            matches!(
+                event,
+                Event::Start(Tag::Heading {
+                    level: HeadingLevel::H2,
+                    ..
+                })
+            ) && text[range].trim_end() == "## Sources"
+        }),
+        "{text}"
+    );
+    assert!(text.contains("~~~\ncode\tline\t\n~~~ \n"));
+    let data = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        data["fetched_pages"][0]["markdown"],
+        format!("---\n---\n\n{body}")
+    );
 }
 
 #[test]

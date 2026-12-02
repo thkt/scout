@@ -199,6 +199,7 @@ fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
         (make_readme_bytes(cap - 100), None),
         (make_readme_bytes(cap), None),
         (make_readme_bytes(cap + 1_000), Some(cap)),
+        (no_newline.replace('\n', "\r"), Some(prefix.len())),
         (no_newline, Some(prefix.len())),
         ("A".repeat(cap + 500), Some(cap)),
         ("世".repeat(cap / 3 + 100), Some(cap / 3 * 3)),
@@ -287,6 +288,14 @@ fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
         assert!(output.contains(kept), "{body}");
         assert_eq!(output.contains("\n---\n"), kept.contains("---"));
         assert_eq!(output.contains("(truncated: showing"), truncated);
+    }
+    for newline in ["\n", "\r", "\r\n"] {
+        let source = ["before", "", "---", "```", "...", "```", "... tail"].join(newline);
+        let expected = ["before", "", "***", "```", "...", "```", "*** tail"].join(newline);
+        assert!(
+            overview_with_readme(&source).ends_with(&format!("{expected}\n\n")),
+            "{source:?}"
+        );
     }
 }
 

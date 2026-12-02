@@ -54,6 +54,16 @@ classification, the two heuristics and the browser outcome as inputs.
 
 The parser supplies heading ranges. The conservative YAML scan has a separate purpose and accepts additional apparent openers. Once open, a fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean close theorem starts after whitespace separation; Rust regression cases cover the separation itself.
 
+`Markdown.cut_prefers_complete` in [Markdown.lean](Markdown.lean) models the reverse search from the UTF-8 cut. A bare CR ends a line. A CR immediately before an LF outside the budget cannot end a complete CRLF pair. A bounded test checks the selected prefix against every legal byte cut for mixed line endings and multibyte characters. `Markdown.read_escaped` proves that decoding the formatter's escaped delimiters recovers the original bytes modulo CR/LF folding. Rust parser tests check displayed labels and destinations with backslashes or literal named and numeric character references. Research query and source fixtures retain the visible type parameters in `Vec<T>`; HTML conversion fixtures check parsed link and image attributes after the HTML and Markdown parsing stages.
+
+Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research or composing Slack messages, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks.
+
+## YAML field encoding
+
+Bounded metadata keeps a prefix of up to 450 UTF-8 source bytes and 900 escaped bytes. The writer stops before the first scalar that would exceed either budget and appends one ellipsis when input remains. The three page metadata values together occupy at most 2,709 bytes including the ellipses. The whole-field writer emits every escaped scalar in a saved image path.
+
+[Yaml.lean](Yaml.lean) models the emitted UTF-8 tokens and proves the encoded bound (`escaped_field_bound`) and exact output when both limits fit (`whole_field`). NUL contributes no bytes in either writer. The Unix CLI regression saves an image with form feed and NEL in the filename and checks the path escapes. A local Psych 3.1.0 round trip recovered both characters. It rejected the previous raw form feed and folded raw NEL to a space.
+
 ## Extracted article rendering heuristic
 
 For `is_thin_extract`, raw fallback immediately counts as thin. Other
