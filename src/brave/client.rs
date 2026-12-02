@@ -130,12 +130,6 @@ impl BraveClient {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn at_base_url_enforcing_https(self, base_url: &str) -> Option<Self> {
-        let client = self.at_base_url(base_url);
-        (client.base_url.scheme() == "https").then_some(client)
-    }
-
     async fn send_request(&self, query: &str, lang: Lang) -> Result<WebSearchResponse, BraveError> {
         let url = build_url(&self.base_url, query, lang);
         let query_len = query.len();
