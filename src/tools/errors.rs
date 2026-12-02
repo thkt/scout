@@ -136,22 +136,19 @@ impl From<InterruptSignal> for ScoutError {
 
 impl From<github::GitHubError> for ScoutError {
     fn from(e: github::GitHubError) -> Self {
-        let msg = e.to_string();
-        Self::from_classification(e.classify(), msg)
+        Self::from_classification(e.classify(), e.to_string())
     }
 }
 
 impl From<FetchError> for ScoutError {
     fn from(e: FetchError) -> Self {
-        let msg = e.to_string();
-        Self::from_classification(e.classify(), msg)
+        Self::from_classification(e.classify(), e.to_string())
     }
 }
 
 impl From<SlackError> for ScoutError {
     fn from(e: SlackError) -> Self {
-        let msg = e.to_string();
-        Self::from_classification(e.classify(), msg)
+        Self::from_classification(e.classify(), e.to_string())
     }
 }
 
@@ -163,8 +160,7 @@ impl From<ParallelError> for ScoutError {
 
 impl From<BraveError> for ScoutError {
     fn from(e: BraveError) -> Self {
-        let msg = e.to_string();
-        Self::from_classification(e.classify(), msg)
+        Self::from_classification(e.classify(), e.to_string())
     }
 }
 

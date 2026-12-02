@@ -109,10 +109,27 @@ impl ScoutBuilder {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
         let clients = build_default_clients(&egress)?;
-        Ok(Self {
+        Ok(Self::new(clients, egress, config, Arc::new(SystemSecrets)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test() -> Self {
+        let egress = EgressMode::Direct;
+        let clients = build_clients_from(&egress, test_client_builder).expect("test client init");
+        let secrets = Arc::<StaticSecretSource>::default();
+        Self::new(clients, egress, RuntimeConfig::for_test(), secrets)
+    }
+
+    fn new(
+        clients: HttpClients,
+        egress: EgressMode,
+        config: RuntimeConfig,
+        secret_source: Arc<dyn SecretSource>,
+    ) -> Self {
+        Self {
             clients,
             clock: Clock::System,
-            secret_source: Arc::new(SystemSecrets),
+            secret_source,
             dns: Arc::new(TokioDnsResolver),
             egress,
             cancel: watch::channel(false).0,
@@ -127,27 +144,6 @@ impl ScoutBuilder {
             #[cfg(test)]
             parallel_endpoint: None,
             #[cfg(test)]
-            slack_endpoint: None,
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn for_test() -> Self {
-        let clients =
-            build_clients_from(&EgressMode::Direct, test_client_builder).expect("test client init");
-        Self {
-            clients,
-            clock: Clock::System,
-            secret_source: Arc::new(StaticSecretSource::default()),
-            dns: Arc::new(TokioDnsResolver),
-            egress: EgressMode::Direct,
-            cancel: watch::channel(false).0,
-            config: RuntimeConfig::for_test(),
-            not_found_candidates: true,
-            fetch_http_override: None,
-            github_endpoint: None,
-            brave_endpoint: None,
-            parallel_endpoint: None,
             slack_endpoint: None,
         }
     }

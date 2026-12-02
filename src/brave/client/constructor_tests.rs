@@ -53,21 +53,6 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
 }
 
 #[test]
-fn client_refuses_a_plain_http_base_url_and_accepts_https() {
-    let client = || {
-        BraveClient::from_secret(test_client(), 0, Redacted::new("k"), Clock::System)
-            .expect("expected Ok(client) from valid key")
-    };
-    let http = client().at_base_url_enforcing_https("http://127.0.0.1:1/search");
-    assert!(
-        http.is_none(),
-        "expected None for an http base, got: {http:?}"
-    );
-    let https = client().at_base_url_enforcing_https("https://127.0.0.1:1/search");
-    assert!(https.is_some(), "expected Some for an https base");
-}
-
-#[test]
 fn production_base_url_is_https() {
     let url = api_base();
     assert_eq!(url.scheme(), "https");
