@@ -24,7 +24,7 @@ impl SlackUrl {
 pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
     let parsed = url::Url::parse(url).ok()?;
     let workspace = parsed.host_str()?.strip_suffix(".slack.com")?;
-    if workspace.is_empty() {
+    if workspace.is_empty() || !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
 

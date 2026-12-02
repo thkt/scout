@@ -496,32 +496,33 @@ async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() 
         return;
     };
     let parent_ts = "1000.000001";
-    mount_get(
-        &server,
-        "/conversations.replies",
-        ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "messages": [{"user": "U1", "text": "parent", "ts": parent_ts}],
-            "has_more": true,
-            "response_metadata": {"next_cursor": ""}
-        })),
-    )
-    .await;
-    mount_users_info_resolving(&server).await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri());
-    let url = slack_url("9999.999999", Some(parent_ts));
-    let Err(err) = client.fetch_message(&url).await else {
-        panic!("a target absent from the fetched page cannot resolve");
-    };
-    let SlackError::Api { ref error } = err else {
-        panic!("expected an Api error naming the missing message, got: {err}");
-    };
-    assert_eq!(
-        error,
-        "message 9999.999999 not found in thread (paging stopped because Slack reported more replies without a cursor, so later replies were never fetched)"
-    );
-    assert_eq!(err.classify().kind, ErrorCode::NotFound);
+    for messages in [
+        json!([]),
+        json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
+    ] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/conversations.replies",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "ok": true,
+                "messages": messages,
+                "has_more": true,
+                "response_metadata": {"next_cursor": ""}
+            })),
+        )
+        .await;
+        let client = SlackClient::with_base_url(test_client(), &server.uri());
+        let url = slack_url("9999.999999", Some(parent_ts));
+        let Err(err) = client.fetch_message(&url).await else {
+            panic!("a target absent from the fetched page cannot resolve");
+        };
+        assert_eq!(
+            err.to_string(),
+            "Slack API error: message 9999.999999 not found in thread (paging stopped because Slack reported more replies without a cursor, so later replies were never fetched)"
+        );
+        assert_eq!(err.classify().kind, ErrorCode::NotFound);
+    }
 }
 
 #[tokio::test]
