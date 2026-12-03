@@ -1669,3 +1669,19 @@ miss them. A session ID cannot satisfy a missing target ID. The setup
 acknowledgement optimization applies only to payloads that are discarded.
 
 At this checkpoint production Rust is 7,028 lines and the tracked total is 35,545 lines.
+
+### HTML link scheme recognition before allocating a cleaned destination
+
+| Scheme after deleting ASCII controls and space | Cleaned destination needed |
+| --- | --- |
+| Absent, invalid, HTTP or HTTPS | No |
+| Other ASCII scheme starting with a letter | Yes, for inert text |
+
+The classifier isolates the prefix at the first colon, which survives
+cleaning. It compares the significant prefix characters and only builds a
+cleaned string when the caller needs the inert destination. Ordinary links
+still use their original attribute value for Markdown escaping. The Rust
+test inserts each byte 0–32 and 127 at every scalar boundary of 13
+representative destinations. It includes Unicode, relative references,
+mixed-case HTTP(S) and valid punctuation. The converter fixtures also cover
+entity decoding, inert rendering and title placement.

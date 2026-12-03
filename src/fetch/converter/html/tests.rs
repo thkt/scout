@@ -466,3 +466,34 @@ fn endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles(
         assert_eq!(parse(&html).select("meta").length(), converter_metas);
     }
 }
+
+#[test]
+fn scheme_decisions_ignore_ascii_controls_and_space_at_every_boundary() {
+    for (href, inert) in [
+        ("HtTp://e/猫", false),
+        ("hTtPs://e:2", false),
+        ("p/q:a", false),
+        ("a#b:c", false),
+        ("1x:y", false),
+        (":z", false),
+        ("猫:x", false),
+        ("x+1.2-y:猫:a", true),
+        ("httpx:q", true),
+        ("a:b", true),
+        ("x\u{00a0}:a", false),
+        ("x:\u{00a0}猫", true),
+        ("relative", false),
+    ] {
+        for noise in (0u8..=32).chain([127]) {
+            for at in href.char_indices().map(|(at, _)| at).chain([href.len()]) {
+                let mut input = href.to_owned();
+                input.insert(at, char::from(noise));
+                assert_eq!(
+                    super::non_http_scheme_href(&input).as_deref(),
+                    inert.then_some(href),
+                    "{input:?}"
+                );
+            }
+        }
+    }
+}

@@ -266,17 +266,17 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
 }
 
 fn non_http_scheme_href(href: &str) -> Option<String> {
-    let cleaned: String = href
+    let (prefix, _) = href.split_once(':')?;
+    let visible = |c: &char| !c.is_ascii_control() && *c != ' ';
+    let scheme = prefix
         .chars()
-        .filter(|ch| !ch.is_ascii_whitespace() && !ch.is_ascii_control())
-        .collect();
-    let scheme = &cleaned[..cleaned.find(':')?];
-    let named = scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'));
-    let http = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-    (named && !http).then_some(cleaned)
+        .filter(visible)
+        .map(|c| c.to_ascii_lowercase());
+    let mut name = scheme.clone();
+    let named = name.next()?.is_ascii_lowercase()
+        && name.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let http = scheme.clone().eq("http".chars()) || scheme.eq("https".chars());
+    (named && !http).then(|| href.chars().filter(visible).collect())
 }
 
 fn normalize_title(node: NodeRef<'_>) -> String {
