@@ -469,7 +469,7 @@ mod tests {
                 return;
             };
             let markdown = output.markdown().to_owned();
-            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            let wire = serde_json::to_value(output).unwrap();
             let (notes, reasons): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
             let healthy = notes.is_empty();
             assert_eq!(wire["degraded"], !healthy);
@@ -531,7 +531,7 @@ mod tests {
                         .ends_with(&format!("## README\n\n{text}\n\n"))
                 );
             }
-            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            let wire = serde_json::to_value(output).unwrap();
             assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
             assert_eq!(wire["degraded"], expected.is_some());
             if let Some((note, reason)) = expected {

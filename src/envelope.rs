@@ -47,11 +47,16 @@ impl Degradation {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct CommandOutput {
+    #[serde(skip)]
     markdown: String,
-    envelope: SuccessEnvelope,
+    data: serde_json::Value,
+    degraded: bool,
+    notes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    degraded_reasons: Vec<DegradedReason>,
 }
 
 impl CommandOutput {
@@ -66,21 +71,21 @@ impl CommandOutput {
     ) -> Self {
         Self {
             markdown,
-            envelope: SuccessEnvelope {
-                data,
-                degraded: !degradation.is_empty(),
-                notes: degradation.notes,
-                degraded_reasons: degradation.reasons,
-            },
+            data,
+            degraded: !degradation.is_empty(),
+            notes: degradation.notes,
+            degraded_reasons: degradation.reasons,
         }
     }
 
-    pub(crate) fn into_markdown(self) -> String {
-        self.markdown
-    }
-
-    pub(crate) fn into_envelope(self) -> SuccessEnvelope {
-        self.envelope
+    pub(crate) fn render(mut self, json_mode: bool) -> String {
+        if json_mode {
+            // Release the alternate rendering before allocating the JSON string.
+            self.markdown = String::new();
+            to_json_line(&self)
+        } else {
+            self.markdown
+        }
     }
 }
 
@@ -91,11 +96,11 @@ impl CommandOutput {
     }
 
     pub(crate) fn data(&self) -> &serde_json::Value {
-        &self.envelope.data
+        &self.data
     }
 
     pub(crate) fn degraded_reasons(&self) -> &[DegradedReason] {
-        &self.envelope.degraded_reasons
+        &self.degraded_reasons
     }
 }
 
@@ -124,16 +129,6 @@ impl ErrorCode {
     pub(crate) fn is_retryable(self) -> bool {
         matches!(self, Self::TempFailure | Self::Timeout)
     }
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
-pub(crate) struct SuccessEnvelope {
-    data: serde_json::Value,
-    degraded: bool,
-    notes: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    degraded_reasons: Vec<DegradedReason>,
 }
 
 #[derive(Debug, Serialize)]

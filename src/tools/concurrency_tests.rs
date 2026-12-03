@@ -49,10 +49,7 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
     assert!(result.markdown().contains("channel: \"#general\""));
     assert!(result.markdown().contains("author: \"Alice\""));
     assert!(result.markdown().contains("Hello @Alice"));
-    assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded"],
-        false
-    );
+    assert_eq!(serde_json::to_value(result).unwrap()["degraded"], false);
 }
 
 #[tokio::test]
@@ -203,7 +200,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert!(result.markdown().contains("First primary source"));
     assert!(result.markdown().contains("Second primary source"));
     assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded_reasons"],
+        serde_json::to_value(result).unwrap()["degraded_reasons"],
         json!(["URL_FETCH_FAILED", "URL_FETCH_FAILED"])
     );
 }

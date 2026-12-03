@@ -428,3 +428,18 @@ handlers. The WebSocket fixtures exercise both load/reply orders, including
 a load received after the navigation reply. The model assumes delivery of
 its input events and does not prove browser or network progress.
 The model visited 55 states. This step leaves 7,248 production Rust lines and 32,748 tracked lines.
+
+### Success output selection
+
+| Output requested | Payload handed to the stdout writer |
+| --- | --- |
+| Markdown | Move the existing Markdown string into the writer path |
+| JSON | Release the Markdown buffer, then serialize data, degraded, notes and any reasons in that order |
+
+Both paths consume the same command result. The raw-byte fixtures in
+[envelope tests](../src/envelope/tests.rs) include a newline inside the
+JSON data and two ordered degradation events. The CLI writer still owns
+final-newline and broken-pipe handling. The Lean theorem
+`degraded_wire_agrees` covers the flag and omission rule for any event
+sequence, under the paired-append contract.
+This step leaves 7,241 production Rust lines and 32,751 tracked lines.

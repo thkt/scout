@@ -965,7 +965,7 @@ theorem credentials_exhausted (blank : Nat) (fallback : Option α) :
     firstSecret fallback (List.replicate blank none) = fallback := by
   induction blank <;> simp_all [List.replicate_succ, firstSecret]
 
--- SuccessEnvelope sets degraded from notes and omits the reasons field exactly
+-- CommandOutput sets degraded from notes and omits the reasons field exactly
 -- when empty. Compose both decisions with the separate append-only trace proof.
 theorem degraded_wire_agrees {events : List (α × β)} {notes reasons}
     (h : NotePushes events notes reasons) :

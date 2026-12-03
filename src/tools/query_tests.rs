@@ -69,7 +69,7 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
             .unwrap();
         assert_eq!(result.markdown(), markdown);
         assert_eq!(
-            serde_json::to_value(result.into_envelope()).unwrap(),
+            serde_json::to_value(result).unwrap(),
             json!({"data":{"query":query,"sources":sources},"degraded":false,"notes":[]})
         );
     }

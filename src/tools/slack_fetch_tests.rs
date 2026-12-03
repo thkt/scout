@@ -35,7 +35,7 @@ fn assert_degradation(output: &CommandOutput, expected: &[(DegradedReason, &str)
     let (reasons, notes): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
     assert_eq!(output.degraded_reasons(), reasons);
     let markdown = output.markdown();
-    let envelope = serde_json::to_value(output.clone().into_envelope()).unwrap();
+    let envelope = serde_json::to_value(output).unwrap();
     assert_eq!(envelope["data"]["markdown"], markdown);
     assert_eq!(envelope["notes"], json!(notes));
     assert_eq!(envelope["degraded"], !expected.is_empty());

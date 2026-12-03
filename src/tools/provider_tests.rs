@@ -247,7 +247,7 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
                 if name == "research" && status == 503 {
                     let output = result.unwrap();
                     assert!(output.markdown().to_lowercase().contains(selected));
-                    let envelope = serde_json::to_value(output.into_envelope()).unwrap();
+                    let envelope = serde_json::to_value(output).unwrap();
                     assert_eq!(envelope["degraded"], true);
                     for field in ["sources", "fetched_pages", "failed_urls"] {
                         assert_eq!(envelope["data"][field], json!([]), "{selected}: {field}");
@@ -372,7 +372,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                 .unwrap();
             let note = format!("Search provider: {provider}");
             assert!(output.markdown().starts_with(&format!("> {note}\n\n")));
-            let envelope = serde_json::to_value(output.into_envelope()).unwrap();
+            let envelope = serde_json::to_value(output).unwrap();
             assert_eq!(envelope["degraded"], true);
             assert_eq!(envelope["degraded_reasons"], json!([reason]));
             let notes = envelope["notes"].as_array().unwrap();

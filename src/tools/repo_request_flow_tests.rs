@@ -183,7 +183,7 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         .expect("independent requests must progress together")
         .unwrap();
         assert!(result.markdown().contains("README body"));
-        let wire = serde_json::to_value(result.into_envelope()).unwrap();
+        let wire = serde_json::to_value(result).unwrap();
         assert_eq!(wire["degraded"], false);
         assert_eq!(wire["data"]["readme"], "README body");
         for field in ["issues", "pulls", "releases"] {

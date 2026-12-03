@@ -28,7 +28,7 @@ use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use envelope::{CommandOutput, to_json_line};
+use envelope::CommandOutput;
 use signals::{InterruptSignal, wait_for_signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -129,11 +129,7 @@ pub async fn run() -> ExitCode {
 }
 
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
-    let rendered = if json_mode {
-        to_json_line(&output.into_envelope())
-    } else {
-        output.into_markdown()
-    };
+    let rendered = output.render(json_mode);
     stdout_exit(write_output(writer, &rendered), json_mode)
 }
 
