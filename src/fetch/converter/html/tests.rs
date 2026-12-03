@@ -31,6 +31,26 @@ fn renders_nested_lists_and_ordered_start() {
 }
 
 #[test]
+fn list_numbers_count_only_items_and_saturate() {
+    for start in [0, 9, 99, usize::MAX - 1, usize::MAX] {
+        let html = format!(
+            "<ol start='{start}'>ignored<li>a<br>b</li><!--ignored--><li>c</li><li>d</li></ol>"
+        );
+        let mut number = start;
+        let mut lines = Vec::new();
+        for item in ["a", "c", "d"] {
+            let marker = format!("{number}.  ");
+            lines.push(format!("{marker}{item}"));
+            if item == "a" {
+                lines.push(format!("{}b", " ".repeat(marker.len())));
+            }
+            number = number.saturating_add(1);
+        }
+        assert_eq!(convert(&html), lines.join("\n"));
+    }
+}
+
+#[test]
 fn renders_blockquotes() {
     assert_eq!(
         convert("<blockquote><p>one <em>two</em></p><p>three</p></blockquote>"),

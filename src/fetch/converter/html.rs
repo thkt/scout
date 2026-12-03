@@ -6,6 +6,8 @@ pub(super) mod xhtml;
 use dom_query::{Document, NodeRef};
 use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, QualName, parse_document};
+use std::fmt::Write;
+use std::iter::repeat_n;
 
 use crate::markdown::{
     backtick_runs, escape_md_inline, fence_delimiter, starts_character_reference,
@@ -323,26 +325,23 @@ fn render_list(node: NodeRef<'_>) -> String {
         .and_then(|start| start.parse::<usize>().ok())
         .unwrap_or(1);
     let mut out = String::new();
-    let mut index = start;
-    for child in node.children_it(false) {
-        if !child.has_name("li") {
-            continue;
-        }
-        let marker = if ordered {
-            format!("{index}.  ")
+    let items = node.children_it(false).filter(|child| child.has_name("li"));
+    for (offset, child) in items.enumerate() {
+        let before = out.len();
+        if ordered {
+            let _ = write!(out, "{}.  ", start.saturating_add(offset));
         } else {
-            "*   ".into()
-        };
+            out.push_str("*   ");
+        }
+        let indent = out.len() - before;
         let content = children(child, false);
         let loose = content.ends_with("\n\n");
         let content = trim(&content);
-        let indent = " ".repeat(marker.len());
-        out.push_str(&marker);
         for (line_index, line) in content.lines().enumerate() {
             if line_index > 0 {
                 out.push('\n');
                 if !line.is_empty() {
-                    out.push_str(&indent);
+                    out.extend(repeat_n(' ', indent));
                 }
             }
             out.push_str(line.trim_end_matches([' ', '\t', '\r']));
@@ -351,7 +350,6 @@ fn render_list(node: NodeRef<'_>) -> String {
         if loose {
             out.push('\n');
         }
-        index = index.saturating_add(1);
     }
     if node.parent().is_some_and(|parent| parent.has_name("li")) {
         format!("\n{}\n", out.trim_end_matches('\n'))

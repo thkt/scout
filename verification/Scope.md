@@ -852,3 +852,16 @@ not establish the remote service's behavior after receiving a repeated POST.
 
 Across the changes since 8d83cbf, production Rust fell from 7,157 to
 7,144 lines. Tracked files grew from 33,541 to 33,843 lines.
+
+### HTML list numbering and continuation indentation
+
+| Child | Rendering |
+| --- | --- |
+| Direct list item | Use its zero-based position among items; add the list start with saturation. |
+| Other child | Emit nothing and consume no number. |
+| Nonempty continuation line | Indent by the byte width of the marker already written. |
+
+The renderer writes the marker and indentation into the output buffer.
+`cargo test list_numbers_count_only_items_and_saturate` compares the output
+with successive saturated increments across decimal-width changes and at
+the platform maximum. Existing converter fixtures cover loose and nested lists.
