@@ -616,3 +616,25 @@ ends and the next reply begins. Slack API availability is outside the test.
 Across these four changes, production Rust declined from 7,203 to 7,194
 lines. All tracked files increased from 33,007 to 33,177 lines, including
 the new proof, regression cases and contract tables.
+
+### HTML block fragments
+
+At 8576690, the largest module trees were fetch (2,511 production lines),
+tools (1,326), GitHub (889) and Slack (718). A prototype storing the HTTP
+client, endpoint and retry policy in one transport raised the total from
+7,194 to 7,205. The extra layer still required separate credential types
+and provider status handling. The prototype was discarded.
+
+| Fragment | Bytes appended |
+| --- | --- |
+| Empty fragment | None |
+| First nonempty fragment | Two newlines, then the fragment |
+| Each later nonempty fragment | Context separator, then the fragment |
+| End of nonempty block | Two newlines |
+
+Block quotes and mixed preformatted content emit fragments as they are
+rendered. The [renderer tests](../src/fetch/converter/html/tests.rs) compare
+300 sequences and separators with filtering and joining. The compatibility
+fixtures exercise the DOM entry point. An empty quote line becomes `> `
+and is retained. A whitespace-only non-code sibling in a preformatted block
+can render to an empty string and is skipped.

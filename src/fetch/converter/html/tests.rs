@@ -310,3 +310,27 @@ fn inline_code_uses_the_first_missing_width_only_away_from_a_backtick_edge() {
         }
     }
 }
+
+#[test]
+fn block_parts_frame_only_nonempty_output_and_keep_separators_between_parts() {
+    for a in ["", "x", "\n", "> ", "猫"] {
+        for b in ["", " ", "犬", "x\ny", "\r\n"] {
+            for c in ["", "```\n\n```", "> ", "x"] {
+                for separator in ["", "\n", "\n\n"] {
+                    let parts = [a, b, c];
+                    let joined = parts
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(separator);
+                    let expected = if joined.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n\n{joined}\n\n")
+                    };
+                    assert_eq!(super::block_parts(parts.into_iter(), separator), expected);
+                }
+            }
+        }
+    }
+}

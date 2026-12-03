@@ -96,12 +96,7 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
         "ul" | "ol" => render_list(node),
         "blockquote" => {
             let content = children(node, preformatted);
-            let lines = trim(&content)
-                .lines()
-                .map(|line| format!("> {line}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            block(&lines)
+            block_parts(trim(&content).lines().map(|line| format!("> {line}")), "\n")
         }
         "br" => "  \n".into(),
         "hr" => block("* * *"),
@@ -165,13 +160,13 @@ fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
     if inner.is_empty() {
         return content;
     }
-    let leading = content.len() - content.trim_start_matches([' ', '\n', '\t', '\r']).len();
-    let trailing = content.trim_end_matches([' ', '\n', '\t', '\r']).len();
-    format!(
-        "{}{marker}{inner}{marker}{}",
-        &content[..leading],
-        &content[trailing..]
-    )
+    let range = content
+        .substr_range(inner)
+        .expect("trim returns a subslice");
+    let mut content = content;
+    content.insert_str(range.end, marker);
+    content.insert_str(range.start, marker);
+    content
 }
 
 fn raw_text(node: NodeRef<'_>) -> String {
@@ -197,12 +192,8 @@ fn render_pre(node: NodeRef<'_>) -> String {
     if !node.children_it(false).any(|child| child.has_name("code")) {
         return block(&fenced(children(node, true).trim_matches('\n'), ""));
     }
-    let parts: Vec<String> = node
-        .children_it(false)
-        .map(|child| {
-            if !child.has_name("code") {
-                return escape_text(trim(&collapse(&raw_text(child))));
-            }
+    let parts = node.children_it(false).map(|child| {
+        if child.has_name("code") {
             let classes = child.attr("class").or_else(|| node.attr("class"));
             let language = classes.as_deref().and_then(|classes| {
                 classes
@@ -213,10 +204,11 @@ fn render_pre(node: NodeRef<'_>) -> String {
                 children(child, true).trim_suffix('\n'),
                 language.unwrap_or_default(),
             )
-        })
-        .filter(|part| !part.is_empty())
-        .collect();
-    block(&parts.join("\n\n"))
+        } else {
+            escape_text(trim(&collapse(&raw_text(child))))
+        }
+    });
+    block_parts(parts, "\n\n")
 }
 
 fn fenced(content: &str, language: &str) -> String {
@@ -372,11 +364,19 @@ fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\n', '\r', '\t'])
 }
 fn block(value: &str) -> String {
-    if value.is_empty() {
-        String::new()
-    } else {
-        format!("\n\n{value}\n\n")
+    block_parts(std::iter::once(value), "")
+}
+
+fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) -> String {
+    let mut out = String::new();
+    for part in parts.filter(|p| !p.as_ref().is_empty()) {
+        out.push_str(if out.is_empty() { "\n\n" } else { separator });
+        out.push_str(part.as_ref());
     }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out
 }
 
 fn collapse(text: &str) -> String {
