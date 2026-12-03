@@ -1324,3 +1324,20 @@ also shows why substituting `File::create_new` changes the contract: a
 read on the empty file then returns EOF, while a read on the production
 write-only handle fails. Cleanup after process death or a failed unlink
 is outside the tested guarantee.
+
+### Provider-specific search diagnostics
+
+| Typed search error | Shared decision | Service-specific detail |
+| --- | --- | --- |
+| Missing or rejected key | Usage error | Display and recovery hint |
+| Rate limit | Temporary failure with optional retry delay | Display and Brave warning |
+| HTTP or transport failure | Status or reqwest classification | Brave error-body snippet, URL-free transport display |
+
+A prototype mapped the two services' enums to a six-variant borrowed
+classification input. It passed the 24 Brave and five Parallel tests,
+including status and URL redaction cases, but increased production Rust
+from 7,058 to 7,078 lines. The provider-to-variant matches were still
+necessary. The existing code calls the shared classification functions
+directly. These tests cover fixture responses and local connection errors.
+
+The resulting counts are 7,058 production Rust lines and 34,829 tracked lines.
