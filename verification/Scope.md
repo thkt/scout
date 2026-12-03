@@ -2117,3 +2117,15 @@ A prototype parsed Location relative to the previous validated URL inside
 the shared validation entry point. It passed nine redirect tests, but the
 base argument and choice of raw versus normalized diagnostic text added
 eight production lines. The existing join followed by validation remains.
+
+### A shared range writer for three output formats
+
+A separate source-tree prototype routed YAML marker replacement, Markdown
+heading shifts and XHTML raw-text tag expansion through one ordered range
+writer. Heading edits and YAML reserve the source byte length. XHTML grows
+the buffer on demand. Keeping both policies and the borrowed no-edit result
+brought the formatted prototype to 7,003 production lines, 18 above the
+three local implementations. It was rejected on size before compilation.
+The Lean gap theorem covers the classified YAML fragments only.
+
+This checkpoint has 6,985 production Rust lines and 36,728 tracked lines.
