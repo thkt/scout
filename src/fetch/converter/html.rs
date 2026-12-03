@@ -364,7 +364,7 @@ fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\n', '\r', '\t'])
 }
 fn block(value: &str) -> String {
-    block_parts(std::iter::once(value), "")
+    block_parts([value].into_iter(), "")
 }
 
 fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) -> String {
