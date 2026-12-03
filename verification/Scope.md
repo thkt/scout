@@ -2087,7 +2087,10 @@ the source length once. With no matches it now appends one slice for the body.
 and callback sequence on 192 pairs and endings. It covers UTF-8, horizontal
 padding, retained content and a protected second line. The existing
 `dangling_fence_changes_a_marker_in_an_earlier_closed_block` covers the
-second pass triggered by a late opener. These are finite Rust cases.
+second pass triggered by a late opener. In Lean, `flush_gaps_agrees` proves
+identical bytes for any sequence of classified verbatim runs and selected
+markers. The Rust cases check the byte ranges and classification feeding the
+model. The theorem assumes they are correct.
 
 A prototype also returned borrowed bodies to report and Slack callers on
 no change. It passed the 24 existing YAML-related tests but added ten

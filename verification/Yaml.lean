@@ -143,3 +143,29 @@ theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
     cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
 
 end Scout.YamlMarkers
+
+namespace Scout.YamlMarkers
+
+-- A selected marker consumes its classified span. All other bytes, including
+-- retained suffixes and line endings, form runs of verbatim input.
+inductive Fragment where
+  | copy (bytes : List UInt8)
+  | marker
+
+def perFragment : Fragment → List UInt8
+  | .copy bytes => bytes
+  | .marker => [42, 42, 42]
+
+def flushGaps (pending : List UInt8) : List Fragment → List UInt8
+  | [] => pending
+  | .copy bytes :: rest => flushGaps (pending ++ bytes) rest
+  | .marker :: rest => pending ++ [42, 42, 42] ++ flushGaps [] rest
+
+theorem flush_gaps_agrees (fragments : List Fragment) (pending : List UInt8) :
+    flushGaps pending fragments = pending ++ fragments.flatMap perFragment := by
+  induction fragments generalizing pending with
+  | nil => simp [flushGaps]
+  | cons f rest ih =>
+    cases f <;> simp [flushGaps, perFragment, ih, List.append_assoc]
+
+end Scout.YamlMarkers
