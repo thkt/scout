@@ -349,3 +349,31 @@ fn github_path_extension_preserves_base_fragment_and_replaces_query() {
         assert_ne!(base.join(&path).unwrap(), request_url(&base, &path));
     }
 }
+
+#[tokio::test]
+async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
+    let Some(server) = try_spawn_mock_server("github::tree_metadata").await else {
+        return;
+    };
+    let client = client_at(&server);
+    for metadata in [
+        r#"{"default_branch":"main"}"#,
+        r#"{"full_name":"o/r","html_url":"u","default_branch":"main","stargazers_count":0,"forks_count":0,"open_issues_count":0,"topics":[1]}"#,
+        r#"["main"]"#,
+    ] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/repos/o/r",
+            ResponseTemplate::new(200).set_body_string(metadata),
+        )
+        .await;
+        let (stage, error) = client
+            .get_tree(parse_repo("o/r").unwrap(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(stage, "get_repo");
+        assert_eq!(error.classify().kind, ErrorCode::Internal);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}

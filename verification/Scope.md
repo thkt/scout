@@ -2299,3 +2299,18 @@ The retry test independently observes identical bytes on consecutive sends.
 These checks cover the generated body, not the service's interpretation.
 
 This checkpoint has 6,944 production Rust lines and 37,085 tracked lines.
+
+### GitHub metadata validation before tree lookup
+
+| Ref input | First successful response needed for the tree |
+| --- | --- |
+| Explicit | Tree response for the supplied ref |
+| Omitted | Full repository metadata, including the default branch |
+
+A default-branch-only Serde projection took seven more production lines.
+The loopback test `tree_without_ref_validates_metadata_before_requesting_the_tree`
+also caught a behavioral difference: the prototype sent a tree request for
+a branch-only object, moving the failure from get_repo to get_tree. The test
+covers missing metadata, an invalid topic and a positional array. All stop
+after the metadata request in the retained implementation. Live service
+availability and schema changes are outside the test.
