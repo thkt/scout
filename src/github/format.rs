@@ -4,7 +4,7 @@ use super::RepoRef;
 use super::types::{IssueInfo, PullInfo, ReleaseInfo, RepoInfo, TreeResponse, UserInfo};
 use crate::envelope::Degradation;
 use crate::markdown::{
-    escape_md_inline, fence_delimiter, line_bounded_prefix, md_link, shift_headings,
+    escape_md_inline, fence_delimiter, fenced, line_bounded_prefix, md_link, shift_headings,
     truncation_note,
 };
 use crate::yaml::{ReportBody, finish_report_body};
@@ -37,13 +37,12 @@ pub(crate) fn format_file_content(
     content: &str,
     encoding: Option<&str>,
 ) -> String {
-    let lang = lang_for_path(path);
-    let fence = fence_delimiter([content]);
+    let block = fenced(content, lang_for_path(path));
     let header = match encoding {
         Some(enc) => format!("{path} ({total} lines) [encoding: {enc}]"),
         None => format!("{path} ({total} lines)"),
     };
-    format!("{header}\n\n{fence}{lang}\n{content}\n{fence}")
+    format!("{header}\n\n{block}")
 }
 
 impl TreeResponse {

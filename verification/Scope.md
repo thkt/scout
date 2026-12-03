@@ -2240,3 +2240,18 @@ image-save tests exercise the transition. The Lean `sticky_interrupt` theorem
 models the stored value for any receiver count; Tokio scheduling is external.
 
 This checkpoint has 6,949 production Rust lines and 36,920 tracked lines.
+
+### One fenced block rendering for file contents and HTML pre
+
+| Caller | Body passed to the formatter |
+| --- | --- |
+| GitHub file | Complete numbered text, including a trailing LF if supplied |
+| HTML pre with no direct code child | Strip leading and trailing LF |
+| Direct code child in pre | Strip at most one final LF |
+
+The formatter owns the delimiter and borrows the language and body. It
+writes into the caller's destination, so the no-code pre path can frame the
+block without allocating an intermediate fenced body. The file test compares
+empty text, UTF-8 and embedded delimiters with and without an encoding label.
+The converter fixtures cover HTML normalization and the distinct table-cell
+path. Delimiter selection continues to use the existing backtick-run rule.

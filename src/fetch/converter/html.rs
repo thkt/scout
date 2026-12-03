@@ -9,9 +9,7 @@ use html5ever::{ParseOpts, QualName, parse_document};
 use std::fmt::Write;
 use std::iter::repeat_n;
 
-use crate::markdown::{
-    backtick_runs, escape_md_inline, fence_delimiter, starts_character_reference,
-};
+use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
 pub(super) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
@@ -181,7 +179,9 @@ fn render_pre(node: NodeRef<'_>) -> String {
         return inline_code(raw_text(node).trim_matches('\n'), false);
     }
     if !node.children_it(false).any(|child| child.has_name("code")) {
-        return block(&fenced(children(node, true).trim_matches('\n'), ""));
+        let content = children(node, true);
+        let code = fenced(content.trim_matches('\n'), "");
+        return format!("\n\n{code}\n\n");
     }
     let parts = node.children_it(false).map(|child| {
         if child.has_name("code") {
@@ -191,20 +191,13 @@ fn render_pre(node: NodeRef<'_>) -> String {
                     .split(' ')
                     .find_map(|class| class.strip_prefix("language-"))
             });
-            fenced(
-                children(child, true).trim_suffix('\n'),
-                language.unwrap_or_default(),
-            )
+            let content = children(child, true);
+            fenced(content.trim_suffix('\n'), language.unwrap_or_default()).to_string()
         } else {
             escape_text(raw_text(child).trim_ascii())
         }
     });
     block_parts(parts, "\n\n")
-}
-
-fn fenced(content: &str, language: &str) -> String {
-    let fence = fence_delimiter([content]);
-    format!("{fence}{language}\n{content}\n{fence}")
 }
 
 fn inline_code(content: &str, ordinary_inline: bool) -> String {
