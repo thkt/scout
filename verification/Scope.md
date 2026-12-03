@@ -880,3 +880,7 @@ a bytewise state machine on 3,905 suffixes containing both quote types,
 greater-than, slash and multibyte text. The caller starts at a UTF-8
 boundary immediately after an ASCII tag name. This covers the raw-text
 preprocessor, independent of the downstream DOM parser.
+
+[Render.lean](Render.lean) proves the list ordinal formula for every
+start within the limit and every item count, including repeated saturation.
+The DOM traversal and marker formatting are covered by the Rust tests.

@@ -71,6 +71,17 @@ theorem same_dispatch (browser forced plain shell raw thin agent uncertain) :
 example : oneSite .succeeds false false false false true true true =
     ⟨1, some ⟨.rendered, some .downloaded, false⟩⟩ := rfl
 
+-- The list renderer counts direct list items; other DOM children do not enter this sequence.
+def incrementMarker (limit start : Nat) : Nat → Nat
+  | 0 => start
+  | n + 1 => min limit (incrementMarker limit start n + 1)
+
+theorem list_marker_at (limit start n : Nat) (bounded : start ≤ limit) :
+    incrementMarker limit start n = min limit (start + n) := by
+  induction n with
+  | zero => simp [incrementMarker, Nat.min_eq_right bounded]
+  | succ n ih => simp only [incrementMarker, ih]; omega
+
 end Scout.Render
 
 namespace Scout.Render
