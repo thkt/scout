@@ -1620,3 +1620,20 @@ Automatic late rendering can also select a different article and endpoint
 document. The original sequential parsers release the discovery tree before
 building the article tree. We retained those lifetimes. The two examples
 disprove unconditional sharing; they do not characterize every parser difference.
+
+### Heading shifts without a second report body
+
+| Parser outcome | Returned content |
+| --- | --- |
+| Zero offset or no eligible heading | Borrow original source bytes |
+| First eligible heading | Allocate the edited body and copy the preceding source |
+| Further eligible headings | Append edits and the intervening original bytes |
+
+The heading editor now delays allocating its output until its first edit.
+The README writer takes ownership if it needs to append a truncation note.
+The heading fixtures check bytes, with borrowed output also checked for
+zero offset, fences, tables, nested headings and explicit hard breaks.
+A heading shift can change later fence byte offsets; cutting the document
+can remove its closing fence. The downstream fence scan therefore runs on
+the selected report text. Parser normalization may still allocate a scratch
+buffer. This change concerns the separate output body.

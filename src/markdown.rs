@@ -222,9 +222,9 @@ fn closes_fence(line: &str, (marker, width): (char, usize)) -> bool {
     line.len() - trimmed.len() <= 3 && run.len() >= width && run.chars().all(|c| c == marker)
 }
 
-pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
+pub(crate) fn shift_headings(markdown: &str, levels: usize) -> Cow<'_, str> {
     if levels == 0 {
-        return markdown.to_owned();
+        return Cow::Borrowed(markdown);
     }
     let parsed = report_parser_input(markdown);
     let mut lines = parsed.split_inclusive('\n');
@@ -239,7 +239,7 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
     } else {
         0
     };
-    let mut out = String::with_capacity(markdown.len());
+    let mut edited = None;
     let mut copied = 0;
     let mut hard_break = false;
     let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
@@ -254,6 +254,7 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
                 let rank = level as usize;
                 let hashes = &"######"[..rank.saturating_add(levels).min(6)];
                 let setext = heading.rsplit_once('\n').map(|(title, _)| title);
+                let out = edited.get_or_insert_with(|| String::with_capacity(markdown.len()));
                 out.push_str(&markdown[copied..start]);
                 out.push_str(hashes);
                 if let Some(title) = setext {
@@ -276,8 +277,11 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
             _ => {}
         }
     }
+    let Some(mut out) = edited else {
+        return Cow::Borrowed(markdown);
+    };
     out.push_str(&markdown[copied..]);
-    out
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -446,7 +450,9 @@ mod tests {
             ("> quote\n---", 2),
             ("| a | b |\n|---|---|", 2),
         ] {
-            assert_eq!(shift_headings(input, levels), input, "{input:?}");
+            let shifted = shift_headings(input, levels);
+            assert_matches!(shifted, Cow::Borrowed(_));
+            assert_eq!(shifted, input, "{input:?}");
         }
     }
 

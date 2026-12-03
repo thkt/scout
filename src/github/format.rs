@@ -148,6 +148,7 @@ fn format_readme_section(readme: Option<&str>, out: &mut String) {
     let mut body = shift_headings(shown, 2);
     if shown.len() < content.len() {
         let note = truncation_note(shown.len(), content.len());
+        let body = body.to_mut();
         body.push_str(if body.ends_with('\n') {
             &note[1..]
         } else {

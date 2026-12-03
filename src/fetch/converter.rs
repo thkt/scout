@@ -28,11 +28,8 @@ impl FetchResult {
     }
 
     pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
-        if self.html_extraction.is_none() {
-            Cow::Borrowed(self.markdown())
-        } else {
-            Cow::Owned(shift_headings(self.markdown(), offset))
-        }
+        let levels = self.html_extraction.map_or(0, |_| offset);
+        shift_headings(self.markdown(), levels)
     }
 
     #[cfg(test)]
