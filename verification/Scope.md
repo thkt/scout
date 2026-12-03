@@ -1355,3 +1355,20 @@ The kill operation now returns the retry decision directly. During Drop there is
 no later retry state to update. The launch tests exercise signal errors, a
 cancelled grace period, and the relative order of valid, invalid, and unterminated
 stderr lines. They do not verify whether Chromium's announcement is truthful.
+
+### Parser input byte offsets
+
+| Byte in the original input | Normalized parser byte |
+| --- | --- |
+| CR immediately before LF | CR |
+| Other CR | LF |
+| Tab followed only by spaces and tabs up to a line ending or EOF | Space |
+| Other byte | Original byte |
+
+The reverse scan now handles both transformations in one buffer. The
+line-oriented differential test checks all 19,531 inputs of up to six
+characters over CR, LF, tab, space and 猫, including unchanged byte length.
+A local optimized comparison over twelve passes of approximately one MB of
+mixed lone CR and tabs took 11.6 ms versus 43.6 ms with the previous scanner.
+A separate trial sharing this scan with Slack's CR-only normalizer regressed
+on tab-heavy input and was discarded. These timings describe local fixtures.

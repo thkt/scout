@@ -194,15 +194,15 @@ fn report_parser_input(body: &str) -> Cow<'_, str> {
     if !body.contains(['\r', '\t']) {
         return Cow::Borrowed(body);
     }
-    let mut bytes = normalize_lone_cr(body).into_owned().into_bytes();
+    let mut bytes = body.as_bytes().to_vec();
     let mut trailing = true;
-    for byte in bytes.iter_mut().rev() {
+    for (offset, byte) in bytes.iter_mut().enumerate().rev() {
         match *byte {
-            b'\n' | b'\r' => trailing = true,
+            b'\r' if body.as_bytes().get(offset + 1) != Some(&b'\n') => *byte = b'\n',
             b'\t' if trailing => *byte = b' ',
-            b' ' => {}
-            _ => trailing = false,
+            _ => {}
         }
+        trailing = matches!(*byte, b'\r' | b'\n') || (trailing && *byte == b' ');
     }
     Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
 }
@@ -285,6 +285,32 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn parser_normalization_preserves_offsets_across_mixed_line_endings() {
+        fn compare(input: &mut String, remaining: usize) {
+            let line_endings = normalize_lone_cr(input);
+            let mut expected = String::new();
+            for line in line_endings.split_inclusive(['\r', '\n']) {
+                let body = line.trim_end_matches(['\r', '\n']);
+                let prefix = body.trim_end_matches([' ', '\t']);
+                expected.push_str(prefix);
+                expected.push_str(&body[prefix.len()..].replace('\t', " "));
+                expected.push_str(&line[body.len()..]);
+            }
+            let actual = report_parser_input(input);
+            assert_eq!(actual, expected, "{input:?}");
+            assert_eq!(actual.len(), input.len());
+            if remaining > 0 {
+                for c in ['猫', ' ', '\t', '\r', '\n'] {
+                    input.push(c);
+                    compare(input, remaining - 1);
+                    input.pop();
+                }
+            }
+        }
+        compare(&mut String::new(), 6);
+    }
     use crate::yaml::{ReportBody, finish_report_body};
 
     #[test]
