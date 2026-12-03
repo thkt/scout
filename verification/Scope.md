@@ -1429,3 +1429,14 @@ vector of URL references or allocates a joined URL string. The existing
 `page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order` and
 `page_degradations_keep_each_note_paired_with_its_reason` tests check complete
 note text, order and reason codes for supplied page outcomes.
+
+### GitHub command arguments and search preparation trials
+
+| Trial | Comparison with its starting point |
+| --- | --- |
+| Flatten a common repository and revision argument struct into repo-tree and repo-read | Four extra production lines including the consumers. Twenty-four offline argument cases across all three repo commands matched exit status and stdout/stderr bytes. repo-overview has no revision argument. |
+| Return the selected provider and a prepared request future instead of the two-client dispatch enum | Eight extra production lines. Seven provider tests passed. Initialization still had to finish before marking the provider, and the lookup still had to run after that mark. |
+
+Both trials were removed. The argument comparison covers help, invalid options,
+missing values and excess positional input. The provider tests exercise
+credential failures, requests and timeouts using injected sources.
