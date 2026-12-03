@@ -8,14 +8,6 @@ use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{decode_clean, detect};
 
-#[derive(Debug)]
-pub(super) struct DownloadedPage {
-    pub(super) url: ValidatedUrl,
-    pub(super) text: String,
-    pub(super) decode_uncertain: bool,
-    pub(super) format: PageFormat,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageFormat {
     Html,
@@ -108,7 +100,7 @@ impl Fetcher {
 }
 
 impl FinalResponse {
-    pub(super) async fn page(self) -> Result<DownloadedPage, FetchError> {
+    pub(super) async fn page(self) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
         let Self { url, response } = self;
         let header = match response
             .headers()
@@ -130,13 +122,7 @@ impl FinalResponse {
         let charset = extract_charset(header);
 
         let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
-        let decoded = decode_body(&body, charset.as_deref());
-        Ok(DownloadedPage {
-            url,
-            text: decoded.text,
-            decode_uncertain: decoded.uncertain,
-            format,
-        })
+        Ok((url, format, decode_body(&body, charset.as_deref())))
     }
 
     pub(super) async fn image(self, js: bool) -> Result<DownloadedImage, FetchError> {
@@ -217,9 +203,10 @@ fn extract_charset(content_type: &str) -> Option<String> {
     })
 }
 
-struct DecodedBody {
-    text: String,
-    uncertain: bool,
+#[derive(Debug)]
+pub(super) struct DecodedBody {
+    pub(super) text: String,
+    pub(super) uncertain: bool,
 }
 
 fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {

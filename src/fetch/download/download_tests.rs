@@ -29,7 +29,10 @@ fn fetcher(resolver: ssrf::StaticDnsResolver, mode: ssrf::EgressMode) -> Fetcher
     )
 }
 
-async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, FetchError> {
+async fn download_default(
+    uri: &str,
+    path: &str,
+) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
     fetcher(public_resolver(), ssrf::EgressMode::Direct)
         .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
         .await?
@@ -50,10 +53,10 @@ async fn a_successful_html_response_returns_its_url_and_text() {
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/page").await.unwrap();
+    let (url, _, body) = download_default(&server.uri(), "/page").await.unwrap();
 
-    assert!(page.url.as_str().contains("/page"));
-    assert!(page.text.contains("hello"));
+    assert!(url.as_str().contains("/page"));
+    assert!(body.text.contains("hello"));
 }
 
 #[tokio::test]
@@ -75,9 +78,9 @@ async fn charset_inside_a_quoted_parameter_does_not_change_the_page_text() {
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/quoted").await.unwrap();
-    assert_eq!(page.text, "£");
-    assert!(!page.decode_uncertain);
+    let (_, _, body) = download_default(&server.uri(), "/quoted").await.unwrap();
+    assert_eq!(body.text, "£");
+    assert!(!body.uncertain);
 }
 
 #[tokio::test]
@@ -99,14 +102,11 @@ async fn windows_1252_body_labeled_utf8_returns_lossy_text_flagged_decode_uncert
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/mojibake").await.unwrap();
+    let (_, _, body) = download_default(&server.uri(), "/mojibake").await.unwrap();
 
+    assert!(body.uncertain, "undecodable body must set decode_uncertain");
     assert!(
-        page.decode_uncertain,
-        "undecodable body must set decode_uncertain"
-    );
-    assert!(
-        !page.text.is_empty(),
+        !body.text.is_empty(),
         "a best-effort body must still be returned"
     );
 }
@@ -129,16 +129,16 @@ async fn shift_jis_body_labeled_utf8_is_recovered_without_flagging_decode_uncert
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/sjis").await.unwrap();
+    let (_, _, body) = download_default(&server.uri(), "/sjis").await.unwrap();
 
     assert!(
-        !page.decode_uncertain,
+        !body.uncertain,
         "recovered multi-byte body must not be flagged uncertain"
     );
     assert!(
-        page.text.contains("日本語の本文"),
+        body.text.contains("日本語の本文"),
         "recovered text should be present, got: {}",
-        page.text
+        body.text
     );
 }
 
@@ -338,8 +338,8 @@ async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
             )
             .mount(&server)
             .await;
-        let page = download_default(&server.uri(), route).await.unwrap();
-        assert_eq!(page.text, html, "{coding}");
+        let (_, _, body) = download_default(&server.uri(), route).await.unwrap();
+        assert_eq!(body.text, html, "{coding}");
     }
 }
 

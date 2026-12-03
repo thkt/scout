@@ -31,7 +31,7 @@ use crate::envelope::ErrorCode;
 use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
-use download::{DownloadedPage, PageFormat};
+use download::{DecodedBody, PageFormat};
 use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
@@ -212,12 +212,11 @@ impl Fetcher {
             ));
         }
 
-        let DownloadedPage {
-            url: final_url,
+        let (final_url, format, body) = self.download(url).await?.page().await?;
+        let DecodedBody {
             text: html,
-            decode_uncertain,
-            format,
-        } = self.download(url).await?.page().await?;
+            uncertain: decode_uncertain,
+        } = body;
         if format == PageFormat::SourceText && !opts.js {
             return Ok(plain_text_result(
                 &html,
@@ -253,15 +252,14 @@ impl Fetcher {
             match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
                 Ok(rendered) => {
                     decode_uncertain = false;
-                    if article.is_some() {
+                    if let Some(article) = &mut article {
                         // Post-extraction fallback replaces the article only. Endpoint
                         // discovery below still reads the downloaded document.
-                        let rendered_article = extract(&rendered);
+                        *article = extract(&rendered);
                         debug!(
-                            still_thin = is_thin_extract(&rendered_article),
+                            still_thin = is_thin_extract(article),
                             "JS rendering fallback succeeded (post-extraction)"
                         );
-                        article = Some(rendered_article);
                     } else {
                         info!("JS rendering succeeded via CDP");
                         html = rendered;

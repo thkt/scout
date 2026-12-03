@@ -192,3 +192,32 @@ theorem write_agrees (forest : Forest) (out : List UInt8) :
   induction forest generalizing out <;> simp_all [write, rendered, List.append_assoc]
 
 end Scout.RawPreformatted
+
+namespace Scout.Render
+
+-- Article extraction calls after decoding, excluding conversion of the
+-- selected article to Markdown. An early attempt has no cached article.
+def extractionInputs (browser : Browser) (forced plain shell raw thin : Bool) : List Source :=
+  if (forced && browser == .disabled) || (plain && !forced) then []
+  else if forced || shell then
+    match browser with
+    | .succeeds => [.rendered]
+    | .fails => if forced then [] else [.downloaded]
+    | .disabled => [.downloaded]
+  else if !raw && thin && browser == .succeeds then [.downloaded, .rendered]
+  else [.downloaded]
+
+theorem never_extract_same_source_twice (browser forced plain shell raw thin) :
+    (extractionInputs browser forced plain shell raw thin).Nodup ∧
+    (extractionInputs browser forced plain shell raw thin).length ≤ 2 := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> decide
+
+theorem last_extraction_supplies_html (browser forced plain shell raw thin agent uncertain)
+    (html : plain && !forced = false) :
+    (extractionInputs browser forced plain shell raw thin).getLast? =
+      ((oneSite browser forced plain shell raw thin agent uncertain).page.map Page.article) := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> simp_all [oneSite, extractionInputs, page]
+
+end Scout.Render

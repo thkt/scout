@@ -1468,3 +1468,28 @@ able to render the wrong selection as empty Markdown or null data. Extending
 it requires selection branches at each independent formatter or changing the
 result type. We kept the existing result and early Markdown release. This
 experiment did not measure allocator failures or peak process memory.
+
+### Article extraction after a page download
+
+The download returns the validated final URL, the media classification and
+the decoder's body directly. This removes a second struct that repackaged
+the text and its uncertainty flag. The selection keeps the article's decode
+status separate from the document used for endpoint discovery.
+
+| HTML path | Documents passed to article extraction in order |
+| --- | --- |
+| Early render succeeds | Rendered |
+| Forced render fails or feature is unavailable | None |
+| Automatic early render fails or is unavailable | Downloaded |
+| Successful retry after a thin extraction | Downloaded, rendered |
+| Other HTML, including an unsuccessful late retry | Downloaded |
+
+Literal source text in automatic mode has no article extraction. In
+[Render.lean](Render.lean), `never_extract_same_source_twice` bounds calls to
+two and excludes duplicate sources. `last_extraction_supplies_html` connects
+the final call to the article source in the dispatch model for every flag
+and browser outcome. The model takes heuristic results as inputs. It counts
+article extraction calls, excluding DOM work inside Readability, endpoint
+discovery and Markdown conversion. The existing download and JS fallback
+tests exercise the Rust paths, including late success retaining the original
+document's advertised endpoint.
