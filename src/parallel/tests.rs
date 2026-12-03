@@ -73,6 +73,11 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
     let client = client_at(&server.uri());
     for (oversized, body) in [
         (false, b"{".to_vec()),
+        (
+            false,
+            br#"{"results":[{"url":"ok","excerpts":["first"]},{"url":"","excerpts":3}]}"#.to_vec(),
+        ),
+        (false, br#"{"unknown":[]}"#.to_vec()),
         (true, vec![b'x'; MAX_API_RESPONSE_BYTES + 1]),
     ] {
         server.reset().await;

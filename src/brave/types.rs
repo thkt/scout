@@ -15,16 +15,12 @@ pub(super) struct WebSearch {
 
 impl WebSearchResponse {
     pub(super) fn into_results(self) -> Vec<SearchResult> {
-        match self.web {
-            Some(mut web) => {
-                web.results.retain(|result| is_search_url_line(&result.url));
-                web.results
-            }
-            None => {
-                warn!("Brave returned 200 with no `web` object; reporting zero results");
-                Vec::new()
-            }
-        }
+        let Some(mut web) = self.web else {
+            warn!("Brave returned 200 with no `web` object; reporting zero results");
+            return Vec::new();
+        };
+        web.results.retain(|result| is_search_url_line(&result.url));
+        web.results
     }
 }
 

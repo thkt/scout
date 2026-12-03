@@ -1558,3 +1558,20 @@ The edit-script comparison checks short Unicode inputs. The poll test checks
 the suspension count at the row boundaries, alongside the existing timeout
 and candidate-budget tests. The synchronous strsim 0.11 implementation has
 no suspension point within a comparison and cannot preserve that contract.
+
+### Search result admission before reporting
+
+| Wire input | Required outcome |
+| --- | --- |
+| Brave has no web object | Log the count of zero and warn about the missing object |
+| Brave has an empty results list | Log zero and return the empty list |
+| Parallel has a valid row followed by a malformed row whose URL is empty | Return a parse error even though that URL could never enter the report |
+| Parallel response omits results | Return a parse error |
+
+Brave filters the existing vector in place. Parallel first decodes all typed
+rows, releases the HTTP body, filters URLs and only then joins excerpts.
+A compiled streaming Serde visitor removed the wire vector but added 18
+production lines and joined earlier excerpts while the HTTP body was still
+live, including on a later parse failure. We retained the two-stage
+conversion. The loopback test for invalid success bodies checks the failure
+and a single request. These checks do not establish upstream API behavior.
