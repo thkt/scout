@@ -808,7 +808,7 @@ comparison above also exercises the actual stderr path for parse failures.
 The blob fallback reads its stricter type at the only request site.
 `cargo test blob_and_contents_have_different_required_fields` gives both
 counterexamples to using the same response type. Issue filtering retains
-the decoded order. A string message in a GitHub diagnostic transfers its
+the decoded order. The CLI help says five issues, but the first mixed page can yield zero. A string message in a GitHub diagnostic transfers its
 allocation to the error. Other shapes use the first 200 characters of the
 original body. `cargo test error_message_is_the_json_message_field_or_the_plain_body`
 covers multibyte boundaries, duplicate keys and non-object responses.
@@ -851,4 +851,4 @@ It also checks the credential and content type on both requests. It does
 not establish the remote service's behavior after receiving a repeated POST.
 
 Across the changes since 8d83cbf, production Rust fell from 7,157 to
-7,144 lines. Tracked files grew from 33,541 to 33843 lines.
+7,144 lines. Tracked files grew from 33,541 to 33,843 lines.

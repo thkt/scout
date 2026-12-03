@@ -64,7 +64,7 @@ pub(super) enum ContentsPayload {
     Directory(
         #[expect(
             dead_code,
-            reason = "the array shape is the whole signal; its entries are repo-tree's job"
+            reason = "after a file fails to decode, only the array shape matters"
         )]
         Vec<IgnoredAny>,
     ),
