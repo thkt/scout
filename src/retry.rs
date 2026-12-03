@@ -1,6 +1,5 @@
 use std::fmt;
 use std::future::Future;
-use std::ops::RangeTo;
 use std::time::{Duration, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
@@ -10,28 +9,10 @@ use tracing::warn;
 use crate::classify::Classification;
 use crate::clock::Clock;
 
-const INITIAL_BACKOFF_MS: u64 = 1000;
-const MAX_RETRY_AFTER_SECS: u64 = 300;
+mod delay;
+use delay::retry_delay_ms;
 
 pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
-
-fn jittered_backoff(attempt: u32, sample: impl FnOnce(RangeTo<u64>) -> u64) -> u64 {
-    let base = INITIAL_BACKOFF_MS.saturating_mul(2u64.saturating_pow(attempt));
-    let half = base / 2;
-    half + sample(..half)
-}
-
-impl Classification {
-    fn delay_ms(&self, attempt: u32) -> Option<u64> {
-        if !self.kind.is_retryable() {
-            return None;
-        }
-        if let Some(secs) = self.retry_after {
-            return (secs <= MAX_RETRY_AFTER_SECS).then(|| secs * 1000);
-        }
-        Some(jittered_backoff(attempt, fastrand::u64).min(MAX_RETRY_AFTER_SECS * 1000))
-    }
-}
 
 pub(crate) async fn retry_with_rate_limit<T, E, F, Fut>(
     operation: F,
@@ -48,7 +29,13 @@ where
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        let Some(delay_ms) = classify(&error).delay_ms(attempt) else {
+        let classification = classify(&error);
+        let Some(delay_ms) = retry_delay_ms(
+            classification.kind.is_retryable(),
+            classification.retry_after,
+            attempt,
+            fastrand::u64,
+        ) else {
             return Err(error);
         };
         warn!(

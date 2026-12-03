@@ -360,19 +360,6 @@ theorem failed_sections (sections : List (α × Bool)) :
   | nil => rfl
   | cons pair tail ih => obtain ⟨r, b⟩ := pair; cases b <;> simp [sectionReasons, ih]
 
--- read_rest_capped counts bytes held in the accumulator after the initial head check.
--- Allocator capacity and the chunk supplied by reqwest are outside this bound.
-def acceptChunk (cap used chunk : Nat) : Option Nat :=
-  if used + chunk > cap then none else some (used + chunk)
-theorem accepted_chunk_bounded {cap used chunk next : Nat}
-    (h : acceptChunk cap used chunk = some next) : next ≤ cap := by
-  unfold acceptChunk at h
-  split at h <;> simp_all
-
--- A checked head makes subtraction exact. The guard tests the chunk before copying it.
-theorem chunk_room (cap used chunk : Nat) (bounded : used ≤ cap) :
-    chunk ≤ cap - used ↔ used + chunk ≤ cap := by omega
-
 -- fetch --output promises the original bytes up to the download limit.
 -- The transport here reaches EOF without error. The initial head and declared
 -- length have passed their own guards. Empty chunks and any chunking are allowed.
@@ -404,7 +391,7 @@ theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length
 
 -- A post-copy check can reject an oversized accumulator. UTF-8 loss replacement
 -- can also expand a one-byte diagnostic (U+FFFD is three bytes).
-example : 3 + 2 > 4 ∧ acceptChunk 4 3 2 = none := by decide
+example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
 example : '�'.utf8Size > 1 := by decide
 
 -- Bounded page iteration: MoreWithoutCursor terminates even on the last page.
@@ -706,14 +693,6 @@ theorem loader_matches (events : List LifecycleEvent) (frame loader : Nat) :
   simp [observedLoads]
   grind
 
--- Proxy dial allocation never divides by zero and never schedules more than
--- the remaining duration. Units here are ticks of the same duration.
-theorem dial_budget (count i remaining minimum : Nat) (hi : i < count) :
-    0 < count - i ∧ min (max (remaining / (count - i)) minimum) remaining ≤ remaining := by
-  constructor
-  · omega
-  · exact Nat.min_le_right ..
-
 -- fetch --output, at the create_new call. Model one path with no external
 -- writer. create_new refuses an existing path; write_all success stores every
 -- input byte. The OS can reject creation, writing, syncing, or cleanup.
@@ -735,24 +714,6 @@ theorem saved_verbatim_iff (prior : Option (List UInt8)) (body partialFile bytes
 -- A failed cleanup can leave a partial file. A failed save therefore does not
 -- promise an absent path, even when the path was initially absent.
 example : saveFile none [1, 2] [1] true false false false = (false, some [1]) := rfl
-
--- Numeric proof uses the disjoint first octets of the four raster signatures.
--- GIF's two versions share the same format tag.
-def imageFirst (fmt : Fin 4) : Nat := [0x89, 0xff, 0x47, 0x52][fmt.val]!
-theorem unique_image_prefix : ∀ a b : Fin 4, imageFirst a = imageFirst b → a = b := by decide
-
--- from_signature checks the complete signature after dispatch on byte zero.
--- Once a format matches, comparing it to the declared format replaces running
--- the declared format's matcher. If no format matches, all declarations fail.
-theorem image_declared_agrees (first : Nat) (valid : Fin 4 → Prop)
-    (firstByte : ∀ f, valid f → imageFirst f = first)
-    (actual declared : Fin 4) (found : valid actual) :
-    valid declared ↔ actual = declared := by
-  constructor
-  · intro h
-    exact unique_image_prefix actual declared ((firstByte actual found).trans (firstByte declared h).symm)
-  · rintro rfl
-    exact found
 
 -- A paused request arriving at capacity waits for one pending check before
 -- inserting its own. No other branch can push a pending check.
@@ -950,16 +911,6 @@ theorem sniff_conserves_bytes (head : List UInt8) (chunks : List (List UInt8)) :
 theorem sniff_overshoot (extra : Nat) :
     (sniffHead [] [List.replicate (12 + extra) 0]).1.length = 12 + extra := by
   simp [sniffHead]
-
--- Shared retry gate. Retry-After is seconds, jitter/backoff is milliseconds.
-def delayMs (eligible : Bool) (hint : Option Nat) (jitter : Nat) : Option Nat :=
-  if !eligible then none else match hint with
-    | some s => if s ≤ 300 then some (1000*s) else none
-    | none => some (min jitter 300000)
-
-theorem retry_wait_bounded (eligible hint jitter ms) (h : delayMs eligible hint jitter = some ms) :
-    ms ≤ 300000 := by
-  cases eligible <;> cases hint <;> simp_all [delayMs] <;> omega
 
 -- decode_content: C2 A3 is valid under both explicit labels. Rust tests of
 -- encoding_rs supply the two decoded strings. A byte-only selector cannot

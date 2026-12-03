@@ -1,3 +1,5 @@
+mod budget;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -13,10 +15,6 @@ use tracing::{debug, warn};
 
 use super::{REP_GENERAL_FAILURE, REP_SUCCESS, handle_conn, send_reply};
 use crate::fetch::ssrf::DnsResolver;
-
-const UPSTREAM_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-
-const MIN_DIAL_ATTEMPT: Duration = Duration::from_secs(2);
 
 const ACCEPT_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 
@@ -64,16 +62,13 @@ where
     D: Fn(SocketAddr) -> Fut,
     Fut: Future<Output = io::Result<T>>,
 {
-    let deadline = Instant::now() + UPSTREAM_DIAL_TIMEOUT;
+    let deadline = Instant::now() + budget::UPSTREAM_DIAL_TIMEOUT;
     for (index, &addr) in dial_addrs.iter().enumerate() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let addresses_left = u32::try_from(dial_addrs.len() - index).unwrap_or(u32::MAX);
-        let attempt = (remaining / addresses_left)
-            .max(MIN_DIAL_ATTEMPT)
-            .min(remaining);
+        let attempt = budget::dial_budget(dial_addrs.len(), index, remaining);
         match timeout(attempt, dial(addr)).await {
             Ok(Ok(stream)) => return Some(stream),
             Ok(Err(e)) => debug!(%addr, error = %e, "SOCKS5 upstream dial failed"),

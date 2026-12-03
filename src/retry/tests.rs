@@ -90,19 +90,19 @@ fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
     for (attempt, upper_bound, sample, expected) in
         [(0, 500, 0, 500), (0, 500, 123, 623), (1, 1000, 123, 1123)]
     {
-        let delay = jittered_backoff(attempt, |range| {
+        let delay = retry_delay_ms(true, None, attempt, |range| {
             assert_eq!(range.end, upper_bound);
             sample
         });
-        assert_eq!(delay, expected);
+        assert_eq!(delay, Some(expected));
     }
 }
 
 #[test]
 fn backoff_from_attempt_10_on_equals_the_retry_after_cap() {
-    let cap = MAX_RETRY_AFTER_SECS * 1000;
+    let cap = 300_000;
     for attempt in 0..=12 {
-        let delay = Classification::transient_retry().delay_ms(attempt).unwrap();
+        let delay = retry_delay_ms(true, None, attempt, fastrand::u64).unwrap();
         assert!(delay <= cap, "attempt {attempt}: {delay:?}");
         if attempt >= 10 {
             assert_eq!(delay, cap);

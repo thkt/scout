@@ -1,3 +1,5 @@
+mod chunk;
+
 pub(crate) const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
@@ -56,7 +58,7 @@ pub(crate) async fn read_rest_capped<E>(
     let capacity = declared.unwrap_or(UNDECLARED_LENGTH_INITIAL_CAPACITY);
     body.reserve(capacity.saturating_sub(body.len()));
     while let Some(chunk) = response.chunk().await.map_err(&network)? {
-        if chunk.len() > cap - body.len() {
+        if !chunk::chunk_fits(cap, body.len(), chunk.len()) {
             return Err(too_large());
         }
         body.extend_from_slice(&chunk);

@@ -6,7 +6,7 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | --- | --- | --- |
 | search · brave, parallel, tools/query | Both providers discard empty URLs and URLs containing CR or LF. Markdown lists the remaining URLs in response order, including duplicates. JSON retains the corresponding source records. | `retained_urls_nonempty`, `search_retains_in_order`, `search_lines_roundtrip` and `search_stdout_roundtrip` cover filtering and output framing. Mock Brave responses check stdout and JSON when some or all rows are discarded ([#642](https://github.com/thkt/scout/issues/642)). |
 | research · search/engine, tools/query | Fetch at most the requested prefix. Report successes and failures in rank order within each group. A failed lookup and an empty result are distinct outcomes. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. Rust assigns unique ranks before launch. Given one outcome per request and a sorted permutation of those outcomes, `research_restores_order` recovers input order even for duplicate URLs. The five-slot concurrency test exercises refill and out-of-order completion. |
-| fetch · fetch/download, extractor, converter, charset, body_limit | The capped body reader checks each chunk before appending it. Image signature detection can buffer a whole chunk before this check. Render at most once and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
+| fetch · fetch/download, extractor, converter, charset, body_limit | The capped body reader checks each chunk before appending it. Image signature detection can buffer a whole chunk before this check. Render at most once and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | [Kani chunk-size check](body_chunk.rs), `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
 | fetch --output · tools/save | A successful save creates a new file with the received image bytes. An existing file survives. Cancellation observed before the save prevents creation. | `saved_verbatim_iff`, `existing_file_preserved`, `interrupted_image_fetch_writes_no_file`. The file model assumes a single writer. A failed cleanup can leave a partial file. |
 | fetch (Slack) · slack/url, client, mention, format | Page continuation requires more results, a cursor and remaining budget. Cap the rendered thread, flag omissions, and resolve names when available. | `page_continues_iff`, `slack_closed_body_fits`, Slack HTTP and format tests. No proof of API pagination completeness or name resolution. |
 | repo-tree · github/helpers, format, tools/repo | Compile the path glob before contacting GitHub. Emit matching blobs in input order and report GitHub's truncation flag. | `tree_selection`, `tree_filters` and tree formatting tests. `invalid_repo_options_fail_before_any_request` checks that a bad pattern, range or encoding returns 65 with zero requests to a server configured to return 404. Predicate truth, tree completeness and glob library semantics are inputs. |
@@ -40,7 +40,7 @@ classification, the two heuristics and the browser outcome as inputs.
 | --- | --- | --- |
 | main, lib, cli, envelope, signals, errors, config, builder | Interrupt notification stays set. Rust tests cover exit classification, JSON envelopes and stdout framing. | `sticky_interrupt`, `transport_exit_contract`. Clap, OS signals, write failures and process scheduling have no end-to-end proof. |
 | classify, retry, clock, secret_source, redacted | Retry only eligible outcomes with remaining budget; credential resolution obeys environment precedence. | `retry_reaches`, `retry_budget`, `expired_hint`; secret-source tests use injected commands and clocks. No live credential-store or wall-clock guarantee. |
-| fetch/ssrf, cdp, agent_search, rendering_heuristics | Direct and proxy egress have different resolution boundaries. The browser path bounds pending checks and uses loader/frame events. | `pending_checks`, `dial_budget`, `loader_matches` and loopback/browser fixtures. These local properties do not certify network isolation, remote hosts or browser behavior. |
+| fetch/ssrf, cdp, agent_search, rendering_heuristics | Direct and proxy egress have different resolution boundaries. The browser path bounds pending checks and uses loader/frame events. | `pending_checks`, [Kani dial budget](dial_budget.rs), `loader_matches` and loopback/browser fixtures. These local properties do not certify network isolation, remote hosts or browser behavior. |
 | markdown, yaml, fetch/converter/html | Copy gaps between heading edits, bound marker repair, and preserve parser byte offsets across line-ending normalization. | `heading_gap_preserved`, `closes_fence_iff`, `yaml_suffix_fits`, `prefix_offsets_preserved`. HTML conversion, YAML neutralization and final Markdown reparsing have fixture coverage, not a grammar-wide equivalence proof. |
 
 ## repo-read deadline transitions
@@ -114,7 +114,30 @@ for file in verification/*.lean; do
 done
 ```
 
-Each file checks independently using the Lean standard library. Warnings are errors, so a placeholder proof using `sorry` fails the check.
+Each Lean file checks independently using the Lean standard library. Warnings are errors, so a placeholder proof using `sorry` fails the check.
+
+Run `kani verification/image_signature.rs` to check the production image signature detector with Kani.
+
+Run `kani verification/body_chunk.rs` to check one append with arbitrary
+`usize` lengths. Given a body already within the cap, the production guard
+accepts exactly when the sum fits in `usize` and stays within the cap.
+Lean's `complete_body_or_reject` covers arbitrary sequences of chunks.
+
+Run `kani verification/dial_budget.rs` to check the timeout for one proxy
+connection attempt for any remaining duration up to the 10-second dial deadline.
+For every valid address index the divisor stays nonzero,
+including when the number of remaining addresses exceeds `u32::MAX`. The
+timeout lies between `min(2 seconds, remaining)` and `remaining`.
+
+The Stateright test for CDP command replies runs with
+`cargo test --features js-rendering --lib command_reply_event_orderings`.
+It explores one page command and up to two paused requests. Each request can
+finish its check and receive a successful or failed interception reply. The
+model also delivers unrelated IDs and replies from another session. It calls
+the same reply handlers and readiness check as the connection, and compares
+their results with the expected outcome after each event. Socket delivery,
+Tokio scheduling, the five-check capacity limit and eventual progress are
+outside this finite model.
 
 ## Contracts across command boundaries
 
@@ -122,14 +145,14 @@ The claims below extend the route inventory above. “Returned page” and
 “completed request” are inputs to these proofs. A counterexample describes
 a possible input, without estimating how often a provider sends it.
 
-| Route | Property checked in Lean | Connection to Rust |
+| Route | Verified property | Connection to Rust |
 | --- | --- | --- |
 | All commands · stdin | `stdin_bound` limits stdin to one consumer. For completed reads, `stdin_probe_exact` preserves input through the 1 MiB cap and rejects longer input after at most one extra byte. | `read_args` applies `Read::take` before decoding or trimming. Rust tests check the byte counts and rejection before search starts ([#614](https://github.com/thkt/scout/issues/614)). Stalled and failed reads take separate paths. |
 | All commands · success JSON | `degraded_wire_agrees` proves that the flag is set and the reasons field is present exactly when at least one degradation was pushed. | Uses the append-only construction of `Degradation` and Serde's empty-vector omission rule. |
-| Service clients | `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and when fallback determines the result. `retry_wait_bounded` bounds each admitted sleep at 300 seconds, including provider hints. | The credential input has already been trimmed and validated. The bound concerns the requested delay; OS scheduling and request duration are outside it. |
+| Service clients | `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and when fallback determines the result. [`retry_wait_bounded`](retry_delay.rs) bounds each admitted sleep at 300 seconds, including provider hints. | The credential input has already been trimmed and validated. Run `kani verification/retry_delay.rs` to verify the Rust delay calculation. A second harness checks equivalence to the previous backoff for every `u32` attempt and every sample in the original range. OS scheduling and request duration are outside these checks. |
 | search and research · provider selection | An explicit choice consults only that provider. Automatic selection tries Parallel first and falls back to Brave only when the Parallel key is missing. A lookup error stops selection. | [Search.lean](Search.lean) models the choice and the providers consulted. `src/tools/provider_tests.rs` and `src/tools/budget_tests.rs` cover routing and timeouts during credential lookup, search and page fetching. |
 | fetch · charset | `Charset.quoted_separators` in [Charset.lean](Charset.lean) proves that every delimiter within a well-formed quoted parameter is suppressed and scanning resumes outside after its closing quote. An unclosed quote consumes the rest of the field. | A loopback response declares Windows-1252 inside a quoted parameter and UTF-8 outside it. The emitted `£` distinguishes the two decodings. The proof covers field boundaries, not the encoding of the response bytes. |
-| fetch · image output | `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. The later download limit is a separate check. |
+| fetch · image output | [`signature_matches_each_declared_format`](image_signature.rs) verifies the detected format against the PNG, JPEG, GIF87a/GIF89a and WebP signatures for every byte prefix of length 0 through 12. `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. The later download limit is a separate check. |
 | fetch · browser command | `unrelated_replies_preserve` shows that any sequence of other IDs/sessions preserves the stored successful reply. `command_returns_iff` characterizes release of that reply. | In `Connection::command`, both pending collections must be empty. Processing a message can still fail, as exercised by `interception_failure_is_not_hidden_by_a_ready_command_reply`. The gate proves no deadline or eventual delivery. |
 | fetch · Slack | `slack_first_payload` proves first occurrence wins for each present timestamp, for any prior seen set. `slack_untimed` proves every untimed payload survives, in order. | Covers the fetched pages together, before selecting the target. `slack_lookup_once` applies the same first-occurrence rule to authors and mentions: the capped list can go directly to concurrent lookups. `timestamp_dedup_keeps_first_payload_and_each_untimed_message` exercises both properties through rendered thread output. [Slack.lean](Slack.lean) characterizes the exact history row that permits a replies request and the precedence of found, incomplete, and absent targets. A mock returns an older parent with two replies; no replies or user lookup follows. A separate empty page advertises more replies with no cursor. The model consumes returned rows and cannot establish remote completeness. |
 | repo-tree → repo-read | `tree_rows_collision` and `listed_path_unreadable` refute unique recovery from fenced rows and universal reuse of a listed path. | Two size-less blobs with paths `["a\nb","c"]` and `["a","b\nc"]` give identical full Markdown, including the count. `RepoPath::parse` rejects the LF in the first path. Structured tree entries preserve the distinction. |
