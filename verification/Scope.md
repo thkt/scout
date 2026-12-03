@@ -903,3 +903,16 @@ provides a counterexample: one output renders `md` as text and carries
 
 Since d159b91, production Rust fell from 7,144 to 7,139 lines. Tracked
 files grew from 33,843 to 33,955 lines including tests and proofs.
+
+### Selecting a Chromium executable
+
+| Candidate in platform order | Acceptance |
+| --- | --- |
+| Command name | Successful which exit, with trimmed, lossily decoded stdout as its path |
+| Absolute path | The path exists |
+
+The first accepted candidate wins. macOS still tries chromium before its
+two application paths. Other supported Unix builds try the four command
+names in order. `cargo test browser_binary_tests` covers absence, absolute
+paths and both orders of a mixed list on Unix. Executability of an existing
+path is checked later when the process is spawned.

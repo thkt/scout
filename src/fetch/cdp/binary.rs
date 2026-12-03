@@ -6,45 +6,35 @@ use super::BrowserError;
 #[cfg(feature = "js-rendering")]
 pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
     #[cfg(target_os = "macos")]
-    let path_commands: &[&str] = &["chromium"];
+    let candidates = [
+        "chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
     #[cfg(not(target_os = "macos"))]
-    let path_commands: &[&str] = &[
+    let candidates = [
         "google-chrome-stable",
         "google-chrome",
         "chromium-browser",
         "chromium",
     ];
-
-    #[cfg(target_os = "macos")]
-    let known_paths: &[&Path] = &[
-        Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        Path::new("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let known_paths: &[&Path] = &[];
-
-    resolve_browser_binary_from(path_commands, known_paths)
+    resolve_browser_binary_from(&candidates)
 }
 
-fn resolve_browser_binary_from(
-    path_commands: &[&str],
-    known_paths: &[&Path],
-) -> Result<PathBuf, BrowserError> {
-    for cmd in path_commands {
-        if let Ok(output) = Command::new("which").arg(cmd).output()
+fn resolve_browser_binary_from(candidates: &[impl AsRef<Path>]) -> Result<PathBuf, BrowserError> {
+    for candidate in candidates {
+        let path = candidate.as_ref();
+        if path.is_absolute() {
+            if path.exists() {
+                return Ok(path.to_owned());
+            }
+        } else if let Ok(output) = Command::new("which").arg(path).output()
             && output.status.success()
         {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            return Ok(PathBuf::from(path));
+            let path = String::from_utf8_lossy(&output.stdout);
+            return Ok(PathBuf::from(path.trim()));
         }
     }
-
-    for path in known_paths {
-        if path.exists() {
-            return Ok(path.to_path_buf());
-        }
-    }
-
     Err(BrowserError::NotFound)
 }
 
