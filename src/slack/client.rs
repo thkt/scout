@@ -4,6 +4,7 @@ use futures_util::stream::{self, StreamExt};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
@@ -162,24 +163,18 @@ impl SlackClient {
             ))
         })
         .await?;
-        let body: serde_json::Value =
+        let mut body: Value =
             serde_json::from_slice(&bytes).map_err(|e| SlackError::Decode(e.to_string()))?;
-
-        if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-            let Some(error) = body.get("error").and_then(|v| v.as_str()) else {
-                return Err(SlackError::Decode(
-                    "Slack response had `ok: false` without an `error` field".into(),
-                ));
-            };
-            if error == "ratelimited" {
-                return Err(rate_limited());
-            }
-            return Err(SlackError::Api {
-                error: error.to_owned(),
-            });
+        if body.get("ok").and_then(Value::as_bool) == Some(true) {
+            return serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()));
         }
-
-        serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()))
+        match body.get_mut("error").map(Value::take) {
+            Some(Value::String(error)) if error == "ratelimited" => Err(rate_limited()),
+            Some(Value::String(error)) => Err(SlackError::Api { error }),
+            _ => Err(SlackError::Decode(
+                "Slack response had `ok: false` without an `error` field".into(),
+            )),
+        }
     }
 }
 

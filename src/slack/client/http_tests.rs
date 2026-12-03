@@ -1030,3 +1030,43 @@ fn method_query_retains_base_query_fragment_and_pair_order() {
         }
     }
 }
+
+#[tokio::test]
+async fn envelope_precedes_payload_validation_and_uses_the_last_key() {
+    let Some(server) = try_spawn_mock_server("slack::envelope_precedence").await else {
+        return;
+    };
+    let client = client_at(&server);
+    for (body, expected) in [
+        (r#"{"ok":false,"ok":true,"error":[],"messages":[]}"#, Ok(0)),
+        (r#"{"ok":true,"messages":7,"messages":[]}"#, Ok(0)),
+        (
+            r#"{"ok":true,"ok":false,"messages":7,"error":"old","error":"invalid_auth"}"#,
+            Err("Slack API error: invalid_auth"),
+        ),
+        (
+            r#"[true,[]]"#,
+            Err(
+                "Slack response decode error: Slack response had `ok: false` without an `error` field",
+            ),
+        ),
+    ] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/payload",
+            ResponseTemplate::new(200).set_body_string(body),
+        )
+        .await;
+        let result = client
+            .api_get_once::<MessagesBody>("payload", &[])
+            .await
+            .map(|page| page.messages.len())
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            result.as_ref().copied().map_err(String::as_str),
+            expected,
+            "{body}"
+        );
+    }
+}

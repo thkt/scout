@@ -2255,3 +2255,20 @@ block without allocating an intermediate fenced body. The file test compares
 empty text, UTF-8 and embedded delimiters with and without an encoding label.
 The converter fixtures cover HTML normalization and the distinct table-cell
 path. Delimiter selection continues to use the existing backtick-run rule.
+
+### Slack response envelope precedence
+
+| Last value at the key | Result |
+| --- | --- |
+| `ok` is true | Deserialize the payload. Ignore the shape of `error`. |
+| Other `ok`, string `error` | Move the reason into the API error, or classify `ratelimited`. |
+| Other `ok`, missing or non-string `error` | Return the envelope diagnostic before checking the payload. |
+
+A derived envelope with a flattened typed payload added five production lines
+and rejected two `ok` keys before reading the last one. The HTTP fixture
+`envelope_precedes_payload_validation_and_uses_the_last_key` checks this
+counterexample, duplicate payload and error keys, and a top-level array.
+The retained implementation transfers the owned error string out of the
+existing JSON tree. Syntax diagnostics still come from the first parser and
+the capped body read and retry decisions are unchanged. The fixtures exercise
+local HTTP responses. They do not establish a contract for Slack's servers.
