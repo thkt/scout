@@ -19,6 +19,7 @@ use config::RuntimeConfig;
 
 use std::borrow::Cow;
 use std::future::Future;
+#[cfg(test)]
 use std::sync::Arc;
 
 use reqwest::Client;
@@ -31,7 +32,9 @@ use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
 use crate::github::GitHubClient;
-use crate::secret_source::{Credential, SecretSource};
+#[cfg(test)]
+use crate::secret_source::SecretSource;
+use crate::secret_source::{Credential, Secrets};
 use crate::slack::SlackClient;
 use crate::yaml::truncate_and_reneutralize;
 
@@ -57,7 +60,7 @@ pub(crate) struct Scout {
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
-    secret_source: Arc<dyn SecretSource>,
+    secrets: Secrets,
     not_found_candidates: bool,
 }
 
@@ -69,12 +72,7 @@ impl Scout {
     async fn github(&self) -> &GitHubClient {
         self.github
             .get_or_init(|| async {
-                let token = self
-                    .secret_source
-                    .fetch(Credential::GitHub)
-                    .await
-                    .ok()
-                    .flatten();
+                let token = self.secrets.optional_token(Credential::GitHub).await;
                 GitHubClient::from_secret(self.http.clone(), token, self.config.retry)
             })
             .await
@@ -83,7 +81,7 @@ impl Scout {
     async fn brave(&self) -> Result<&BraveClient, BraveError> {
         self.brave
             .get_or_try_init(|| async {
-                let api_key = self.secret_source.fetch(Credential::Brave).await?;
+                let api_key = self.secrets.fetch(Credential::Brave).await?;
                 let client =
                     BraveClient::from_secret(self.search_http.clone(), api_key, self.config.retry)?;
                 #[cfg(test)]
@@ -99,12 +97,7 @@ impl Scout {
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
             .get_or_try_init(|| async {
-                let token = self
-                    .secret_source
-                    .fetch(Credential::Slack)
-                    .await
-                    .ok()
-                    .flatten();
+                let token = self.secrets.optional_token(Credential::Slack).await;
                 SlackClient::from_secret(self.http.clone(), token, self.config.retry)
                     .map_err(ScoutError::from)
             })

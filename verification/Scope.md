@@ -289,3 +289,22 @@ checks the production delay calculation with Kani. The paused-clock Rust
 test in [retry/tests.rs](../src/retry/tests.rs) distinguishes hints of 300 and
 301 seconds. An HTTP request or a timer completing on time is an external
 assumption. This step leaves 7,320 production Rust lines and 32,533 tracked lines.
+
+### Credential outcomes during client initialization
+
+The production lookup calls the system resolver directly. Scripted and
+blocking sources use the same client constructors in tests. The result of
+the first lookup has different effects on the per-client cache.
+
+| Lookup observation | GitHub | Slack | Parallel or Brave |
+| --- | --- | --- | --- |
+| Usable credential | Cache client | Cache client for a user token | Cache client |
+| Missing credential | Cache anonymous client | Usage error, leave cache empty | Usage error, automatic selection may try Brave after Parallel |
+| Lookup error | Cache anonymous client | Same result as missing | I/O error, stop selection and leave cache empty |
+
+[Search.lean](Search.lean) proves the exact fallback condition over all
+modeled key outcomes. [Builder tests](../src/tools/builder_tests.rs) exercise
+overlapping first uses, repeated attempts after a rejected token, and the
+authorization header seen after GitHub lookup failure. A live credential
+store, OS scheduling and Tokio's implementation of OnceCell are outside
+these proofs. This step leaves 7,312 production Rust lines and 32,566 tracked lines.

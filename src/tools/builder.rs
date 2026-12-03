@@ -15,9 +15,9 @@ use crate::fetch::{
 use crate::github::GitHubClient;
 #[cfg(test)]
 use crate::secret_source::SecretSource;
+use crate::secret_source::Secrets;
 #[cfg(test)]
 use crate::secret_source::StaticSecretSource;
-use crate::secret_source::SystemSecrets;
 #[cfg(test)]
 use crate::slack::SlackClient;
 #[cfg(test)]
@@ -125,7 +125,7 @@ impl HttpClients {
             fetcher: Fetcher::new(self.fetch, dns, egress, watch::channel(false).0),
             config,
             not_found_candidates,
-            secret_source: Arc::new(SystemSecrets),
+            secrets: Secrets::default(),
             github: OnceCell::new(),
             slack: OnceCell::new(),
             brave: OnceCell::new(),
@@ -246,7 +246,7 @@ impl ScoutBuilder {
             self.config,
             self.not_found_candidates,
         );
-        scout.secret_source = self.secret_source;
+        scout.secrets.source = Some(self.secret_source);
         scout.brave_endpoint = self.brave_endpoint;
         scout.parallel_endpoint = self.parallel_endpoint;
         if let Some(endpoint) = self.github_endpoint {

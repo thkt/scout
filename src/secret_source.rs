@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
+#[cfg(test)]
 use std::pin::Pin;
 use std::process::Output;
+#[cfg(test)]
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
@@ -56,23 +59,41 @@ impl SecretLookupError {
     }
 }
 
+#[cfg(test)]
 pub(crate) type SecretFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Redacted>, SecretLookupError>> + Send + 'a>>;
 
+#[cfg(test)]
 pub(crate) trait SecretSource: Send + Sync {
     fn fetch(&self, credential: Credential) -> SecretFuture<'_>;
 }
 
-pub(crate) struct SystemSecrets;
+#[derive(Default)]
+pub(crate) struct Secrets {
+    #[cfg(test)]
+    pub(crate) source: Option<Arc<dyn SecretSource>>,
+}
 
-impl SecretSource for SystemSecrets {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
-        Box::pin(resolve(
+impl Secrets {
+    pub(crate) async fn fetch(
+        &self,
+        credential: Credential,
+    ) -> Result<Option<Redacted>, SecretLookupError> {
+        #[cfg(test)]
+        if let Some(source) = &self.source {
+            return source.fetch(credential).await;
+        }
+        resolve(
             credential,
             |key| env::var(key).ok(),
             cfg!(target_os = "macos"),
             |mut command| command.output(),
-        ))
+        )
+        .await
+    }
+
+    pub(crate) async fn optional_token(&self, credential: Credential) -> Option<Redacted> {
+        self.fetch(credential).await.ok().flatten()
     }
 }
 
