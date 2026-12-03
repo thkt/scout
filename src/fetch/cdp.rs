@@ -28,7 +28,7 @@ use super::FetchError;
 #[cfg(feature = "js-rendering")]
 use super::ssrf::{self, ValidatedUrl};
 #[cfg(feature = "js-rendering")]
-use launch::{parse_ws_url_from_lines, spawn_chromium_pgroup};
+use launch::spawn_chromium_pgroup;
 
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
@@ -83,38 +83,31 @@ pub(super) async fn fetch_with_cdp_with(
 
     let (mut process, reader) = spawn_chromium_pgroup(browser_path, proxy_port)?;
 
-    let connect_result = async {
-        let ws_url = timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader))
-            .await
-            .map_err(|_| BrowserError::TimedOut)??;
-        connection::Connection::connect(&ws_url, resolver).await
-    }
-    .await;
-    let mut browser = match connect_result {
-        Ok(browser) => browser,
-        Err(error) => {
-            process.reap().await;
-            return Err(error);
+    let mut connection = connection::Connection::from_announcement(reader, resolver).await;
+    let mut rx;
+    let result = match connection {
+        Err(error) => Err(error),
+        Ok(ref mut browser) => {
+            rx = cancel.subscribe();
+            let result = tokio::select! {
+                biased;
+                _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
+                r = timeout(CDP_TIMEOUT, browser.navigate(url)) => {
+                    r.unwrap_or(Err(BrowserError::TimedOut))
+                }
+            };
+
+            match timeout(BROWSER_CLOSE_TIMEOUT, browser.close()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => warn!(error = ?e, "CDP browser.close() returned error"),
+                Err(_) => warn!(
+                    timeout_secs = BROWSER_CLOSE_TIMEOUT.as_secs(),
+                    "CDP browser.close() exceeded timeout; falling back to process group cleanup"
+                ),
+            }
+            result
         }
     };
-
-    let mut rx = cancel.subscribe();
-    let result = tokio::select! {
-        biased;
-        _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
-        r = timeout(CDP_TIMEOUT, browser.navigate(url)) => {
-            r.unwrap_or(Err(BrowserError::TimedOut))
-        }
-    };
-
-    match timeout(BROWSER_CLOSE_TIMEOUT, browser.close()).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => warn!(error = ?e, "CDP browser.close() returned error"),
-        Err(_) => warn!(
-            timeout_secs = BROWSER_CLOSE_TIMEOUT.as_secs(),
-            "CDP browser.close() exceeded timeout; falling back to process group cleanup"
-        ),
-    }
     process.reap().await;
 
     result

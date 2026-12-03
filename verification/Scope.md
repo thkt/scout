@@ -678,3 +678,21 @@ starts after the HTTP library has exposed a header value.
 
 From 8576690 through these changes, production Rust fell from 7,194 to
 7,174 lines. All tracked files grew from 33,177 to 33,322 lines.
+
+### CDP connection and process ownership
+
+The [browser startup diagram](#measured-reductions-from-5c4d8ef) now has
+one corresponding reap call for all paths after a successful spawn. The
+cancellation receiver and connected socket stay in scope through reap.
+The connection constructor owns the announcement deadline. The
+[handshake test](../src/fetch/cdp/connection/tests.rs) advances the clock
+beyond that deadline while a peer holds the handshake open, then checks
+that disconnecting produces a connection error. The real and simulated
+[browser fixtures](../src/fetch/cdp/cdp_integration_tests.rs) check cleanup.
+An outer command deadline can still drop the whole future.
+
+A compiled alternative combined capped reads and JSON parsing for GitHub,
+Slack, Brave and Parallel. It increased production Rust from 7,174 to 7,195
+lines. GitHub has a separate cap, Slack first needs a generic JSON value,
+and only Brave logs the parse error at this boundary. The prototype was
+discarded.

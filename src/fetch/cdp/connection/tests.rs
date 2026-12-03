@@ -1,12 +1,35 @@
 use super::*;
 use crate::fetch::ssrf::StaticDnsResolver;
+use futures_util::poll;
 use std::assert_matches;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::time::timeout;
+use tokio::time::{advance, timeout};
 use tokio_tungstenite::accept_async;
 
 type Peer = WebSocketStream<TcpStream>;
+
+#[tokio::test(start_paused = true)]
+async fn announcement_deadline_ends_before_the_websocket_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let announcement = format!(
+        "listening on ws://{}/devtools/browser/test\n",
+        listener.local_addr().unwrap()
+    );
+    let connect = Connection::from_announcement(
+        announcement.as_bytes(),
+        Arc::new(StaticDnsResolver::public()),
+    );
+    tokio::pin!(connect);
+    let peer = tokio::select! {
+        result = &mut connect => panic!("handshake completed before peer accepted: {:?}", result.err()),
+        accepted = listener.accept() => accepted.unwrap().0,
+    };
+    advance(CDP_TIMEOUT + Duration::from_secs(1)).await;
+    assert!(poll!(&mut connect).is_pending());
+    drop(peer);
+    assert_matches!(connect.await.err(), Some(BrowserError::ProcessFailed(_)));
+}
 
 async fn pair() -> (Connection, Peer) {
     pair_with(Arc::new(StaticDnsResolver::public())).await
@@ -14,11 +37,11 @@ async fn pair() -> (Connection, Peer) {
 
 async fn pair_with(resolver: Arc<dyn DnsResolver>) -> (Connection, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!(
-        "ws://{}/devtools/browser/test",
+    let announcement = format!(
+        "DevTools listening on ws://{}/devtools/browser/test\n",
         listener.local_addr().unwrap()
     );
-    let client = Connection::connect(&endpoint, resolver);
+    let client = Connection::from_announcement(announcement.as_bytes(), resolver);
     let server = async {
         let (stream, _) = listener.accept().await.unwrap();
         accept_async(stream).await.unwrap()

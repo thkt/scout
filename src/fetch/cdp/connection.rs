@@ -12,12 +12,15 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::io::AsyncBufRead;
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
 
-use super::BrowserError;
+use super::launch::parse_ws_url_from_lines;
+use super::{BrowserError, CDP_TIMEOUT};
 use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl, check_browser_request};
 
 #[derive(Deserialize)]
@@ -211,10 +214,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub(super) async fn connect(
-        url: &str,
+    pub(super) async fn from_announcement(
+        reader: impl AsyncBufRead + Unpin,
         resolver: Arc<dyn DnsResolver>,
     ) -> Result<Self, BrowserError> {
+        let url = timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader))
+            .await
+            .map_err(|_| BrowserError::TimedOut)??;
         let (socket, _) = connect_async(url)
             .await
             .map_err(|error| failed(format!("browser connect: {error}")))?;
