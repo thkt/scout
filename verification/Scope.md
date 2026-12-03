@@ -1414,3 +1414,18 @@ aggregate bytes across the recursive calls. This counts bytes in returned
 strings, not allocator traffic. The compatibility corpus and converter tests
 cover the surrounding preformatted rendering. The writer costs one production
 line and retains recursive DOM traversal.
+
+### URL lists in research diagnostics
+
+| Matching pages in rank order | Note |
+| --- | --- |
+| None | Omit |
+| First | Start the reason-specific text with the first URL |
+| Further matches | Append comma-space and the URL, preserving repeats |
+| End of list | Append the reason-specific suffix and the selected provider |
+
+The report now writes each URL into its final note. It no longer collects a
+vector of URL references or allocates a joined URL string. The existing
+`page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order` and
+`page_degradations_keep_each_note_paired_with_its_reason` tests check complete
+note text, order and reason codes for supplied page outcomes.

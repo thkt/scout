@@ -82,7 +82,8 @@ pub(crate) struct PageDegradation {
     pub(crate) applies_to: fn(&FetchResult) -> bool,
     markdown: &'static str,
     pub(crate) fetch_note: &'static str,
-    pub(crate) research_note: fn(&str) -> String,
+    pub(crate) research_url_prefix: &'static str,
+    pub(crate) research_url_suffix: &'static str,
 }
 
 pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 2] = [
@@ -91,18 +92,16 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 2] = [
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
         markdown: "> Note: Readability extraction failed. Showing raw page conversion.\n\n",
         fetch_note: "Readability extraction failed; raw page conversion was used instead.",
-        research_note: |urls| format!("Readability extraction failed for: {urls}"),
+        research_url_prefix: "Readability extraction failed for: ",
+        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::DecodeUncertain,
         applies_to: |page| page.decode_uncertain,
         markdown: "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n",
         fetch_note: "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source.",
-        research_note: |urls| {
-            format!(
-                "Character encoding could not be determined for: {urls}. The body is a best-effort decode and may be garbled."
-            )
-        },
+        research_url_prefix: "Character encoding could not be determined for: ",
+        research_url_suffix: ". The body is a best-effort decode and may be garbled.",
     },
 ];
 

@@ -146,17 +146,16 @@ impl<'q> ResearchReport<'q> {
             out.push('\n');
         }
         for page_degradation in &PAGE_DEGRADATIONS {
-            let urls: Vec<&str> = self
+            let mut pages = self
                 .fetched_pages
                 .iter()
-                .filter(|page| (page_degradation.applies_to)(page))
-                .map(FetchResult::url)
-                .collect();
-            if urls.is_empty() {
-                continue;
+                .filter(|page| (page_degradation.applies_to)(page));
+            let Some(first) = pages.next() else { continue };
+            let mut note = format!("{}{}", page_degradation.research_url_prefix, first.url());
+            for page in pages {
+                let _ = write!(note, ", {}", page.url());
             }
-            let mut note = (page_degradation.research_note)(&urls.join(", "));
-            let _ = write!(note, " ({source})");
+            let _ = write!(note, "{} ({source})", page_degradation.research_url_suffix);
             degradation.push(note, page_degradation.reason);
         }
 
