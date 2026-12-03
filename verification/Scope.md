@@ -2271,7 +2271,10 @@ counterexample, duplicate payload and error keys, and a top-level array.
 The retained implementation transfers the owned error string out of the
 existing JSON tree. Syntax diagnostics still come from the first parser and
 the capped body read and retry decisions are unchanged. The fixtures exercise
-local HTTP responses. They do not establish a contract for Slack's servers.
+local HTTP responses. The Lean theorem `Envelope.last_key_wins` proves that
+folding arbitrary field sequences with replacement picks the last occurrence
+of the selected key, including null. It assumes the parser has delivered
+those fields and makes no claim about network responses or JSON syntax.
 
 ### Parallel search request bytes
 

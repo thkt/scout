@@ -163,3 +163,21 @@ theorem budget_and_first_stop (fuel page : Nat) (observe : Nat → Option Stop) 
     cases h : observe page <;> simp_all [readPages, List.range']
 
 end Scout.Slack.Pagination
+
+namespace Scout.Slack.Envelope
+
+-- project returns some value for every occurrence of the selected key,
+-- including JSON null. Only a different key maps to none.
+def observe (project : β → Option α) (prior : Option α) (fields : List β) : Option α :=
+  fields.foldl (fun last field => (project field).or last) prior
+
+theorem last_key_wins (project : β → Option α) (prior : Option α) (fields : List β) :
+    observe project prior fields = (fields.reverse.findSome? project).or prior := by
+  induction fields generalizing prior with
+  | nil => simp [observe]
+  | cons field fields ih =>
+    change observe project ((project field).or prior) fields = _
+    rw [ih, List.reverse_cons, List.findSome?_append]
+    cases fields.reverse.findSome? project <;> cases h : project field <;> simp [List.findSome?, h, Option.or]
+
+end Scout.Slack.Envelope
