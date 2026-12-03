@@ -23,27 +23,22 @@ pub(in crate::slack) struct ResolvedMessage {
     pub(in crate::slack) ts: String,
 }
 
-pub(in crate::slack) fn resolve_messages(
-    messages: Vec<Message>,
-    users: &HashMap<String, String>,
-) -> Vec<ResolvedMessage> {
-    let mut resolved = Vec::with_capacity(messages.len());
-    for msg in messages {
-        let author = match msg.user {
+impl Message {
+    pub(in crate::slack) fn resolve(self, users: &HashMap<String, String>) -> ResolvedMessage {
+        let author = match self.user {
             Some(uid) => resolved_display_name(users, &uid).map_or(uid, str::to_owned),
             None => {
                 debug!("msg.user is None, falling back to \"(no author)\"");
                 "(no author)".into()
             }
         };
-        let text = substitute_mentions(&msg.text, users);
-        let ts = msg.ts.unwrap_or_else(|| {
+        let text = substitute_mentions(&self.text, users);
+        let ts = self.ts.unwrap_or_else(|| {
             warn!("msg.ts is None, falling back to empty string");
             String::new()
         });
-        resolved.push(ResolvedMessage { author, text, ts });
+        ResolvedMessage { author, text, ts }
     }
-    resolved
 }
 
 pub(in crate::slack) fn format_slack_output(

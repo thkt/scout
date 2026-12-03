@@ -15,10 +15,7 @@ use crate::redacted::Redacted;
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::retry::{RetryPolicy, parse_retry_after};
 
-use super::{
-    Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids,
-    resolve_messages,
-};
+use super::{Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids};
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 enum MessageSource {
@@ -421,7 +418,10 @@ impl SlackClient {
             })
             .collect()
             .await;
-        let mut resolved = resolve_messages(messages, &users);
+        let mut resolved: Vec<_> = messages
+            .into_iter()
+            .map(|msg| msg.resolve(&users))
+            .collect();
         let target = resolved.remove(target_index);
         if matches!(source, MessageSource::History) {
             resolved.clear();

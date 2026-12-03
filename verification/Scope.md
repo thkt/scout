@@ -1191,3 +1191,19 @@ traversal comparison counts nodes visited, not elapsed wall time.
 
 Since a4197ff, production Rust fell from 7,094 to 7,088 lines. Tracked
 files grew from 34,480 to 34,579 lines including tests and evidence.
+
+### Slack resolution in message order
+
+| Input row | Resolution after user lookups |
+| --- | --- |
+| Author present | Use the cached nonempty name or retain the original ID |
+| Author missing | Log debug and use the no-author placeholder |
+| Text and timestamp | Substitute mentions, then warn on a missing timestamp and use an empty string |
+
+Each message consumes its own fields. The thread collects the mapped
+messages in input order before removing the target. History rows discarded
+at that point still pass through resolution and its diagnostics. The
+channel lookup still overlaps the thread future. The former explicit
+second buffer is gone from the resolver. Reuse of the original allocation
+by Vec collection is an implementation detail. The Slack test group covers
+missing-field logs, lookup limits, a target on a later page and row order.

@@ -6,9 +6,7 @@ pub(crate) use client::{SlackClient, TOKEN_VAR};
 
 mod format;
 pub(crate) use format::truncate_slack_output;
-pub(in crate::slack) use format::{
-    Message, ResolvedMessage, format_slack_output, resolve_messages,
-};
+pub(in crate::slack) use format::{Message, ResolvedMessage, format_slack_output};
 
 mod mention;
 pub(in crate::slack) use mention::{mention_ids, resolved_display_name, substitute_mentions};
