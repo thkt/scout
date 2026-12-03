@@ -215,6 +215,16 @@ mod tests {
     }
 
     #[test]
+    fn discarded_nuls_count_toward_the_source_budget() {
+        for (count, expected) in [(MAX_FIELD_BYTES, ""), (MAX_FIELD_BYTES + 1, "…")] {
+            let value = "\0".repeat(count);
+            let mut field = String::new();
+            write_yaml_str(&mut field, "field", &value);
+            assert_eq!(field, format!("field: \"{expected}\"\n"));
+        }
+    }
+
+    #[test]
     fn encoded_cap_keeps_only_complete_escapes_and_whole_fields_keep_the_tail() {
         let prefix = "\u{1}".repeat(MAX_ESCAPED_FIELD_BYTES / 4);
         let escapes = "\\x01".repeat(MAX_ESCAPED_FIELD_BYTES / 4);

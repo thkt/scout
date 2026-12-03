@@ -78,6 +78,18 @@ example : (['a', 'b'] : List Char).flatMap escape =
   have zero : escape (Char.ofNat 0) = [] := by decide
   simp [List.flatMap_cons, zero]
 
+-- Neither budget follows from the other at the production ratio.
+set_option maxRecDepth 4096 in
+theorem discarded_nuls_still_use_source_budget :
+    let xs := List.replicate 451 (Char.ofNat 0)
+    field xs 450 900 = ellipsis ∧ field xs 451 900 = [] := by decide
+
+set_option maxRecDepth 4096 in
+theorem controls_can_exceed_encoded_budget :
+    let xs := List.replicate 226 (Char.ofNat 1)
+    (sourcePrefix xs 450 900).length = 225 ∧
+    (sourcePrefix xs 450 904).length = 226 := by decide
+
 end Scout.YamlScalar
 
 namespace Scout.YamlMarkers

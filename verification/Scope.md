@@ -1372,3 +1372,28 @@ A local optimized comparison over twelve passes of approximately one MB of
 mixed lone CR and tabs took 11.6 ms versus 43.6 ms with the previous scanner.
 A separate trial sharing this scan with Slack's CR-only normalizer regressed
 on tab-heavy input and was discarded. These timings describe local fixtures.
+
+### Independent source and escaped YAML field limits
+
+| Input at the 450/900-byte production caps | Binding limit and effect |
+| --- | --- |
+| 451 NULs | Input cap drops the final scalar; output is only the ellipsis |
+| 226 copies of U+0001 | Encoded cap admits 225 complete four-byte escapes before the ellipsis |
+
+The concrete Lean theorems `discarded_nuls_still_use_source_budget` and
+`controls_can_exceed_encoded_budget` show that removing either check
+changes the result. The Rust NUL and complete-escape tests exercise the
+production writer. The general Lean bound models token costs, without
+executing Rust's formatter or an external YAML reader.
+
+README and repo-read already share blob retrieval and base64 decoding.
+A prototype using three error observers in the optional README path passed
+six overview tests but added two production lines. Routing the warnings
+through one observer instead added ten. The original stage-specific
+branches preserve the distinction between a missing README, blob retrieval
+failure and base64/charset failure.
+
+An additional trial normalized fetched line endings while emitting YAML
+markers. Carrying that choice through the other marker writers added six
+production lines. The original boundary remains. At the end of this pass
+the counts are 7,057 production Rust lines and 34,961 tracked lines.
