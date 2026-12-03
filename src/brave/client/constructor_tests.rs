@@ -34,6 +34,13 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
         "debug output must not reveal the key, got: {debug}"
     );
 
+    assert_eq!(
+        debug,
+        format!(
+            r#"BraveClient {{ base_url: "{API_BASE}", max_retries: 0, api_key: "<redacted>", .. }}"#
+        )
+    );
+
     let results = client
         .at_base_url(&server.uri())
         .search("foo", Lang::Auto)

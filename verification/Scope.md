@@ -1899,3 +1899,16 @@ The proof concerns byte selection. Heap usage and the Markdown parser
 are outside its scope.
 
 At this checkpoint production Rust is 7,022 lines and the tracked files contain 36,267 lines.
+
+### Required-key search client ownership
+
+| Shared state in the trial | Behavior kept by each outer type |
+| --- | --- |
+| HTTP handle, validated key, endpoint URL, retry policy | Brave GET and its redacted Debug representation; Parallel POST and its own errors |
+
+The trial retained distinct client types and independent OnceCells. It passed
+6 constructor, 7 provider and 13 builder tests. The common fields and
+initializer required 7,025 production lines versus 7,022 before the trial.
+The existing separate constructors remain. The Brave constructor test also
+checks the exact Debug representation with a fixture key. These tests cover
+local initialization and request routing, not external credential stores.
