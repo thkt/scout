@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use bytes::Bytes;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
@@ -107,8 +108,8 @@ impl ParallelClient {
             Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
             Lang::Auto => {}
         }
-        let body = payload.to_string();
-        let response = self.retry.run(|| self.send_request(&body)).await?;
+        let body = Bytes::from(payload.to_string());
+        let response = self.retry.run(|| self.send_request(body.clone())).await?;
         Ok(response
             .results
             .into_iter()
@@ -121,13 +122,13 @@ impl ParallelClient {
             .collect())
     }
 
-    async fn send_request(&self, body: &str) -> Result<SearchResponse, ParallelError> {
+    async fn send_request(&self, body: Bytes) -> Result<SearchResponse, ParallelError> {
         let response = self
             .http
             .post(self.endpoint.clone())
             .header("x-api-key", self.api_key.expose())
             .header("Content-Type", "application/json")
-            .body(body.to_owned())
+            .body(body)
             .timeout(Duration::from_secs(20))
             .send()
             .await?;

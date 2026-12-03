@@ -833,3 +833,22 @@ automatic fallback and explicit selection for all three outcomes. The
 builder tests exercise overlapping first uses and recovery after a missing
 key, and the provider tests inspect which loopback server receives requests.
 Tokio's OnceCell implementation and the OS credential store are external.
+
+### Parallel request replay
+
+| Stage | Serialized query data |
+| --- | --- |
+| Before first attempt | Encode the query and its optional language objective once. |
+| Attempt or retry | Give reqwest a shared handle to the same immutable bytes. |
+| Response | Apply the existing status, size and JSON checks to that response. |
+
+The existing bytes crate is a direct dependency so retries can share the
+body without copying its contents. Each send still builds its own headers
+and applies the same request timeout. The loopback test
+`cargo test retry_replays_identical_serialized_query_and_headers` returns
+429 then 200 and compares both bodies to the exact expected UTF-8 JSON.
+It also checks the credential and content type on both requests. It does
+not establish the remote service's behavior after receiving a repeated POST.
+
+Across the changes since 8d83cbf, production Rust fell from 7,157 to
+7,144 lines. Tracked files grew from 33,541 to 33843 lines.

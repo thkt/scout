@@ -36,6 +36,36 @@ async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
 }
 
 #[tokio::test]
+async fn retry_replays_identical_serialized_query_and_headers() {
+    let Some(server) = try_spawn_mock_server("parallel::replay").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client_at(&server.uri())
+        .search("cat \"猫\"\n", Lang::Ja)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let expected = r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["cat \"猫\"\n"]}"#;
+    for request in requests {
+        assert_eq!(request.body, expected.as_bytes());
+        assert_eq!(request.headers["content-type"], "application/json");
+        assert_eq!(request.headers["x-api-key"], "parallel-test");
+    }
+}
+
+#[tokio::test]
 async fn invalid_success_bodies_report_internal_errors_after_one_request() {
     let Some(server) = try_spawn_mock_server("parallel::invalid_body").await else {
         return;

@@ -1884,6 +1884,7 @@ name = "scout"
 version = "2.10.2"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "chardetng",
  "clap",
  "dom_query",
