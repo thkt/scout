@@ -136,3 +136,30 @@ theorem lookup_prefix (cap rank : Nat) (ids : List α) :
       simp [h, empty, later]
 
 end Scout.Slack
+
+namespace Scout.Slack.Pagination
+
+inductive Stop where
+  | complete | missingCursor | apiError
+
+-- A page returns none only if it asks for another page with a usable cursor.
+-- In the output, none means the budget ran out before a terminal observation.
+def readPages : Nat → Nat → (Nat → Option Stop) → Nat × Option Stop
+  | 0, _, _ => (0, none)
+  | fuel + 1, page, observe =>
+    match observe page with
+    | some stop => (1, some stop)
+    | none =>
+      let rest := readPages fuel (page + 1) observe
+      (rest.1 + 1, rest.2)
+
+theorem budget_and_first_stop (fuel page : Nat) (observe : Nat → Option Stop) :
+    (readPages fuel page observe).1 ≤ fuel ∧
+    (readPages fuel page observe).2 = (List.range' page fuel).findSome? observe := by
+  induction fuel generalizing page with
+  | zero => simp [readPages, List.range']
+  | succ fuel ih =>
+    have next := ih (page + 1)
+    cases h : observe page <;> simp_all [readPages, List.range']
+
+end Scout.Slack.Pagination

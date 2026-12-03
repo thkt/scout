@@ -980,6 +980,12 @@ slack::client::http_tests` exercises all three successful stop reasons on page
 checks the request count. Slack's consistency across requests is outside
 these tests.
 
+`Slack.Pagination.budget_and_first_stop` proves that the loop model reads
+at most its budget and reports the first terminal observation within it,
+including on the last allowed page. If every page requests continuation,
+the only remaining outcome is the page cap. The theorem holds for arbitrary
+budgets and observations; it assumes the HTTP adapter's page classification.
+
 ### Joining rendered HTML children
 
 | Child | Handling at the join |
@@ -1015,3 +1021,6 @@ This is a counterexample to using the same receive rules for both waits.
 `cargo test --all-features fetch::cdp::connection` runs the socket tests and
 the Stateright model. The model explores two requests and does not establish
 DNS correctness, eventual frame delivery or browser availability.
+
+Since a60860c, production Rust fell from 7,129 to 7,114 lines. The tracked
+files grew from 34,070 to 34,242 lines, including tests and proofs.
