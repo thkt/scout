@@ -157,8 +157,13 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
             let attach = receive(&mut peer, "Target.attachToTarget").await;
             assert_eq!(attach["params"]["flatten"], true);
             reply(&mut peer, &attach, json!({"sessionId": "page"})).await;
-            exchange(&mut peer, "Page.enable", json!({})).await;
-            exchange(&mut peer, "Page.setLifecycleEventsEnabled", json!({})).await;
+            exchange(
+                &mut peer,
+                "Page.enable",
+                json!({"extra": [1, {"nested": true}]}),
+            )
+            .await;
+            exchange(&mut peer, "Page.setLifecycleEventsEnabled", json!(false)).await;
             let enable = receive(&mut peer, "Fetch.enable").await;
             assert_eq!(enable["params"]["patterns"][0]["urlPattern"], "*");
             reply(&mut peer, &enable, json!({})).await;
@@ -449,4 +454,29 @@ async fn close_treats_a_dropped_connection_as_closed() {
     .await
     .unwrap();
     result.expect("the browser going away is what close asked for");
+}
+
+#[tokio::test]
+async fn setup_acknowledgements_require_a_result_and_prefer_command_errors() {
+    for (fields, expected) in [
+        (json!({}), "CDP Page.enable: missing result"),
+        (json!({"result": null}), "CDP Page.enable: missing result"),
+        (
+            json!({"result": {}, "error": {"code": 7}}),
+            r#"CDP Page.enable: {"code":7}"#,
+        ),
+    ] {
+        let (mut client, mut peer) = pair().await;
+        client.session = Some("page".into());
+        let command = client.command::<IgnoredAny>("Page.enable", json!({}), true);
+        let server = async {
+            let request = receive(&mut peer, "Page.enable").await;
+            let mut response = fields;
+            response["id"] = request["id"].clone();
+            response["sessionId"] = request["sessionId"].clone();
+            send(&mut peer, response).await;
+        };
+        let (result, ()) = tokio::join!(command, server);
+        assert_matches!(result, Err(BrowserError::ProcessFailed(message)) if message == expected);
+    }
 }

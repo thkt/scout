@@ -9,7 +9,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufRead;
@@ -230,18 +230,13 @@ impl Connection {
             )
             .await?;
         self.session = Some(attached.session_id);
-        self.command::<Value>("Page.enable", json!({}), true)
-            .await?;
-        self.command::<Value>(
-            "Page.setLifecycleEventsEnabled",
-            json!({"enabled": true}),
-            true,
-        )
-        .await?;
-        self.command::<Value>(
+        let mut enable =
+            async |method, params| self.command::<IgnoredAny>(method, params, true).await;
+        enable("Page.enable", json!({})).await?;
+        enable("Page.setLifecycleEventsEnabled", json!({"enabled": true})).await?;
+        enable(
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
-            true,
         )
         .await?;
         self.loads.clear();

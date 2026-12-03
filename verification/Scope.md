@@ -1637,3 +1637,26 @@ A heading shift can change later fence byte offsets; cutting the document
 can remove its closing fence. The downstream fence scan therefore runs on
 the selected report text. Parser normalization may still allocate a scratch
 buffer. This change concerns the separate output body.
+
+### CDP page setup acknowledgements
+
+| Matching setup reply | Outcome |
+| --- | --- |
+| Contains an error | Report that error even when a result is present |
+| Missing or null result | Report the method-specific missing-result diagnostic |
+| Any other result shape | Finish the acknowledgement after pending interception work |
+
+Page, lifecycle and request-interception setup use the same page-session
+acknowledgement. Decoding with Serde's IgnoredAny avoids constructing a
+second JSON value just to discard it. The envelope decoder still reads the
+incoming JSON once. Each setup request is constructed after its predecessor
+completes. Target, session, navigation and DOM replies keep their typed
+decoders. Loopback tests exercise nested and scalar acknowledgements, exact
+error messages, command order and navigation load order. The Stateright
+command-wait model checks the ordering independently of the payload grammar.
+
+A separate report-writer trial appended Markdown and neutralized YAML
+directly into caller buffers. It increased production by five more lines
+on top of the heading change, spreading prefix and rollback management
+across the converter, YAML writer and two report consumers. We kept the
+existing report writer.
