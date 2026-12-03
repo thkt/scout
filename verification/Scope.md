@@ -917,6 +917,13 @@ names in order. `cargo test browser_binary_tests` covers absence, absolute
 paths and both orders of a mixed list on Unix. Executability of an existing
 path is checked later when the process is spawned.
 
+`Render.first_browser_in_platform_order` proves that the unified search
+selects the same result as trying all command names before all absolute paths,
+for lists of any length and any fixed results from the two probes. The
+hypotheses about relative names and absolute installation paths correspond to
+the platform constants. Changes to the environment during a lookup are
+outside the model.
+
 ### Extraction state carried into reports
 
 | Body source | Shift headings | Readability warning |
@@ -951,3 +958,6 @@ test compares Markdown and compact JSON across four encoding cases. The image
 CLI test compares the complete stdout envelope and the saved PNG bytes with a
 local HTTP fixture. These tests cover the serialized values and field order.
 No peak-memory measurement was made.
+
+Since 255ceed, production Rust fell from 7,139 to 7,129 lines. Tracked
+files grew from 33,955 to 34,070 lines, including tests and the Lean proof.

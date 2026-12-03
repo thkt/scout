@@ -3,6 +3,25 @@
 -- not the result of Readability extraction or endpoint discovery.
 namespace Scout.Render
 
+-- A probe abstracts the observed which result or the path-existence result.
+-- The platform supplies command names first, then absolute installation paths.
+theorem first_browser_in_platform_order (commands paths : List α)
+    (absolute : α → Bool) (which installed : α → Option β)
+    (relativeNames : ∀ x ∈ commands, absolute x = false)
+    (absolutePaths : ∀ x ∈ paths, absolute x = true) :
+    (commands ++ paths).findSome? (fun x => if absolute x then installed x else which x) =
+      (commands.findSome? which).or (paths.findSome? installed) := by
+  rw [List.findSome?_append]
+  congr 1
+  · induction commands with
+    | nil => rfl
+    | cons x xs ih =>
+      simp_all [List.findSome?]
+  · induction paths with
+    | nil => rfl
+    | cons x xs ih =>
+      simp_all [List.findSome?]
+
 inductive Browser where
   | disabled | fails | succeeds
   deriving DecidableEq
