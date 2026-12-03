@@ -480,3 +480,24 @@ async fn setup_acknowledgements_require_a_result_and_prefer_command_errors() {
         assert_matches!(result, Err(BrowserError::ProcessFailed(message)) if message == expected);
     }
 }
+
+#[test]
+fn command_result_structs_accept_positional_rows_and_name_missing_fields() {
+    let target: Target = serde_json::from_value(json!(["t"])).unwrap();
+    let session: Session = serde_json::from_value(json!({"sessionId": "s", "extra": 3})).unwrap();
+    let document: Document = serde_json::from_value(json!([[42]])).unwrap();
+    let html: Html = serde_json::from_value(json!(["<p>text"])).unwrap();
+    assert_eq!(target.target_id, "t");
+    assert_eq!(session.session_id, "s");
+    assert_eq!(document.root.node_id, 42);
+    assert_eq!(html.outer_html, "<p>text");
+
+    let unexpected = json!({"sessionId": "present"});
+    assert_eq!(
+        serde_json::from_value::<Target>(unexpected)
+            .err()
+            .unwrap()
+            .to_string(),
+        "missing field `targetId`"
+    );
+}

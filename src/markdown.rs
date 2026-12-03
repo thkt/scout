@@ -372,6 +372,20 @@ mod tests {
     }
 
     #[test]
+    fn report_fence_offsets_follow_heading_edits_and_the_final_cut() {
+        let source = "# 猫\n\n```\n---\n```\nend";
+        assert!(ReportFences::observe(source).dangling.is_none());
+        let shifted = shift_headings(source, 2);
+        let cut = &shifted[..shifted.rfind("```").unwrap()];
+        let expected_start = source.find("```").unwrap() + 2;
+        assert_eq!(
+            ReportFences::observe(cut).dangling,
+            Some((expected_start, '`', 3))
+        );
+        assert!(ReportFences::observe(&shifted).dangling.is_none());
+    }
+
+    #[test]
     fn shift_headings_preserves_markdown_structure() {
         for (input, levels, expected) in [
             (

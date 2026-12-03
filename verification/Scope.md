@@ -1660,3 +1660,12 @@ directly into caller buffers. It increased production by five more lines
 on top of the heading change, spreading prefix and rollback management
 across the converter, YAML writer and two report consumers. We kept the
 existing report writer.
+
+Two regression tests pin additional boundaries. For a heading shifted by two
+levels, the following fence moves by two bytes; cutting away its closer
+changes the parser's dangling state. CDP target and DOM replies accept
+positional JSON arrays, whereas looking up a named JSON key alone would
+miss them. A session ID cannot satisfy a missing target ID. The setup
+acknowledgement optimization applies only to payloads that are discarded.
+
+At this checkpoint production Rust is 7,028 lines and the tracked total is 35,545 lines.
