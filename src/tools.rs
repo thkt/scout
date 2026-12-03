@@ -163,19 +163,14 @@ impl Scout {
 }
 
 fn format_fetch_output(result: &FetchResult) -> String {
-    let body = result.with_heading_offset(2);
-    let mut output = String::new();
-    result.push_markdown_notes(&mut output);
-    if output.is_empty() {
-        output = body.into_owned();
-    } else {
-        output.push_str(&body);
+    let mut body = result.with_heading_offset(2);
+    let mut notes = String::new();
+    result.push_markdown_notes(&mut notes);
+    if !notes.is_empty() {
+        notes.push_str(&body);
+        body = Cow::Owned(notes);
     }
-
-    match truncate_and_reneutralize(&output, MAX_FETCH_OUTPUT_BYTES) {
-        Cow::Borrowed(_) => output,
-        Cow::Owned(truncated) => truncated,
-    }
+    truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
 }
 
 #[cfg(test)]

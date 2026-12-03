@@ -1559,6 +1559,12 @@ the suspension count at the row boundaries, alongside the existing timeout
 and candidate-budget tests. The synchronous strsim 0.11 implementation has
 no suspension point within a comparison and cannot preserve that contract.
 
+A source trial retaining both candidate and column buffers across paths added
+four production lines. For successive path lengths 255, 256, 512 and 1,
+clearing and extending the column vector on this toolchain yielded capacities
+256, 512, 1024 and 1024. The chosen per-comparison allocation needs at most
+513 columns and releases them before the next candidate.
+
 ### Search result admission before reporting
 
 | Wire input | Required outcome |
@@ -1575,3 +1581,20 @@ production lines and joined earlier excerpts while the HTTP body was still
 live, including on a later parse failure. We retained the two-stage
 conversion. The loopback test for invalid success bodies checks the failure
 and a single request. These checks do not establish upstream API behavior.
+
+### Ownership through fetch output truncation
+
+| Input to truncation | Within the byte budget | Over budget |
+| --- | --- | --- |
+| Borrowed plain-text body without notes | Borrow until the caller needs its output String | Build only the truncated result |
+| Owned heading-shifted or prefixed body | Return the same allocation | Build the truncated result |
+
+The CLI used to copy the entire plain-text body before checking its output
+budget. It now passes the existing owned or borrowed representation into
+truncation. The YAML tests compare the returned bytes at every byte budget
+of four fixtures and check that an uncut owned string keeps its allocation.
+The existing fetch tests cover prefix ordering and marker repair when a cut
+removes the closing fence. These checks cover output construction after
+decoding, without measuring total process memory.
+
+This checkpoint has 7,031 production Rust lines and 35,354 tracked lines.

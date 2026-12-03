@@ -86,7 +86,7 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     };
 
     let result = convert(&article);
-    let cut = truncate_and_reneutralize(result.markdown(), MAX_PAGE_BYTES);
+    let cut = truncate_and_reneutralize(result.markdown().into(), MAX_PAGE_BYTES);
     let delimiters = cut.lines().filter(|l| *l == "---").count();
 
     assert_eq!(

@@ -85,9 +85,9 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-pub(crate) fn truncate_and_reneutralize(s: &str, max_bytes: usize) -> Cow<'_, str> {
-    let mut truncated = match truncate_with_note(s, max_bytes) {
-        unchanged @ Cow::Borrowed(_) => return unchanged,
+pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Cow<'_, str> {
+    let mut truncated = match truncate_with_note(&s, max_bytes) {
+        Cow::Borrowed(_) => return s,
         Cow::Owned(truncated) => truncated,
     };
     if let Some(start) = conservative_dangling_start(&truncated) {
@@ -172,9 +172,27 @@ mod tests {
     #[test]
     fn truncation_borrows_uncut_neutralized_body() {
         let body = "---\n---\n\n```yaml\n***\nbody\n\n";
-        let output = truncate_and_reneutralize(body, body.len());
+        let output = truncate_and_reneutralize(body.into(), body.len());
         assert_matches!(output, Cow::Borrowed(_));
         assert_eq!(output, body);
+        let owned = body.to_owned();
+        let pointer = owned.as_ptr();
+        let output = truncate_and_reneutralize(Cow::Owned(owned), body.len());
+        assert_matches!(output, Cow::Owned(_));
+        assert_eq!(output.as_ptr(), pointer);
+        assert_eq!(output, body);
+    }
+
+    #[test]
+    fn truncation_bytes_are_independent_of_input_ownership() {
+        for body in ["", "猫\r\nA", "~~~\n---\n猫\n~~~\nend", "text\r... value\n"] {
+            for cap in 0..=body.len() + 1 {
+                let borrowed = truncate_and_reneutralize(Cow::Borrowed(body), cap);
+                let owned = truncate_and_reneutralize(Cow::Owned(body.to_owned()), cap);
+                assert_eq!(borrowed, owned, "{cap} bytes from {body:?}");
+                assert_eq!(matches!(borrowed, Cow::Borrowed(_)), body.len() <= cap);
+            }
+        }
     }
 
     #[test]
@@ -186,7 +204,10 @@ mod tests {
             kept.len(),
             body.len()
         );
-        assert_eq!(truncate_and_reneutralize(&body, kept.len()), expected);
+        assert_eq!(
+            truncate_and_reneutralize(body.as_str().into(), kept.len()),
+            expected
+        );
     }
 
     #[test]
