@@ -109,3 +109,17 @@ theorem same_group (pages : List Page) (reason : Reason) :
   simp only [membership]
 
 end Scout.Search.PageNotes
+
+namespace Scout.Search.PageNotes
+
+-- Each reason contributes one note if its matching URL group has a head.
+-- Failed fetches precede these notes. A search failure has its own warning.
+theorem provider_prefix (searchFailed : Bool) (failed : List α) (groups : List (List β)) :
+    (!searchFailed && !(failed.isEmpty && (groups.filter (fun g => !g.isEmpty)).isEmpty)) =
+      (!searchFailed && (!failed.isEmpty || groups.any (fun g => g.head?.isSome))) := by
+  induction groups with
+  | nil => cases searchFailed <;> cases failed <;> rfl
+  | cons g gs ih =>
+    cases g <;> simp_all
+
+end Scout.Search.PageNotes

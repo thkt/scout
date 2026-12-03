@@ -101,6 +101,14 @@ impl<'q> ResearchReport<'q> {
     pub(crate) fn render(&self, provider: Provider) -> (String, Degradation) {
         let mut out = String::new();
         let mut degradation = Degradation::default();
+        let source = format_args!("Search provider: {provider}");
+        let groups = PAGE_DEGRADATIONS.each_ref().map(|rule| {
+            let mut pages = self
+                .fetched_pages
+                .iter()
+                .filter(move |page| (rule.applies_to)(page));
+            Some((rule, pages.next()?, pages))
+        });
         if let Some(error) = &self.search_failure {
             let _ = writeln!(
                 out,
@@ -113,6 +121,8 @@ impl<'q> ResearchReport<'q> {
                     Provider::Parallel => DegradedReason::ParallelSearchFailed,
                 },
             );
+        } else if !self.failed_urls.is_empty() || groups.iter().any(Option::is_some) {
+            let _ = writeln!(out, "> {source}\n");
         }
         let _ = writeln!(out, "# Research: {}\n", escape_md_inline(self.search.query));
 
@@ -128,7 +138,6 @@ impl<'q> ResearchReport<'q> {
             out.push_str("\n\n");
         }
 
-        let source = format_args!("Search provider: {provider}");
         if !self.failed_urls.is_empty() {
             out.push_str("## Failed URLs\n\n");
             for f in &self.failed_urls {
@@ -145,22 +154,13 @@ impl<'q> ResearchReport<'q> {
             }
             out.push('\n');
         }
-        for page_degradation in &PAGE_DEGRADATIONS {
-            let mut pages = self
-                .fetched_pages
-                .iter()
-                .filter(|page| (page_degradation.applies_to)(page));
-            let Some(first) = pages.next() else { continue };
+        for (page_degradation, first, pages) in groups.into_iter().flatten() {
             let mut note = format!("{}{}", page_degradation.research_url_prefix, first.url());
             for page in pages {
                 let _ = write!(note, ", {}", page.url());
             }
             let _ = write!(note, "{} ({source})", page_degradation.research_url_suffix);
             degradation.push(note, page_degradation.reason);
-        }
-
-        if self.search_failure.is_none() && !degradation.is_empty() {
-            out.insert_str(0, &format!("> {source}\n\n"));
         }
 
         out.push_str("## Sources\n\n");

@@ -411,3 +411,54 @@ fn page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order() {
         ]
     );
 }
+
+#[test]
+fn report_prefix_and_reasons_agree_for_overlapping_failures() {
+    for mask in 0..16 {
+        let mut report = report(
+            "query",
+            vec![
+                FetchResult::for_test("https://page".into(), "body".into(), mask & 4 != 0)
+                    .with_decode_uncertain(mask & 8 != 0),
+            ],
+        );
+        if mask & 1 != 0 {
+            report.search_failure = Some("error".into());
+        }
+        if mask & 2 != 0 {
+            report.failed_urls.push(FailedUrl {
+                url: "https://failed".into(),
+                reason: "offline".into(),
+            });
+        }
+        for (provider, provider_error) in [
+            (Provider::Brave, DegradedReason::BraveSearchFailed),
+            (Provider::Parallel, DegradedReason::ParallelSearchFailed),
+        ] {
+            let (markdown, degradation) = report.render(provider);
+            let prefix = if mask & 1 != 0 {
+                format!(
+                    "> Warning: {provider} search failed; this is a degraded report, not a successful search with no results.\n\n"
+                )
+            } else if mask != 0 {
+                format!("> Search provider: {provider}\n\n")
+            } else {
+                String::new()
+            };
+            assert!(
+                markdown.starts_with(&format!("{prefix}# Research: query\n")),
+                "{mask}"
+            );
+            let expected: Vec<_> = [
+                (1, provider_error),
+                (2, DegradedReason::UrlFetchFailed),
+                (4, DegradedReason::ReadabilityFallback),
+                (8, DegradedReason::DecodeUncertain),
+            ]
+            .into_iter()
+            .filter_map(|(bit, reason)| (mask & bit != 0).then_some(reason))
+            .collect();
+            assert_eq!(degradation.into_parts().1, expected);
+        }
+    }
+}

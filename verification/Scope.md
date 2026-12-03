@@ -1831,3 +1831,20 @@ under six encodings and two capacities, including ISO-2022-JP escape
 sequences, legitimate U+FFFD and conflicting BOMs. These tests concern
 equivalence to the selected decoder; they cannot identify an author's
 intended encoding. The ownership change costs 19 production lines.
+
+### Deciding the research report prefix before writing the body
+
+| Condition, in order | First line |
+| --- | --- |
+| Search failed | Provider-specific search failure warning |
+| Any failed URL or any nonempty page-reason group | Search provider note |
+| Otherwise | Research heading |
+
+Each page-reason filter yields its first matching page and retains its
+iterator for the remaining URLs. This determines the prefix without moving
+the rendered body or evaluating a group's predicate twice on the same page.
+The array has one entry per reason; the number of pages does not affect
+its size. Reason notes remain ordered by search failure, failed URL and
+then the rule table. The Lean theorem `PageNotes.provider_prefix` covers
+arbitrary finite groups. Rust tests cover every combination of four causes
+for both providers and the actual emitted prefix and reason order.
