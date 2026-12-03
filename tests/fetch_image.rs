@@ -49,16 +49,15 @@ fn image_response_json_data_has_path_url_content_type_and_bytes() {
     };
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let envelope: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("JSON envelope");
+    let data = serde_json::json!({
+        "path": path_str(&path),
+        "url": URL,
+        "content_type": "image/png",
+        "bytes": PNG.len(),
+    });
     assert_eq!(
-        envelope["data"],
-        serde_json::json!({
-            "path": path_str(&path),
-            "url": URL,
-            "content_type": "image/png",
-            "bytes": PNG.len(),
-        })
+        output.stdout,
+        format!("{{\"data\":{data},\"degraded\":false,\"notes\":[]}}\n").as_bytes()
     );
     assert_eq!(fs::read(&path).expect("saved file"), PNG);
 }

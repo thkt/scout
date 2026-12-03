@@ -178,12 +178,12 @@ impl Scout {
         write_yaml_str_whole(&mut markdown, "content_type", content_type);
         let _ = writeln!(markdown, "bytes: {}", image.bytes.len());
         markdown.push_str("---\n");
-        let data = serde_json::json!({
-            "path": path,
-            "url": image.url,
-            "content_type": content_type,
-            "bytes": image.bytes.len(),
-        });
+        let data = serde_json::Value::from_iter([
+            ("path", serde_json::Value::String(path)),
+            ("url", image.url.into()),
+            ("content_type", content_type.into()),
+            ("bytes", image.bytes.len().into()),
+        ]);
         Ok(CommandOutput::ok(markdown, data))
     }
 

@@ -108,12 +108,12 @@ impl Scout {
             &content,
             decode_result.encoding_label.as_deref(),
         );
-        let data = serde_json::json!({
-            "path": path.as_str(),
-            "total_lines": total,
-            "content": content,
-            "encoding": decode_result.encoding_label,
-        });
+        let data = serde_json::Value::from_iter([
+            ("path", path.as_str().into()),
+            ("total_lines", total.into()),
+            ("content", serde_json::Value::String(content)),
+            ("encoding", decode_result.encoding_label.into()),
+        ]);
 
         info!(path = %path.as_str(), lines = total, "repo_read complete");
         Ok(CommandOutput::ok(markdown, data))

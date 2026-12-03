@@ -46,8 +46,14 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
             format!("test.txt (1 lines){suffix}\n\n```\n    1\t{body}\n```")
         );
         assert_eq!(
-            result.data().get("encoding"),
-            Some(&serde_json::json!(label))
+            result.data().to_string(),
+            serde_json::json!({
+                "path": "test.txt",
+                "total_lines": 1,
+                "content": format!("    1\t{body}"),
+                "encoding": label,
+            })
+            .to_string()
         );
     }
 }

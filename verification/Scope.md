@@ -937,3 +937,17 @@ documents have different lifetimes when endpoint discovery retains the
 original document. A separate single hint constructor for service error
 classifications cost 51 formatted production lines in a source-only trial.
 Neither prototype was retained.
+
+### Transferring output strings to JSON
+
+| Output | Owned strings moved after Markdown formatting | Other JSON fields |
+| --- | --- | --- |
+| Repository file | Numbered content and optional encoding label | Path string and total line count |
+| Saved image | Output path and URL | MIME string and byte count |
+
+Both objects previously borrowed the finished strings for serialization into
+a new JSON value. The result now owns those strings directly. The repository
+test compares Markdown and compact JSON across four encoding cases. The image
+CLI test compares the complete stdout envelope and the saved PNG bytes with a
+local HTTP fixture. These tests cover the serialized values and field order.
+No peak-memory measurement was made.
