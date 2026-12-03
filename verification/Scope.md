@@ -1234,3 +1234,19 @@ inputs or establishes progress of the browser or network.
 
 Since 334eccf, production Rust fell from 7,088 to 7,072 lines. Tracked
 files grew from 34,579 to 34,645 lines, including tests and evidence.
+
+### Connect-time DNS result ownership
+
+| Answer | Result exposed to the HTTP client |
+| --- | --- |
+| Any blocked IP | Error before any address iterator is returned |
+| Empty or all public | Iterator over every IP in order, with port zero for reqwest to replace |
+
+The adapter now owns the validated IP vector and constructs socket
+addresses as consumed. It no longer materializes a second vector. The
+Rust resolver tests exercise empty, single, duplicate and mixed-family
+answers, plus rejection of a public/private mixture. Inputs are injected
+answers. DNS freshness and the HTTP client's address selection are external.
+
+After this change the counts are 7,069 production Rust lines and 34,659
+tracked lines.

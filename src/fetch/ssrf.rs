@@ -223,13 +223,10 @@ impl Resolve for SsrfResolver {
             if let Some(ip) = first_blocked_ip("connect", host, &ips) {
                 return Err(format!("blocked connect to private IP {ip}").into());
             }
-            let addrs: Addrs = Box::new(
-                ips.into_iter()
-                    .map(|ip| SocketAddr::new(ip, PORT_REQWEST_REPLACES))
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            );
-            Ok(addrs)
+            let addrs = ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, PORT_REQWEST_REPLACES));
+            Ok(Box::new(addrs) as Addrs)
         })
     }
 }

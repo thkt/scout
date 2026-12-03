@@ -56,20 +56,21 @@ async fn connect_time_resolution_to_a_private_ip_is_blocked_with_a_warning() {
 }
 
 #[tokio::test]
-async fn connect_time_resolution_to_a_public_ip_returns_that_address() {
-    let resolver = SsrfResolver::new(StaticDnsResolver::single("8.8.8.8"));
-    let name = "example.com".parse::<Name>().unwrap();
-    let addrs: Vec<_> = resolver
-        .resolve(name)
-        .await
-        .expect("public IP allowed")
-        .collect();
-    assert!(
-        addrs
-            .iter()
-            .any(|a| a.ip() == "8.8.8.8".parse::<IpAddr>().unwrap()),
-        "resolved public IP must be returned, got: {addrs:?}"
-    );
+async fn connect_time_resolution_preserves_public_address_order_and_duplicates() {
+    for labels in [
+        &[][..],
+        &["8.8.8.8"][..],
+        &["2606:4700:4700::1111", "8.8.8.8", "2606:4700:4700::1111"][..],
+    ] {
+        let ips: Vec<IpAddr> = labels.iter().map(|s| s.parse().unwrap()).collect();
+        let expected: Vec<_> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
+        let resolver = SsrfResolver::new(StaticDnsResolver(ips));
+        let addrs = resolver
+            .resolve("example.com".parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(addrs.collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
