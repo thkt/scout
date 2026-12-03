@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::*;
 use crate::envelope::ErrorCode;
 use crate::retry::DEFAULT_MAX_RETRIES;
+use crate::slack::parse_slack_url;
 use crate::test_support::{
     join_server_thread, mount_get, mount_users_info_resolving, spawn_mid_stream_drop_server,
     try_spawn_mock_server,
@@ -21,15 +22,14 @@ fn client_at(server: &MockServer) -> SlackClient {
     SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
 }
 
-fn slack_url(ts: &str, thread_ts: Option<&str>) -> SlackUrl {
+fn slack_url(ts: &str, thread_ts: Option<&str>) -> String {
     let p = ts.replace('.', "");
-    SlackUrl {
-        workspace: "acme".into(),
-        channel: "C1".into(),
-        ts: ts.into(),
-        thread_ts: thread_ts.map(Into::into),
-        raw_url: format!("https://acme.slack.com/archives/C1/p{p}"),
+    let mut url = format!("https://acme.slack.com/archives/C1/p{p}");
+    if let Some(parent) = thread_ts {
+        url.push_str("?thread_ts=");
+        url.push_str(parent);
     }
+    url
 }
 
 fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
@@ -41,11 +41,11 @@ fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
     }))
 }
 
-async fn render_complete_thread(server: &MockServer, url: SlackUrl, messages: &Value) -> String {
+async fn render_complete_thread(server: &MockServer, url: String, messages: &Value) -> String {
     mount_get(server, "/conversations.replies", replies_page(messages, "")).await;
     mount_users_info_resolving(server).await;
     client_at(server)
-        .fetch_message(&url)
+        .fetch_message(&parse_slack_url(&url).unwrap())
         .await
         .expect("complete thread resolves")
         .markdown
@@ -301,7 +301,7 @@ async fn target_reply_on_the_second_replies_page_is_found() {
     let client = client_at(&server);
     let url = slack_url(target_ts, Some(parent_ts));
     let out = client
-        .fetch_message(&url)
+        .fetch_message(&parse_slack_url(&url).unwrap())
         .await
         .expect("target message on page 2 is found via pagination")
         .markdown;
@@ -405,7 +405,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
     let outcome = client
-        .fetch_message(&url)
+        .fetch_message(&parse_slack_url(&url).unwrap())
         .await
         .expect("thread spanning two pages resolves");
     let requests = server.received_requests().await.unwrap();
@@ -502,7 +502,7 @@ async fn missing_target_in_a_capped_thread_names_the_page_cap() {
 
     let client = client_at(&server);
     let url = slack_url("9999.999999", Some(parent_ts));
-    let Err(err) = client.fetch_message(&url).await else {
+    let Err(err) = client.fetch_message(&parse_slack_url(&url).unwrap()).await else {
         panic!("a target absent from every fetched page cannot resolve");
     };
 
@@ -563,7 +563,7 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
 
         let client = client_at(&server);
         let outcome = client
-            .fetch_message(&slack_url(parent_ts, Some(parent_ts)))
+            .fetch_message(&parse_slack_url(&slack_url(parent_ts, Some(parent_ts))).unwrap())
             .await
             .unwrap_or_else(|e| panic!("{case}: the fetched replies must resolve, got: {e}"));
         assert!(
@@ -611,7 +611,7 @@ async fn missing_target_in_a_thread_without_a_cursor_names_the_missing_cursor() 
         .await;
         let client = client_at(&server);
         let url = slack_url("9999.999999", Some(parent_ts));
-        let Err(err) = client.fetch_message(&url).await else {
+        let Err(err) = client.fetch_message(&parse_slack_url(&url).unwrap()).await else {
             panic!("a target absent from the fetched page cannot resolve");
         };
         assert_eq!(
@@ -791,7 +791,7 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
 
     let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
-    let result = client.fetch_message(&url).await;
+    let result = client.fetch_message(&parse_slack_url(&url).unwrap()).await;
 
     assert!(
         result.is_err(),

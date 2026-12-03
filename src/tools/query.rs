@@ -203,7 +203,7 @@ impl Scout {
         })
     }
 
-    async fn fetch_slack(&self, slack_url: SlackUrl) -> Result<CommandOutput, ScoutError> {
+    async fn fetch_slack(&self, slack_url: SlackUrl<'_>) -> Result<CommandOutput, ScoutError> {
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack)");
         let fetch_failed = |error: SlackError| {
             warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), %error, "slack fetch failed");
@@ -243,7 +243,7 @@ impl Scout {
         }
 
         let data = serde_json::json!({
-            "url": slack_url.raw_url(),
+            "url": slack_url.raw_url,
             "markdown": markdown,
         });
         Ok(CommandOutput::with_degradation(markdown, data, degradation))

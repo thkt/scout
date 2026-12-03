@@ -42,7 +42,7 @@ impl Message {
 }
 
 pub(in crate::slack) fn format_slack_output(
-    slack_url: &SlackUrl,
+    slack_url: &SlackUrl<'_>,
     channel_name: &str,
     first: &ResolvedMessage,
     replies: &[ResolvedMessage],
@@ -55,7 +55,7 @@ pub(in crate::slack) fn format_slack_output(
     if !replies.is_empty() {
         let _ = writeln!(out, "context_messages: {}", replies.len());
     }
-    write_yaml_str(&mut out, "url", &slack_url.raw_url);
+    write_yaml_str(&mut out, "url", slack_url.raw_url);
     out.push_str("---\n\n");
 
     out.push_str(&finish_message(&first.text));

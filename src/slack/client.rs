@@ -338,7 +338,7 @@ impl SlackClient {
 
     async fn fetch_thread(
         &self,
-        slack_url: &SlackUrl,
+        slack_url: &SlackUrl<'_>,
     ) -> Result<(Vec<Message>, MessageSource), SlackError> {
         let ch = &slack_url.channel;
         let thread_ts = if let Some(ts) = &slack_url.thread_ts {
@@ -366,7 +366,7 @@ impl SlackClient {
         self.fetch_replies(ch, thread_ts).await
     }
 
-    async fn resolve_thread(&self, slack_url: &SlackUrl) -> Result<ResolvedThread, SlackError> {
+    async fn resolve_thread(&self, slack_url: &SlackUrl<'_>) -> Result<ResolvedThread, SlackError> {
         let (messages, source) = self.fetch_thread(slack_url).await?;
         let target_index = messages
             .iter()
@@ -436,7 +436,7 @@ impl SlackClient {
 
     pub(crate) async fn fetch_message(
         &self,
-        slack_url: &SlackUrl,
+        slack_url: &SlackUrl<'_>,
     ) -> Result<SlackFetchOutcome, SlackError> {
         let (thread, (channel_name, channel_failed)) =
             tokio::try_join!(self.resolve_thread(slack_url), async {
@@ -523,7 +523,7 @@ mod target_validation_tests {
             channel: "C1".into(),
             ts: "1000.000002".into(),
             thread_ts: None,
-            raw_url: "https://acme.slack.com/archives/C1/p1000000002".into(),
+            raw_url: "https://acme.slack.com/archives/C1/p1000000002",
         };
 
         let err = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)

@@ -10,7 +10,7 @@ fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
     }
 }
 
-fn permalink() -> SlackUrl {
+fn permalink() -> SlackUrl<'static> {
     parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
         .expect("URL fixture should parse")
 }

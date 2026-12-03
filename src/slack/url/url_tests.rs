@@ -67,3 +67,14 @@ fn archive_path_requires_one_channel_and_at_least_seven_ascii_digits() {
         ("C%2FD", "0.000001")
     );
 }
+
+#[test]
+fn permalink_keeps_the_original_spelling_for_output() {
+    let raw = String::from("HTTPS://TEAM.slack.com:443/archives/C%2FD/p0000001?thread_ts=a%2Fb");
+    let link = parse_slack_url(&raw).unwrap();
+    assert_eq!(link.workspace(), "team");
+    assert_eq!(link.channel(), "C%2FD");
+    assert_eq!(link.thread_ts.as_deref(), Some("a/b"));
+    assert_eq!(link.raw_url, raw);
+    assert_eq!(link.raw_url.as_ptr(), raw.as_ptr());
+}

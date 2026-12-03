@@ -1297,3 +1297,16 @@ The `dial_budget.rs` Kani harness checks the integer budget calculation independ
 of DNS order, Tokio scheduling and real network latency.
 
 At this point the counter reports 7,061 production Rust lines and the tracked files contain 34,761 lines.
+
+### Slack permalink spelling
+
+| Consumer | URL representation |
+| --- | --- |
+| Routing and API arguments | Parsed workspace, encoded channel path and decoded thread query parameter |
+| Front matter and JSON | The original input slice, including original case, escapes and explicit port |
+
+The fetch future keeps the input alive through formatting. The parser no longer
+copies the entire permalink. `permalink_keeps_the_original_spelling_for_output`
+checks bytes and allocation identity alongside the parsed fields. The Slack
+format and mock-client tests cover both output paths. DNS and HTTP admission
+for ordinary URLs are outside this change.
