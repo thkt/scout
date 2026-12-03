@@ -14,27 +14,28 @@ async fn osa_distance_chars(a: &[char], b: &[char]) -> usize {
         return m.max(n);
     }
 
-    let mut rows = [vec![0; n + 1], (0..=n).collect(), vec![0; n + 1]];
+    let mut columns: Vec<_> = (0..=n).map(|j| [0, j, 0]).collect();
+    let mut rows = [0, 1, 2];
     for i in 1..=m {
         if i % DP_ROWS_PER_YIELD == 0 {
             yield_now().await;
         }
-        let [older, previous, current] = &mut rows;
-        current[0] = i;
+        let [older, previous, current] = rows;
+        columns[0][current] = i;
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            current[j] = (previous[j] + 1)
-                .min(current[j - 1] + 1)
-                .min(previous[j - 1] + cost);
+            columns[j][current] = (columns[j][previous] + 1)
+                .min(columns[j - 1][current] + 1)
+                .min(columns[j - 1][previous] + cost);
 
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                current[j] = current[j].min(older[j - 2] + 1);
+                columns[j][current] = columns[j][current].min(columns[j - 2][older] + 1);
             }
         }
         rows.rotate_left(1);
     }
 
-    rows[1][n]
+    columns[n][rows[1]]
 }
 
 pub(super) async fn closest_matches<'a>(
@@ -83,6 +84,27 @@ mod tests {
     use std::collections::HashSet;
     use std::iter::repeat_n;
     use tokio::time::{advance, timeout};
+
+    #[tokio::test]
+    async fn scoring_yields_once_per_sixteen_nonempty_rows() {
+        for rows in [0, 1, 15, 16, 17, 32, 33, MAX_PATH_CHARS] {
+            for width in [0, 1, 3] {
+                let a = vec!['猫'; rows];
+                let b = vec!['猫'; width];
+                let score = osa_distance_chars(&a, &b);
+                tokio::pin!(score);
+                let mut pending = 0;
+                loop {
+                    if let std::task::Poll::Ready(distance) = futures_util::poll!(score.as_mut()) {
+                        assert_eq!(distance, rows.abs_diff(width));
+                        break;
+                    }
+                    pending += 1;
+                }
+                assert_eq!(pending, if width == 0 { 0 } else { rows / 16 });
+            }
+        }
+    }
 
     #[tokio::test]
     async fn long_path_pool_stops_at_work_limit() {

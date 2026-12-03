@@ -1539,3 +1539,22 @@ letter. Accepted inputs selected identical numbered rows on five sample
 files. Rejected inputs produced the same diagnostic value.
 
 At this checkpoint the production count is 7,038 and all tracked files contain 35,256 lines.
+
+### Working storage for path-edit distance
+
+| Stage | Distance state |
+| --- | --- |
+| Before row 1 | Column j starts with the previous distance j |
+| Computing a row | Each column holds three slots. The recurrence uses the previous row for ordinary edits and the older row for adjacent transposition |
+| After a row | Rotate the three slot indices. The previous slot now contains the completed row |
+
+One vector now owns the three slots for every column, replacing three
+allocations with one of the same total element count. Empty inputs still
+allocate no cells. The change costs one production line. Optimized isolated
+runs over roughly four million cells per case gave 7.8 ms versus 11–12 ms
+at width 8 and overlapping 11–12 ms times at width 512. These observations
+exclude scheduler time and do not bound elapsed time.
+The edit-script comparison checks short Unicode inputs. The poll test checks
+the suspension count at the row boundaries, alongside the existing timeout
+and candidate-budget tests. The synchronous strsim 0.11 implementation has
+no suspension point within a comparison and cannot preserve that contract.
