@@ -409,3 +409,22 @@ and caps. The proof assumes that successful set insertions emit the first
 occurrence. Rust tests check duplicates, author priority, 50 versus 51
 users, untimed messages, and both truncation reasons.
 This step leaves 7,255 production Rust lines and 32,737 tracked lines.
+
+### CDP dispatch during command and navigation waits
+
+Both waits consume one decoded envelope at a time. Event dispatch owns
+the message, allowing paused request strings and lifecycle IDs to move
+directly into the pending check or observed-load set.
+
+| Envelope | Work before the caller resumes |
+| --- | --- |
+| Reply | Validate an outstanding interception acknowledgement first; pass the reply to the waiting command if that check succeeded |
+| Current page event | Apply its effects, then recheck the caller's condition, even when no command reply arrived |
+| Foreign session event | Leave the page state unchanged and recheck the condition |
+
+The [Stateright model](../src/fetch/cdp/connection/command_model.rs) checks
+one command and up to two interceptions using the production reply
+handlers. The WebSocket fixtures exercise both load/reply orders, including
+a load received after the navigation reply. The model assumes delivery of
+its input events and does not prove browser or network progress.
+The model visited 55 states. This step leaves 7,248 production Rust lines and 32,748 tracked lines.

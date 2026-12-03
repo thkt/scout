@@ -270,8 +270,7 @@ impl Connection {
             .ok_or_else(|| failed("CDP navigation reply missing loaderId"))?;
         let this_navigation_loaded = (navigation.frame_id, loader);
         while !self.loads.contains(&this_navigation_loaded) {
-            let message = self.receive().await?;
-            self.process(&message).await?;
+            self.receive_and_dispatch().await?;
         }
         let document: Document = self
             .command("DOM.getDocument", json!({"depth": 0}), true)
@@ -342,17 +341,14 @@ impl Connection {
                 return serde_json::from_value(reply)
                     .map_err(|error| failed(format!("CDP {method} reply: {error}")));
             }
-            let message = self.receive().await?;
-            self.process(&message).await?;
-            let Envelope::Reply(message) = message else {
-                continue;
-            };
-            message.save_for_command(id, expected_session.as_deref(), method, &mut reply)?;
+            if let Some(message) = self.receive_and_dispatch().await? {
+                message.save_for_command(id, expected_session.as_deref(), method, &mut reply)?;
+            }
         }
     }
 
-    async fn receive(&mut self) -> Result<Envelope, BrowserError> {
-        loop {
+    async fn receive_and_dispatch(&mut self) -> Result<Option<Reply>, BrowserError> {
+        let envelope = loop {
             let message = tokio::select! {
                 Some(checked) = self.checks.next() => {
                     self.complete_check(checked).await?;
@@ -362,8 +358,8 @@ impl Connection {
             };
             match message {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(&text)
-                        .map_err(|error| failed(format!("CDP invalid message: {error}")));
+                    break serde_json::from_str(&text)
+                        .map_err(|error| failed(format!("CDP invalid message: {error}")))?;
                 }
                 Some(Ok(Message::Ping(payload))) => {
                     self.socket
@@ -376,29 +372,26 @@ impl Connection {
                 Some(Ok(_)) => return Err(failed("CDP expected a text message")),
                 Some(Err(error)) => return Err(failed(format!("CDP receive: {error}"))),
             }
-        }
-    }
-
-    async fn process(&mut self, message: &Envelope) -> Result<(), BrowserError> {
-        let message = match message {
+        };
+        let message = match envelope {
             Envelope::Reply(reply) => {
-                return reply
-                    .process_interception(self.session.as_deref(), &mut self.interceptions);
+                reply.process_interception(self.session.as_deref(), &mut self.interceptions)?;
+                return Ok(Some(reply));
             }
             Envelope::Event(event) => event,
         };
         if message.session_id != self.session || self.session.is_none() {
-            return Ok(());
+            return Ok(None);
         }
-        match &message.event {
+        match message.event {
             Event::Paused(event) => {
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
                     let checked = self.checks.next().await.expect("checks are non-empty");
                     self.complete_check(checked).await?;
                 }
                 let resolver = Arc::clone(&self.resolver);
-                let request_id = event.request_id.clone();
-                let url = event.request.url.clone();
+                let request_id = event.request_id;
+                let url = event.request.url;
                 self.checks.push(Box::pin(async move {
                     let allowed = check_browser_request(&url, resolver.as_ref()).await;
                     CheckedRequest {
@@ -409,15 +402,14 @@ impl Connection {
                 }));
             }
             Event::Lifecycle(event) if event.name == "load" => {
-                self.loads
-                    .insert((event.frame_id.clone(), event.loader_id.clone()));
+                self.loads.insert((event.frame_id, event.loader_id));
             }
             Event::Detached => {
                 return Err(failed("CDP page disconnected"));
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     async fn complete_check(&mut self, checked: CheckedRequest) -> Result<(), BrowserError> {
