@@ -61,18 +61,18 @@ impl From<reqwest::Error> for BraveError {
 impl Classify for BraveError {
     fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
-            Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
+            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
+            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
             Self::Network(re) => Classification::from_reqwest(re),
-            Self::ParseJson(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
+            Self::ParseJson(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
         }
     }
 }

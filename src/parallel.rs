@@ -46,17 +46,17 @@ impl From<reqwest::Error> for ParallelError {
 impl Classify for ParallelError {
     fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
-            Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
+            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify PARALLEL_API_KEY (environment variable or macOS Keychain item) at https://platform.parallel.ai/",
             ),
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Http(status) => Classification::from_http_status(*status),
             Self::Network(error) => Classification::from_reqwest(error),
-            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::new(ErrorCode::Internal),
+            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::from(ErrorCode::Internal),
         }
     }
 }

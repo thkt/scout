@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt::Display;
 use std::io;
@@ -14,20 +15,22 @@ pub(crate) trait Classify: Display {
 
 pub(crate) struct Classification {
     pub(crate) kind: ErrorCode,
-    pub(crate) next_step: Option<String>,
+    pub(crate) next_step: Option<Cow<'static, str>>,
     pub(crate) retry_after: Option<u64>,
 }
 
-impl Classification {
-    pub(crate) fn new(kind: ErrorCode) -> Self {
+impl From<ErrorCode> for Classification {
+    fn from(kind: ErrorCode) -> Self {
         Self {
             kind,
             next_step: None,
             retry_after: None,
         }
     }
+}
 
-    pub(crate) fn with_hint(mut self, hint: impl Into<String>) -> Self {
+impl Classification {
+    pub(crate) fn with_hint(mut self, hint: impl Into<Cow<'static, str>>) -> Self {
         self.next_step = Some(hint.into());
         self
     }
@@ -38,24 +41,24 @@ impl Classification {
     }
 
     pub(crate) fn transient_retry() -> Self {
-        Self::new(ErrorCode::TempFailure).with_hint(HINT_RETRY_DELAY)
+        Self::from(ErrorCode::TempFailure).with_hint(HINT_RETRY_DELAY)
     }
 
     fn transient_network() -> Self {
-        Self::new(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK)
+        Self::from(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK)
     }
 
     pub(crate) fn timeout_retry() -> Self {
-        Self::new(ErrorCode::Timeout).with_hint(HINT_RETRY_DELAY)
+        Self::from(ErrorCode::Timeout).with_hint(HINT_RETRY_DELAY)
     }
 
     pub(crate) fn from_http_status(status: u16) -> Self {
         match status {
             500..=599 | 408 | 429 => Self::transient_retry(),
-            404 => Self::new(ErrorCode::NotFound),
-            401 | 403 => Self::new(ErrorCode::UsageError),
-            400..=499 => Self::new(ErrorCode::DataError),
-            _ => Self::new(ErrorCode::Unknown),
+            404 => Self::from(ErrorCode::NotFound),
+            401 | 403 => Self::from(ErrorCode::UsageError),
+            400..=499 => Self::from(ErrorCode::DataError),
+            _ => Self::from(ErrorCode::Unknown),
         }
     }
 
@@ -70,7 +73,7 @@ impl Classification {
         {
             return Self::transient_network();
         }
-        Self::new(ErrorCode::Unknown)
+        Self::from(ErrorCode::Unknown)
     }
 }
 

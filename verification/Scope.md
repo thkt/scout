@@ -553,3 +553,17 @@ reply prefix. Complete frames return the expected address and port and
 leave the first following byte unread. The test ends before any DNS lookup
 or dial. [Proxy tests](../src/fetch/cdp/proxy/proxy_tests.rs)
 This step leaves 7,203 production Rust lines and 33,007 tracked lines.
+
+### Carrying classification hints into CLI errors
+
+| Source | CLI hint | Retry loop |
+| --- | --- | --- |
+| Bare exit code | Absent | No provider delay |
+| Fixed provider advice, including GitHub rate limits without a delay | Borrow the literal | Use classification and any supplied delay |
+| GitHub rate limit with seconds | Move the formatted string into the CLI error | Use the numeric delay |
+
+The [classification tests](../src/tools/errors/classification_tests.rs) exercise both
+ownership forms, optional JSON fields, display, and exit status across providers.
+The CLI uses the code to report retryability. Formatting a hint never overrides
+the delay used by the retry policy. These tests start with classified inputs or
+constructed provider errors and do not exercise a live rate-limit response.

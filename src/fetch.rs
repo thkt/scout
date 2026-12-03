@@ -135,53 +135,49 @@ impl fmt::Display for DeclaredType {
 
 impl Classify for FetchError {
     fn classify(&self) -> Classification {
+        let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
         match self {
-            Self::BrowserNotFound(_) => Classification::new(ErrorCode::UsageError),
-            Self::InvalidScheme => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must use http:// or https://"),
-            Self::InvalidUrl(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must include scheme and host"),
-            Self::InternalHost => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must point to an external host (private IPs are blocked)"),
-            Self::UnsupportedContentType(mime) if ImageFormat::from_mime(mime).is_some() => {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("pass --output <path> (without --js) to save this image")
+            Self::BrowserNotFound(_) => Classification::from(ErrorCode::UsageError),
+            Self::InvalidScheme => data_error("URL must use http:// or https://"),
+            Self::InvalidUrl(_) => data_error("URL must include scheme and host"),
+            Self::InternalHost => {
+                data_error("URL must point to an external host (private IPs are blocked)")
             }
-            Self::UnsupportedContentType(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must serve HTML or text content"),
+            Self::UnsupportedContentType(mime) if ImageFormat::from_mime(mime).is_some() => {
+                data_error("pass --output <path> (without --js) to save this image")
+            }
+            Self::UnsupportedContentType(_) => data_error("URL must serve HTML or text content"),
             Self::NotAnImage(DeclaredType::Missing | DeclaredType::NotAscii) => {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("remove --output to fetch this URL as text")
+                data_error("remove --output to fetch this URL as text")
             }
             Self::NotAnImage(DeclaredType::Media(mime))
                 if PageFormat::from_content_type(mime).is_ok() =>
             {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("remove --output to fetch this URL as text")
+                data_error("remove --output to fetch this URL as text")
             }
-            Self::NotAnImage(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only"),
-            Self::ImageSignatureMismatch(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("the server sent content that does not match its Content-Type"),
-            Self::ImageWithJs => Classification::new(ErrorCode::DataError)
-                .with_hint("remove --js; an image is saved as the server sent it"),
-            Self::RedirectMissingLocation => Classification::new(ErrorCode::DataError),
-            Self::TooLarge => {
-                Classification::new(ErrorCode::DataError).with_hint("fetch a smaller resource")
+            Self::NotAnImage(_) => {
+                data_error("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only")
             }
-            Self::TooManyRedirects(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL has too many redirects; check for a redirect loop"),
+            Self::ImageSignatureMismatch(_) => {
+                data_error("the server sent content that does not match its Content-Type")
+            }
+            Self::ImageWithJs => data_error("remove --js; an image is saved as the server sent it"),
+            Self::RedirectMissingLocation => Classification::from(ErrorCode::DataError),
+            Self::TooLarge => data_error("fetch a smaller resource"),
+            Self::TooManyRedirects(_) => {
+                data_error("URL has too many redirects; check for a redirect loop")
+            }
             Self::Status(code @ (401 | 403)) => Classification::from_http_status(*code)
                 .with_hint("URL requires authentication that scout does not support"),
             Self::Status(code @ 404) => Classification::from_http_status(*code)
                 .with_hint("Check that the URL is correct and the resource exists"),
             Self::Status(code) => Classification::from_http_status(*code),
             Self::Timeout(_) => Classification::timeout_retry(),
-            Self::DnsResolution(_) => Classification::new(ErrorCode::TempFailure)
+            Self::DnsResolution(_) => Classification::from(ErrorCode::TempFailure)
                 .with_hint("Check the URL's domain name and your DNS resolver"),
             Self::Http(re) => Classification::from_reqwest(re),
             #[cfg(any(test, feature = "js-rendering"))]
-            Self::BrowserFailed(_) => Classification::new(ErrorCode::IoError),
+            Self::BrowserFailed(_) => Classification::from(ErrorCode::IoError),
         }
     }
 }

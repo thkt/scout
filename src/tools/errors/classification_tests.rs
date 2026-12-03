@@ -46,6 +46,7 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
     let err = ScoutError::from(github::GitHubError::RateLimited {
         retry_after: Some(42),
     });
+    assert!(matches!(err.next_step, Some(Cow::Owned(_))));
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
     assert!(
         err.next_step().is_some_and(|h| h.contains("42 seconds")),
@@ -58,7 +59,10 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
 fn github_rate_limited_without_retry_after_suggests_token() {
     let err = ScoutError::from(github::GitHubError::RateLimited { retry_after: None });
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert!(err.next_step().is_some_and(|h| h.contains("GITHUB_TOKEN")));
+    assert!(matches!(
+        err.next_step,
+        Some(Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"))
+    ));
 }
 
 #[test]
@@ -140,8 +144,8 @@ fn github_401_carries_an_authentication_hint() {
 
 #[test]
 fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
-    let usage = ScoutError::from_classification(
-        Classification::new(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
+    let usage = ScoutError::new(
+        Classification::from(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
         "did you mean",
     )
     .with_candidates(vec!["query".into(), "queries".into()]);

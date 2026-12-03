@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
@@ -22,7 +23,7 @@ use crate::slack::SlackError;
 pub(crate) struct ScoutError {
     message: String,
     kind: ErrorCode,
-    next_step: Option<String>,
+    next_step: Option<Cow<'static, str>>,
     candidates: Vec<String>,
 }
 
@@ -42,11 +43,12 @@ impl fmt::Display for ScoutError {
 impl Error for ScoutError {}
 
 impl ScoutError {
-    fn new(kind: ErrorCode, msg: impl Into<String>) -> Self {
+    fn new(class: impl Into<Classification>, msg: impl Into<String>) -> Self {
+        let class = class.into();
         Self {
             message: msg.into(),
-            kind,
-            next_step: None,
+            kind: class.kind,
+            next_step: class.next_step,
             candidates: Vec::new(),
         }
     }
@@ -56,8 +58,8 @@ impl ScoutError {
     }
 
     pub(super) fn missing_search_keys() -> Self {
-        Self::from_classification(
-            Classification::new(ErrorCode::UsageError).with_hint(
+        Self::new(
+            Classification::from(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
             ),
             "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
@@ -88,12 +90,6 @@ impl ScoutError {
             Some(provider) => Self::timeout(&format!("{provider} {label}"), budget),
             None => Self::timeout(label, budget),
         }
-    }
-
-    fn from_classification(c: Classification, msg: impl Into<String>) -> Self {
-        let mut err = Self::new(c.kind, msg);
-        err.next_step = c.next_step;
-        err
     }
 
     pub(super) fn with_candidates(mut self, candidates: Vec<String>) -> Self {
@@ -154,7 +150,7 @@ impl From<InterruptSignal> for ScoutError {
 
 impl<E: Classify> From<E> for ScoutError {
     fn from(error: E) -> Self {
-        Self::from_classification(error.classify(), error.to_string())
+        Self::new(error.classify(), error.to_string())
     }
 }
 
