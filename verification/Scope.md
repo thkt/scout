@@ -1804,3 +1804,9 @@ serialization copy. The guard matches url 2.5.9's credential setters.
 sequences for arbitrary component lengths. The parser supplies the ranges.
 The Rust differential test compares the actual setters and output for
 360 combinations of scheme, userinfo, host and suffix.
+
+Slack now appends each method's ordered parameters with one URL query
+serializer. Opening it for zero pairs would introduce a bare question mark
+on a base with no query. The comparison with per-pair appends exercises all
+prefixes of three pairs, including duplicate keys, on absent, empty and
+populated base queries and checks the complete serialized URL.

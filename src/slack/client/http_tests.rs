@@ -953,3 +953,27 @@ fn method_url_appends_method_and_params_to_the_base() {
         "http://127.0.0.1:1234/users.info?user=U1"
     );
 }
+
+#[test]
+fn method_query_retains_base_query_fragment_and_pair_order() {
+    for base in [
+        "https://host/api///",
+        "https://host/api///?#f",
+        "https://host/api///?old=a%2Fb#f",
+    ] {
+        let base = Url::parse(base).unwrap();
+        let pairs = [("a", "雪 +/%2F"), ("a", ""), ("", "#")];
+        for count in 0..=pairs.len() {
+            let params = &pairs[..count];
+            let mut expected = base.clone();
+            expected.set_path("/api/users.info");
+            for (key, value) in params {
+                expected.query_pairs_mut().append_pair(key, value);
+            }
+            assert_eq!(
+                method_url(&base, "users.info", params).as_str(),
+                expected.as_str()
+            );
+        }
+    }
+}

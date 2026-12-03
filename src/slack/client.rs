@@ -189,8 +189,8 @@ fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
         "{}/{method}",
         base_url.path().trim_end_matches('/')
     ));
-    for (k, v) in params {
-        url.query_pairs_mut().append_pair(k, v);
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params);
     }
     url
 }
