@@ -115,3 +115,57 @@ pub(super) async fn fetch_with_cdp_with(
 
 #[cfg(all(test, feature = "js-rendering"))]
 mod cdp_integration_tests;
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use crate::classify::Classify;
+    use crate::envelope::ErrorCode;
+
+    #[test]
+    fn fallback_warning_and_forced_render_have_distinct_diagnostics() {
+        let install = "Chrome/Chromium not found. Install Chrome or set PATH to include chromium";
+        for (inner, warning, debug, forced, code, hint) in [
+            (
+                BrowserError::NotFound,
+                install,
+                "NotFound",
+                format!("browser not available: {install}"),
+                ErrorCode::UsageError,
+                None,
+            ),
+            (
+                BrowserError::ProcessFailed("frame missing".into()),
+                "browser failed: frame missing",
+                "ProcessFailed(\"frame missing\")",
+                "browser rendering failed: frame missing".into(),
+                ErrorCode::IoError,
+                None,
+            ),
+            (
+                BrowserError::TimedOut,
+                "browser rendering did not finish",
+                "TimedOut",
+                "fetch timed out: browser rendering did not finish".into(),
+                ErrorCode::Timeout,
+                Some("Retry after a short delay"),
+            ),
+            (
+                BrowserError::Cancelled,
+                "browser cancelled by signal",
+                "Cancelled",
+                "fetch timed out: browser cancelled by signal".into(),
+                ErrorCode::Timeout,
+                Some("Retry after a short delay"),
+            ),
+        ] {
+            assert_eq!(inner.to_string(), warning);
+            assert_eq!(format!("{inner:?}"), debug);
+            let error = FetchError::from(inner);
+            assert_eq!(error.to_string(), forced);
+            let classification = error.classify();
+            assert_eq!(classification.kind, code);
+            assert_eq!(classification.next_step.as_deref(), hint);
+        }
+    }
+}

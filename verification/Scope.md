@@ -1851,3 +1851,20 @@ arbitrary finite groups. Rust tests cover every combination of four causes
 for both providers and the actual emitted prefix and reason order.
 
 At this checkpoint production Rust is 7,037 lines and the tracked total is 36139 lines.
+
+### Browser errors at the fetch boundary
+
+| Browser outcome | Automatic fallback warning | Forced rendering error | Exit code |
+| --- | --- | --- | --- |
+| No browser binary | Installation guidance | Browser unavailable, followed by the same guidance | 64 |
+| Process or protocol failure | `browser failed: …` | `browser rendering failed: …` | 74 |
+| Timed out or cancelled | Distinct timeout or signal detail | `fetch timed out: …`, with the original detail | 124 |
+
+A prototype carried the original enum through a single browser variant of
+`FetchError`. Preserving the caller-specific display and exit classification
+required another formatter and match. Both feature configurations compiled,
+but production grew from 7,037 to 7,043 lines. The existing conversion moves
+the process message into the fetch error. `cargo test diagnostic_tests`
+covers both display paths, debug formatting and the retry hint for all four
+variants. The feature-disabled CLI has a separate build-feature diagnostic.
+The tests do not model browser availability or delivery of an OS signal.
