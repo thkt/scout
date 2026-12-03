@@ -1810,3 +1810,5 @@ serializer. Opening it for zero pairs would introduce a bare question mark
 on a base with no query. The comparison with per-pair appends exercises all
 prefixes of three pairs, including duplicate keys, on absent, empty and
 populated base queries and checks the complete serialized URL.
+
+At this checkpoint production Rust is 7,021 lines and the tracked total is 35,950 lines.
