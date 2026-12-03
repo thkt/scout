@@ -376,4 +376,31 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
+
+    let metadata = r#"["o/r",null,"url","main",null,0,0,0,[],null]"#;
+    for explicit in [false, true] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/repos/o/r",
+            ResponseTemplate::new(200).set_body_string(metadata),
+        )
+        .await;
+        mount_get(
+            &server,
+            "/repos/o/r/git/trees/main",
+            ResponseTemplate::new(200).set_body_string(r#"{"truncated":false,"tree":[]}"#),
+        )
+        .await;
+        let requested = explicit.then(|| GitRef::parse("main".into()).unwrap());
+        let (resolved, _) = client
+            .get_tree(parse_repo("o/r").unwrap(), requested)
+            .await
+            .unwrap();
+        assert_eq!(resolved.as_str(), "main");
+        let requests = server.received_requests().await.unwrap();
+        let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
+        let expected = ["/repos/o/r", "/repos/o/r/git/trees/main"];
+        assert_eq!(paths, &expected[usize::from(explicit)..]);
+    }
 }

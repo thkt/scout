@@ -2312,8 +2312,10 @@ The loopback test `tree_without_ref_validates_metadata_before_requesting_the_tre
 also caught a behavioral difference: the prototype sent a tree request for
 a branch-only object, moving the failure from get_repo to get_tree. The test
 covers missing metadata, an invalid topic and a positional array. All stop
-after the metadata request in the retained implementation. Live service
-availability and schema changes are outside the test.
+after the metadata request in the retained implementation. A complete
+positional metadata array succeeds and requests the tree second. With an
+explicit ref the tree is the only request. Live service availability and
+schema changes are outside the test.
 
 ### Markdown inline and link output ownership
 
