@@ -2,7 +2,7 @@ use std::fmt::{self, Write};
 use std::ops::RangeInclusive;
 
 use globset::{Glob, GlobMatcher};
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use percent_encoding::{AsciiSet, CONTROLS, PercentEncode, utf8_percent_encode};
 
 use super::GitHubError;
 use super::types::{EntryType, TreeResponse};
@@ -21,8 +21,8 @@ const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'=')
     .add(b'\\');
 
-pub(super) fn encode_path(s: &str) -> String {
-    utf8_percent_encode(s, PATH_ENCODE_SET).to_string()
+pub(super) fn encode_path(s: &str) -> PercentEncode<'_> {
+    utf8_percent_encode(s, PATH_ENCODE_SET)
 }
 
 fn is_valid_github_name(s: &str) -> bool {
@@ -189,6 +189,6 @@ mod path_encoding_tests {
 
     #[test]
     fn encode_path_leaves_colons_for_github_to_read() {
-        assert_eq!(encode_path("refs/heads/a:b"), "refs/heads/a:b");
+        assert_eq!(encode_path("refs/heads/a:b").to_string(), "refs/heads/a:b");
     }
 }

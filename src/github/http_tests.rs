@@ -319,3 +319,25 @@ fn request_url_appends_path_and_query_to_the_base() {
         "http://127.0.0.1:1234/repos/o/r"
     );
 }
+
+#[test]
+fn github_path_extension_preserves_base_fragment_and_replaces_query() {
+    let base = Url::parse("https://example.org/v3///?stale=1#part").unwrap();
+    for (input, wire) in [
+        ("A%2FB/雪", "A%252FB/%E9%9B%AA"),
+        ("dir/file name", "dir/file%20name"),
+        ("x+y&z", "x%2By%26z"),
+    ] {
+        let encoded = encode_path(input);
+        let path = format!("/repos/o/r/contents/{encoded}");
+        assert_eq!(
+            request_url(&base, &path).as_str(),
+            format!("https://example.org/v3{path}#part")
+        );
+        assert_eq!(
+            request_url(&base, &format!("{path}?ref={encoded}")).as_str(),
+            format!("https://example.org/v3/repos/o/r/contents/{wire}?ref={wire}#part")
+        );
+        assert_ne!(base.join(&path).unwrap(), request_url(&base, &path));
+    }
+}

@@ -122,22 +122,28 @@ fn absolute_and_traversal_repo_paths_are_rejected() {
 
 #[test]
 fn path_encoding_percent_encodes_reserved_characters() {
-    assert_eq!(encode_path("main?recursive=0"), "main%3Frecursive%3D0");
-    assert_eq!(encode_path("ref#frag"), "ref%23frag");
-    assert_eq!(encode_path("a b"), "a%20b");
-    assert_eq!(encode_path("a\\..\\b"), "a%5C..%5Cb");
-    assert_eq!(encode_path("100%"), "100%25");
-    assert_eq!(encode_path("a&b"), "a%26b");
-    assert!(encode_path("ref+1").contains("%2B"));
-    assert!(encode_path("a@b").contains("%40"));
-    assert!(encode_path("a[0]").contains("%5B"));
-    assert!(encode_path("a;b").contains("%3B"));
+    assert_eq!(
+        encode_path("main?recursive=0").to_string(),
+        "main%3Frecursive%3D0"
+    );
+    assert_eq!(encode_path("ref#frag").to_string(), "ref%23frag");
+    assert_eq!(encode_path("a b").to_string(), "a%20b");
+    assert_eq!(encode_path("a\\..\\b").to_string(), "a%5C..%5Cb");
+    assert_eq!(encode_path("100%").to_string(), "100%25");
+    assert_eq!(encode_path("a&b").to_string(), "a%26b");
+    assert!(encode_path("ref+1").to_string().contains("%2B"));
+    assert!(encode_path("a@b").to_string().contains("%40"));
+    assert!(encode_path("a[0]").to_string().contains("%5B"));
+    assert!(encode_path("a;b").to_string().contains("%3B"));
 }
 
 #[test]
 fn encode_path_preserves_slashes_and_encodes_non_ascii() {
-    assert_eq!(encode_path("feature/my-branch"), "feature/my-branch");
-    let encoded = encode_path("docs/日本語.md");
+    assert_eq!(
+        encode_path("feature/my-branch").to_string(),
+        "feature/my-branch"
+    );
+    let encoded = encode_path("docs/日本語.md").to_string();
     assert!(encoded.starts_with("docs/"));
     assert!(!encoded.contains("日本語"));
 }

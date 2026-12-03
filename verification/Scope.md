@@ -1767,3 +1767,18 @@ chunk. Diagnosis returns the prefix; success at the same limit reports the
 network error. An Exact/WholeChunks prefix reader passed the six existing
 body-limit tests but added five production lines and still required a separate
 EOF-checking success loop. The separate readers preserve these poll boundaries.
+
+### GitHub path and ref encoding
+
+| Input | Wire form |
+| --- | --- |
+| Literal slash in a path or ref | Slash |
+| Literal percent in an already percent-looking input | %25 |
+| Space | %20 |
+| Existing base query / fragment | Replace the query; preserve the fragment |
+
+The percent encoder now formats directly into the destination. A contents
+request appends its optional ref to the same endpoint string. The URL tests
+compare the serialized outputs, including Unicode and an enterprise-style
+base path. Using URL join on the absolute request path drops that prefix.
+The tests check request construction; they do not model GitHub routing.

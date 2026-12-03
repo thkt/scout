@@ -4,6 +4,8 @@ pub(crate) mod format;
 mod helpers;
 pub(crate) mod types;
 
+use std::fmt::Write;
+
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
@@ -170,11 +172,11 @@ impl GitHubClient {
         ref_: Option<&GitRef>,
     ) -> Result<ContentsResponse, GitHubError> {
         let encoded = encode_path(path.as_str());
-        let query = ref_.map_or_default(|r| format!("?ref={}", encode_path(r.as_str())));
-        match self
-            .get_json(&format!("/repos/{repo}/contents/{encoded}{query}"))
-            .await?
-        {
+        let mut endpoint = format!("/repos/{repo}/contents/{encoded}");
+        if let Some(r) = ref_ {
+            let _ = write!(endpoint, "?ref={}", encode_path(r.as_str()));
+        }
+        match self.get_json(&endpoint).await? {
             ContentsPayload::File(contents) => Ok(contents),
             ContentsPayload::Directory(_) => {
                 Err(GitHubError::PathIsDirectory(path.as_str().to_owned()))
