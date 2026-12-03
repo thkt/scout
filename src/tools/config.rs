@@ -1,5 +1,5 @@
-use std::env;
 use std::time::Duration;
+use std::{env, fmt, str::FromStr};
 
 use tracing::info;
 
@@ -13,7 +13,7 @@ const SEARCH_TIMEOUT: (&str, u64) = ("SCOUT_SEARCH_TIMEOUT_SECS", 45);
 const RESEARCH_TIMEOUT: (&str, u64) = ("SCOUT_RESEARCH_TIMEOUT_SECS", 45);
 const SLACK_TIMEOUT: (&str, u64) = ("SCOUT_SLACK_TIMEOUT_SECS", 60);
 const GITHUB_TIMEOUT: (&str, u64) = ("SCOUT_GITHUB_TIMEOUT_SECS", 180);
-const ENV_MAX_RETRIES: &str = "SCOUT_MAX_RETRIES";
+const MAX_RETRIES: (&str, u32) = ("SCOUT_MAX_RETRIES", DEFAULT_MAX_RETRIES);
 
 const TIMEOUT_MIN_SECS: u64 = 1;
 const TIMEOUT_MAX_SECS: u64 = 600;
@@ -42,21 +42,33 @@ impl RuntimeConfig {
     fn from_env_with(
         get_var: impl Fn(&str) -> Result<String, env::VarError>,
     ) -> Result<Self, ScoutError> {
-        let read = |key| match get_var(key) {
-            Ok(value) => Ok(Some(value)),
-            Err(env::VarError::NotPresent) => Ok(None),
-            Err(env::VarError::NotUnicode(_)) => {
-                Err(ScoutError::user_error(format!("{key} must be valid UTF-8")))
+        let timeout = |setting: (&str, u64)| {
+            let range = format_args!("{TIMEOUT_MIN_SECS} and {TIMEOUT_MAX_SECS} seconds");
+            let secs = read_number(&get_var, setting, range)?;
+            if !(TIMEOUT_MIN_SECS..=TIMEOUT_MAX_SECS).contains(&secs) {
+                return Err(ScoutError::user_error(format!(
+                    "{} must be between {range}, got: {secs}",
+                    setting.0
+                )));
             }
+            Ok(Duration::from_secs(secs))
         };
-        let timeout = |(key, default)| parse_timeout(key, default, read(key)?);
         let config = Self {
             fetch_timeout: timeout(FETCH_TIMEOUT)?,
             search_timeout: timeout(SEARCH_TIMEOUT)?,
             research_timeout: timeout(RESEARCH_TIMEOUT)?,
             slack_timeout: timeout(SLACK_TIMEOUT)?,
             github_timeout: timeout(GITHUB_TIMEOUT)?,
-            retry: RetryPolicy::new(parse_max_retries(read(ENV_MAX_RETRIES)?)?, Clock::System),
+            retry: {
+                let n = read_number(&get_var, MAX_RETRIES, format_args!("0 and {RETRIES_CAP}"))?;
+                if n > RETRIES_CAP {
+                    return Err(ScoutError::user_error(format!(
+                        "{} must be at most {RETRIES_CAP}, got: {n}",
+                        MAX_RETRIES.0
+                    )));
+                }
+                RetryPolicy::new(n, Clock::System)
+            },
         };
         config.surface_overrides();
         Ok(config)
@@ -80,44 +92,28 @@ impl RuntimeConfig {
         if self.retry.max_retries != DEFAULT_MAX_RETRIES {
             info!(
                 max_retries = self.retry.max_retries,
-                "{ENV_MAX_RETRIES} override applied"
+                "{} override applied", MAX_RETRIES.0
             );
         }
     }
 }
 
-fn parse_timeout(key: &str, default: u64, raw: Option<String>) -> Result<Duration, ScoutError> {
-    let Some(raw) = raw else {
-        return Ok(Duration::from_secs(default));
-    };
-    let secs: u64 = raw.trim().parse().map_err(|_| {
-        ScoutError::user_error(format!(
-            "{key} must be an integer between {TIMEOUT_MIN_SECS} and {TIMEOUT_MAX_SECS} seconds, got: {raw:?}"
-        ))
-    })?;
-    if !(TIMEOUT_MIN_SECS..=TIMEOUT_MAX_SECS).contains(&secs) {
-        return Err(ScoutError::user_error(format!(
-            "{key} must be between {TIMEOUT_MIN_SECS} and {TIMEOUT_MAX_SECS} seconds, got: {secs}"
-        )));
+fn read_number<T: FromStr>(
+    get_var: &impl Fn(&str) -> Result<String, env::VarError>,
+    (key, default): (&str, T),
+    range: fmt::Arguments<'_>,
+) -> Result<T, ScoutError> {
+    match get_var(key) {
+        Ok(raw) => raw.trim().parse().map_err(|_| {
+            ScoutError::user_error(format!(
+                "{key} must be an integer between {range}, got: {raw:?}"
+            ))
+        }),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err(ScoutError::user_error(format!("{key} must be valid UTF-8")))
+        }
     }
-    Ok(Duration::from_secs(secs))
-}
-
-fn parse_max_retries(raw: Option<String>) -> Result<u32, ScoutError> {
-    let Some(raw) = raw else {
-        return Ok(DEFAULT_MAX_RETRIES);
-    };
-    let n: u32 = raw.trim().parse().map_err(|_| {
-        ScoutError::user_error(format!(
-            "{ENV_MAX_RETRIES} must be an integer between 0 and {RETRIES_CAP}, got: {raw:?}"
-        ))
-    })?;
-    if n > RETRIES_CAP {
-        return Err(ScoutError::user_error(format!(
-            "{ENV_MAX_RETRIES} must be at most {RETRIES_CAP}, got: {n}"
-        )));
-    }
-    Ok(n)
 }
 
 #[cfg(test)]
@@ -211,6 +207,30 @@ mod tests {
     }
 
     #[test]
+    fn integer_width_and_raw_spelling_determine_the_diagnostic() {
+        for (key, raw, expected) in [
+            (
+                FETCH_TIMEOUT.0,
+                " 004294967296 ",
+                "SCOUT_FETCH_TIMEOUT_SECS must be between 1 and 600 seconds, got: 4294967296",
+            ),
+            (
+                MAX_RETRIES.0,
+                " 004294967296 ",
+                "SCOUT_MAX_RETRIES must be an integer between 0 and 10, got: \" 004294967296 \"",
+            ),
+            (
+                MAX_RETRIES.0,
+                " 00011 ",
+                "SCOUT_MAX_RETRIES must be at most 10, got: 11",
+            ),
+        ] {
+            let error = RuntimeConfig::from_env_with(single_env(key, raw)).unwrap_err();
+            assert_eq!(error.message(), expected);
+        }
+    }
+
+    #[test]
     fn non_utf8_tuning_value_is_a_usage_error_rather_than_the_default() {
         let err = RuntimeConfig::from_env_with(|key| match key {
             "SCOUT_MAX_RETRIES" => Err(VarError::NotUnicode(OsString::new())),
@@ -255,7 +275,7 @@ mod tests {
     #[tracing_test::traced_test]
     #[test]
     fn override_logs_match_the_configured_fields_in_order() {
-        RuntimeConfig::from_env_with(single_env(ENV_MAX_RETRIES, " 02 ")).unwrap();
+        RuntimeConfig::from_env_with(single_env(MAX_RETRIES.0, " 02 ")).unwrap();
         assert!(!logs_contain("override applied"));
 
         let settings = [

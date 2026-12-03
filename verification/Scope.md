@@ -567,3 +567,19 @@ ownership forms, optional JSON fields, display, and exit status across providers
 The CLI uses the code to report retryability. Formatting a hint never overrides
 the delay used by the retry policy. These tests start with classified inputs or
 constructed provider errors and do not exercise a live rate-limit response.
+
+### Runtime setting admission
+
+| Environment value | Outcome |
+| --- | --- |
+| Absent / non-Unicode | Use the setting default / report invalid UTF-8 |
+| Trimmed value fails typed integer parsing | Quote the original environment string |
+| Parsed integer exceeds its setting's bounds | Print the numeric value in the setting-specific range diagnostic |
+| All six settings accepted | Log only nondefault overrides in declaration order |
+
+The [config tests](../src/tools/config.rs) exercise the same spelling
+` 004294967296 ` as a timeout and as a retry count. The former fits a
+64-bit integer and fails its range check. The latter overflows a 32-bit
+integer during parsing. Emitting overrides during parsing would also log an
+earlier override when a later setting is invalid. The tests supply the
+environment reader and capture tracing events.
