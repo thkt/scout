@@ -143,25 +143,24 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}")).await
     }
 
-    pub(crate) async fn resolve_ref(
-        &self,
-        repo: RepoRef<'_>,
-        ref_: Option<&GitRef>,
-    ) -> Result<GitRef, GitHubError> {
-        match ref_ {
-            Some(r) => Ok(r.clone()),
-            None => Ok(GitRef::from_api(self.get_repo(repo).await?.default_branch)),
-        }
-    }
-
     pub(crate) async fn get_tree(
         &self,
         repo: RepoRef<'_>,
-        ref_: &GitRef,
-    ) -> Result<TreeResponse, GitHubError> {
-        let ref_ = encode_path(ref_.as_str());
-        self.get_json(&format!("/repos/{repo}/git/trees/{ref_}?recursive=1"))
+        ref_: Option<GitRef>,
+    ) -> Result<(GitRef, TreeResponse), (&'static str, GitHubError)> {
+        let resolved = match ref_ {
+            Some(r) => r,
+            None => {
+                let info = self.get_repo(repo).await.map_err(|e| ("get_repo", e))?;
+                GitRef::from_api(info.default_branch)
+            }
+        };
+        let encoded = encode_path(resolved.as_str());
+        let tree = self
+            .get_json(&format!("/repos/{repo}/git/trees/{encoded}?recursive=1"))
             .await
+            .map_err(|e| ("get_tree", e))?;
+        Ok((resolved, tree))
     }
 
     pub(crate) async fn get_contents(

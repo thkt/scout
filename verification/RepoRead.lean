@@ -54,4 +54,24 @@ theorem candidate_tree_bound (entries : List α) (isBlob readable : α → Bool)
     ((entries.filter isBlob).filter readable).length ≤ cap :=
   Nat.le_trans (List.length_filter_le ..) (Nat.le_trans (List.length_filter_le ..) bounded)
 
+-- Logical GitHub requests. A missing default reply represents a failed
+-- metadata request. Individual HTTP retries are handled by the retry policy.
+inductive TreeRequest where
+  | metadata
+  | tree (refName : String)
+  deriving DecidableEq
+
+def treeRequests (explicit defaultReply : Option String) : List TreeRequest :=
+  match explicit with
+  | some name => [.tree name]
+  | none => match defaultReply with
+    | none => [.metadata]
+    | some name => [.metadata, .tree name]
+
+theorem tree_request_order (explicit defaultReply : Option String) :
+    treeRequests explicit defaultReply =
+      (if explicit.isNone then [.metadata] else []) ++
+        (explicit.or defaultReply).toList.map TreeRequest.tree := by
+  cases explicit <;> cases defaultReply <;> rfl
+
 end Scout.RepoRead

@@ -32,9 +32,7 @@ impl Scout {
 
         let github = self.github().await;
 
-        let ref_ = github.resolve_ref(repo, ref_.as_ref()).await?;
-
-        let tree = github.get_tree(repo, &ref_).await?;
+        let (ref_, tree) = github.get_tree(repo, ref_).await.map_err(|(_, e)| e)?;
 
         let filtered = github::filter_tree_entries(&tree.tree, path.as_ref(), matcher.as_ref());
 
@@ -90,8 +88,7 @@ impl Scout {
                 }
                 // If the outer deadline drops this lookup, run still owns the confirmed 404.
                 *missing = Some(err);
-                let candidates =
-                    collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await;
+                let candidates = collect_path_candidates(github, repo, ref_, path.as_str()).await;
                 return Err(missing
                     .take()
                     .expect("missing path recorded before lookup")
@@ -177,21 +174,14 @@ const MAX_CANDIDATE_TREE_ENTRIES: usize = 4_096;
 async fn collect_path_candidates(
     github: &GitHubClient,
     repo: RepoRef<'_>,
-    ref_: Option<&GitRef>,
+    ref_: Option<GitRef>,
     target: &str,
 ) -> Vec<String> {
     let fut = async {
-        let resolved_ref = match github.resolve_ref(repo, ref_).await {
-            Ok(r) => r,
-            Err(e) => {
-                warn!(%e, "candidate fetch: get_repo failed");
-                return Vec::new();
-            }
-        };
-        let tree = match github.get_tree(repo, &resolved_ref).await {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(%e, "candidate fetch: get_tree failed");
+        let tree = match github.get_tree(repo, ref_).await {
+            Ok((_, tree)) => tree,
+            Err((operation, e)) => {
+                warn!(%e, "candidate fetch: {operation} failed");
                 return Vec::new();
             }
         };

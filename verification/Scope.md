@@ -308,3 +308,22 @@ overlapping first uses, repeated attempts after a rejected token, and the
 authorization header seen after GitHub lookup failure. A live credential
 store, OS scheduling and Tokio's implementation of OnceCell are outside
 these proofs. This step leaves 7,312 production Rust lines and 32,566 tracked lines.
+
+### Resolving the revision for a GitHub tree
+
+Both repo-tree and the optional repo-read spelling lookup use the same
+request sequence. The tree's resolved revision also supplies repo-tree's
+Markdown heading and JSON ref field.
+
+| Input | Logical request order |
+| --- | --- |
+| Explicit revision | Tree for that revision |
+| No revision, metadata succeeds | Repository metadata, then tree for its default branch |
+| No revision, metadata fails | Repository metadata only |
+
+[RepoRead.lean](RepoRead.lean) proves the ordered sequence for arbitrary
+revision strings and metadata outcomes. The loopback test checks the exact
+paths and query strings for an omitted ref followed by an explicit ref
+containing a hash. The model excludes HTTP retries, timeouts and remote
+branch changes. Candidate lookup errors still return the primary file 404.
+This step leaves 7,303 production Rust lines and 32,618 tracked lines.

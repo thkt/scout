@@ -95,6 +95,30 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         !result.markdown().contains("Cargo.toml"),
         "path filter should exclude Cargo.toml, got:\n{result:?}"
     );
+    assert_eq!(result.data()["ref"], "main");
+    let explicit = s
+        .repo_tree(RepoTreeParams {
+            repository: Some("owner/repo".into()),
+            ref_: Some("release#1".into()),
+            path: None,
+            pattern: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(explicit.data()["ref"], "release#1");
+    let requests = server.received_requests().await.unwrap();
+    let routes: Vec<_> = requests
+        .iter()
+        .map(|r| &r.url[url::Position::BeforePath..])
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "/repos/owner/repo",
+            "/repos/owner/repo/git/trees/main?recursive=1",
+            "/repos/owner/repo/git/trees/release%231?recursive=1",
+        ]
+    );
 }
 
 #[tokio::test]

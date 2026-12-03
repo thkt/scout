@@ -71,7 +71,7 @@ pub(crate) fn parse_repo(repository: &str) -> Result<RepoRef<'_>, GitHubError> {
     Ok(RepoRef { owner, name })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct GitRef(String);
 
 impl GitRef {
