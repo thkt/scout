@@ -47,35 +47,29 @@ fn suppressed(name: &QualName) -> bool {
 fn children(node: NodeRef<'_>, preformatted: bool) -> String {
     let mut out = String::new();
     for child in node.children_it(false) {
-        let addition = render(child, preformatted);
-        if preformatted && child.is_text() {
-            out.push_str(&addition);
-            continue;
-        }
-        let trailing = out.len() - out.trim_end_matches('\n').len();
-        let leading = addition.len() - addition.trim_start_matches('\n').len();
-        let excess = (trailing + leading).saturating_sub(2);
-        let from_out = excess.min(trailing);
-        out.truncate(out.len() - from_out);
-        let addition = &addition[excess - from_out..];
-        if (out.is_empty() || out.ends_with([' ', '\n'])) && addition.starts_with(' ') {
-            out.push_str(addition.trim_start_matches(' '));
+        let addition = if child.is_text() {
+            let text = child.text();
+            if preformatted {
+                out.push_str(&text);
+                continue;
+            }
+            escape_text(&collapse(&text))
         } else {
-            out.push_str(addition);
+            render_element(child, preformatted)
+        };
+        let leading = addition.len() - addition.trim_start_matches('\n').len();
+        let end = out.trim_end_matches('\n').len() + 2usize.saturating_sub(leading);
+        out.truncate(end);
+        let mut addition = &addition[leading.saturating_sub(2)..];
+        if out.is_empty() || out.ends_with([' ', '\n']) {
+            addition = addition.trim_start_matches(' ');
         }
+        out.push_str(addition);
     }
     out
 }
 
-fn render(node: NodeRef<'_>, preformatted: bool) -> String {
-    if node.is_text() {
-        let text = node.text();
-        return if preformatted {
-            text.to_string()
-        } else {
-            escape_text(&collapse(&text))
-        };
-    }
+fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
     let Some(name) = node.qual_name_ref().filter(|name| !suppressed(name)) else {
         return String::new();
     };

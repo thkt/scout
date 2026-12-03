@@ -101,6 +101,17 @@ theorem list_marker_at (limit start n : Nat) (bounded : start ≤ limit) :
   | zero => simp [incrementMarker, Nat.min_eq_right bounded]
   | succ n ih => simp only [incrementMarker, ih]; omega
 
+-- At a non-verbatim child boundary, the old renderer removed excess line
+-- feeds from the left fragment first, then skipped the excess on the right.
+-- The new renderer gives the right fragment up to two slots before the left.
+theorem child_boundary_slices (bodyLen left right : Nat) :
+    let excess := left + right - 2
+    let dropLeft := min left excess
+    bodyLen + left - dropLeft = min (bodyLen + left) (bodyLen + (2 - right)) ∧
+      excess - dropLeft = right - 2 := by
+  dsimp
+  omega
+
 end Scout.Render
 
 namespace Scout.Render

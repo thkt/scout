@@ -5,6 +5,23 @@ fn convert(html: &str) -> String {
 }
 
 #[test]
+fn preformatted_children_preserve_raw_text_and_normalize_element_boundaries() {
+    for (body, expected) in [
+        ("文\n\n\n  末", "文\n\n\n  末"),
+        ("文\n\n\n<!--empty-->  末", "文\n\n  末"),
+        ("文\n\n\n<span>  末</span>", "文\n\n末"),
+        ("文\n\n\n<span>\n  末</span>", "文\n\n  末"),
+        ("文\n\n\n<span>\n\n\n  末</span>", "文\n\n  末"),
+        ("文 <span>  末</span>", "文 末"),
+    ] {
+        assert_eq!(
+            convert(&format!("<pre>{body}</pre>")),
+            format!("```\n{expected}\n```")
+        );
+    }
+}
+
+#[test]
 fn renders_inline_formatting_and_link_destinations() {
     let html = r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#;
     assert_eq!(

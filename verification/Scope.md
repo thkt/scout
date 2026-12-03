@@ -979,3 +979,19 @@ slack::client::http_tests` exercises all three successful stop reasons on page
 50, duplicates across pages, untimed rows and an error on page two. The mock
 checks the request count. Slack's consistency across requests is outside
 these tests.
+
+### Joining rendered HTML children
+
+| Child | Handling at the join |
+| --- | --- |
+| Preformatted text node | Append its text verbatim |
+| Any other node, including an empty comment | Keep up to two line feeds, giving the incoming fragment priority; then trim leading ASCII spaces if the preceding fragment is empty or ends in a space or line feed |
+
+`Render.child_boundary_slices` proves the retained byte length on the left
+and the skipped byte count on the right are identical to the previous
+implementation for any lengths. Line feeds are single-byte UTF-8 scalars.
+The search and trim operate only on these delimiters. The proof assumes the
+rendered fragments and excludes DOM parsing. The converter tests cover
+Unicode text, spaces following newlines, an empty comment and the existing
+HTML compatibility fixtures. The new join cases also passed against the
+previous renderer.

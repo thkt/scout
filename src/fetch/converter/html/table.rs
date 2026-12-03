@@ -1,7 +1,7 @@
 use dom_query::NodeRef;
 use std::iter::repeat;
 
-use super::{block, children, render as render_node, trim};
+use super::{block, children, trim};
 
 fn cells(row: NodeRef<'_>) -> impl Iterator<Item = NodeRef<'_>> {
     row.children_it(false)
@@ -48,7 +48,7 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
         .map(|i| rows.remove(i));
     let values = |row| {
         cells(row).map(|cell| {
-            render_node(cell, false)
+            children(cell, false)
                 .replace('\n', " ")
                 .replace('\r', "")
                 .replace('|', "\\|")
