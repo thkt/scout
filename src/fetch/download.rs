@@ -106,7 +106,8 @@ pub(super) async fn download_image(
     let mime = essence(header);
 
     let mut head = Vec::new();
-    let format = if let Some(format) = ImageFormat::from_mime(mime) {
+    let declared_format = ImageFormat::from_mime(mime);
+    let format = if let Some(format) = declared_format {
         format
     } else {
         let declared = if mime.is_empty() {
@@ -138,7 +139,7 @@ pub(super) async fn download_image(
         FetchError::from,
     )
     .await?;
-    if ImageFormat::from_signature(&bytes) != Some(format) {
+    if declared_format.is_some() && ImageFormat::from_signature(&bytes) != declared_format {
         return Err(FetchError::ImageSignatureMismatch(format.mime()));
     }
     Ok(DownloadedImage {
