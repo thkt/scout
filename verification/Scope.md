@@ -1173,3 +1173,21 @@ names and the full unescaped suffix. The test
 old join for empty labels, entities, punctuation, Unicode and newlines.
 Issue and pull rows retain the same shared writer. The wire types stay
 distinct because their fourth positional fields decode differently.
+
+### DOM replacements investigated with dom_query 0.30
+
+| Candidate | Result |
+| --- | --- |
+| Replace endpoint metadata collection with two CSS first-match queries | Seven fewer production lines and six endpoint tests passed. Two metadata tags after N ordinary elements require two traversals of those N elements, versus one traversal and two short searches through the collected tags. |
+| Collect only the first method and endpoint during one traversal | Two saved node handles suffice, but tracking the two slots added six production lines. |
+| Replace the recursive preformatted text rule with DOM text extraction | The DOM text accessor drops the break and includes script text. The formatted accessor changes whitespace. |
+
+The original metadata and raw-text implementations remain in use.
+`endpoint_uses_the_first_element_even_when_content_is_missing` exercises
+a missing first attribute in HTML, SVG and template contents, including a
+numeric reference and mixed case. `raw_preformatted_text_has_distinct_dom_text_rules`
+reproduces both accessor differences on the same parsed subtree. The
+traversal comparison counts nodes visited, not elapsed wall time.
+
+Since a4197ff, production Rust fell from 7,094 to 7,088 lines. Tracked
+files grew from 34,480 to 34,579 lines including tests and evidence.

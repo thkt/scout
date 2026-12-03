@@ -5,6 +5,18 @@ fn convert(html: &str) -> String {
 }
 
 #[test]
+fn raw_preformatted_text_has_distinct_dom_text_rules() {
+    let document = parse(
+        "<table><tr><td><pre>A  猫<br>B<script>hidden</script><!--comment-->末</pre></td></tr></table>",
+    );
+    let pre = document.select_single("pre");
+    let node = pre.nodes()[0];
+    assert_eq!(super::raw_text(node), "A  猫\nB末");
+    assert_eq!(&*node.text(), "A  猫Bhidden末");
+    assert_ne!(&*node.formatted_text(), "A  猫\nB末");
+}
+
+#[test]
 fn preformatted_children_preserve_raw_text_and_normalize_element_boundaries() {
     for (body, expected) in [
         ("文\n\n\n  末", "文\n\n\n  末"),
