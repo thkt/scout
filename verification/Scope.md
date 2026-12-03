@@ -865,3 +865,18 @@ The renderer writes the marker and indentation into the output buffer.
 `cargo test list_numbers_count_only_items_and_saturate` compares the output
 with successive saturated increments across decimal-width changes and at
 the platform maximum. Existing converter fixtures cover loose and nested lists.
+
+### XHTML raw-text start tags
+
+| Delimiter in the opening tag | Next scan position |
+| --- | --- |
+| Unquoted greater-than | End of the tag, measured in UTF-8 bytes |
+| Single or double quote | After the next matching quote; other delimiters inside are data |
+| Missing matching quote or tag end | No complete opening tag |
+
+The scanner consumes a quoted span as one unit. The differential test
+`cargo test tag_end_matches_the_quote_state_scanner` compares offsets with
+a bytewise state machine on 3,905 suffixes containing both quote types,
+greater-than, slash and multibyte text. The caller starts at a UTF-8
+boundary immediately after an ASCII tag name. This covers the raw-text
+preprocessor, independent of the downstream DOM parser.

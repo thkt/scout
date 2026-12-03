@@ -15,7 +15,7 @@ pub(in crate::fetch::converter) fn close_self_closed_raw_text_tags(html: &str) -
         let Some(tag) = raw_text_tag_at(bytes, cursor) else {
             continue;
         };
-        let Some(tag_end) = start_tag_end(bytes, cursor + tag.len()) else {
+        let Some(tag_end) = start_tag_end(html, cursor + tag.len()) else {
             break;
         };
         cursor = tag_end + 1;
@@ -53,16 +53,45 @@ fn raw_text_tag_at(bytes: &[u8], from: usize) -> Option<&'static str> {
     })
 }
 
-fn start_tag_end(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (offset, &byte) in bytes[from..].iter().enumerate() {
-        match quote {
-            Some(open) if byte == open => quote = None,
-            Some(_) => {}
-            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
-            None if byte == b'>' => return Some(from + offset),
-            None => {}
+fn start_tag_end(html: &str, from: usize) -> Option<usize> {
+    let mut delimiters = html[from..].match_indices(['"', '\'', '>']);
+    while let Some((offset, delimiter)) = delimiters.next() {
+        if delimiter == ">" {
+            return Some(from + offset);
         }
+        delimiters.find(|(_, next)| *next == delimiter)?;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start_tag_end;
+
+    #[test]
+    fn tag_end_matches_the_quote_state_scanner() {
+        fn expected(source: &str) -> Option<usize> {
+            let mut quote = None;
+            for (offset, byte) in source.bytes().enumerate().skip(2) {
+                match quote {
+                    Some(open) if byte == open => quote = None,
+                    None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+                    None if byte == b'>' => return Some(offset),
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        let mut inputs = vec![String::from("ab")];
+        for _ in 0..5 {
+            inputs = inputs
+                .iter()
+                .flat_map(|s| ["'", "\"", ">", "猫", "/"].map(|token| format!("{s}{token}")))
+                .collect();
+            for input in &inputs {
+                assert_eq!(start_tag_end(input, 2), expected(input), "{input}");
+            }
+        }
+    }
 }
