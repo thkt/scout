@@ -8,16 +8,20 @@ pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
     rewrite_markers(body, |_, _| true)
 }
 
-fn marker_lines(body: &str) -> impl Iterator<Item = (&str, &str)> {
+fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str, &str)> {
     // For CRLF the LF chunk has an empty line. It cannot open or close a fence.
-    body.split_inclusive(['\r', '\n'])
-        .map(|chunk| chunk.split_at(chunk.trim_end_matches(['\r', '\n']).len()))
+    let mut offset = 0;
+    body.split_inclusive(['\r', '\n']).map(move |chunk| {
+        let (line, ending) = chunk.split_at(chunk.trim_end_matches(['\r', '\n']).len());
+        let parts = (offset, line, ending);
+        offset += chunk.len();
+        parts
+    })
 }
 
 fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut offset = 0;
-    for (line, ending) in marker_lines(body) {
+    for (offset, line, ending) in marker_lines(body) {
         if rewrite(offset, line)
             && let Some(rest) = yaml_marker_rest(line)
         {
@@ -29,32 +33,25 @@ fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> 
             out.push_str(line);
         }
         out.push_str(ending);
-        offset += line.len() + ending.len();
     }
     out
 }
 
 pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
     let mut fence = None;
-    let out = rewrite_markers(body, |_, line| !track_fence(&mut fence, line));
+    let out = rewrite_markers(body, |offset, line| !track_fence(&mut fence, offset, line));
     if fence.is_some() {
         return neutralize_yaml_markers(body);
     }
     out
 }
 
-fn conservative_dangling_start(truncated: &str) -> Option<usize> {
-    let mut fence: Option<(char, usize)> = None;
-    let mut start = 0;
-    let mut offset = 0;
-    for (line, ending) in marker_lines(truncated) {
-        if fence.is_none() {
-            start = offset;
-        }
-        track_fence(&mut fence, line);
-        offset += line.len() + ending.len();
+fn conservative_dangling_start(body: &str) -> Option<usize> {
+    let mut fence = None;
+    for (offset, line, _) in marker_lines(body) {
+        track_fence(&mut fence, offset, line);
     }
-    fence.map(|_| start)
+    fence.map(|(start, _, _)| start)
 }
 
 #[derive(Clone, Copy)]
@@ -82,7 +79,7 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     let mut fence = None;
     let mut out = rewrite_markers(&body, |offset, line| {
         rewrite_from.is_some_and(|start| offset >= start)
-            || (!fetched && !track_fence(&mut fence, line))
+            || (!fetched && !track_fence(&mut fence, offset, line))
     });
     fences.close_dangling(&mut out);
     Cow::Owned(out)
@@ -160,6 +157,17 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn open_fence_location_is_the_line_start_in_original_bytes() {
+        for newline in ["\r", "\n", "\r\n"] {
+            let before = ["猫", "```", "---", "```", ""].join(newline);
+            let body = format!("{before}  ~~~~{newline}~~~{newline}...");
+            assert_eq!(conservative_dangling_start(&body), Some(before.len()));
+            let closed = format!("{body}{newline}  ~~~~");
+            assert_eq!(conservative_dangling_start(&closed), None);
+        }
+    }
 
     #[test]
     fn truncation_borrows_uncut_neutralized_body() {

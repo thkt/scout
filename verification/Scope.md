@@ -1054,3 +1054,19 @@ trimmed text. `cargo test secret_source::` covers invalid bytes, exit 44 for
 both command types, environment precedence, timeout, spawn failure and log
 redaction using injected child results. `cargo test redacted::` checks
 trimming and debug output. These tests do not access a credential store.
+
+### Tracking the location of an open fence
+
+| State before a line | Next state |
+| --- | --- |
+| Outside, opening marker | Store the line's byte offset, marker and width |
+| Outside, ordinary line | Stay outside |
+| Inside, matching closer | Drop the opener |
+| Inside, any other line | Keep the original opener |
+
+The YAML scanner uses one byte-offset source for marker rewriting and
+conservative fence detection. `YamlMarkers.opener_location_agrees` proves
+that the stored opener agrees with the previous marker and separate start
+variable for any sequence of classified lines. The Rust regression covers
+LF, CR, CRLF, multibyte text, indentation and a too-short closer. The theorem
+assumes the existing opening and closing predicates.

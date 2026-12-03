@@ -86,15 +86,16 @@ pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> S
     "`".repeat(longest.max(2) + 1)
 }
 
-pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if let Some(open) = *fence {
-        if closes_fence(line, open) {
+type LocatedFence = (usize, char, usize);
+
+pub(crate) fn track_fence(fence: &mut Option<LocatedFence>, offset: usize, line: &str) -> bool {
+    if let Some((_, marker, width)) = *fence {
+        if closes_fence(line, (marker, width)) {
             *fence = None;
         }
         true
     } else {
-        *fence = fence_marker(trimmed);
+        *fence = fence_marker(line.trim_start()).map(|(marker, width)| (offset, marker, width));
         fence.is_some()
     }
 }
@@ -116,7 +117,7 @@ fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'
 #[derive(Default)]
 pub(crate) struct ReportFences {
     closing_tabs: Vec<Range<usize>>,
-    pub(crate) dangling: Option<(usize, char, usize)>,
+    pub(crate) dangling: Option<LocatedFence>,
 }
 
 impl ReportFences {

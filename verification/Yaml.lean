@@ -98,3 +98,36 @@ theorem crlf_empty_chunk_preserves (state : Option Nat)
   | some w => simpa [emptyChunk] using (show ¬ w ≤ 0 from by have := opened w rfl; omega)
 
 end Scout.YamlMarkers
+
+namespace Scout.YamlMarkers
+
+-- The lexer supplies the line's byte offset, its candidate opening marker
+-- and whether it closes the currently open marker. A Nat stands for a
+-- marker together with its width. When inside a fence, an opener is ignored.
+structure Line where
+  offset : Nat
+  opener : Option Nat
+  closes : Bool
+
+def separate (state : Option Nat × Nat) (line : Line) : Option Nat × Nat :=
+  match state.1 with
+  | none => (line.opener, line.offset)
+  | some marker => (if line.closes then none else some marker, state.2)
+
+def located (state : Option (Nat × Nat)) (line : Line) : Option (Nat × Nat) :=
+  match state with
+  | none => line.opener.map (line.offset, ·)
+  | some openFence => if line.closes then none else some openFence
+
+def pack (state : Option Nat × Nat) := state.1.map (state.2, ·)
+
+theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
+    pack (lines.foldl separate state) = lines.foldl located (pack state) := by
+  induction lines generalizing state with
+  | nil => rfl
+  | cons line rest ih =>
+    simp only [List.foldl_cons, ih]
+    obtain ⟨marker, start⟩ := state
+    cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
+
+end Scout.YamlMarkers
