@@ -2144,3 +2144,19 @@ cover equal, expired and future timestamps, malformed values and header
 precedence. The same decimal spelling of the largest u64 gives the largest
 relative delay but zero remaining seconds at that absolute timestamp.
 Clock adjustments during a real request remain outside the fixed-clock cases.
+
+### Filtering the GitHub tree at the retrieval boundary
+
+| Wire tree | Candidate lookup |
+| --- | --- |
+| 4,096 entries, including one nearby file | The file can be suggested |
+| Same tree plus one directory, or truncated flag set | No suggestions |
+| Malformed path or size on a non-file | Tree decode fails before selection |
+
+A prototype retained blobs in get_tree and returned the original count.
+The candidate integration test passed; production remained at 6,976 lines.
+The prototype scanned an oversized or truncated tree to compact it before
+the caller could reject it. It also made repo-tree path filtering a separate
+pass. The existing single-pass selection and early candidate exit remain.
+The wire test includes an unknown kind with a valid path and malformed
+non-files on a truncated response. These cases use local JSON and mock HTTP.

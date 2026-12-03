@@ -121,6 +121,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_blob_tree_entries_are_validated_before_selection() {
+        for row in [
+            r#"{"type":"tree","size":0}"#,
+            r#"{"path":"dir","type":"tree","size":"0"}"#,
+            r#"{"path":1,"type":"future-kind"}"#,
+        ] {
+            let body = format!(r#"{{"tree":[{row}],"truncated":true}}"#);
+            assert!(
+                serde_json::from_str::<TreeResponse>(&body).is_err(),
+                "{row}"
+            );
+        }
+        let body = r#"{"tree":[{"path":"dir","type":"future-kind"}],"truncated":true}"#;
+        let response: TreeResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(response.tree[0].entry_type, EntryType::Other);
+    }
+
+    #[test]
     fn issue_filter_reads_only_the_presence_of_a_nonnull_pull_request_marker() {
         use serde_json::json;
 
