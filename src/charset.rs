@@ -1,3 +1,5 @@
+use std::mem;
+
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 
@@ -28,7 +30,7 @@ pub(crate) fn decode_selected(
     (encoding, skip): (&'static Encoding, usize),
 ) -> Option<String> {
     if encoding == encoding_rs::UTF_8 && skip == 0 && bytes.capacity() == bytes.len() {
-        return match String::from_utf8(std::mem::take(bytes)) {
+        return match String::from_utf8(mem::take(bytes)) {
             Ok(text) => Some(text),
             Err(error) => {
                 *bytes = error.into_bytes();

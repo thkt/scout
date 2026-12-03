@@ -228,21 +228,15 @@ fn decode_body(mut bytes: Vec<u8>, charset: Option<&str>) -> DecodedBody {
             }
             detect(&mut bytes).ok().map(|(_, text)| text)
         });
-    if let Some(text) = text {
-        return DecodedBody {
-            text,
-            uncertain: false,
-        };
-    }
-
-    warn!(
-        charset = label,
-        "decode uncertain: returning best-effort lossy body (DECODE_UNCERTAIN)"
-    );
-    DecodedBody {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        uncertain: true,
-    }
+    let uncertain = text.is_none();
+    let text = text.unwrap_or_else(|| {
+        warn!(
+            charset = label,
+            "decode uncertain: returning best-effort lossy body (DECODE_UNCERTAIN)"
+        );
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    DecodedBody { text, uncertain }
 }
 
 fn essence(content_type: &str) -> &str {

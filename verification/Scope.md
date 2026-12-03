@@ -1830,7 +1830,8 @@ small output. The comparison with encoding_rs checks 1,797 byte strings
 under six encodings and two capacities, including ISO-2022-JP escape
 sequences, legitimate U+FFFD and conflicting BOMs. These tests concern
 equivalence to the selected decoder; they cannot identify an author's
-intended encoding. The ownership change costs 19 production lines.
+intended encoding. After deriving the Web uncertainty flag from the absence
+of a lossless decode, the ownership change costs 15 production lines.
 
 ### Deciding the research report prefix before writing the body
 
@@ -1848,3 +1849,5 @@ its size. Reason notes remain ordered by search failure, failed URL and
 then the rule table. The Lean theorem `PageNotes.provider_prefix` covers
 arbitrary finite groups. Rust tests cover every combination of four causes
 for both providers and the actual emitted prefix and reason order.
+
+At this checkpoint production Rust is 7,037 lines and the tracked total is 36139 lines.
