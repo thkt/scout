@@ -7,7 +7,6 @@ use tracing::{info, warn};
 
 use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
-use crate::fetch::converter::PageDegradation;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelClient, ParallelError};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
@@ -145,15 +144,7 @@ impl Scout {
         let data = to_data_value(&result, "fetch result")?;
         let mut degradation = Degradation::default();
         for page_degradation in result.degradations() {
-            let note = match page_degradation {
-                PageDegradation::RawFallback => {
-                    "Readability extraction failed; raw page conversion was used instead."
-                }
-                PageDegradation::DecodeUncertain => {
-                    "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source."
-                }
-            };
-            degradation.push(String::from(note), page_degradation.reason());
+            degradation.push(page_degradation.fetch_note.into(), page_degradation.reason);
         }
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }

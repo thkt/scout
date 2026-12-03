@@ -6,7 +6,7 @@ use tokio::time::timeout;
 use tracing::warn;
 
 use crate::envelope::{Degradation, DegradedReason};
-use crate::fetch::converter::{FetchResult, PageDegradation};
+use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
 use crate::fetch::{FetchError, Fetcher, PageOptions};
 use crate::markdown::{escape_md_inline, md_link, truncate_with_note};
 use crate::search::Provider;
@@ -145,26 +145,19 @@ impl<'q> ResearchReport<'q> {
             }
             out.push('\n');
         }
-        for page_degradation in PageDegradation::ORDER {
+        for page_degradation in &PAGE_DEGRADATIONS {
             let urls: Vec<&str> = self
                 .fetched_pages
                 .iter()
-                .filter(|page| page.degradations().any(|d| d == page_degradation))
+                .filter(|page| (page_degradation.applies_to)(page))
                 .map(FetchResult::url)
                 .collect();
             if urls.is_empty() {
                 continue;
             }
-            let urls = urls.join(", ");
-            let note = match page_degradation {
-                PageDegradation::RawFallback => {
-                    format!("Readability extraction failed for: {urls} ({source})")
-                }
-                PageDegradation::DecodeUncertain => format!(
-                    "Character encoding could not be determined for: {urls}. The body is a best-effort decode and may be garbled. ({source})"
-                ),
-            };
-            degradation.push(note, page_degradation.reason());
+            let mut note = (page_degradation.research_note)(&urls.join(", "));
+            let _ = write!(note, " ({source})");
+            degradation.push(note, page_degradation.reason);
         }
 
         if self.search_failure.is_none() && !degradation.is_empty() {

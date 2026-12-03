@@ -75,3 +75,37 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
   simp [slot_after_completions, completed]
 
 end Scout.Search
+
+namespace Scout.Search.PageNotes
+
+inductive Reason where
+  | raw | uncertain
+  deriving DecidableEq, BEq
+
+structure Page where
+  url : String
+  raw : Bool
+  uncertain : Bool
+
+def applies (p : Page) : Reason → Bool
+  | .raw => p.raw
+  | .uncertain => p.uncertain
+
+def records (p : Page) := [Reason.raw, Reason.uncertain].filter (applies p)
+
+theorem page_order (p : Page) :
+    records p = (if p.raw then [.raw] else []) ++ (if p.uncertain then [.uncertain] else []) := by
+  obtain ⟨url, raw, uncertain⟩ := p
+  cases raw <;> cases uncertain <;> rfl
+
+-- Looking up a predicate directly must give the same URL list as first
+-- constructing each page's records and looking for the current reason.
+theorem same_group (pages : List Page) (reason : Reason) :
+    (pages.filter (fun p => applies p reason)).map Page.url =
+      (pages.filter (fun p => (records p).contains reason)).map Page.url := by
+  have membership (p : Page) : applies p reason = (records p).contains reason := by
+    obtain ⟨url, raw, uncertain⟩ := p
+    cases raw <;> cases uncertain <;> cases reason <;> rfl
+  simp only [membership]
+
+end Scout.Search.PageNotes

@@ -395,3 +395,19 @@ fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
         "{text}"
     );
 }
+
+#[test]
+fn page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order() {
+    let pages =
+        [("a", false, true), ("b", true, false), ("a", true, true)].map(|(url, raw, uncertain)| {
+            FetchResult::for_test(url.into(), "body".into(), raw).with_decode_uncertain(uncertain)
+        });
+    let (_, degradation) = report("test", pages.into()).render(Provider::Parallel);
+    assert_eq!(
+        degradation.notes(),
+        [
+            "Readability extraction failed for: b, a (Search provider: Parallel)",
+            "Character encoding could not be determined for: a, a. The body is a best-effort decode and may be garbled. (Search provider: Parallel)",
+        ]
+    );
+}

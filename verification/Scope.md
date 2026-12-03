@@ -638,3 +638,20 @@ rendered. The [renderer tests](../src/fetch/converter/html/tests.rs) compare
 fixtures exercise the DOM entry point. An empty quote line becomes `> `
 and is retained. A whitespace-only non-code sibling in a preformatted block
 can render to an empty string and is skipped.
+
+### Page degradation records
+
+| Page flags | Fetch notes and reasons, in order |
+| --- | --- |
+| Neither | None |
+| Readability fallback only | Readability fallback |
+| Uncertain decoding only | Uncertain decoding |
+| Both | Readability fallback, then uncertain decoding |
+
+One ordered record per reason supplies the page predicate, reason code,
+Markdown note, fetch diagnostic and grouped research diagnostic.
+[Search.lean](Search.lean) proves the order for all flag pairs and equality
+of the old and new URL groups for every list of pages, including duplicate
+URLs. [Research tests](../src/search/engine/tests.rs) and
+[fetch tests](../src/tools/query_tests.rs) check the emitted wording.
+The model starts after extraction and decoding have set the two flags.
