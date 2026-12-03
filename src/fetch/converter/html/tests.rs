@@ -277,3 +277,36 @@ fn raw_math_requires_one_class_and_exactly_one_text_child() {
         assert_eq!(convert(&html), expected, "{html}");
     }
 }
+
+#[test]
+fn inline_code_uses_the_first_missing_width_only_away_from_a_backtick_edge() {
+    for a in 0..=4 {
+        for b in 0..=4 {
+            for c in 0..=4 {
+                let widths = [a, b, c];
+                let core = widths.map(|w| "`".repeat(w)).join("x");
+                for (left, right) in [("x", "x"), (" ", " "), ("", ""), ("猫", "")] {
+                    let content = format!("{left}{core}{right}");
+                    let edge = content.starts_with('`') || content.ends_with('`');
+                    for ordinary in [true, false] {
+                        let width = if ordinary && !edge {
+                            (1..).find(|w| !widths.contains(w)).unwrap()
+                        } else {
+                            widths.into_iter().max().unwrap() + 1
+                        };
+                        let delimiter = "`".repeat(width);
+                        let pad = if edge || (ordinary && left == " " && right == " ") {
+                            " "
+                        } else {
+                            ""
+                        };
+                        assert_eq!(
+                            super::inline_code(&content, ordinary),
+                            format!("{delimiter}{pad}{content}{pad}{delimiter}")
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

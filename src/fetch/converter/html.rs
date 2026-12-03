@@ -225,15 +225,16 @@ fn fenced(content: &str, language: &str) -> String {
 }
 
 fn inline_code(content: &str, ordinary_inline: bool) -> String {
-    let runs: Vec<_> = backtick_runs(content).collect();
-    let longest = runs.iter().copied().max().unwrap_or(0);
+    let runs = backtick_runs(content);
     let edge_backtick = content.starts_with('`') || content.ends_with('`');
     let length = if ordinary_inline && !edge_backtick {
-        (1..=longest + 1)
-            .find(|length| !runs.contains(length))
-            .unwrap()
+        let mut widths: Vec<_> = runs.collect();
+        widths.sort_unstable();
+        widths
+            .into_iter()
+            .fold(1, |next, w| next + usize::from(w == next))
     } else {
-        longest + 1
+        runs.max().unwrap_or(0) + 1
     };
     let delimiter = "`".repeat(length);
     let boundary_spaces = ordinary_inline

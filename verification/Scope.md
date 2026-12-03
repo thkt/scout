@@ -583,3 +583,18 @@ The [config tests](../src/tools/config.rs) exercise the same spelling
 integer during parsing. Emitting overrides during parsing would also log an
 earlier override when a later setting is invalid. The tests supply the
 environment reader and capture tracing events.
+
+### Inline code delimiters
+
+| Rendering context | Required backtick width |
+| --- | --- |
+| Ordinary inline code, neither edge a backtick | Smallest positive width absent from the content |
+| Either edge a backtick, or preformatted table content | One more than the longest run, with zero for the empty maximum |
+
+Sorting the run widths permits one forward scan for the first gap. The
+longest-run case needs no vector. [Markdown.lean](Markdown.lean) proves
+that the scan of any sorted list returns a missing width and that every
+width from its starting candidate up to that gap is present. It assumes
+sorted input. The [Rust test](../src/fetch/converter/html/tests.rs) compares
+1,000 rendered strings against direct membership and maximum rules,
+including delimiter padding, duplicate widths, and empty runs.

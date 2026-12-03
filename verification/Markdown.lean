@@ -135,3 +135,44 @@ theorem header_width (before after : List Nat) (header seed : Nat) :
     simp only [List.cons_append, widest, ih, Nat.max_right_comm]
 
 end Scout.Markdown.Table
+
+namespace Scout.Markdown.InlineCode
+
+-- The Rust renderer scans the sorted backtick run widths starting at one.
+def firstGap (k : Nat) : List Nat → Nat
+  | [] => k
+  | w :: ws => firstGap (if w = k then k + 1 else k) ws
+
+private theorem absent (xs : List Nat) (k : Nat) (h : k ∉ xs) : firstGap k xs = k := by
+  induction xs with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.mem_cons, not_or] at h
+    simp [firstGap, Ne.symm h.1, ih h.2]
+
+theorem firstGap_spec (xs : List Nat) (ordered : xs.Pairwise (· ≤ ·)) (k : Nat) :
+    k ≤ firstGap k xs ∧ firstGap k xs ∉ xs ∧
+    ∀ i, k ≤ i → i < firstGap k xs → i ∈ xs := by
+  induction xs generalizing k with
+  | nil => simp [firstGap]
+  | cons w ws ih =>
+    obtain ⟨after, tail⟩ := List.pairwise_cons.mp ordered
+    by_cases eq : w = k
+    · subst w
+      obtain ⟨lower, missing, covered⟩ := ih tail (k+1)
+      simp [firstGap, List.mem_cons, not_or]
+      refine ⟨by omega, ⟨by omega, missing⟩, ?_⟩
+      intro i lo hi
+      by_cases e : i = k
+      · exact Or.inl e
+      · exact Or.inr (covered i (by omega) hi)
+    · simp [firstGap, eq, List.mem_cons, not_or]
+      obtain ⟨lower, missing, covered⟩ := ih tail k
+      refine ⟨lower, ⟨?_, missing⟩, fun i lo hi => Or.inr (covered i lo hi)⟩
+      by_cases smaller : w < k
+      · omega
+      · have none : k ∉ ws := fun member => by have := after k member; omega
+        rw [absent ws k none]
+        exact Ne.symm eq
+
+end Scout.Markdown.InlineCode
