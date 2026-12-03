@@ -5,7 +5,7 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | Route and modules | Observable contract | Evidence and boundary |
 | --- | --- | --- |
 | search · brave, parallel, tools/query | Both providers discard empty URLs and URLs containing CR or LF. Markdown lists the remaining URLs in response order, including duplicates. JSON retains the corresponding source records. | `retained_urls_nonempty`, `search_retains_in_order`, `search_lines_roundtrip` and `search_stdout_roundtrip` cover filtering and output framing. Mock Brave responses check stdout and JSON when some or all rows are discarded ([#642](https://github.com/thkt/scout/issues/642)). |
-| research · search/engine, tools/query | Fetch at most the requested prefix. Report successes and failures in rank order within each group. A failed lookup and an empty result are distinct outcomes. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. Rust assigns unique ranks before launch. Given one outcome per request and a sorted permutation of those outcomes, `research_restores_order` recovers input order even for duplicate URLs. The five-slot concurrency test exercises refill and out-of-order completion. |
+| research · search/engine, tools/query | Fetch at most the requested prefix. Report successes and failures in rank order within each group. A failed lookup and an empty result are distinct outcomes. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. Each selected occurrence owns one result slot. `all_slots_ready` in [Search.lean](Search.lean) recovers the input order after every rank completes, including duplicate URLs. `research_restores_order` establishes the same order for the former rank sort. The five-slot concurrency test exercises refill and out-of-order completion. |
 | fetch · fetch/download, extractor, converter, charset, body_limit | The capped body reader checks each chunk before appending it. Image signature detection can buffer a whole chunk before this check. Render at most once and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | [Kani chunk-size check](body_chunk.rs), `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
 | fetch --output · tools/save | A successful save creates a new file with the received image bytes. An existing file survives. Cancellation observed before the save prevents creation. | `saved_verbatim_iff`, `existing_file_preserved`, `interrupted_image_fetch_writes_no_file`. The file model assumes a single writer. A failed cleanup can leave a partial file. |
 | fetch (Slack) · slack/url, client, mention, format | Page continuation requires more results, a cursor and remaining budget. Cap the rendered thread, flag omissions, and resolve names when available. | `page_continues_iff`, `slack_closed_body_fits`, Slack HTTP and format tests. No proof of API pagination completeness or name resolution. |
@@ -443,3 +443,21 @@ final-newline and broken-pipe handling. The Lean theorem
 `degraded_wire_agrees` covers the flag and omission rule for any event
 sequence, under the paired-append contract.
 This step leaves 7,241 production Rust lines and 32,751 tracked lines.
+
+### Research page completion
+
+| Event | Result |
+| --- | --- |
+| Select the first depth sources | Allocate one empty slot per occurrence in source order |
+| Admit a request | Borrow its slot exclusively and start the per-page timeout |
+| Page, error or timeout arrives | Fill that slot and release a concurrency permit |
+| All workers return | Traverse slots in source order, emitting each page or failure exactly once |
+
+[Search.lean](Search.lean) proves that filling slots in any completion
+order preserves the outcome at each rank. The complete traversal assumes
+every selected worker returned. Cancellation skips the traversal.
+The [concurrency tests](../src/tools/concurrency_tests.rs) hold the first
+four requests open and release the fifth so the sixth starts. A second
+fixture mixes failures and successes and checks both output orders.
+Network progress and timer precision remain external.
+This step leaves 7,238 production Rust lines and 32,785 tracked lines.

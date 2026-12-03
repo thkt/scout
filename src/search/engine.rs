@@ -46,48 +46,43 @@ impl<'q> SearchResults<'q> {
         depth: u8,
         source_timeout: Duration,
     ) -> ResearchReport<'q> {
-        let mut fetch_outcomes: Vec<_> =
-            stream::iter(self.sources.iter().take(usize::from(depth)).enumerate())
-                .map(|(idx, source)| async move {
-                    let url = source.url.as_str();
-                    let result =
-                        timeout(source_timeout, fetcher.page(url, PageOptions::default())).await;
-                    let result = match result {
-                        Ok(inner) => inner,
-                        Err(_) => Err(FetchError::no_response_within(source_timeout)),
-                    };
-                    (idx, url, result)
-                })
-                .buffer_unordered(MAX_CONCURRENT_PAGE_FETCHES)
-                .collect()
-                .await;
+        let mut report = ResearchReport {
+            search: self,
+            ..Default::default()
+        };
+        let mut slots: Vec<_> = report
+            .search
+            .sources
+            .iter()
+            .take(usize::from(depth))
+            .map(|source| (source.url.as_str(), None))
+            .collect();
+        stream::iter(&mut slots)
+            .for_each_concurrent(MAX_CONCURRENT_PAGE_FETCHES, |(url, slot)| async move {
+                *slot = Some(
+                    timeout(source_timeout, fetcher.page(url, PageOptions::default()))
+                        .await
+                        .unwrap_or_else(|_| Err(FetchError::no_response_within(source_timeout))),
+                );
+            })
+            .await;
 
-        fetch_outcomes.sort_unstable_by_key(|(rank, _, _)| *rank);
-        let mut pages = Vec::new();
-        let mut failures = Vec::new();
-
-        for (_, url, outcome) in fetch_outcomes {
-            match outcome {
-                Ok(page) => pages.push(page),
+        for (url, slot) in slots {
+            match slot.expect("each selected fetch completed") {
+                Ok(page) => report.fetched_pages.push(page),
                 Err(e) => {
                     warn!(url = %url, error = %e, "page fetch failed");
-                    failures.push(FailedUrl {
+                    report.failed_urls.push(FailedUrl {
                         url: url.to_owned(),
                         reason: e.to_string(),
                     });
                 }
             }
         }
-
-        if !failures.is_empty() && pages.is_empty() {
-            warn!(failed = failures.len(), "all page fetches failed");
+        if report.fetched_pages.is_empty() && !report.failed_urls.is_empty() {
+            warn!(failed = report.failed_urls.len(), "all page fetches failed");
         }
-        ResearchReport {
-            search: self,
-            fetched_pages: pages,
-            failed_urls: failures,
-            search_failure: None,
-        }
+        report
     }
 }
 

@@ -53,4 +53,25 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
+-- A rank identifies an occurrence in the selected prefix, even for equal URLs.
+-- A completion writes its own rank. Its outcome includes both page errors and timeouts.
+def fillSlots (outcome : Fin n → α) (slots : Fin n → Option α) :
+    List (Fin n) → Fin n → Option α
+  | [] => slots
+  | i :: rest => fillSlots outcome (fun j => if j = i then some (outcome i) else slots j) rest
+
+theorem slot_after_completions (outcome : Fin n → α) (slots : Fin n → Option α)
+    (order : List (Fin n)) (j : Fin n) :
+    fillSlots outcome slots order j = if j ∈ order then some (outcome j) else slots j := by
+  induction order generalizing slots with
+  | nil => simp [fillSlots]
+  | cons i rest ih =>
+    rw [fillSlots, ih]
+    by_cases h : j ∈ rest <;> by_cases e : j = i <;> simp_all
+
+theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
+    (completed : ∀ j, j ∈ order) (j : Fin n) :
+    fillSlots outcome (fun _ => none) order j = some (outcome j) := by
+  simp [slot_after_completions, completed]
+
 end Scout.Search

@@ -167,8 +167,8 @@ def browserSites (early raw thin : Bool) :=
 theorem at_most_one_render (early raw thin : Bool) : browserSites early raw thin ≤ 1 := by
   cases early <;> cases raw <;> cases thin <;> decide
 
--- fetch_pages collects one outcome per attempted source before sorting by its unique
--- input index. The list models a completed collection, including failed fetches.
+-- fetch_pages fills one slot per attempted source. The list models a completed
+-- collection in input order, including failed fetches.
 theorem research_accounts_for_each (outcomes : List Bool) :
     (outcomes.filter id).length + (outcomes.filter (! ·)).length = outcomes.length := by
   induction outcomes with
@@ -794,8 +794,8 @@ theorem stdin_probe_exact (cap : Nat) (bytes : List UInt8) :
   · simp [stdinProbe, h, List.take_of_length_le (by omega : bytes.length ≤ cap+1)] <;> omega
   · simp [stdinProbe, h, Nat.min_eq_left (by omega : cap+1 ≤ bytes.length)]
 
--- Source ranks come from enumerate; each completed future keeps its own rank.
--- sort_unstable_by_key supplies a sorted permutation. No sort stability is needed.
+-- Reference behavior of the former rank sort. A sorted permutation with
+-- unique input ranks reproduces the original order, independent of stability.
 theorem research_restores_order (expected actual : List (Nat × α))
     (same : actual.Perm expected)
     (sorted : actual.Pairwise (fun a b => a.1 ≤ b.1))
