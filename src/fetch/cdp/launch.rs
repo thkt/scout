@@ -1,7 +1,9 @@
 use std::future::Future;
 use std::io;
+use std::mem::DropGuard;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -9,10 +11,13 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::{Builder, TempDir};
 use tokio::io::{AsyncBufRead, BufReader};
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tracing::warn;
 
-use super::BrowserError;
+use super::{BrowserError, binary, connection, proxy};
+use crate::fetch::BROWSER_CLOSE_TIMEOUT;
+use crate::fetch::ssrf::{self, ValidatedUrl};
 
 fn chromium_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCommand {
     use std::process::Stdio;
@@ -45,7 +50,7 @@ const PGROUP_SIGTERM_GRACE: Duration = Duration::from_millis(50);
 
 const CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) struct ChromiumProcess {
+struct ChromiumProcess {
     child: TokioChild,
     pgid: Pid,
     group_armed: bool,
@@ -53,7 +58,7 @@ pub(super) struct ChromiumProcess {
 }
 
 impl ChromiumProcess {
-    pub(super) async fn reap(&mut self) {
+    async fn reap(&mut self) {
         reap_group(
             self.pgid,
             &mut self.group_armed,
@@ -107,7 +112,7 @@ impl Drop for ChromiumProcess {
     }
 }
 
-pub(super) fn spawn_chromium_pgroup(
+fn spawn_chromium_pgroup(
     browser_path: &Path,
     proxy_port: u16,
 ) -> Result<(ChromiumProcess, BufReader<ChildStderr>), BrowserError> {
@@ -164,6 +169,67 @@ where
     ))
 }
 
+pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(in crate::fetch) async fn fetch_with_cdp(
+    url: &ValidatedUrl,
+    resolver: Arc<dyn ssrf::DnsResolver>,
+    cancel: &watch::Sender<bool>,
+) -> Result<String, BrowserError> {
+    let browser_path = binary::resolve_browser_binary()?;
+    fetch_with_cdp_with(url, &browser_path, resolver, cancel).await
+}
+
+async fn fetch_with_cdp_with(
+    url: &ValidatedUrl,
+    browser_path: &Path,
+    resolver: Arc<dyn ssrf::DnsResolver>,
+    cancel: &watch::Sender<bool>,
+) -> Result<String, BrowserError> {
+    let (proxy_port, proxy_task) =
+        proxy::spawn_ssrf_proxy(Arc::clone(&resolver), cancel.subscribe())
+            .await
+            .map_err(|e| BrowserError::ProcessFailed(format!("spawn SSRF proxy: {e}")))?;
+
+    let _abort_proxy_after_chromium_drops = DropGuard::new(proxy_task, |task| task.abort());
+
+    let (mut process, reader) = spawn_chromium_pgroup(browser_path, proxy_port)?;
+
+    let mut connection = connection::Connection::from_announcement(reader, resolver).await;
+    let mut rx;
+    let result = match connection {
+        Err(error) => Err(error),
+        Ok(ref mut browser) => {
+            rx = cancel.subscribe();
+            let result = tokio::select! {
+                biased;
+                _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
+                r = timeout(CDP_TIMEOUT, browser.navigate(url)) => {
+                    r.unwrap_or(Err(BrowserError::TimedOut))
+                }
+            };
+
+            match timeout(BROWSER_CLOSE_TIMEOUT, browser.close()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    warn!(target: "scout::fetch::cdp", error = ?e, "CDP browser.close() returned error")
+                }
+                Err(_) => warn!(
+                    target: "scout::fetch::cdp",
+                    timeout_secs = BROWSER_CLOSE_TIMEOUT.as_secs(),
+                    "CDP browser.close() exceeded timeout; falling back to process group cleanup"
+                ),
+            }
+            result
+        }
+    };
+    process.reap().await;
+
+    result
+}
+
+#[cfg(test)]
+mod cdp_integration_tests;
 #[cfg(test)]
 mod cdp_launch_tests;
 #[cfg(test)]

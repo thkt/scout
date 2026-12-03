@@ -688,7 +688,7 @@ The connection constructor owns the announcement deadline. The
 [handshake test](../src/fetch/cdp/connection/tests.rs) advances the clock
 beyond that deadline while a peer holds the handshake open, then checks
 that disconnecting produces a connection error. The real and simulated
-[browser fixtures](../src/fetch/cdp/cdp_integration_tests.rs) check cleanup.
+[browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs) check cleanup.
 An outer command deadline can still drop the whole future.
 
 A compiled alternative combined capped reads and JSON parsing for GitHub,
@@ -1868,3 +1868,12 @@ the process message into the fetch error. `cargo test diagnostic_tests`
 covers both display paths, debug formatting and the retry hint for all four
 variants. The feature-disabled CLI has a separate build-feature diagnostic.
 The tests do not model browser availability or delivery of an OS signal.
+
+The launch module now owns browser discovery through process reaping. Its
+feature gate replaces thirteen separate gates on imports and entry points.
+Only the render entry point and the announcement reader cross that module
+boundary in production. Creation and reaping of the process owner are
+private. Close warnings retain the original tracing target. The state
+diagram above still applies. Both feature builds exercise the diagnostic
+test, and the JS-enabled fixtures exercise startup, cancellation and reap.
+This consolidation reduces production Rust by 15 lines.

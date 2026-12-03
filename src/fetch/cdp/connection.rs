@@ -19,8 +19,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
 
-use super::launch::parse_ws_url_from_lines;
-use super::{BrowserError, CDP_TIMEOUT};
+use super::BrowserError;
+use super::launch::{CDP_TIMEOUT, parse_ws_url_from_lines};
 use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl, check_browser_request};
 
 #[derive(Deserialize)]

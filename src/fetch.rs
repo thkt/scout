@@ -9,7 +9,7 @@ mod rendering_heuristics;
 mod ssrf;
 
 #[cfg(all(test, feature = "js-rendering"))]
-pub(crate) use cdp::CDP_TIMEOUT;
+pub(crate) use cdp::launch::CDP_TIMEOUT;
 pub(crate) use ssrf::{
     DnsResolver, EgressMode, RedactedLogUrl, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
@@ -28,7 +28,7 @@ use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 #[cfg(feature = "js-rendering")]
-use cdp::fetch_with_cdp;
+use cdp::launch::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
 use download::{DecodedBody, PageFormat};
