@@ -2328,3 +2328,23 @@ entity references and inactive URLs. The complete implementation grew from
 6,944 to 6,948 production lines and replaced direct String appends with
 formatter calls for every scalar. We kept the existing code. No runtime
 speedup was measured.
+
+### GitHub row formatting at its output boundary
+
+| Row | Fragments after numbered title, before author |
+| --- | --- |
+| Issue without labels or ordinary pull | None |
+| Issue with labels, including empty names | Opening parenthesis, escaped names separated by comma and space, closing parenthesis |
+| Draft pull | Literal draft marker |
+
+Writing these fragments directly removes the assembled suffix String and
+the need to pass it through a common row formatter. Both paths still share
+the numbered title and optional author writers. The file-content header
+also borrows its display arguments until the final output is built.
+`IssueLabels.direct_labels` in Markdown.lean proves the same fragment
+sequence for any list of escaped labels. Rust compares actual escaped
+bytes, including empty names, entities, newlines and Unicode, in
+`issue_labels_match_escaping_the_joined_suffix`. The overview and file
+fixtures exercise author placement, the draft flag and encoding labels.
+The theorem assumes the existing escaping function and makes no allocator
+or runtime performance claim.

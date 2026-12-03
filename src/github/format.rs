@@ -38,11 +38,11 @@ pub(crate) fn format_file_content(
     encoding: Option<&str>,
 ) -> String {
     let block = fenced(content, lang_for_path(path));
-    let header = match encoding {
-        Some(enc) => format!("{path} ({total} lines) [encoding: {enc}]"),
-        None => format!("{path} ({total} lines)"),
-    };
-    format!("{header}\n\n{block}")
+    let header = format_args!("{path} ({total} lines)");
+    match encoding {
+        Some(enc) => format!("{header} [encoding: {enc}]\n\n{block}"),
+        None => format!("{header}\n\n{block}"),
+    }
 }
 
 impl TreeResponse {
@@ -165,55 +165,35 @@ fn format_list<T>(out: &mut String, heading: &str, items: &[T], write_row: fn(&m
     out.push('\n');
 }
 
-fn write_numbered_item(
-    out: &mut String,
-    number: u64,
-    url: &str,
-    title: &str,
-    suffix: &str,
-    user: Option<&UserInfo>,
-) {
+fn write_numbered_title(out: &mut String, number: u64, url: &str, title: &str) {
     let link = md_link(&format!("#{number}"), url);
-    let title = escape_md_inline(title);
-    let _ = write!(out, "{link} {title}{suffix}");
+    let _ = write!(out, "{link} {}", escape_md_inline(title));
+}
+
+fn write_author(out: &mut String, user: Option<&UserInfo>) {
     if let Some(user) = user {
         let _ = write!(out, " — @{}", escape_md_inline(&user.login));
     }
 }
 
 fn write_issue(out: &mut String, issue: &IssueInfo) {
-    let mut labels = String::new();
-    for label in &issue.labels {
-        labels.push_str(if labels.is_empty() { r" \(" } else { ", " });
-        labels.push_str(&escape_md_inline(&label.name));
+    write_numbered_title(out, issue.number, &issue.html_url, &issue.title);
+    if let Some((first, rest)) = issue.labels.split_first() {
+        let _ = write!(out, r" \({}", escape_md_inline(&first.name));
+        for label in rest {
+            let _ = write!(out, ", {}", escape_md_inline(&label.name));
+        }
+        out.push_str(r"\)");
     }
-    if !labels.is_empty() {
-        labels.push_str(r"\)");
-    }
-    write_numbered_item(
-        out,
-        issue.number,
-        &issue.html_url,
-        &issue.title,
-        &labels,
-        issue.user.as_ref(),
-    );
+    write_author(out, issue.user.as_ref());
 }
 
 fn write_pull(out: &mut String, pr: &PullInfo) {
-    let draft = if pr.draft.unwrap_or(false) {
-        " [draft]"
-    } else {
-        ""
-    };
-    write_numbered_item(
-        out,
-        pr.number,
-        &pr.html_url,
-        &pr.title,
-        draft,
-        pr.user.as_ref(),
-    );
+    write_numbered_title(out, pr.number, &pr.html_url, &pr.title);
+    if pr.draft.unwrap_or(false) {
+        out.push_str(" [draft]");
+    }
+    write_author(out, pr.user.as_ref());
 }
 
 fn write_release(out: &mut String, release: &ReleaseInfo) {

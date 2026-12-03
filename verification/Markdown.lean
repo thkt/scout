@@ -259,3 +259,43 @@ theorem fill_closing_padding (padding : List UInt8)
     rcases onlyPadding b (by simp) with rfl | rfl <;> simp [ih tail, List.replicate_succ]
 
 end Scout.Markdown
+
+namespace Scout.Markdown.IssueLabels
+
+-- Each label is already escaped. A token denotes an entire output fragment;
+-- a label may denote zero bytes. The old buffer always emitted a nonempty
+-- opening delimiter before its first label.
+inductive Part (α : Type) where
+  | opener | separator | label (value : α) | closer
+
+def appendLabel (acc : List (Part α)) (value : α) : List (Part α) :=
+  acc ++ [if acc.isEmpty then .opener else .separator, .label value]
+
+def buffered (labels : List α) : List (Part α) :=
+  let pieces := labels.foldl appendLabel []
+  if pieces.isEmpty then [] else pieces ++ [.closer]
+
+theorem append_rest (written : List (Part α)) (h : written ≠ []) (rest : List α) :
+    rest.foldl appendLabel written =
+    written ++ rest.flatMap (fun value => [.separator, .label value]) := by
+  induction rest generalizing written with
+  | nil => simp
+  | cons value rest ih =>
+    rw [List.foldl_cons, ih _ (by simp [appendLabel])]
+    cases written with
+    | nil => contradiction
+    | cons x xs => simp [appendLabel, List.append_assoc]
+
+theorem direct_labels (labels : List α) :
+    buffered labels = match labels with
+      | [] => []
+      | first :: rest => [.opener, .label first] ++
+          rest.flatMap (fun value => [.separator, .label value]) ++ [.closer] := by
+  cases labels with
+  | nil => rfl
+  | cons first rest =>
+    unfold buffered
+    rw [List.foldl_cons, append_rest _ (by simp [appendLabel])]
+    simp [appendLabel]
+
+end Scout.Markdown.IssueLabels
