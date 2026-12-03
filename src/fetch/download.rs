@@ -23,7 +23,7 @@ pub(super) enum PageFormat {
 }
 
 impl PageFormat {
-    pub(super) fn from_content_type(content_type: &str) -> Result<Self, FetchError> {
+    pub(super) fn from_content_type(content_type: &str) -> Result<Self, &str> {
         let declared = essence(content_type);
         match declared.to_ascii_lowercase().as_str() {
             "" | "text/html" | "application/xhtml+xml" => Ok(Self::Html),
@@ -33,7 +33,7 @@ impl PageFormat {
             {
                 Ok(Self::SourceText)
             }
-            _ => Err(FetchError::UnsupportedContentType(declared.to_owned())),
+            _ => Err(declared),
         }
     }
 }
@@ -109,22 +109,24 @@ impl Fetcher {
 impl FinalResponse {
     pub(super) async fn page(self) -> Result<DownloadedPage, FetchError> {
         let Self { url, response } = self;
-        let mut charset = None;
-        let mut format = PageFormat::Html;
-        match response.headers().get(CONTENT_TYPE) {
+        let header = match response
+            .headers()
+            .get(CONTENT_TYPE)
+            .map(HeaderValue::to_str)
+        {
+            Some(Ok(header)) => header,
             None => {
-                debug!(url = %RedactedLogUrl(url.as_str()), "no Content-Type header, proceeding as text")
+                debug!(url = %RedactedLogUrl(url.as_str()), "no Content-Type header, proceeding as text");
+                ""
             }
-            Some(ct) => match ct.to_str() {
-                Ok(ct_str) => {
-                    format = PageFormat::from_content_type(ct_str)?;
-                    charset = extract_charset(ct_str);
-                }
-                Err(_) => {
-                    warn!(url = %RedactedLogUrl(url.as_str()), "Content-Type header is not valid ASCII, proceeding as text")
-                }
-            },
-        }
+            Some(Err(_)) => {
+                warn!(url = %RedactedLogUrl(url.as_str()), "Content-Type header is not valid ASCII, proceeding as text");
+                ""
+            }
+        };
+        let format = PageFormat::from_content_type(header)
+            .map_err(|mime| FetchError::UnsupportedContentType(mime.to_owned()))?;
+        let charset = extract_charset(header);
 
         let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
         let decoded = decode_body(&body, charset.as_deref());

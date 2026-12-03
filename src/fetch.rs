@@ -147,17 +147,12 @@ impl Classify for FetchError {
                 data_error("pass --output <path> (without --js) to save this image")
             }
             Self::UnsupportedContentType(_) => data_error("URL must serve HTML or text content"),
-            Self::NotAnImage(DeclaredType::Missing | DeclaredType::NotAscii) => {
-                data_error("remove --output to fetch this URL as text")
-            }
             Self::NotAnImage(DeclaredType::Media(mime))
-                if PageFormat::from_content_type(mime).is_ok() =>
+                if PageFormat::from_content_type(mime).is_err() =>
             {
-                data_error("remove --output to fetch this URL as text")
-            }
-            Self::NotAnImage(_) => {
                 data_error("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only")
             }
+            Self::NotAnImage(_) => data_error("remove --output to fetch this URL as text"),
             Self::ImageSignatureMismatch(_) => {
                 data_error("the server sent content that does not match its Content-Type")
             }

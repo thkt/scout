@@ -655,3 +655,26 @@ of the old and new URL groups for every list of pages, including duplicate
 URLs. [Research tests](../src/search/engine/tests.rs) and
 [fetch tests](../src/tools/query_tests.rs) check the emitted wording.
 The model starts after extraction and decoding have set the two flags.
+
+### Content-Type at the download boundary
+
+| Header | Page | Image with a PNG body |
+| --- | --- | --- |
+| Absent | HTML defaults, debug log | Sniff and save |
+| Non-ASCII | HTML defaults, warning | Reject before sniffing, suggest text |
+| Empty or parameters only | HTML, inspect any charset | Sniff and save |
+| Literal `missing` or `not valid ASCII` | Reject with the supplied spelling | Reject, list supported formats |
+| ASCII raster type | Reject, suggest image output | Verify the declared signature before saving |
+
+The page classifier returns the original MIME slice on rejection. The download
+boundary owns the resulting error. The CLI reuses the classifier for hints.
+[Kani](image_signature.rs) compares production image MIME lookup with the
+case-folded wire names for every ASCII input from zero through ten bytes
+(the longest supported name). Longer inputs are outside the harness.
+[Page tests](../src/fetch/download/content_type_tests.rs) check parameters
+and spelling. [Image CLI tests](../tests/fetch_image.rs) exercise the distinct
+diagnostics for missing, invalid and literal header values. The MIME harness
+starts after the HTTP library has exposed a header value.
+
+From 8576690 through these changes, production Rust fell from 7,194 to
+7,174 lines. All tracked files grew from 33,177 to 33,322 lines.

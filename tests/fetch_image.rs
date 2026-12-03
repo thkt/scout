@@ -308,6 +308,23 @@ fn non_ascii_content_type_is_rejected_even_when_the_body_is_a_png() {
     );
 }
 
+#[test]
+fn literal_diagnostic_labels_in_headers_are_unsupported_media_types() {
+    for label in ["missing", "not valid ASCII"] {
+        let header = format!("Content-Type: {label}\r\n");
+        assert_rejected(
+            header.as_bytes(),
+            PNG,
+            "saved.png",
+            &[],
+            &[
+                ("remove --output", false),
+                ("scout fetches text, XML", true),
+            ],
+        );
+    }
+}
+
 #[track_caller]
 fn assert_saved(url: &str, path: &Path, headers: &[u8], mime: &str, body: &[u8]) {
     let path = path_str(path);
