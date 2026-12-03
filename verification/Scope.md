@@ -1281,3 +1281,19 @@ JSON and plain diagnostic. With js-rendering, the Unix integration test
 `signal_drain_cutoff_reaps_browser_descendant_and_profile` delivers both
 signals to the running CLI. It does not force OS listener registration
 to fail or exercise a non-Unix kernel.
+
+### Shared Slack output and distinct proxy addresses
+
+| Prototype | Observed contract and cost | Decision |
+| --- | --- | --- |
+| Retrieve Slack Markdown from the JSON object's field when writing plain output | Twelve Slack mock tests and four envelope tests passed. Making the plain buffer optional added 16 production lines and a runtime assumption about the JSON field's type. | Keep the typed plain buffer. |
+| Compact validated IPs in place and map them to sockets while dialing | Twenty proxy tests passed. Tracking the write position and the iterator's remaining count added nine production lines. | Keep stable first-occurrence filtering before allocating dial time. |
+
+The paused-clock test `dial_time_is_shared_between_distinct_addresses_in_first_seen_order`
+supplies two distinct candidates in descending address order and repeats the first.
+The first stalls and the second succeeds at five seconds of a ten-second budget.
+This ties duplicate removal to the actual dial loop for this input.
+The `dial_budget.rs` Kani harness checks the integer budget calculation independently
+of DNS order, Tokio scheduling and real network latency.
+
+At this point the counter reports 7,061 production Rust lines and the tracked files contain 34,761 lines.

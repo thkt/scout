@@ -482,3 +482,16 @@ fn every_validated_ip_is_a_dial_candidate_once() {
         [SocketAddr::new(a, 443), SocketAddr::new(b, 443)]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn dial_time_is_shared_between_distinct_addresses_in_first_seen_order() {
+    let first = candidate(2);
+    let second = candidate(1);
+    let addrs = dial_candidates(&[first.ip(), second.ip(), first.ip()], 443);
+    assert_eq!(addrs, [first, second]);
+    let started = Instant::now();
+    let silent = [first];
+    let dialed = dial_first_reachable(&addrs, |addr| dial_stub(addr, &silent, &[])).await;
+    assert_eq!(dialed, Some(second));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+}
