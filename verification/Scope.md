@@ -1341,3 +1341,17 @@ necessary. The existing code calls the shared classification functions
 directly. These tests cover fixture responses and local connection errors.
 
 The resulting counts are 7,058 production Rust lines and 34,829 tracked lines.
+
+### Chromium startup announcement and last-chance group cleanup
+
+| Observation | Result |
+| --- | --- |
+| A stderr line has multiple announcement markers | Only the suffix following the rightmost marker is eligible |
+| The suffix starts with ws and contains devtools/browser | Return its trimmed text immediately, including on a final unterminated line |
+| The process group accepted SIGKILL or no longer exists | Reaping disarms the fallback |
+| A different SIGKILL error occurred | Log the error and keep the group armed for Drop |
+
+The kill operation now returns the retry decision directly. During Drop there is
+no later retry state to update. The launch tests exercise signal errors, a
+cancelled grace period, and the relative order of valid, invalid, and unterminated
+stderr lines. They do not verify whether Chromium's announcement is truthful.

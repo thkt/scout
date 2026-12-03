@@ -89,7 +89,7 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
         assert!(waited.get(), "wait must follow signal failure");
         assert_eq!(armed, kill_result == Err(Errno::PERM));
         if armed {
-            kill_group_with(pgid, &mut armed, |_, signal| {
+            armed = kill_needs_retry(pgid, |_, signal| {
                 assert_eq!(signal, Signal::KILL);
                 Ok(())
             });

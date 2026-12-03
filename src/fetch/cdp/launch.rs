@@ -77,7 +77,7 @@ async fn reap_group(
                 warn!(error = %e, pgid = %pgid, "killpg SIGTERM failed");
             }
             sleep(PGROUP_SIGTERM_GRACE).await;
-            kill_group_with(pgid, armed, signal);
+            *armed = kill_needs_retry(pgid, signal);
         }
     }
     match timeout(CHILD_EXIT_TIMEOUT, wait).await {
@@ -89,21 +89,20 @@ async fn reap_group(
     }
 }
 
-fn kill_group_with(
-    pgid: Pid,
-    armed: &mut bool,
-    mut signal: impl FnMut(Pid, Signal) -> Result<(), Errno>,
-) {
+fn kill_needs_retry(pgid: Pid, signal: impl FnOnce(Pid, Signal) -> Result<(), Errno>) -> bool {
     match signal(pgid, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => *armed = false,
-        Err(e) => warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed"),
+        Ok(()) | Err(Errno::SRCH) => false,
+        Err(e) => {
+            warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed");
+            true
+        }
     }
 }
 
 impl Drop for ChromiumProcess {
     fn drop(&mut self) {
         if self.group_armed {
-            kill_group_with(self.pgid, &mut self.group_armed, kill_process_group);
+            kill_needs_retry(self.pgid, kill_process_group);
         }
     }
 }
