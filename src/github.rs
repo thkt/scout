@@ -55,7 +55,7 @@ impl GitHubClient {
         Self {
             http,
             token,
-            base_url: api_base(),
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
             retry,
         }
     }
@@ -240,10 +240,6 @@ impl OverviewItem for ReleaseInfo {
     const PATH: &'static str = "releases?per_page=3";
     const LABEL: &'static str = "releases";
     const FAILURE: DegradedReason = DegradedReason::ReleasesFetchFailed;
-}
-
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn request_url(base_url: &Url, path_and_query: &str) -> Url {

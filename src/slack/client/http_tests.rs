@@ -929,7 +929,7 @@ async fn optional_name_lookups_do_not_retry_a_500() {
 
 #[test]
 fn method_url_appends_method_and_params_to_the_base() {
-    let base = api_base();
+    let base = Url::parse(API_BASE).unwrap();
     assert_eq!(
         method_url(&base, "x.method", &[("x", "a=b+c d&é/?#")]).as_str(),
         "https://slack.com/api/x.method?x=a%3Db%2Bc+d%26%C3%A9%2F%3F%23"

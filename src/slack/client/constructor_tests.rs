@@ -58,7 +58,13 @@ fn bot_and_unrecognized_tokens_are_rejected_as_wrong_type() {
 
 #[test]
 fn production_base_url_is_https() {
-    let url = api_base();
+    let url = SlackClient::from_secret(
+        test_client(),
+        Redacted::new("xoxp-test"),
+        RetryPolicy::new(0, Clock::System),
+    )
+    .unwrap()
+    .base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.as_str(), API_BASE);
 }

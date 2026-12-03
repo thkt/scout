@@ -44,7 +44,12 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
 
 #[test]
 fn production_base_url_is_https() {
-    let url = api_base();
+    let url = BraveClient::new(
+        test_client(),
+        Redacted::new("test").unwrap(),
+        RetryPolicy::new(0, Clock::System),
+    )
+    .base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.as_str(), API_BASE);
 }

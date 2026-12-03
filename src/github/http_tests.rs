@@ -283,14 +283,15 @@ fn error_message_is_the_json_message_field_or_the_plain_body() {
 
 #[test]
 fn production_base_url_is_https() {
-    let url = api_base();
+    let url =
+        GitHubClient::from_secret(test_client(), None, RetryPolicy::new(0, Clock::System)).base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("api.github.com"));
 }
 
 #[test]
 fn request_url_appends_path_and_query_to_the_base() {
-    let base = api_base();
+    let base = Url::parse(API_BASE).unwrap();
     let path = encode_path("dir/a b#c%.rs");
     let ref_ = encode_path("feature/x y#%+é@[];=&\\");
     assert_eq!(

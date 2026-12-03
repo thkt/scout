@@ -1782,3 +1782,9 @@ request appends its optional ref to the same endpoint string. The URL tests
 compare the serialized outputs, including Unicode and an enterprise-style
 base path. Using URL join on the absolute request path drops that prefix.
 The tests check request construction; they do not model GitHub routing.
+
+Brave, GitHub and Slack now initialize their production URLs directly.
+Constructor tests read the actual clients' base URLs. A shared
+path-appending helper across Slack and GitHub gave no net reduction and
+needed an extra slash convention. Slack retains its base query and
+appends ordered form pairs; GitHub replaces it with the endpoint query.

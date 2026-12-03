@@ -99,7 +99,7 @@ impl BraveClient {
         Self {
             http,
             api_key,
-            base_url: api_base(),
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
             retry,
         }
     }
@@ -153,10 +153,6 @@ impl BraveClient {
         );
         Ok(parsed)
     }
-}
-
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {

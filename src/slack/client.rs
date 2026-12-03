@@ -99,7 +99,7 @@ impl SlackClient {
         Ok(Self {
             http,
             token,
-            base_url: api_base(),
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
             retry,
         })
     }
@@ -181,10 +181,6 @@ impl SlackClient {
 
         serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()))
     }
-}
-
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
