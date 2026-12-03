@@ -2314,3 +2314,17 @@ a branch-only object, moving the failure from get_repo to get_tree. The test
 covers missing metadata, an invalid topic and a positional array. All stop
 after the metadata request in the retained implementation. Live service
 availability and schema changes are outside the test.
+
+### Markdown inline and link output ownership
+
+| Destination | Formatting prototype |
+| --- | --- |
+| GitHub issue labels and overview rows | Append escaped scalars directly to the output |
+| Research headings, URLs and sources | Borrow label and destination through final formatting |
+
+The prototype returned borrowing formatters for inline text, destinations
+and complete links. The five md_link tests passed, including Unicode,
+entity references and inactive URLs. The complete implementation grew from
+6,944 to 6,948 production lines and replaced direct String appends with
+formatter calls for every scalar. We kept the existing code. No runtime
+speedup was measured.
