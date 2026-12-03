@@ -191,22 +191,17 @@ impl Fetcher {
         &self.client
     }
 
-    pub(crate) fn new(
-        client: Client,
-        dns: Arc<dyn DnsResolver>,
-        egress: EgressMode,
-        cancel: watch::Sender<bool>,
-    ) -> Self {
+    pub(crate) fn new(client: Client, dns: Arc<dyn DnsResolver>, egress: EgressMode) -> Self {
         Self {
             client,
             dns,
             egress,
-            cancel,
+            cancel: watch::channel(false).0,
         }
     }
 
-    pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
-        self.cancel.clone()
+    pub(crate) fn cancel_handle(&self) -> &watch::Sender<bool> {
+        &self.cancel
     }
 
     pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {

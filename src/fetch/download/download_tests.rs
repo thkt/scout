@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use tokio::sync::watch;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -21,12 +20,7 @@ fn public_resolver() -> ssrf::StaticDnsResolver {
 }
 
 fn fetcher(resolver: ssrf::StaticDnsResolver, mode: ssrf::EgressMode) -> Fetcher {
-    Fetcher::new(
-        no_redirect_client(),
-        Arc::new(resolver),
-        mode,
-        watch::channel(false).0,
-    )
+    Fetcher::new(no_redirect_client(), Arc::new(resolver), mode)
 }
 
 async fn download_default(

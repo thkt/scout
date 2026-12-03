@@ -121,7 +121,7 @@ pub async fn run() -> ExitCode {
         Err(e) => return emit_error(&e, json_mode),
     };
     let cancel = scout.cancel_handle();
-    match drive(scout.run(cli.command), wait_for_signal(), &cancel).await {
+    match drive(scout.run(cli.command), wait_for_signal(), cancel).await {
         Ok(output) => emit_success(output, json_mode, &mut stdout().lock()),
         Err(e) => emit_error(&e, json_mode),
     }

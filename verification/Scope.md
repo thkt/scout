@@ -2224,3 +2224,17 @@ cover DOM classification and the complete table rendering on examples.
 A trial also streamed link titles and shared backslash escaping with table
 cells. It passed 58 converter tests but added eight production lines. Title
 line joining and cell newline replacement have distinct whitespace rules.
+
+### Cancellation sender ownership
+
+| Moment | Channel observation |
+| --- | --- |
+| Fetcher construction | A fresh sender initialized to false |
+| CLI receives a signal | The borrowed sender publishes true, even with no receiver |
+| Image save check or a later browser subscriber | Observes the same current value |
+
+Every former constructor call supplied a fresh false channel. The Fetcher now
+creates it once and lends its sender to the command driver and save check.
+The owner outlives both borrows. The existing late-subscriber and interrupted
+image-save tests exercise the transition. The Lean `sticky_interrupt` theorem
+models the stored value for any receiver count; Tokio scheduling is external.

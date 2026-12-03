@@ -5,7 +5,6 @@ use crate::test_support::test_client_builder;
 use crate::test_support::try_spawn_mock_server;
 use reqwest::redirect::Policy;
 use std::sync::Arc;
-use tokio::sync::watch;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -177,7 +176,6 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         http,
         Arc::new(StaticDnsResolver::public()),
         EgressMode::Direct,
-        watch::channel(false).0,
     );
     let sources = vec![make_source(
         &format!("http://scout-test.example:{}/slow", addr.port()),

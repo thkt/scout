@@ -65,7 +65,7 @@ pub(crate) struct Scout {
 }
 
 impl Scout {
-    pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
+    pub(crate) fn cancel_handle(&self) -> &watch::Sender<bool> {
         self.fetcher.cancel_handle()
     }
 

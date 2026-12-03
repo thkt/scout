@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::OnceCell;
 
 #[cfg(test)]
 use crate::clock::Clock;
@@ -80,7 +80,7 @@ fn build_scout(
     Ok(Scout {
         http: api,
         search_http: search,
-        fetcher: Fetcher::new(build(fetch_builder)?, dns, egress, watch::channel(false).0),
+        fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
         config,
         not_found_candidates,
         secrets: Secrets::default(),
