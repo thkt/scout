@@ -1,8 +1,10 @@
 use std::assert_matches;
 use std::io::Write;
+use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
+use tokio::sync::watch;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -18,16 +20,21 @@ fn public_resolver() -> ssrf::StaticDnsResolver {
     ssrf::StaticDnsResolver::single("8.8.8.8")
 }
 
-async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, FetchError> {
-    let client = no_redirect_client();
-    download(
-        &client,
-        &validated(&format!("{uri}{path}")),
-        FETCH_MAX_REDIRECTS,
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
+fn fetcher(resolver: ssrf::StaticDnsResolver, mode: ssrf::EgressMode) -> Fetcher {
+    Fetcher::new(
+        no_redirect_client(),
+        Arc::new(resolver),
+        mode,
+        watch::channel(false).0,
     )
-    .await
+}
+
+async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, FetchError> {
+    fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .await?
+        .page()
+        .await
 }
 
 #[tokio::test]
@@ -239,15 +246,12 @@ async fn redirect_to_a_domain_resolving_to_a_private_ip_is_blocked() {
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
-        FETCH_MAX_REDIRECTS,
-        &private_resolver,
-        &ssrf::EgressMode::Direct,
-    )
-    .await;
+    let result = fetcher(private_resolver, ssrf::EgressMode::Direct)
+        .follow_redirects(
+            validated(&format!("{}/redir", server.uri())),
+            FETCH_MAX_REDIRECTS,
+        )
+        .await;
     assert_matches!(
         result,
         Err(FetchError::InternalHost),
@@ -269,21 +273,26 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
     let max_redirects = 0;
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
-        max_redirects,
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
-    )
-    .await;
+    let result = fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
     assert!(logs_contain("redirect_chain_length"));
     assert!(logs_contain("max_redirects"));
     assert!(logs_contain("final_url"));
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/redir"))
+        .respond_with(ResponseTemplate::new(302))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let missing_location = fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .await;
+    assert_matches!(missing_location, Err(FetchError::RedirectMissingLocation));
 }
 
 #[tokio::test]
@@ -347,13 +356,13 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
+    let result = fetcher(
+        public_resolver(),
+        ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
+    )
+    .follow_redirects(
+        validated(&format!("{}/redir", server.uri())),
         FETCH_MAX_REDIRECTS,
-        &public_resolver(),
-        &ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
     )
     .await;
     assert_matches!(
@@ -364,14 +373,11 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
 }
 
 async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage, FetchError> {
-    download_image(
-        &no_redirect_client(),
-        &validated(&format!("{uri}{path}")),
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
-        false,
-    )
-    .await
+    fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .await?
+        .image(false)
+        .await
 }
 
 #[tokio::test]

@@ -10,7 +10,6 @@ mod ssrf;
 
 #[cfg(all(test, feature = "js-rendering"))]
 pub(crate) use cdp::CDP_TIMEOUT;
-use ssrf::ssrf_check;
 pub(crate) use ssrf::{
     DnsResolver, EgressMode, RedactedLogUrl, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
@@ -32,7 +31,7 @@ use crate::envelope::ErrorCode;
 use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
-use download::{DownloadedPage, PageFormat, download, download_image};
+use download::{DownloadedPage, PageFormat};
 use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
@@ -207,15 +206,7 @@ impl Fetcher {
     }
 
     pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {
-        let validated = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
-        download_image(
-            &self.client,
-            &validated,
-            self.dns.as_ref(),
-            &self.egress,
-            js,
-        )
-        .await
+        self.download(url).await?.image(js).await
     }
 
     pub(crate) async fn page(
@@ -230,22 +221,12 @@ impl Fetcher {
             ));
         }
 
-        let egress = &self.egress;
-        let validated = ssrf_check(url, self.dns.as_ref(), egress).await?;
-
         let DownloadedPage {
             url: final_url,
             text: html,
             decode_uncertain,
             format,
-        } = download(
-            &self.client,
-            &validated,
-            FETCH_MAX_REDIRECTS,
-            self.dns.as_ref(),
-            egress,
-        )
-        .await?;
+        } = self.download(url).await?.page().await?;
         if format == PageFormat::SourceText && !opts.js {
             return Ok(plain_text_result(
                 &html,

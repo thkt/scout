@@ -344,3 +344,26 @@ fields, thinness flag and Markdown matched byte for byte. [Render.lean](Render.l
 covers the downstream dispatch given the extraction result. The dependency's
 article-selection algorithm is outside that proof.
 This step leaves 7,296 production Rust lines and 32,626 tracked lines.
+
+### Shared page and image download
+
+The two readers consume the same FinalResponse type. Its private fields pair
+the successful response with its final validated URL. The request loop owns
+the current URL, so the reader cannot accidentally receive the initial URL
+after following a redirect.
+
+| Observation | Next action |
+| --- | --- |
+| Initial URL rejected | Return its error before dispatch |
+| Redirect with a missing, malformed or rejected Location | Return the redirect error, including on the last permitted request |
+| Valid redirect | Advance to the validated URL if budget remains, otherwise return the cap error |
+| Successful status | Transfer the final URL and response to the selected reader |
+| Other status or transport error | Return the error before body decoding |
+
+[Download.lean](Download.lean) proves at most one initial GET plus the redirect
+allowance for every modeled response sequence. A zero-cap Rust fixture checks
+that a missing Location still wins over the cap error. Page decoding and image
+signature/body budgets retain their own tests and Kani harnesses. The model
+assumes the HTTP client hands redirects back to this loop and takes URL
+admission as input. It does not prove DNS, proxy or transport behavior.
+This step leaves 7,277 production Rust lines and 32,670 tracked lines.
