@@ -4,7 +4,7 @@ use globset::{Glob, GlobMatcher};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use super::GitHubError;
-use super::types::{EntryType, TreeEntry};
+use super::types::{EntryType, TreeResponse};
 
 const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -96,10 +96,10 @@ impl GitRef {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RepoPath(String);
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RepoPath<'a>(&'a str);
 
-impl RepoPath {
+impl<'a> RepoPath<'a> {
     pub(crate) fn accepts(path: &str) -> bool {
         !path.is_empty()
             && !path.starts_with('/')
@@ -107,16 +107,16 @@ impl RepoPath {
             && !path.split('/').any(|s| s == "..")
     }
 
-    pub(crate) fn parse(path: &str) -> Result<Self, GitHubError> {
+    pub(crate) fn parse(path: &'a str) -> Result<Self, GitHubError> {
         if Self::accepts(path) {
-            Ok(Self(path.to_owned()))
+            Ok(Self(path))
         } else {
             Err(GitHubError::InvalidPath(path.to_owned()))
         }
     }
 
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
+    pub(crate) fn as_str(self) -> &'a str {
+        self.0
     }
 }
 
@@ -166,24 +166,22 @@ pub(crate) fn parse_pattern(pattern: &str) -> Result<GlobMatcher, GitHubError> {
         .map_err(|e| GitHubError::InvalidPattern(e.to_string()))
 }
 
-pub(crate) fn filter_tree_entries<'a>(
-    entries: &'a [TreeEntry],
-    path: Option<&RepoPath>,
-    matcher: Option<&GlobMatcher>,
-) -> Vec<&'a TreeEntry> {
-    let path = path.map(RepoPath::as_str);
-    entries
-        .iter()
-        .filter(|e| e.entry_type == EntryType::Blob)
-        .filter(|e| {
-            path.is_none_or(|prefix| {
-                e.path.strip_prefix(prefix).is_some_and(|rest| {
-                    rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')
+impl TreeResponse {
+    pub(crate) fn retain_files(
+        &mut self,
+        path: Option<RepoPath<'_>>,
+        matcher: Option<&GlobMatcher>,
+    ) {
+        self.tree.retain(|entry| {
+            entry.entry_type == EntryType::Blob
+                && path.is_none_or(|RepoPath(prefix)| {
+                    entry.path.strip_prefix(prefix).is_some_and(|rest| {
+                        rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')
+                    })
                 })
-            })
-        })
-        .filter(|e| matcher.is_none_or(|m| m.is_match(&e.path)))
-        .collect()
+                && matcher.is_none_or(|m| m.is_match(&entry.path))
+        });
+    }
 }
 
 #[cfg(test)]

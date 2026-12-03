@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use super::RepoRef;
-use super::types::{IssueInfo, PullInfo, ReleaseInfo, RepoInfo, TreeEntry, UserInfo};
+use super::types::{IssueInfo, PullInfo, ReleaseInfo, RepoInfo, TreeResponse, UserInfo};
 use crate::envelope::Degradation;
 use crate::markdown::{
     escape_md_inline, fence_delimiter, line_bounded_prefix, md_link, shift_headings,
@@ -67,31 +67,28 @@ pub(crate) fn format_file_content(
     format!("{header}\n\n{fence}{lang}\n{content}\n{fence}")
 }
 
-pub(crate) fn format_tree(
-    repo: RepoRef<'_>,
-    ref_: &str,
-    entries: &[&TreeEntry],
-    truncated: bool,
-) -> String {
-    let mut out = format!("{repo} (ref: {ref_})\n");
-    let _ = write!(out, "files: {}", entries.len());
-    if truncated {
-        out.push_str(" (tree truncated by GitHub — repository exceeds API limits)");
-    }
-    out.push_str("\n\n");
-
-    let mut paths = String::new();
-    for entry in entries {
-        paths.push_str(&entry.path);
-        if let Some(size) = entry.size {
-            let _ = write!(paths, " ({})", format_size(size));
+impl TreeResponse {
+    pub(crate) fn markdown(&self, repo: RepoRef<'_>, ref_: &str) -> String {
+        let mut out = format!("{repo} (ref: {ref_})\n");
+        let _ = write!(out, "files: {}", self.tree.len());
+        if self.truncated {
+            out.push_str(" (tree truncated by GitHub — repository exceeds API limits)");
         }
-        paths.push('\n');
-    }
-    let fence = fence_delimiter(&paths);
-    let _ = write!(out, "{fence}\n{paths}{fence}\n");
+        out.push_str("\n\n");
 
-    out
+        let mut paths = String::new();
+        for entry in &self.tree {
+            paths.push_str(&entry.path);
+            if let Some(size) = entry.size {
+                let _ = write!(paths, " ({})", format_size(size));
+            }
+            paths.push('\n');
+        }
+        let fence = fence_delimiter(&paths);
+        let _ = write!(out, "{fence}\n{paths}{fence}\n");
+
+        out
+    }
 }
 
 #[derive(serde::Serialize)]

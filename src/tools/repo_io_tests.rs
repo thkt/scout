@@ -83,19 +83,20 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
     };
 
     let result = s.repo_tree(params).await.unwrap();
-    assert!(
-        result.markdown().contains("src/main.rs"),
-        "path filter should include src/main.rs, got:\n{result:?}"
+    assert_eq!(
+        result.markdown(),
+        "owner/repo (ref: main)\nfiles: 2\n\n```\nsrc/main.rs (100 B)\nsrc/lib.rs (200 B)\n```\n"
     );
-    assert!(
-        !result.markdown().contains("README.md"),
-        "path filter should exclude README.md, got:\n{result:?}"
+    assert_eq!(
+        result.data(),
+        &serde_json::json!({
+            "owner": "owner", "repo": "repo", "ref": "main", "truncated": false,
+            "entries": [
+                {"path": "src/main.rs", "type": "blob", "size": 100},
+                {"path": "src/lib.rs", "type": "blob", "size": 200}
+            ]
+        })
     );
-    assert!(
-        !result.markdown().contains("Cargo.toml"),
-        "path filter should exclude Cargo.toml, got:\n{result:?}"
-    );
-    assert_eq!(result.data()["ref"], "main");
     let explicit = s
         .repo_tree(RepoTreeParams {
             repository: Some("owner/repo".into()),

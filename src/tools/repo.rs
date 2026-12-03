@@ -32,20 +32,20 @@ impl Scout {
 
         let github = self.github().await;
 
-        let (ref_, tree) = github.get_tree(repo, ref_).await.map_err(|(_, e)| e)?;
+        let (ref_, mut tree) = github.get_tree(repo, ref_).await.map_err(|(_, e)| e)?;
 
-        let filtered = github::filter_tree_entries(&tree.tree, path.as_ref(), matcher.as_ref());
+        tree.retain_files(path, matcher.as_ref());
 
-        let markdown = github::format::format_tree(repo, ref_.as_str(), &filtered, tree.truncated);
+        let markdown = tree.markdown(repo, ref_.as_str());
         let data = serde_json::json!({
             "owner": repo.owner(),
             "repo": repo.name(),
             "ref": ref_.as_str(),
-            "entries": filtered,
+            "entries": tree.tree,
             "truncated": tree.truncated,
         });
 
-        info!(files = filtered.len(), "repo_tree complete");
+        info!(files = tree.tree.len(), "repo_tree complete");
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -79,7 +79,7 @@ impl Scout {
 
         let github = self.github().await;
 
-        let contents = match github.get_contents(repo, &path, ref_.as_ref()).await {
+        let contents = match github.get_contents(repo, path, ref_.as_ref()).await {
             Ok(c) => c,
             Err(github::GitHubError::NotFound(_)) => {
                 let err = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));

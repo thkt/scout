@@ -19,8 +19,7 @@ use crate::retry::{RetryPolicy, parse_retry_after};
 pub(crate) use encoding::{EncodingHint, decode_content};
 use helpers::encode_path;
 pub(crate) use helpers::{
-    GitRef, RepoPath, RepoRef, apply_line_range, filter_tree_entries, parse_line_range,
-    parse_pattern, parse_repo,
+    GitRef, RepoPath, RepoRef, apply_line_range, parse_line_range, parse_pattern, parse_repo,
 };
 use types::{
     BlobResponse, ContentsPayload, ContentsResponse, IssueInfo, PullInfo, ReleaseInfo, RepoInfo,
@@ -166,7 +165,7 @@ impl GitHubClient {
     pub(crate) async fn get_contents(
         &self,
         repo: RepoRef<'_>,
-        path: &RepoPath,
+        path: RepoPath<'_>,
         ref_: Option<&GitRef>,
     ) -> Result<ContentsResponse, GitHubError> {
         let encoded = encode_path(path.as_str());

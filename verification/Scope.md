@@ -461,3 +461,19 @@ four requests open and release the fifth so the sixth starts. A second
 fixture mixes failures and successes and checks both output orders.
 Network progress and timer precision remain external.
 This step leaves 7,238 production Rust lines and 32,785 tracked lines.
+
+### GitHub tree output
+
+| Point in the command | Data used |
+| --- | --- |
+| Parse the optional filter path | Borrow the exact validated spelling from the CLI argument |
+| Receive the tree | Retain matching blobs in the response vector, preserving duplicates and traversal order |
+| Render Markdown and JSON | Read the same retained entries and the original GitHub truncation flag |
+
+`tree_retain_agrees` in [Contracts.lean](Contracts.lean) proves equality
+with the former three successive filters for arbitrary lists and predicates.
+The [filter fixtures](../src/github/helpers/tests.rs) exercise the actual
+path and glob rules. The [command fixture](../src/tools/repo_io_tests.rs)
+compares the entire Markdown body and JSON data for a filtered response.
+The alternate 404 hint path still applies its entry budget to the full tree.
+This step leaves 7,232 production Rust lines and 32,820 tracked lines.

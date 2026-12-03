@@ -35,7 +35,7 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     let err = client
         .get_contents(
             parse_repo("owner/repo").unwrap(),
-            &RepoPath::parse("src").unwrap(),
+            RepoPath::parse("src").unwrap(),
             None,
         )
         .await

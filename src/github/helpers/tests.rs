@@ -93,8 +93,8 @@ fn relative_repo_paths_are_accepted() {
         "path/to/file..name",
     ] {
         assert_eq!(
-            RepoPath::parse(input).map(|p| p.as_str().to_owned()).ok(),
-            Some(input.to_owned()),
+            RepoPath::parse(input).map(RepoPath::as_str).ok(),
+            Some(input),
             "should accept path: {input}"
         );
     }
@@ -179,21 +179,23 @@ fn numbered_rows_share_the_width_of_the_largest_line_number() {
 
 #[test]
 fn filter_tree_paths_and_types() {
-    let entries = [
-        ("src", "tree"),
-        ("src/main.rs", "blob"),
-        ("src/lib.ts", "blob"),
-        ("src/lib.rs", "blob"),
-        ("src2/other.rs", "blob"),
-        ("src-old/legacy.rs", "blob"),
-        ("README.md", "blob"),
-        ("README.md.bak", "blob"),
-        ("submodule", "commit"),
-        ("src/main.rs", "blob"),
-    ]
-    .map(|(path, kind)| {
-        serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
-    });
+    let entries = || {
+        [
+            ("src", "tree"),
+            ("src/main.rs", "blob"),
+            ("src/lib.ts", "blob"),
+            ("src/lib.rs", "blob"),
+            ("src2/other.rs", "blob"),
+            ("src-old/legacy.rs", "blob"),
+            ("README.md", "blob"),
+            ("README.md.bak", "blob"),
+            ("submodule", "commit"),
+            ("src/main.rs", "blob"),
+        ]
+        .map(|(path, kind)| {
+            serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
+        })
+    };
     let src = ["src/main.rs", "src/lib.ts", "src/lib.rs", "src/main.rs"];
     let cases: &[(Option<&str>, Option<&str>, &[&str])] = &[
         (
@@ -239,8 +241,13 @@ fn filter_tree_paths_and_types() {
     for &(path, glob, expected) in cases {
         let path = path.map(|p| RepoPath::parse(p).unwrap());
         let matcher = glob.map(|p| parse_pattern(p).unwrap());
-        let filtered = filter_tree_entries(&entries, path.as_ref(), matcher.as_ref());
-        let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
+        let mut response = TreeResponse {
+            tree: Vec::from(entries()),
+            truncated: true,
+        };
+        response.retain_files(path, matcher.as_ref());
+        assert!(response.truncated);
+        let paths: Vec<_> = response.tree.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, expected, "{path:?} {glob:?}");
     }
 }

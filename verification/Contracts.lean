@@ -337,6 +337,12 @@ theorem tree_selection (xs : List α) (blob path glob : α → Bool) :
   simpa [Bool.and_comm, Bool.and_left_comm, Bool.and_assoc] using
     filter_selection xs (fun x => blob x && path x && glob x)
 
+-- In-place Vec::retain visits entries in order with the combined predicate.
+theorem tree_retain_agrees (xs : List α) (blob path glob : α → Bool) :
+    xs.filter (fun x => blob x && path x && glob x) =
+      (((xs.filter blob).filter path).filter glob) := by
+  simp [Bool.and_comm, Bool.and_left_comm]
+
 -- research: sources paired with completed outcomes in input-rank order.
 -- Only the top depth are attempted. Repeated sources retain their occurrences.
 theorem research_selection (sources : List α) (depth : Nat) (ok : α → Bool) :
