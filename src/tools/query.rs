@@ -249,19 +249,19 @@ impl Scout {
 
     pub(super) async fn research(
         &self,
-        params: ResearchParams,
+        ResearchParams { search, depth }: ResearchParams,
         selected: &mut Option<Provider>,
     ) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
+        let [query] = input::resolve([(search.query, "query", QUERY)]).await?;
 
-        info!(query = %query, depth = params.depth, "research");
+        info!(query = %query, depth, "research");
 
-        let client = self.search_client(params.provider).await?;
+        let client = self.search_client(search.provider).await?;
         *selected = Some(client.provider());
-        let report = match client.lookup(&query, params.lang).await {
+        let report = match client.lookup(&query, search.lang).await {
             Ok(results) => {
                 results
-                    .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
+                    .fetch_pages(&self.fetcher, depth, FETCH_TIMEOUT)
                     .await
             }
             Err(e) if e.retryable() => {

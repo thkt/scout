@@ -748,3 +748,17 @@ exercise both. The fixtures assume the supplied Slack responses.
 
 Across the four changes since ef2d331, production Rust fell from 7,174 to
 7,157 lines. All tracked files grew from 33,322 to 33,541 lines.
+
+### Search and research argument parsing
+
+| Input | Search | Research |
+| --- | --- | --- |
+| Positional query | Search query help | Research query help |
+| Language and provider | Shared value parsers, defaults and flags | Same |
+| Depth | Unknown argument | Validated research-only option |
+| Examples | Search command examples | Research command examples |
+
+Build the all-feature scout executable at each revision with the same basename,
+then run `sh verification/compare_cli.sh OLD/scout NEW/scout`. The script
+compares stdout, stderr and exit status for 33 offline help and error cases.
+Provider selection and successful execution are covered by the tools tests.

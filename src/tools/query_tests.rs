@@ -157,10 +157,12 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         expect_auto_search(&server, query, response, attempts).await;
         let result = scout
             .run(Command::Research(ResearchParams {
-                provider: None,
-                query: Some(query.into()),
                 depth,
-                lang: Lang::Auto,
+                search: SearchParams {
+                    provider: None,
+                    query: Some(query.into()),
+                    lang: Lang::Auto,
+                },
             }))
             .await;
         server.verify().await;
@@ -381,10 +383,12 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
 
     let report = scout
         .run(Command::Research(ResearchParams {
-            provider: None,
-            query: Some("docs".into()),
             depth: 1,
-            lang: Lang::Auto,
+            search: SearchParams {
+                provider: None,
+                query: Some("docs".into()),
+                lang: Lang::Auto,
+            },
         }))
         .await
         .unwrap();

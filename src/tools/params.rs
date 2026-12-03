@@ -11,6 +11,18 @@ pub(super) const FILE_PATH: &str = "FILE_PATH";
 #[cfg_attr(test, derive(Debug))]
 pub(crate) enum Command {
     /// Search the web using Parallel fast or Brave
+    #[command(after_help = "\
+Examples:
+  scout search \"Rust async patterns\"
+  scout search \"状態管理\" --lang ja
+  echo \"Rust async patterns\" | scout search
+  scout search -
+  scout search \"Rust async patterns\" --provider brave
+
+Environment:
+  PARALLEL_API_KEY      Preferred for search (fast mode).
+  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
+  macOS also reads the Keychain item named after each key.")]
     Search(SearchParams),
     /// Fetch a web page and convert it to clean Markdown
     Fetch(FetchParams),
@@ -26,18 +38,6 @@ pub(crate) enum Command {
 
 #[derive(Args)]
 #[cfg_attr(test, derive(Debug))]
-#[command(after_help = "\
-Examples:
-  scout search \"Rust async patterns\"
-  scout search \"状態管理\" --lang ja
-  echo \"Rust async patterns\" | scout search
-  scout search -
-  scout search \"Rust async patterns\" --provider brave
-
-Environment:
-  PARALLEL_API_KEY      Preferred for search (fast mode).
-  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
-  macOS also reads the Keychain item named after each key.")]
 pub(crate) struct SearchParams {
     /// Search query
     #[arg(value_name = QUERY)]
@@ -107,19 +107,13 @@ Environment:
   PARALLEL_API_KEY      Preferred for search (fast mode).
   BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
   macOS also reads the Keychain item named after each key.")]
+#[command(mut_arg("query", |arg| arg.help("Research query")))]
 pub(crate) struct ResearchParams {
-    /// Research query
-    #[arg(value_name = QUERY)]
-    pub(super) query: Option<String>,
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
     pub(super) depth: u8,
-    /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
-    #[arg(long, value_enum)]
-    pub(super) provider: Option<Provider>,
-    /// Search language
-    #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
-    pub(super) lang: Lang,
+    #[command(flatten)]
+    pub(super) search: SearchParams,
 }
 
 #[derive(Args)]

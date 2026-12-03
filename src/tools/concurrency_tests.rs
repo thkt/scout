@@ -156,10 +156,12 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .build();
     let result = scout
         .run(Command::Research(ResearchParams {
-            provider: None,
-            query: Some("Primary sources".into()),
             depth: 4,
-            lang: Lang::En,
+            search: SearchParams {
+                provider: None,
+                query: Some("Primary sources".into()),
+                lang: Lang::En,
+            },
         }))
         .await
         .unwrap();
@@ -252,10 +254,12 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         .with_dns(Arc::new(PageLookups(started)))
         .build();
     let research = scout.run(Command::Research(ResearchParams {
-        provider: None,
-        query: Some("capacity".into()),
         depth: 6,
-        lang: Lang::Auto,
+        search: SearchParams {
+            provider: None,
+            query: Some("capacity".into()),
+            lang: Lang::Auto,
+        },
     }));
     let releases = async {
         let mut pending = Vec::new();
