@@ -1070,3 +1070,22 @@ that the stored opener agrees with the previous marker and separate start
 variable for any sequence of classified lines. The Rust regression covers
 LF, CR, CRLF, multibyte text, indentation and a too-short closer. The theorem
 assumes the existing opening and closing predicates.
+
+### Address classification in fetch
+
+| Address input | Decision |
+| --- | --- |
+| Native IPv4 | Apply the IPv4 predicate |
+| IPv6 link-local or unique-local | Block |
+| Other IPv6 with a recognized IPv4 representation | Apply the same IPv4 predicate to the extracted address |
+| Remaining IPv6 | Allow at this decision point |
+
+`kani verification/ip_policy.rs` runs the production classifier against the
+previous IPv4 and IPv6 decisions using unconstrained 4-byte and 16-byte
+inputs. This verifies the removal of the recursive call and the separate
+unspecified/loopback cases covered by IPv4 conversion. The equivalence is
+about address values under Kani's Rust standard library. Host parsing, DNS,
+proxy behavior and the suitability of the policy itself are outside it.
+
+Since 78b28d2, production Rust fell from 7,114 to 7,100 lines. All tracked
+files grew from 34,242 to 34,420 lines, including proofs and tests.

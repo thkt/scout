@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,9 @@ use tokio::time::timeout;
 use tracing::warn;
 
 use super::FetchError;
+use ip::is_private_ip;
+
+mod ip;
 
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -195,50 +198,6 @@ fn is_blocked_host(parsed: &url::Url) -> bool {
         }
         None => true,
     }
-}
-
-fn is_cgn(v4: Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
-}
-
-fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.octets()[0] == 0
-                || v4.is_broadcast()
-                || is_cgn(v4)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unicast_link_local()
-                || v6.is_unique_local()
-                || v6
-                    .to_ipv4()
-                    .or_else(|| ipv4_behind_nat64_or_6to4(v6))
-                    .is_some_and(|v4| is_private_ip(IpAddr::V4(v4)))
-        }
-    }
-}
-
-// source: https://www.rfc-editor.org/rfc/rfc6052#section-2.1
-// source: https://www.rfc-editor.org/rfc/rfc8215#section-1
-// source: https://www.rfc-editor.org/rfc/rfc3056#section-2
-fn ipv4_behind_nat64_or_6to4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    let segments = v6.segments();
-    let (high, low) = match segments {
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x64, 0xff9b, 1, _, _, _, high, low] => {
-            (high, low)
-        }
-        [0x2002, high, low, ..] => (high, low),
-        _ => return None,
-    };
-    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
 }
 
 const PORT_REQWEST_REPLACES: u16 = 0;
