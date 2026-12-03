@@ -210,30 +210,6 @@ struct ChannelInfo {
     name: Option<String>,
 }
 
-impl SlackClient {
-    async fn resolve_channel(&self, id: &str) -> (String, bool) {
-        match self
-            .api_get_once::<ChannelBody>("conversations.info", &[("channel", id)])
-            .await
-        {
-            Ok(b) => (
-                b.channel
-                    .and_then(|c| c.name)
-                    .map(|n| format!("#{n}"))
-                    .unwrap_or_else(|| {
-                        warn!(channel_id = %id, "channel name missing in response, using raw ID");
-                        id.to_owned()
-                    }),
-                false,
-            ),
-            Err(e) => {
-                warn!(channel_id = %id, error = %e, "channel resolution failed, using raw ID");
-                (id.to_owned(), true)
-            }
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct UserBody {
     user: Option<UserDetail>,
@@ -250,30 +226,46 @@ struct Profile {
     display_name: Option<String>,
 }
 
+enum NameLookup {
+    Channel,
+    User,
+}
+
 impl SlackClient {
-    async fn fetch_user_name(&self, id: &str) -> (String, bool) {
-        match self
-            .api_get_once::<UserBody>("users.info", &[("user", id)])
-            .await
-        {
-            Ok(b) => (
-                b.user
-                    .and_then(|u| {
+    async fn resolve_name(&self, lookup: NameLookup, id: &str) -> (String, bool) {
+        let result = match lookup {
+            NameLookup::Channel => self
+                .api_get_once::<ChannelBody>("conversations.info", &[("channel", id)])
+                .await
+                .map(|b| b.channel.and_then(|c| c.name).map(|n| format!("#{n}"))),
+            NameLookup::User => self
+                .api_get_once::<UserBody>("users.info", &[("user", id)])
+                .await
+                .map(|b| {
+                    b.user.and_then(|u| {
                         u.profile
                             .and_then(|p| p.display_name.filter(|n| !n.is_empty()))
                             .or(u.real_name)
                     })
-                    .unwrap_or_else(|| {
-                        warn!(user_id = %id, "user name missing in response, using raw ID");
-                        id.to_owned()
-                    }),
-                false,
-            ),
-            Err(e) => {
-                warn!(user_id = %id, error = %e, "user resolution failed, using raw ID");
-                (id.to_owned(), true)
+                }),
+        };
+        let failed = result.is_err();
+        match (lookup, result) {
+            (_, Ok(Some(name))) => return (name, false),
+            (NameLookup::Channel, Ok(None)) => {
+                warn!(channel_id = %id, "channel name missing in response, using raw ID")
+            }
+            (NameLookup::User, Ok(None)) => {
+                warn!(user_id = %id, "user name missing in response, using raw ID")
+            }
+            (NameLookup::Channel, Err(e)) => {
+                warn!(channel_id = %id, error = %e, "channel resolution failed, using raw ID")
+            }
+            (NameLookup::User, Err(e)) => {
+                warn!(user_id = %id, error = %e, "user resolution failed, using raw ID")
             }
         }
+        (id.to_owned(), failed)
     }
 }
 
@@ -421,7 +413,7 @@ impl SlackClient {
 
         let mut user_lookup_failed = false;
         let users = stream::iter(user_ids)
-            .map(|id| async move { (id, self.fetch_user_name(id).await) })
+            .map(|id| async move { (id, self.resolve_name(NameLookup::User, id).await) })
             .buffer_unordered(SLACK_USERS_CONCURRENCY)
             .map(|(id, (name, failed))| {
                 user_lookup_failed |= failed;
@@ -448,7 +440,9 @@ impl SlackClient {
     ) -> Result<SlackFetchOutcome, SlackError> {
         let (thread, (channel_name, channel_failed)) =
             tokio::try_join!(self.resolve_thread(slack_url), async {
-                Ok(self.resolve_channel(&slack_url.channel).await)
+                Ok(self
+                    .resolve_name(NameLookup::Channel, &slack_url.channel)
+                    .await)
             },)?;
         let output = format_slack_output(slack_url, &channel_name, &thread.target, &thread.replies);
         info!(

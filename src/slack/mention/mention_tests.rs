@@ -62,6 +62,7 @@ fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
             "cc @Alice",
         ),
         (None, "cc <@U123|alice>", "cc @alice"),
+        (Some(("U123", "U123")), "cc <@U123|alice>", "cc @U123"),
         (None, "> <@U|a|b> <@open", "> @a|b <@open"),
         (None, "<@bad<@U> <@V>", "<@bad<@U> @V"),
         (None, "x <@U123|>", "x @U123"),

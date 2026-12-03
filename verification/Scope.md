@@ -729,3 +729,22 @@ the next hop. [DNS tests](../src/fetch/ssrf/dns_tests.rs) compare requests
 built from string and URL inputs and check reuse of the serialization's
 allocation for three canonicalization cases. These checks cover the request
 builder and output, without making a claim about DNS or remote servers.
+
+### Slack name lookup outcomes
+
+| Response after one request | Channel result | User result | Mark lookup failed |
+| --- | --- | --- | --- |
+| Name available | Prefix the name with `#`, including an empty name | Prefer nonempty display name, then real name (which may be empty) | No |
+| Successful response without a name | Raw channel ID | Raw user ID | No |
+| HTTP, API or decode error | Raw channel ID | Raw user ID | Yes |
+
+Each endpoint decodes its own response type. They share the final name,
+fallback and failure decision. The [loopback tests](../src/slack/client/http_tests.rs)
+exercise missing and empty names and a 500 response with exactly one request.
+Dropping raw-ID entries from the user cache would change the output for
+`<@U123|alice>`: an absent entry renders `@alice`, and a cached fallback
+renders `@U123`. The [mention tests](../src/slack/mention/mention_tests.rs)
+exercise both. The fixtures assume the supplied Slack responses.
+
+Across the four changes since ef2d331, production Rust fell from 7,174 to
+7,157 lines. All tracked files grew from 33,322 to 33,541 lines.

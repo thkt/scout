@@ -177,7 +177,7 @@ async fn channel_info_without_a_name_warns_and_falls_back_to_the_channel_id() {
     .await;
 
     let client = client_at(&server);
-    let (name, failed) = client.resolve_channel("C123").await;
+    let (name, failed) = client.resolve_name(NameLookup::Channel, "C123").await;
     assert_eq!(name, "C123", "falls back to the raw channel ID");
     assert!(
         !failed,
@@ -204,7 +204,7 @@ async fn user_info_without_a_user_warns_and_falls_back_to_the_user_id() {
     .await;
 
     let client = client_at(&server);
-    let (name, failed) = client.fetch_user_name("U123").await;
+    let (name, failed) = client.resolve_name(NameLookup::User, "U123").await;
     assert_eq!(name, "U123", "falls back to the raw user ID");
     assert!(
         !failed,
@@ -215,6 +215,54 @@ async fn user_info_without_a_user_warns_and_falls_back_to_the_user_id() {
         "expected a warn for the null user name"
     );
     assert!(logs_contain("WARN"));
+}
+
+#[tokio::test]
+async fn present_empty_names_keep_their_endpoint_specific_meaning() {
+    let Some(server) = try_spawn_mock_server("slack::empty_names").await else {
+        return;
+    };
+    let client = client_at(&server);
+    for (lookup, endpoint, body, expected) in [
+        (
+            NameLookup::Channel,
+            "/conversations.info",
+            json!({"channel":{"name":""}}),
+            "#",
+        ),
+        (
+            NameLookup::User,
+            "/users.info",
+            json!({"user":{"profile":{"display_name":""},"real_name":"Full"}}),
+            "Full",
+        ),
+        (
+            NameLookup::User,
+            "/users.info",
+            json!({"user":{"real_name":""}}),
+            "",
+        ),
+        (
+            NameLookup::User,
+            "/users.info",
+            json!({"user":{"profile":{"display_name":"Nick"},"real_name":"Full"}}),
+            "Nick",
+        ),
+    ] {
+        server.reset().await;
+        let mut payload = body;
+        payload["ok"] = true.into();
+        mount_get(
+            &server,
+            endpoint,
+            ResponseTemplate::new(200).set_body_json(payload),
+        )
+        .await;
+        assert_eq!(
+            client.resolve_name(lookup, "id").await,
+            (expected.to_owned(), false)
+        );
+    }
 }
 
 #[tokio::test]
@@ -809,9 +857,14 @@ async fn slack_request_timeout_maps_to_exit_code_124() {
 
 #[tokio::test(start_paused = true)]
 async fn optional_name_lookups_do_not_retry_a_500() {
-    for (endpoint, param, id) in [
-        ("/users.info", "user", "U123"),
-        ("/conversations.info", "channel", "C123"),
+    for (lookup, endpoint, param, id) in [
+        (NameLookup::User, "/users.info", "user", "U123"),
+        (
+            NameLookup::Channel,
+            "/conversations.info",
+            "channel",
+            "C123",
+        ),
     ] {
         let Some(server) = try_spawn_mock_server("slack::http_name_lookup_500").await else {
             return;
@@ -824,11 +877,7 @@ async fn optional_name_lookups_do_not_retry_a_500() {
             .mount(&server)
             .await;
         let client = client_at(&server);
-        let (name, failed) = if param == "user" {
-            client.fetch_user_name(id).await
-        } else {
-            client.resolve_channel(id).await
-        };
+        let (name, failed) = client.resolve_name(lookup, id).await;
         assert_eq!(name, id, "{endpoint} must fall back to the raw ID");
         assert!(failed, "{endpoint} must report the 500 as a failed lookup");
     }
