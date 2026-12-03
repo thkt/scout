@@ -598,3 +598,21 @@ width from its starting candidate up to that gap is present. It assumes
 sorted input. The [Rust test](../src/fetch/converter/html/tests.rs) compares
 1,000 rendered strings against direct membership and maximum rules,
 including delimiter padding, duplicate widths, and empty runs.
+
+### Slack reply formatting
+
+| Part | Emitted bytes |
+| --- | --- |
+| Author | Reply separator, then the escaped label |
+| Timestamp | Space and parenthesized escaped label only if nonempty |
+| Body | Colon and newline, then the finished body |
+
+The renderer appends each part directly to the report. The
+[reply tests](../src/slack/format/format_tests.rs) check exact bytes with
+empty bodies, optional timestamps, line breaks and escaped markers. Other
+fixtures parse the final Markdown to check where a message's code block
+ends and the next reply begins. Slack API availability is outside the test.
+
+Across these four changes, production Rust declined from 7,203 to 7,194
+lines. All tracked files increased from 33,007 to 33,177 lines, including
+the new proof, regression cases and contract tables.

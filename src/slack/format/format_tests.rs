@@ -364,3 +364,18 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
         }
     }
 }
+
+#[test]
+fn reply_separators_and_optional_timestamp_are_byte_exact() {
+    let url = permalink();
+    let first = message("parent", "first", "1");
+    let replies = [
+        message("名\r---", "", ""),
+        message("two", "last\n", "2\n...`~"),
+    ];
+    let out = format_slack_output(&url, "#general", &first, &replies);
+    assert_eq!(
+        out.split_once("---\n\n").unwrap().1,
+        "first\n\n---\n\n名 ***:\n\n\n---\n\ntwo (2 ...\\`\\~):\nlast\n"
+    );
+}

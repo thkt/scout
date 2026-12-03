@@ -67,17 +67,15 @@ pub(in crate::slack) fn format_slack_output(
     out.push_str(&finish_message(&first.text));
 
     for msg in replies {
-        let ts_suffix = if msg.ts.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", reply_label(&msg.ts))
-        };
-        out.push_str(&format!(
-            "\n\n---\n\n{}{}:\n{}",
-            reply_label(&msg.author),
-            ts_suffix,
-            finish_message(&msg.text)
-        ));
+        out.push_str("\n\n---\n\n");
+        push_reply_label(&mut out, &msg.author);
+        if !msg.ts.is_empty() {
+            out.push_str(" (");
+            push_reply_label(&mut out, &msg.ts);
+            out.push(')');
+        }
+        out.push_str(":\n");
+        out.push_str(&finish_message(&msg.text));
     }
 
     if !out.ends_with('\n') {
@@ -96,8 +94,7 @@ fn finish_message(text: &str) -> String {
     out
 }
 
-fn reply_label(text: &str) -> String {
-    let mut out = String::new();
+fn push_reply_label(out: &mut String, text: &str) {
     for c in neutralize_yaml_markers(text).chars() {
         match c {
             '\n' | '\r' => out.push(' '),
@@ -108,7 +105,6 @@ fn reply_label(text: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
 pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<String> {
