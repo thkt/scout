@@ -2348,3 +2348,17 @@ bytes, including empty names, entities, newlines and Unicode, in
 fixtures exercise author placement, the draft flag and encoding labels.
 The theorem assumes the existing escaping function and makes no allocator
 or runtime performance claim.
+
+### HTML list framing trial
+
+| List | Empty output before parent normalization | Nonempty outer padding |
+| --- | --- | --- |
+| Direct child of li | Two line feeds | One line feed at either end |
+| Other | Empty | Two line feeds at either end |
+
+A single-buffer prototype delayed each item's trailing separator until
+the next item. The 26 HTML renderer tests passed, including loose and nested
+lists. This saved a final list copy but kept the same 6,923 production lines
+and required separate initial buffer, separator and padding states. Expressing
+the empty-list rule as an explicit pair of output strings added one line.
+The existing formatter was retained.
