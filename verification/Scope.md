@@ -2180,3 +2180,5 @@ The boundary tests use Rust writers and the existing executable fixtures.
 The Lean theorem `stdout_framing_idempotent` covers every byte list after
 all writes succeed. Applying the framing again yields the same bytes.
 Partial writes and OS errors are exercised by the Rust tests above.
+
+This checkpoint has 6,973 production Rust lines and 36,823 tracked lines.
