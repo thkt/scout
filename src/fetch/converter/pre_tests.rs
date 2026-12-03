@@ -137,3 +137,22 @@ fn adjacent_block_children_boundary_keeps_newlines_capped_at_two() {
          got {newline_run}:\n{markdown}"
     );
 }
+
+#[test]
+fn fence_width_alone_does_not_validate_an_html_language_class() {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    for (language, opens_block) in [("rs", true), ("r`s", false)] {
+        let input = format!(r#"<pre><code class="language-{language}">x</code></pre>"#);
+        let converted = convert(&article(&input));
+        let body = converted.markdown().strip_prefix("---\n---\n\n").unwrap();
+        assert_eq!(body, format!("```{language}\nx\n```"));
+        assert_eq!(
+            matches!(
+                Parser::new(body).next(),
+                Some(Event::Start(Tag::CodeBlock(_)))
+            ),
+            opens_block
+        );
+    }
+}

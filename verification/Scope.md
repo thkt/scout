@@ -2289,3 +2289,11 @@ passed the three-language loopback comparison with a quote, backslash, tab
 and multibyte characters in the query. We kept the existing request builder.
 The retry test independently observes identical bytes on consecutive sends.
 These checks cover the generated body, not the service's interpretation.
+
+A fence wider than every backtick run in the body is sufficient to avoid
+matching a body run. It does not guarantee that an HTML language class
+produces a valid Markdown opener. The converter preserves a backtick in
+the class suffix; pulldown-cmark treats the first line as a paragraph.
+`cargo test fence_width_alone_does_not_validate_an_html_language_class`
+compares this case with a plain language suffix through both parsers.
+The file formatter gets its suffix from a fixed extension mapping.
