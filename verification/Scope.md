@@ -2070,3 +2070,26 @@ The existing whitespace-only and comment-split fixtures exercise the
 distinction from dom_query's nonblank-only text predicate.
 
 At this checkpoint production Rust is 6,988 lines and tracked files contain 36,600 lines.
+
+### Copying gaps between YAML marker edits
+
+| Selected line | Source bytes replaced by three asterisks |
+| --- | --- |
+| Three marker bytes followed only by spaces or tabs | Entire line, excluding its terminator |
+| Marker followed by horizontal whitespace and content | First three bytes only |
+| Unselected line or any other prefix | None |
+
+The fence callback still observes every chunk at its original byte offset.
+Only a selected marker flushes the preceding source slice. The final copy
+preserves the remaining bytes, including CR, LF and CRLF. The writer reserves
+the source length once. With no matches it now appends one slice for the body.
+`marker_edits_copy_original_gaps_and_visit_every_chunk` compares the output
+and callback sequence on 192 pairs and endings. It covers UTF-8, horizontal
+padding, retained content and a protected second line. The existing
+`dangling_fence_changes_a_marker_in_an_earlier_closed_block` covers the
+second pass triggered by a late opener. These are finite Rust cases.
+
+A prototype also returned borrowed bodies to report and Slack callers on
+no change. It passed the 24 existing YAML-related tests but added ten
+production lines across the ownership boundaries. The retained gap writer
+uses the existing owned return and reduces production by two lines.

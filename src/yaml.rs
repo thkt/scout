@@ -8,32 +8,36 @@ pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
     rewrite_markers(body, |_, _| true)
 }
 
-fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
     // For CRLF the LF chunk has an empty line. It cannot open or close a fence.
     let mut offset = 0;
     body.split_inclusive(['\r', '\n']).map(move |chunk| {
-        let (line, ending) = chunk.split_at(chunk.trim_end_matches(['\r', '\n']).len());
-        let parts = (offset, line, ending);
+        let start = offset;
         offset += chunk.len();
-        parts
+        (start, chunk.trim_end_matches(['\r', '\n']))
     })
 }
 
 fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
-    for (offset, line, ending) in marker_lines(body) {
-        if rewrite(offset, line)
-            && let Some(rest) = yaml_marker_rest(line)
-        {
-            out.push_str("***");
-            if !rest.trim_matches([' ', '\t']).is_empty() {
-                out.push_str(rest);
-            }
-        } else {
-            out.push_str(line);
+    let mut copied = 0;
+    for (offset, line) in marker_lines(body) {
+        if !rewrite(offset, line) {
+            continue;
         }
-        out.push_str(ending);
+        let suffix = line
+            .strip_prefix("---")
+            .or_else(|| line.strip_prefix("..."));
+        let width = match suffix {
+            Some(rest) if rest.trim_start_matches([' ', '\t']).is_empty() => line.len(),
+            Some(rest) if rest.starts_with([' ', '\t']) => 3,
+            _ => continue,
+        };
+        out.push_str(&body[copied..offset]);
+        out.push_str("***");
+        copied = offset + width;
     }
+    out.push_str(&body[copied..]);
     out
 }
 
@@ -48,7 +52,7 @@ pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
 
 fn conservative_dangling_start(body: &str) -> Option<usize> {
     let mut fence = None;
-    for (offset, line, _) in marker_lines(body) {
+    for (offset, line) in marker_lines(body) {
         track_fence(&mut fence, offset, line);
     }
     fence.map(|(start, _, _)| start)
@@ -95,13 +99,6 @@ pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Co
         truncated.replace_range(start.., &suffix);
     }
     Cow::Owned(truncated)
-}
-
-fn yaml_marker_rest(line: &str) -> Option<&str> {
-    let token = line
-        .strip_prefix("---")
-        .or_else(|| line.strip_prefix("..."))?;
-    (token.is_empty() || token.starts_with([' ', '\t'])).then_some(token)
 }
 
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
@@ -157,6 +154,41 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn marker_edits_copy_original_gaps_and_visit_every_chunk() {
+        let lines = [
+            ("猫", "猫"),
+            ("---", "***"),
+            ("... \t", "***"),
+            ("---  犬\t", "***  犬\t"),
+            ("...\t猫", "***\t猫"),
+            ("---犬", "---犬"),
+            ("...\u{a0}", "...\u{a0}"),
+            ("", ""),
+        ];
+        for (first, replacement) in lines {
+            for (last, _) in lines {
+                for ending in ["\n", "\r", "\r\n"] {
+                    let body = format!("{first}{ending}{last}");
+                    let mut visited = Vec::new();
+                    let out = rewrite_markers(&body, |offset, line| {
+                        visited.push((offset, line.to_owned()));
+                        offset == 0
+                    });
+                    assert_eq!(out, format!("{replacement}{ending}{last}"));
+                    let mut expected = vec![(0, first.to_owned())];
+                    if ending == "\r\n" {
+                        expected.push((first.len() + 1, String::new()));
+                    }
+                    if !last.is_empty() {
+                        expected.push((first.len() + ending.len(), last.to_owned()));
+                    }
+                    assert_eq!(visited, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn open_fence_location_is_the_line_start_in_original_bytes() {
