@@ -72,3 +72,48 @@ theorem read_escaped (inlineText : Bool) (xs : List (UInt8 × Bool)) :
       simp [escaped, h, readEscapes, single, ih]
 
 end Scout.Markdown
+
+namespace Scout.Markdown.Events
+
+inductive Event where
+  | openBlock | openFence | endBlock | endHeading | hardBreak | text
+  deriving DecidableEq
+
+inductive Action where
+  | inspectFence | shiftHeading
+  deriving DecidableEq
+
+-- The original consumers incremented depth on entry and decremented it on
+-- exit. A hard break anywhere inside a root heading vetoes its rewrite.
+def original (depth : Nat) (hard : Bool) : List Event → List Action
+  | [] => []
+  | .openBlock :: xs => original (depth+1) (depth != 0 && hard) xs
+  | .openFence :: xs =>
+    (if depth = 0 then [.inspectFence] else []) ++ original (depth+1) (depth != 0 && hard) xs
+  | .endBlock :: xs => original (depth-1) hard xs
+  | .endHeading :: xs =>
+    (if depth-1 = 0 ∧ !hard then [.shiftHeading] else []) ++ original (depth-1) hard xs
+  | .hardBreak :: xs => original depth true xs
+  | .text :: xs => original depth hard xs
+
+def opens (e : Event) := decide (e = .openBlock) || decide (e = .openFence)
+def closes (e : Event) := decide (e = .endBlock) || decide (e = .endHeading)
+
+def shared (depth : Nat) (hard : Bool) : List Event → List Action
+  | [] => []
+  | e :: xs =>
+    let parent := depth - (closes e).toNat
+    let actions := if parent = 0 ∧ e = .openFence then [.inspectFence]
+                   else if parent = 0 ∧ e = .endHeading ∧ !hard then [.shiftHeading]
+                   else []
+    let nextHard := if opens e && parent == 0 then false else decide (e = .hardBreak) || hard
+    actions ++ shared (parent + (opens e).toNat) nextHard xs
+
+theorem same_actions (xs : List Event) (depth : Nat) (hard : Bool) :
+    shared depth hard xs = original depth hard xs := by
+  induction xs generalizing depth hard with
+  | nil => rfl
+  | cons e xs ih =>
+    cases e <;> cases depth <;> cases hard <;> simp [shared, original, opens, closes, ih]
+
+end Scout.Markdown.Events

@@ -98,6 +98,20 @@ pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool
     }
 }
 
+fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
+    let mut depth = 0;
+    parser.into_offset_iter().map(move |(event, range)| {
+        if matches!(event, Event::End(_)) {
+            depth -= 1;
+        }
+        let parent_depth = depth;
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
+        (parent_depth, event, range)
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct ReportFences {
     closing_tabs: Vec<Range<usize>>,
@@ -117,35 +131,32 @@ impl ReportFences {
     pub(crate) fn observe(body: &str) -> Self {
         let parsed = report_parser_input(body);
         let mut fences = Self::default();
-        let mut depth = 0;
-        for (event, range) in Parser::new(&parsed).into_offset_iter() {
-            match event {
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
-                    depth += 1;
-                    let block = &parsed[range.clone()];
-                    let Some((marker, width)) = fence_marker(block) else {
-                        break;
-                    };
-                    let closing_line = block
-                        .split_once('\n')
-                        .and_then(|(_, rest)| rest.lines().last())
-                        .filter(|line| closes_fence(line, (marker, width)));
-                    let Some(line) = closing_line else {
-                        let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                        fences.dangling = Some((start, marker, width));
-                        break;
-                    };
-                    let end = range.end
-                        - usize::from(block.ends_with('\n'))
-                        - usize::from(block.ends_with("\r\n"));
-                    let close = end - line.len()..end;
-                    if body[close.clone()].contains('\t') {
-                        fences.closing_tabs.push(close);
-                    }
+        for (depth, event, range) in events_with_depth(Parser::new(&parsed)) {
+            if depth == 0
+                && matches!(
+                    event,
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                )
+            {
+                let block = &parsed[range.clone()];
+                let Some((marker, width)) = fence_marker(block) else {
+                    break;
+                };
+                let closing_line = block
+                    .split_once('\n')
+                    .and_then(|(_, rest)| rest.lines().last())
+                    .filter(|line| closes_fence(line, (marker, width)));
+                let Some(line) = closing_line else {
+                    let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
+                    fences.dangling = Some((start, marker, width));
+                    break;
+                };
+                let close = parsed
+                    .substr_range(line)
+                    .expect("closing line belongs to parser input");
+                if body[close].contains('\t') {
+                    fences.closing_tabs.push(close.into());
                 }
-                Event::Start(_) => depth += 1,
-                Event::End(_) => depth -= 1,
-                _ => {}
             }
         }
         fences
@@ -215,42 +226,26 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
     }
     let parsed = report_parser_input(markdown);
     let mut lines = parsed.split_inclusive('\n');
-    let mut body_start = 0;
-    if let Some(first) = lines.next()
-        && first.trim_end_matches(['\r', '\n']) == "---"
+    let marker = |line: &str| line.trim_end_matches(['\r', '\n']) == "---";
+    let body_start = if lines.next().is_some_and(marker)
+        && let Some(close) = lines.find(|line| marker(line))
     {
-        let mut offset = first.len();
-        for line in lines {
-            offset += line.len();
-            if line.trim_end_matches(['\r', '\n']) == "---" {
-                body_start = offset;
-                break;
-            }
-        }
-    }
+        parsed
+            .substr_range(close)
+            .expect("line belongs to parser input")
+            .end
+    } else {
+        0
+    };
     let mut out = String::with_capacity(markdown.len());
     let mut copied = 0;
-    let mut depth = 0;
     let mut hard_break = false;
-    for (event, range) in
-        Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES).into_offset_iter()
-    {
+    let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
+    for (depth, event, range) in events_with_depth(parser) {
         match event {
-            Event::Start(_) => {
-                if depth == 0 {
-                    hard_break = false;
-                }
-                depth += 1;
-            }
+            Event::Start(_) if depth == 0 => hard_break = false,
             Event::HardBreak => hard_break = true,
-            Event::End(end_tag) => {
-                depth -= 1;
-                let TagEnd::Heading(level) = end_tag else {
-                    continue;
-                };
-                if depth != 0 || hard_break {
-                    continue;
-                }
+            Event::End(TagEnd::Heading(level)) if depth == 0 && !hard_break => {
                 let start = body_start + range.start;
                 let end = body_start + range.end;
                 let heading = parsed[start..end].trim_end_matches(['\r', '\n']);
@@ -386,6 +381,13 @@ mod tests {
                 "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n### Heading",
             ),
             ("---\n\n# Heading", 2, "---\n\n### Heading"),
+            ("---\r\n# 猫\r\n---", 2, "---\r\n# 猫\r\n---"),
+            ("---\r# 猫\r---\r# H", 1, "---\r# 猫\r---\r## H"),
+            (
+                "> # inner\n\na  \nb\n---\n\n# root",
+                1,
+                "> # inner\n\na  \nb\n---\n\n## root",
+            ),
             (
                 "##### H5\n###### H6\n# H1",
                 2,

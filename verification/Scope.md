@@ -249,3 +249,23 @@ covered by Rust tests. A differential run compared both the collected IDs
 and the rendered bytes against fa3e327 on all 597,871 sequences of up to six
 fragments from `<`, `@`, `<@`, `>`, `|`, `U`, space, `猫`, and `λ`.
 Together with the CLI error formatter change, this leaves 7,359 production Rust lines and 32,462 tracked lines.
+
+### Markdown block depth
+
+Both fence inspection and heading rewriting consume parser events with their
+parent depth. A top-level block has parent depth zero on both entry and exit.
+
+| Event | Parent depth reported | Next depth | Consumer action |
+| --- | --- | --- | --- |
+| Start | Current | Current + 1 | At root, reset the hard-break flag and inspect a fenced block |
+| Hard break | Current | Current | Set the flag, including inside nested inline markup |
+| End | Current − 1 | Current − 1 | Shift a root heading only when the flag is clear |
+
+[Markdown.lean](Markdown.lean) proves `same_actions` for arbitrary finite
+event sequences in the model. The Rust depth subtraction relies on the
+parser emitting matched starts and ends. The model takes the event stream
+as input. A direct comparison with e3166ec on 14,641 four-fragment documents
+checked dangling fences, closing tabs and the exact output at heading shifts
+of one and usize::MAX. Fixtures cover a closing frontmatter marker at EOF,
+lone CR, and a hard break before the next root heading.
+This step leaves 7,353 production Rust lines and 32,529 tracked lines.
