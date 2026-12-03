@@ -14,7 +14,7 @@ use crate::clock::Clock;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 
 pub(crate) use encoding::{EncodingHint, decode_content};
 use helpers::encode_path;
@@ -38,17 +38,11 @@ pub(crate) struct GitHubClient {
     http: Client,
     token: Option<Redacted>,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl GitHubClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        max_retries: u32,
-        token: Option<Redacted>,
-        clock: Clock,
-    ) -> Self {
+    pub(crate) fn from_secret(http: Client, token: Option<Redacted>, retry: RetryPolicy) -> Self {
         if token.is_some() {
             debug!("GitHub token configured");
         } else {
@@ -60,14 +54,14 @@ impl GitHubClient {
             http,
             token,
             base_url: api_base(),
-            max_retries,
-            clock,
+            retry,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
-        Self::from_secret(http, DEFAULT_MAX_RETRIES, None, clock).at_base_url(base_url)
+        Self::from_secret(http, None, RetryPolicy::new(DEFAULT_MAX_RETRIES, clock))
+            .at_base_url(base_url)
     }
 
     #[cfg(test)]
@@ -89,7 +83,7 @@ impl GitHubClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
-        retry_with_rate_limit(|| self.get_json_once(path), self.max_retries).await
+        self.retry.run(|| self.get_json_once(path)).await
     }
 
     async fn get_json_once<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
@@ -110,11 +104,11 @@ impl GitHubClient {
         }
         if status == 403 || status == 429 {
             let headers = response.headers();
-            let retry_after = parse_retry_after(headers, self.clock);
+            let retry_after = parse_retry_after(headers, self.retry.clock);
             let quota_exhausted = header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0;
             if status == 429 || retry_after.is_some() || quota_exhausted {
                 let retry_after =
-                    retry_after.or_else(|| secs_until_ratelimit_reset(headers, self.clock));
+                    retry_after.or_else(|| secs_until_ratelimit_reset(headers, self.retry.clock));
                 if status == 429 {
                     warn!(retry_after_secs = retry_after, "GitHub API rate limited");
                 } else {

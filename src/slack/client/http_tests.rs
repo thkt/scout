@@ -58,7 +58,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
         return;
     };
     let mut client = client_at(&server);
-    client.max_retries = 1;
+    client.retry.max_retries = 1;
     for (status, hint, expected_delay, attempts) in [
         (429, None, None, 2),
         (429, Some("30"), Some(30), 2),
@@ -99,7 +99,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
         return;
     };
     let mut client = client_at(&server);
-    client.max_retries = 1;
+    client.retry.max_retries = 1;
     let missing = r#"{"ok":false,"error":"channel_not_found"}"#;
     let gateway = "<html><body>502 Bad Gateway</body></html>";
     for (status, body, expected_kind, attempts) in [

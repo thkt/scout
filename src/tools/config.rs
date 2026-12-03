@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use tracing::info;
 
-use crate::retry::DEFAULT_MAX_RETRIES;
+use crate::clock::Clock;
+use crate::retry::{DEFAULT_MAX_RETRIES, RetryPolicy};
 
 use super::errors::ScoutError;
 
@@ -25,7 +26,7 @@ pub(super) struct RuntimeConfig {
     pub(super) research_timeout: Duration,
     pub(super) slack_timeout: Duration,
     pub(super) github_timeout: Duration,
-    pub(super) max_retries: u32,
+    pub(super) retry: RetryPolicy,
 }
 
 impl RuntimeConfig {
@@ -55,7 +56,7 @@ impl RuntimeConfig {
             research_timeout: timeout(RESEARCH_TIMEOUT)?,
             slack_timeout: timeout(SLACK_TIMEOUT)?,
             github_timeout: timeout(GITHUB_TIMEOUT)?,
-            max_retries: parse_max_retries(read(ENV_MAX_RETRIES)?)?,
+            retry: RetryPolicy::new(parse_max_retries(read(ENV_MAX_RETRIES)?)?, Clock::System),
         };
         config.surface_overrides();
         Ok(config)
@@ -76,9 +77,9 @@ impl RuntimeConfig {
         log_timeout!(RESEARCH_TIMEOUT, research_timeout, research_timeout_secs);
         log_timeout!(SLACK_TIMEOUT, slack_timeout, slack_timeout_secs);
         log_timeout!(GITHUB_TIMEOUT, github_timeout, github_timeout_secs);
-        if self.max_retries != DEFAULT_MAX_RETRIES {
+        if self.retry.max_retries != DEFAULT_MAX_RETRIES {
             info!(
-                max_retries = self.max_retries,
+                max_retries = self.retry.max_retries,
                 "{ENV_MAX_RETRIES} override applied"
             );
         }
@@ -157,7 +158,7 @@ mod tests {
                 cfg.github_timeout,
             ];
             assert_eq!(actual, budgets.map(Duration::from_secs), "{key}");
-            assert_eq!(cfg.max_retries, retries, "{key}");
+            assert_eq!(cfg.retry.max_retries, retries, "{key}");
         };
         assert_settings(
             RuntimeConfig::from_env_with(empty_env).unwrap(),

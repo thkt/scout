@@ -13,38 +13,47 @@ use delay::retry_delay_ms;
 
 pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
 
-pub(crate) async fn retry_with_rate_limit<T, E, F, Fut>(
-    operation: F,
-    max_retries: u32,
-) -> Result<T, E>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: Classify,
-{
-    for attempt in 0..max_retries {
-        let error = match operation().await {
-            Ok(value) => return Ok(value),
-            Err(error) => error,
-        };
-        let classification = error.classify();
-        let Some(delay_ms) = retry_delay_ms(
-            classification.kind.is_retryable(),
-            classification.retry_after,
-            attempt,
-            fastrand::u64,
-        ) else {
-            return Err(error);
-        };
-        warn!(
-            attempt = attempt + 1,
-            delay_ms,
-            error = %error,
-            "retrying after transient error"
-        );
-        sleep(Duration::from_millis(delay_ms)).await;
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetryPolicy {
+    pub(crate) max_retries: u32,
+    pub(crate) clock: Clock,
+}
+
+impl RetryPolicy {
+    pub(crate) fn new(max_retries: u32, clock: Clock) -> Self {
+        Self { max_retries, clock }
     }
-    operation().await
+
+    pub(crate) async fn run<T, E, F, Fut>(self, operation: F) -> Result<T, E>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        E: Classify,
+    {
+        for attempt in 0..self.max_retries {
+            let error = match operation().await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let classification = error.classify();
+            let Some(delay_ms) = retry_delay_ms(
+                classification.kind.is_retryable(),
+                classification.retry_after,
+                attempt,
+                fastrand::u64,
+            ) else {
+                return Err(error);
+            };
+            warn!(
+                attempt = attempt + 1,
+                delay_ms,
+                error = %error,
+                "retrying after transient error"
+            );
+            sleep(Duration::from_millis(delay_ms)).await;
+        }
+        operation().await
+    }
 }
 
 // source: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3

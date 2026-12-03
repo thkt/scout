@@ -104,7 +104,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
         mount_get(&server, "/repos/owner/repo", response).await;
         let mut client =
             GitHubClient::with_base_url(test_client(), &server.uri(), Clock::Fixed(now));
-        client.max_retries = 1;
+        client.retry.max_retries = 1;
         let err = client
             .get_json::<RepoInfo>("/repos/owner/repo")
             .await

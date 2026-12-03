@@ -269,3 +269,23 @@ checked dangling fences, closing tabs and the exact output at heading shifts
 of one and usize::MAX. Fixtures cover a closing frontmatter marker at EOF,
 lone CR, and a hard break before the next root heading.
 This step leaves 7,353 production Rust lines and 32,529 tracked lines.
+
+### Retry policy shared by the four HTTP API clients
+
+GitHub, Slack, Brave and Parallel carry the same configured retry budget and
+clock through client initialization. Relative HTTP dates use that clock. Each
+request starts a fresh budget, including requests served by a cached client.
+
+| Budget at start of attempt | Operation outcome | Next action |
+| --- | --- | --- |
+| Zero | Any result | Return it directly |
+| Positive | Success or ineligible error | Return the result |
+| Positive | Eligible error, hint above 300 s | Return the error |
+| Positive | Other eligible error | Wait, spend one retry and try again |
+
+[Contracts.lean](Contracts.lean) proves the attempt bound and first terminal
+outcome for sequences of classified results. [retry_delay.rs](retry_delay.rs)
+checks the production delay calculation with Kani. The paused-clock Rust
+test in [retry/tests.rs](../src/retry/tests.rs) distinguishes hints of 300 and
+301 seconds. An HTTP request or a timer completing on time is an external
+assumption. This step leaves 7,320 production Rust lines and 32,533 tracked lines.

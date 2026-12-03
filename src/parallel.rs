@@ -6,10 +6,11 @@ use serde_json::json;
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
 use crate::classify::{Classification, Classify};
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 use crate::search::Lang;
 use crate::search::{SearchResult, is_search_url_line};
 use crate::secret_source::SecretLookupError;
@@ -76,23 +77,20 @@ pub(crate) struct ParallelClient {
     http: Client,
     api_key: Redacted,
     endpoint: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl ParallelClient {
     pub(crate) fn from_secret(
         http: Client,
-        max_retries: u32,
         api_key: Option<Redacted>,
-        clock: Clock,
+        retry: RetryPolicy,
     ) -> Result<Self, ParallelError> {
         Ok(Self {
             http,
             api_key: api_key.ok_or(ParallelError::ApiKeyNotSet)?,
             endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
-            max_retries,
-            clock,
+            retry,
         })
     }
 
@@ -114,7 +112,7 @@ impl ParallelClient {
             Lang::Auto => {}
         }
         let body = payload.to_string();
-        let response = retry_with_rate_limit(|| self.send_request(&body), self.max_retries).await?;
+        let response = self.retry.run(|| self.send_request(&body)).await?;
         Ok(response
             .results
             .into_iter()
@@ -142,7 +140,7 @@ impl ParallelClient {
             401 | 403 => return Err(ParallelError::Unauthorized),
             429 => {
                 return Err(ParallelError::RateLimited {
-                    retry_after: parse_retry_after(response.headers(), self.clock),
+                    retry_after: parse_retry_after(response.headers(), self.retry.clock),
                 });
             }
             status => return Err(ParallelError::Http(status)),

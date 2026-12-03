@@ -6,6 +6,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::{OnceCell, watch};
 
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
@@ -38,7 +39,6 @@ struct HttpClients {
 pub(super) struct ScoutBuilder {
     clients: HttpClients,
     fetch_http_override: Option<Client>,
-    clock: Clock,
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
@@ -125,7 +125,6 @@ impl HttpClients {
             fetcher: Fetcher::new(self.fetch, dns, egress, watch::channel(false).0),
             config,
             not_found_candidates,
-            clock: Clock::System,
             secret_source: Arc::new(SystemSecrets),
             github: OnceCell::new(),
             slack: OnceCell::new(),
@@ -148,7 +147,6 @@ impl ScoutBuilder {
             egress,
             config: RuntimeConfig::for_test(),
             fetch_http_override: None,
-            clock: Clock::System,
             secret_source: Arc::<StaticSecretSource>::default(),
             dns: Arc::new(TokioDnsResolver),
             not_found_candidates: true,
@@ -171,7 +169,7 @@ impl ScoutBuilder {
     }
 
     pub(super) fn with_clock(mut self, clock: Clock) -> Self {
-        self.clock = clock;
+        self.config.retry.clock = clock;
         self
     }
 
@@ -248,7 +246,6 @@ impl ScoutBuilder {
             self.config,
             self.not_found_candidates,
         );
-        scout.clock = self.clock;
         scout.secret_source = self.secret_source;
         scout.brave_endpoint = self.brave_endpoint;
         scout.parallel_endpoint = self.parallel_endpoint;
@@ -256,14 +253,14 @@ impl ScoutBuilder {
             scout.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
                 scout.http.clone(),
                 &endpoint,
-                self.clock,
+                scout.config.retry.clock,
             )));
         }
         if let Some(endpoint) = self.slack_endpoint {
             scout.slack = OnceCell::new_with(Some(SlackClient::with_base_url(
                 scout.http.clone(),
                 &endpoint,
-                self.clock,
+                scout.config.retry.clock,
             )));
         }
         scout

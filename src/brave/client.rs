@@ -11,7 +11,7 @@ use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 use crate::search::Lang;
 use crate::secret_source::SecretLookupError;
 
@@ -81,15 +81,14 @@ pub(crate) struct BraveClient {
     http: Client,
     api_key: Redacted,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl fmt::Debug for BraveClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BraveClient")
             .field("base_url", &self.base_url.as_str())
-            .field("max_retries", &self.max_retries)
+            .field("max_retries", &self.retry.max_retries)
             .field("api_key", &"<redacted>")
             .finish_non_exhaustive()
     }
@@ -98,17 +97,15 @@ impl fmt::Debug for BraveClient {
 impl BraveClient {
     pub(crate) fn from_secret(
         http: Client,
-        max_retries: u32,
         api_key: Option<Redacted>,
-        clock: Clock,
+        retry: RetryPolicy,
     ) -> Result<Self, BraveError> {
         let api_key = api_key.ok_or(BraveError::ApiKeyNotSet)?;
         Ok(Self {
             http,
             api_key,
             base_url: api_base(),
-            max_retries,
-            clock,
+            retry,
         })
     }
 
@@ -116,9 +113,8 @@ impl BraveClient {
     pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
         Self::from_secret(
             http,
-            DEFAULT_MAX_RETRIES,
             Redacted::new("test-key"),
-            Clock::System,
+            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
         )
         .expect("valid test credential")
         .at_base_url(base_url)
@@ -146,7 +142,7 @@ impl BraveClient {
             .send()
             .await?;
 
-        let response = classify_response(response, self.clock).await?;
+        let response = classify_response(response, self.retry.clock).await?;
         let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
             BraveError::ResponseTooLarge
         })
@@ -220,8 +216,7 @@ impl BraveClient {
         query: &str,
         lang: Lang,
     ) -> Result<Vec<SearchResult>, BraveError> {
-        let response =
-            retry_with_rate_limit(|| self.send_request(query, lang), self.max_retries).await?;
+        let response = self.retry.run(|| self.send_request(query, lang)).await?;
         Ok(response.into_results())
     }
 }

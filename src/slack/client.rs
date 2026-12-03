@@ -7,12 +7,13 @@ use serde::de::DeserializeOwned;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 
 use super::{
     Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids,
@@ -69,8 +70,7 @@ pub(crate) struct SlackClient {
     http: Client,
     token: Redacted,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 const API_BASE: &str = "https://slack.com/api";
@@ -90,9 +90,8 @@ const SLACK_MAX_USER_LOOKUPS: usize = 50;
 impl SlackClient {
     pub(crate) fn from_secret(
         http: Client,
-        max_retries: u32,
         token: Option<Redacted>,
-        clock: Clock,
+        retry: RetryPolicy,
     ) -> Result<Self, SlackError> {
         let token = token.ok_or(SlackError::TokenNotSet)?;
         if !token.expose().starts_with(USER_TOKEN_PREFIX) {
@@ -102,16 +101,19 @@ impl SlackClient {
             http,
             token,
             base_url: api_base(),
-            max_retries,
-            clock,
+            retry,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
-        Self::from_secret(http, DEFAULT_MAX_RETRIES, Redacted::new("xoxp-test"), clock)
-            .expect("valid test credential")
-            .at_base_url(base_url)
+        Self::from_secret(
+            http,
+            Redacted::new("xoxp-test"),
+            RetryPolicy::new(DEFAULT_MAX_RETRIES, clock),
+        )
+        .expect("valid test credential")
+        .at_base_url(base_url)
     }
 
     #[cfg(test)]
@@ -125,7 +127,7 @@ impl SlackClient {
         method: &str,
         params: &[(&str, &str)],
     ) -> Result<T, SlackError> {
-        retry_with_rate_limit(|| self.api_get_once(method, params), self.max_retries).await
+        self.retry.run(|| self.api_get_once(method, params)).await
     }
 
     async fn api_get_once<T: DeserializeOwned>(
@@ -140,7 +142,7 @@ impl SlackClient {
             .send()
             .await?;
 
-        let retry_after = parse_retry_after(resp.headers(), self.clock);
+        let retry_after = parse_retry_after(resp.headers(), self.retry.clock);
         let rate_limited = || {
             warn!(retry_after_secs = retry_after, "Slack API rate limited");
             SlackError::RateLimited { retry_after }

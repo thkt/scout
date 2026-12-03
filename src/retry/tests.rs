@@ -28,16 +28,14 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
     ] {
         let attempts = AtomicUsize::new(0);
         let start = Instant::now();
-        let result = retry_with_rate_limit(
-            || async {
+        let result = RetryPolicy::new(2, Clock::System)
+            .run(|| async {
                 match attempts.fetch_add(1, Ordering::SeqCst) {
                     0 => Err(ParallelError::RateLimited { retry_after: hint }),
                     _ => Ok("success"),
                 }
-            },
-            2,
-        )
-        .await;
+            })
+            .await;
         let elapsed = start.elapsed();
         if should_retry {
             assert_eq!(result.unwrap(), "success", "{hint:?}");
@@ -69,14 +67,12 @@ async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
         let start = Instant::now();
         let attempts = AtomicUsize::new(0);
-        let result: Result<(), _> = retry_with_rate_limit(
-            || async {
+        let result: Result<(), _> = RetryPolicy::new(budget, Clock::System)
+            .run(|| async {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 Err(ParallelError::Http(503))
-            },
-            budget,
-        )
-        .await;
+            })
+            .await;
         assert!(matches!(result, Err(ParallelError::Http(503))));
         assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
         let elapsed = start.elapsed();

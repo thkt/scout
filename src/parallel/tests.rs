@@ -9,9 +9,8 @@ use crate::test_support::{connection_refused_error, test_client, try_spawn_mock_
 fn client_at(uri: &str) -> ParallelClient {
     ParallelClient::from_secret(
         test_client(),
-        2,
         Redacted::new("parallel-test"),
-        Clock::System,
+        RetryPolicy::new(2, Clock::System),
     )
     .unwrap()
     .at_base_url(uri)

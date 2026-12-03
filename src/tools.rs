@@ -27,7 +27,6 @@ use tokio::time::timeout;
 use tracing::warn;
 
 use crate::brave::client::{BraveClient, BraveError};
-use crate::clock::Clock;
 use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
@@ -58,7 +57,6 @@ pub(crate) struct Scout {
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
-    clock: Clock,
     secret_source: Arc<dyn SecretSource>,
     not_found_candidates: bool,
 }
@@ -77,12 +75,7 @@ impl Scout {
                     .await
                     .ok()
                     .flatten();
-                GitHubClient::from_secret(
-                    self.http.clone(),
-                    self.config.max_retries,
-                    token,
-                    self.clock,
-                )
+                GitHubClient::from_secret(self.http.clone(), token, self.config.retry)
             })
             .await
     }
@@ -91,12 +84,8 @@ impl Scout {
         self.brave
             .get_or_try_init(|| async {
                 let api_key = self.secret_source.fetch(Credential::Brave).await?;
-                let client = BraveClient::from_secret(
-                    self.search_http.clone(),
-                    self.config.max_retries,
-                    api_key,
-                    self.clock,
-                )?;
+                let client =
+                    BraveClient::from_secret(self.search_http.clone(), api_key, self.config.retry)?;
                 #[cfg(test)]
                 let client = match &self.brave_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
@@ -116,13 +105,8 @@ impl Scout {
                     .await
                     .ok()
                     .flatten();
-                SlackClient::from_secret(
-                    self.http.clone(),
-                    self.config.max_retries,
-                    token,
-                    self.clock,
-                )
-                .map_err(ScoutError::from)
+                SlackClient::from_secret(self.http.clone(), token, self.config.retry)
+                    .map_err(ScoutError::from)
             })
             .await
     }

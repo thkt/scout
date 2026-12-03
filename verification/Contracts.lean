@@ -119,7 +119,7 @@ theorem transport_exit_contract (timeout connect decode : Bool) (causes : List B
   cases timeout <;> cases connect <;> cases decode <;> cases e : ioCause causes <;>
     simp_all [networkKind]
 
--- retry_with_rate_limit: count attempts assuming the operation and any intervening sleep complete.
+-- RetryPolicy::run: count attempts assuming the operation and any intervening sleep complete.
 def attempts (again : Nat → Bool) : Nat → Nat
   | 0 => 1
   | n + 1 => if again n then 1 + attempts again n else 1
