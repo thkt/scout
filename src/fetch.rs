@@ -178,6 +178,19 @@ impl Classify for FetchError {
 }
 
 impl Fetcher {
+    #[cfg(test)]
+    pub(crate) fn set_test_overrides(&mut self, dns: Arc<dyn DnsResolver>, client: Option<Client>) {
+        self.dns = dns;
+        if let Some(client) = client {
+            self.client = client;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_client(&self) -> &Client {
+        &self.client
+    }
+
     pub(crate) fn new(
         client: Client,
         dns: Arc<dyn DnsResolver>,

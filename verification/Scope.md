@@ -2182,3 +2182,24 @@ all writes succeed. Applying the framing again yields the same bytes.
 Partial writes and OS errors are exercised by the Rust tests above.
 
 This checkpoint has 6,973 production Rust lines and 36,823 tracked lines.
+
+### Construction of the three HTTP clients
+
+| Build order | Policy and final owner |
+| --- | --- |
+| API | Bounded redirects; Scout holds the handle |
+| Search | Same-origin bounded redirects; Scout holds the handle |
+| Fetch | Manual redirects; Fetcher owns the handle and egress setting |
+
+Each build can return its existing initialization error before the next
+starts. Configuration is read first. Direct fetch disables inherited
+proxies and uses the supplied connect-time resolver. Production uses
+the same resolver for preflight. All four service caches start empty.
+The intermediate transport bundle and its conversion into Scout are gone.
+The test builder configures the same constructed Scout, with independent
+preflight DNS and an optional fetch transport applied last.
+
+The two direct-client tests verify redirects and proxy handling against
+loopback. The override-order test exercises both setter orders. The builder
+tests cover authentication on first use, concurrent initialization, and
+DNS failures. These fixtures do not prove OS proxy discovery or TLS behavior.
