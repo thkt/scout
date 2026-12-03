@@ -1156,3 +1156,20 @@ The classifier uses encoding_rs's single-byte property. The Rust test
 encodings exported by the locked encoding_rs 0.8.35 against the previous
 eight accepted values. Label aliases resolve to the same Encoding.
 This check covers acceptance after detection, not the accuracy of guesses.
+
+### GitHub issue label suffix
+
+| Label input | Markdown suffix |
+| --- | --- |
+| Empty list | Empty |
+| One empty name | Space and two escaped parentheses |
+| One or more names | Escaped names in order, separated by comma-space, inside escaped parentheses |
+
+The comma and closing parenthesis cannot continue a character reference
+started inside a label. Escaping each name therefore keeps the join
+boundary intact. The writer drops the intermediate vector of borrowed
+names and the full unescaped suffix. The test
+`issue_labels_match_escaping_the_joined_suffix` compares bytes with the
+old join for empty labels, entities, punctuation, Unicode and newlines.
+Issue and pull rows retain the same shared writer. The wire types stay
+distinct because their fourth positional fields decode differently.

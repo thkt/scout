@@ -188,16 +188,14 @@ fn write_numbered_item(
 }
 
 fn write_issue(out: &mut String, issue: &IssueInfo) {
-    let labels = if issue.labels.is_empty() {
-        String::new()
-    } else {
-        let names: Vec<_> = issue
-            .labels
-            .iter()
-            .map(|label| label.name.as_str())
-            .collect();
-        escape_md_inline(&format!(" ({})", names.join(", ")))
-    };
+    let mut labels = String::new();
+    for label in &issue.labels {
+        labels.push_str(if labels.is_empty() { r" \(" } else { ", " });
+        labels.push_str(&escape_md_inline(&label.name));
+    }
+    if !labels.is_empty() {
+        labels.push_str(r"\)");
+    }
     write_numbered_item(
         out,
         issue.number,
