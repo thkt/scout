@@ -1685,3 +1685,18 @@ test inserts each byte 0–32 and 127 at every scalar boundary of 13
 representative destinations. It includes Unicode, relative references,
 mixed-case HTTP(S) and valid punctuation. The converter fixtures also cover
 entity decoding, inert rendering and title placement.
+
+### Slack message ownership during mention substitution
+
+| First literal `<@` | Part copied for substitution |
+| --- | --- |
+| Absent | Empty suffix; the original string is returned |
+| Present | Split at that byte offset and append the rendered suffix to the original prefix |
+
+A prefix without an opener cannot produce a mention even when it contains
+closing delimiters. The existing parser still decides which remaining chunks
+to replace and whether to use the cached name, label or ID. The pointer and
+byte regression covers a long plain message. A differential run against
+`0e95cee` agreed on 177,156 strings of up to five fragments drawn from
+delimiters, two IDs, text and whitespace. This measures local substitution;
+Slack transport, allocator behavior on growth and timing are outside it.

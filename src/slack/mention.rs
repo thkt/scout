@@ -35,22 +35,25 @@ pub(in crate::slack) fn resolved_display_name<'a>(
         .filter(|name| !name.is_empty())
 }
 
-pub(in crate::slack) fn substitute_mentions(text: &str, cache: &HashMap<String, String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    for chunk in text.split_inclusive('>') {
+pub(in crate::slack) fn substitute_mentions(
+    mut text: String,
+    cache: &HashMap<String, String>,
+) -> String {
+    let start = text.find("<@").unwrap_or(text.len());
+    for chunk in text.split_off(start).split_inclusive('>') {
         if let Some(m) = mention(chunk) {
-            out.push_str(m.prefix);
-            out.push('@');
-            out.push_str(
+            text.push_str(m.prefix);
+            text.push('@');
+            text.push_str(
                 resolved_display_name(cache, m.user_id)
                     .or(m.label)
                     .unwrap_or(m.user_id),
             );
         } else {
-            out.push_str(chunk);
+            text.push_str(chunk);
         }
     }
-    out
+    text
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ impl Message {
                 "(no author)".into()
             }
         };
-        let text = substitute_mentions(&self.text, users);
+        let text = substitute_mentions(self.text, users);
         let ts = self.ts.unwrap_or_else(|| {
             warn!("msg.ts is None, falling back to empty string");
             String::new()
