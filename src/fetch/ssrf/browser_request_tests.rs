@@ -1,4 +1,3 @@
-use super::ssrf::StaticDnsResolver;
 use super::*;
 
 fn private_dns() -> StaticDnsResolver {

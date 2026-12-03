@@ -39,6 +39,32 @@ pub(crate) fn detect_egress_mode(mut lookup: impl FnMut(&str) -> Option<String>)
     EgressMode::Direct
 }
 
+#[cfg(any(test, feature = "js-rendering"))]
+pub(super) async fn check_browser_request(url: &str, resolver: &dyn DnsResolver) -> bool {
+    let check_url = if url.starts_with("http://") || url.starts_with("https://") {
+        Cow::Borrowed(url)
+    } else if let Some(rest) = url.strip_prefix("ws://") {
+        Cow::Owned(format!("http://{rest}"))
+    } else if let Some(rest) = url.strip_prefix("wss://") {
+        Cow::Owned(format!("https://{rest}"))
+    } else if url.starts_with("data:")
+        || url.starts_with("about:")
+        || url.starts_with("chrome:")
+        || url.starts_with("blob:")
+    {
+        return true;
+    } else {
+        warn!(target: "scout::fetch::cdp::launch", url = %RedactedLogUrl(url), "SSRF: blocked browser subrequest with unrecognized scheme");
+        return false;
+    };
+    ssrf_check(&check_url, resolver, &EgressMode::Direct)
+        .await
+        .is_ok()
+}
+
+#[cfg(test)]
+mod browser_request_tests;
+
 type DnsLookupFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + 'a>>;
 

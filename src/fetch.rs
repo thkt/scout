@@ -1,4 +1,5 @@
 mod agent_search;
+#[cfg(any(test, feature = "js-rendering"))]
 mod cdp;
 pub(crate) mod converter;
 mod download;
@@ -7,7 +8,6 @@ mod image_format;
 mod rendering_heuristics;
 mod ssrf;
 
-pub(crate) use cdp::BROWSER_CLOSE_TIMEOUT;
 #[cfg(all(test, feature = "js-rendering"))]
 pub(crate) use cdp::CDP_TIMEOUT;
 use ssrf::ssrf_check;
@@ -52,6 +52,8 @@ pub(crate) struct Fetcher {
     // why-not: a Notify loses a shutdown sent before a fetch subscribes; watch keeps the last value
     cancel: watch::Sender<bool>,
 }
+
+pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
 
@@ -104,6 +106,7 @@ pub(crate) enum FetchError {
     #[error("browser not available: {0}")]
     BrowserNotFound(String),
 
+    #[cfg(any(test, feature = "js-rendering"))]
     #[error("browser rendering failed: {0}")]
     BrowserFailed(String),
 }
@@ -178,6 +181,7 @@ impl Classify for FetchError {
             Self::DnsResolution(_) => Classification::new(ErrorCode::TempFailure)
                 .with_hint("Check the URL's domain name and your DNS resolver"),
             Self::Http(re) => Classification::from_reqwest(re),
+            #[cfg(any(test, feature = "js-rendering"))]
             Self::BrowserFailed(_) => Classification::new(ErrorCode::IoError),
         }
     }

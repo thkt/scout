@@ -13,6 +13,7 @@ mod typo;
 pub(crate) use errors::ScoutError;
 pub(crate) use params::Command;
 
+#[cfg(test)]
 use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
@@ -63,12 +64,6 @@ pub(crate) struct Scout {
 }
 
 impl Scout {
-    pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
-        Ok(ScoutBuilder::from_env()?
-            .with_not_found_candidates(not_found_candidates)
-            .build())
-    }
-
     pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
         self.fetcher.cancel_handle()
     }

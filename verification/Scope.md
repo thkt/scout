@@ -224,3 +224,9 @@ future instead runs the process owner's drop handler. The Stateright
 `command_reply_event_orderings` test explores the separate command-reply gate
 with two interceptions. It includes a reachable counterexample to returning a
 stored successful reply immediately. An interception can still fail.
+
+The next reduction constructs Scout directly from the three HTTP clients and
+keeps the configurable builder in tests. Both paths use the same client
+assembly. CDP process launch compiles only with JS rendering, while default
+unit tests still exercise browser discovery and subrequest validation.
+After this step the two counts are 7,373 production lines and 32,392 tracked lines.

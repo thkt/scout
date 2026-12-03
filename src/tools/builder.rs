@@ -13,8 +13,10 @@ use crate::fetch::{
 #[cfg(test)]
 use crate::github::GitHubClient;
 #[cfg(test)]
+use crate::secret_source::SecretSource;
+#[cfg(test)]
 use crate::secret_source::StaticSecretSource;
-use crate::secret_source::{SecretSource, SystemSecrets};
+use crate::secret_source::SystemSecrets;
 #[cfg(test)]
 use crate::slack::SlackClient;
 #[cfg(test)]
@@ -32,33 +34,20 @@ struct HttpClients {
     fetch: Client,
 }
 
+#[cfg(test)]
 pub(super) struct ScoutBuilder {
     clients: HttpClients,
-    #[cfg(test)]
     fetch_http_override: Option<Client>,
     clock: Clock,
     secret_source: Arc<dyn SecretSource>,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
-    cancel: watch::Sender<bool>,
     config: RuntimeConfig,
     not_found_candidates: bool,
-    #[cfg(test)]
     github_endpoint: Option<String>,
-    #[cfg(test)]
     brave_endpoint: Option<String>,
-    #[cfg(test)]
     parallel_endpoint: Option<String>,
-    #[cfg(test)]
     slack_endpoint: Option<String>,
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one production constructor; it sets each client's proxy policy itself"
-)]
-fn build_default_clients(egress: &EgressMode) -> Result<HttpClients, ScoutError> {
-    build_clients_from(egress, Client::builder)
 }
 
 fn build_clients_from(
@@ -104,76 +93,93 @@ fn build_clients_from(
     })
 }
 
-impl ScoutBuilder {
-    pub(super) fn from_env() -> Result<Self, ScoutError> {
+impl Scout {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "each client has its own proxy policy"
+    )]
+    pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
-        let clients = build_default_clients(&egress)?;
-        Ok(Self::new(clients, egress, config, Arc::new(SystemSecrets)))
-    }
-
-    #[cfg(test)]
-    pub(super) fn for_test() -> Self {
-        let egress = EgressMode::Direct;
-        let clients = build_clients_from(&egress, test_client_builder).expect("test client init");
-        let secrets = Arc::<StaticSecretSource>::default();
-        Self::new(clients, egress, RuntimeConfig::for_test(), secrets)
-    }
-
-    fn new(
-        clients: HttpClients,
-        egress: EgressMode,
-        config: RuntimeConfig,
-        secret_source: Arc<dyn SecretSource>,
-    ) -> Self {
-        Self {
-            clients,
-            clock: Clock::System,
-            secret_source,
-            dns: Arc::new(TokioDnsResolver),
+        let clients = build_clients_from(&egress, Client::builder)?;
+        Ok(clients.into_scout(
             egress,
-            cancel: watch::channel(false).0,
+            Arc::new(TokioDnsResolver),
             config,
-            not_found_candidates: true,
-            #[cfg(test)]
-            fetch_http_override: None,
-            #[cfg(test)]
-            github_endpoint: None,
+            not_found_candidates,
+        ))
+    }
+}
+
+impl HttpClients {
+    fn into_scout(
+        self,
+        egress: EgressMode,
+        dns: Arc<dyn DnsResolver>,
+        config: RuntimeConfig,
+        not_found_candidates: bool,
+    ) -> Scout {
+        Scout {
+            http: self.api,
+            search_http: self.search,
+            fetcher: Fetcher::new(self.fetch, dns, egress, watch::channel(false).0),
+            config,
+            not_found_candidates,
+            clock: Clock::System,
+            secret_source: Arc::new(SystemSecrets),
+            github: OnceCell::new(),
+            slack: OnceCell::new(),
+            brave: OnceCell::new(),
+            parallel: OnceCell::new(),
             #[cfg(test)]
             brave_endpoint: None,
             #[cfg(test)]
             parallel_endpoint: None,
-            #[cfg(test)]
+        }
+    }
+}
+
+#[cfg(test)]
+impl ScoutBuilder {
+    pub(super) fn for_test() -> Self {
+        let egress = EgressMode::Direct;
+        Self {
+            clients: build_clients_from(&egress, test_client_builder).expect("test client init"),
+            egress,
+            config: RuntimeConfig::for_test(),
+            fetch_http_override: None,
+            clock: Clock::System,
+            secret_source: Arc::<StaticSecretSource>::default(),
+            dns: Arc::new(TokioDnsResolver),
+            not_found_candidates: true,
+            github_endpoint: None,
+            brave_endpoint: None,
+            parallel_endpoint: None,
             slack_endpoint: None,
         }
     }
 
-    #[cfg(test)]
     pub(super) fn with_secret_source(mut self, secret_source: Arc<dyn SecretSource>) -> Self {
         self.secret_source = secret_source;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_secrets(self, secrets: &[(&'static str, &'static str)]) -> Self {
         self.with_secret_source(Arc::new(StaticSecretSource(
             secrets.iter().copied().collect(),
         )))
     }
 
-    #[cfg(test)]
     pub(super) fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_dns(mut self, dns: Arc<dyn DnsResolver>) -> Self {
         self.dns = dns;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_egress(mut self, egress: EgressMode) -> Self {
         self.clients.fetch = build_clients_from(&egress, test_client_builder)
             .expect("test client init")
@@ -182,7 +188,6 @@ impl ScoutBuilder {
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_fetch_http(mut self, client: Client) -> Self {
         self.fetch_http_override = Some(client);
         self
@@ -193,94 +198,75 @@ impl ScoutBuilder {
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_github_timeout(mut self, timeout: Duration) -> Self {
         self.config.github_timeout = timeout;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_search_timeout(mut self, timeout: Duration) -> Self {
         self.config.search_timeout = timeout;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_research_timeout(mut self, timeout: Duration) -> Self {
         self.config.research_timeout = timeout;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_slack_timeout(mut self, timeout: Duration) -> Self {
         self.config.slack_timeout = timeout;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_brave_endpoint(mut self, endpoint: &str) -> Self {
         self.brave_endpoint = Some(endpoint.to_owned());
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_parallel_endpoint(mut self, endpoint: &str) -> Self {
         self.parallel_endpoint = Some(endpoint.to_owned());
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
         self.github_endpoint = Some(endpoint.to_owned());
         self
     }
 
-    #[cfg(test)]
     pub(super) fn with_slack_endpoint(mut self, endpoint: &str) -> Self {
         self.slack_endpoint = Some(endpoint.to_owned());
         self
     }
 
-    pub(super) fn build(self) -> Scout {
-        let github = OnceCell::new();
-        #[cfg(test)]
-        if let Some(endpoint) = self.github_endpoint.as_deref() {
-            let _ = github.set(GitHubClient::with_base_url(
-                self.clients.api.clone(),
-                endpoint,
+    pub(super) fn build(mut self) -> Scout {
+        if let Some(client) = self.fetch_http_override {
+            self.clients.fetch = client;
+        }
+        let mut scout = self.clients.into_scout(
+            self.egress,
+            self.dns,
+            self.config,
+            self.not_found_candidates,
+        );
+        scout.clock = self.clock;
+        scout.secret_source = self.secret_source;
+        scout.brave_endpoint = self.brave_endpoint;
+        scout.parallel_endpoint = self.parallel_endpoint;
+        if let Some(endpoint) = self.github_endpoint {
+            scout.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
+                scout.http.clone(),
+                &endpoint,
                 self.clock,
-            ));
+            )));
         }
-        let slack = OnceCell::new();
-        #[cfg(test)]
-        if let Some(endpoint) = self.slack_endpoint.as_deref() {
-            let _ = slack.set(SlackClient::with_base_url(
-                self.clients.api.clone(),
-                endpoint,
+        if let Some(endpoint) = self.slack_endpoint {
+            scout.slack = OnceCell::new_with(Some(SlackClient::with_base_url(
+                scout.http.clone(),
+                &endpoint,
                 self.clock,
-            ));
+            )));
         }
-        #[cfg(test)]
-        let fetch_http = self.fetch_http_override.unwrap_or(self.clients.fetch);
-        #[cfg(not(test))]
-        let fetch_http = self.clients.fetch;
-        Scout {
-            parallel: OnceCell::new(),
-            http: self.clients.api,
-            search_http: self.clients.search,
-            fetcher: Fetcher::new(fetch_http, self.dns, self.egress, self.cancel),
-            brave: OnceCell::new(),
-            #[cfg(test)]
-            brave_endpoint: self.brave_endpoint,
-            #[cfg(test)]
-            parallel_endpoint: self.parallel_endpoint,
-            github,
-            slack,
-            config: self.config,
-            clock: self.clock,
-            secret_source: self.secret_source,
-            not_found_candidates: self.not_found_candidates,
-        }
+        scout
     }
 }
 

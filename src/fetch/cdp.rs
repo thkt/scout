@@ -1,5 +1,7 @@
+mod binary;
 #[cfg(feature = "js-rendering")]
 mod connection;
+#[cfg(feature = "js-rendering")]
 mod launch;
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 mod proxy;
@@ -10,6 +12,7 @@ use std::mem::DropGuard;
 use std::path::Path;
 #[cfg(feature = "js-rendering")]
 use std::sync::Arc;
+#[cfg(feature = "js-rendering")]
 use std::time::Duration;
 
 #[cfg(feature = "js-rendering")]
@@ -19,11 +22,13 @@ use tokio::time::timeout;
 #[cfg(feature = "js-rendering")]
 use tracing::warn;
 
+#[cfg(feature = "js-rendering")]
+use super::BROWSER_CLOSE_TIMEOUT;
 use super::FetchError;
 #[cfg(feature = "js-rendering")]
 use super::ssrf::{self, ValidatedUrl};
 #[cfg(feature = "js-rendering")]
-use launch::{parse_ws_url_from_lines, resolve_browser_binary, spawn_chromium_pgroup};
+use launch::{parse_ws_url_from_lines, spawn_chromium_pgroup};
 
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
@@ -52,15 +57,13 @@ impl From<BrowserError> for FetchError {
 #[cfg(feature = "js-rendering")]
 pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[cfg(feature = "js-rendering")]
 pub(super) async fn fetch_with_cdp(
     url: &ValidatedUrl,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
 ) -> Result<String, BrowserError> {
-    let browser_path = resolve_browser_binary()?;
+    let browser_path = binary::resolve_browser_binary()?;
     fetch_with_cdp_with(url, &browser_path, resolver, cancel).await
 }
 

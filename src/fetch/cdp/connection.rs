@@ -18,8 +18,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
 
 use super::BrowserError;
-use super::launch::check_browser_request;
-use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl};
+use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl, check_browser_request};
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Debug))]

@@ -1,56 +1,19 @@
-use std::borrow::Cow;
-#[cfg(feature = "js-rendering")]
 use std::future::Future;
-#[cfg(feature = "js-rendering")]
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-#[cfg(feature = "js-rendering")]
+use std::path::Path;
 use std::process::ExitStatus;
-#[cfg(feature = "js-rendering")]
 use std::time::Duration;
 
-#[cfg(feature = "js-rendering")]
 use rustix::io::Errno;
-#[cfg(feature = "js-rendering")]
 use rustix::process::{Pid, Signal, kill_process_group};
-#[cfg(feature = "js-rendering")]
 use tempfile::{Builder, TempDir};
-#[cfg(feature = "js-rendering")]
 use tokio::io::{AsyncBufRead, BufReader};
-#[cfg(feature = "js-rendering")]
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
-#[cfg(feature = "js-rendering")]
 use tokio::time::{sleep, timeout};
 use tracing::warn;
 
 use super::BrowserError;
-use crate::fetch::ssrf::{self, RedactedLogUrl};
 
-#[cfg(feature = "js-rendering")]
-pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
-    #[cfg(target_os = "macos")]
-    let path_commands: &[&str] = &["chromium"];
-    #[cfg(not(target_os = "macos"))]
-    let path_commands: &[&str] = &[
-        "google-chrome-stable",
-        "google-chrome",
-        "chromium-browser",
-        "chromium",
-    ];
-
-    #[cfg(target_os = "macos")]
-    let known_paths: &[&Path] = &[
-        Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        Path::new("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let known_paths: &[&Path] = &[];
-
-    resolve_browser_binary_from(path_commands, known_paths)
-}
-
-#[cfg(feature = "js-rendering")]
 fn chromium_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCommand {
     use std::process::Stdio;
 
@@ -78,36 +41,10 @@ fn chromium_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCom
     cmd
 }
 
-#[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
-pub(super) async fn check_browser_request(url: &str, resolver: &dyn ssrf::DnsResolver) -> bool {
-    let check_url = if url.starts_with("http://") || url.starts_with("https://") {
-        Cow::Borrowed(url)
-    } else if let Some(rest) = url.strip_prefix("ws://") {
-        Cow::Owned(format!("http://{rest}"))
-    } else if let Some(rest) = url.strip_prefix("wss://") {
-        Cow::Owned(format!("https://{rest}"))
-    } else if url.starts_with("data:")
-        || url.starts_with("about:")
-        || url.starts_with("chrome:")
-        || url.starts_with("blob:")
-    {
-        return true;
-    } else {
-        warn!(url = %RedactedLogUrl(url), "SSRF: blocked browser subrequest with unrecognized scheme");
-        return false;
-    };
-    ssrf::ssrf_check(&check_url, resolver, &ssrf::EgressMode::Direct)
-        .await
-        .is_ok()
-}
-
-#[cfg(feature = "js-rendering")]
 const PGROUP_SIGTERM_GRACE: Duration = Duration::from_millis(50);
 
-#[cfg(feature = "js-rendering")]
 const CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[cfg(feature = "js-rendering")]
 pub(super) struct ChromiumProcess {
     child: TokioChild,
     pgid: Pid,
@@ -115,7 +52,6 @@ pub(super) struct ChromiumProcess {
     _profile: TempDir,
 }
 
-#[cfg(feature = "js-rendering")]
 impl ChromiumProcess {
     pub(super) async fn reap(&mut self) {
         reap_group(
@@ -128,7 +64,6 @@ impl ChromiumProcess {
     }
 }
 
-#[cfg(feature = "js-rendering")]
 async fn reap_group(
     pgid: Pid,
     armed: &mut bool,
@@ -154,7 +89,6 @@ async fn reap_group(
     }
 }
 
-#[cfg(feature = "js-rendering")]
 fn kill_group_with(
     pgid: Pid,
     armed: &mut bool,
@@ -166,7 +100,6 @@ fn kill_group_with(
     }
 }
 
-#[cfg(feature = "js-rendering")]
 impl Drop for ChromiumProcess {
     fn drop(&mut self) {
         if self.group_armed {
@@ -175,7 +108,6 @@ impl Drop for ChromiumProcess {
     }
 }
 
-#[cfg(feature = "js-rendering")]
 pub(super) fn spawn_chromium_pgroup(
     browser_path: &Path,
     proxy_port: u16,
@@ -209,7 +141,6 @@ pub(super) fn spawn_chromium_pgroup(
     Ok((process, BufReader::new(stderr)))
 }
 
-#[cfg(feature = "js-rendering")]
 pub(super) async fn parse_ws_url_from_lines<R>(reader: R) -> Result<String, BrowserError>
 where
     R: AsyncBufRead + Unpin,
@@ -234,34 +165,7 @@ where
     ))
 }
 
-#[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
-fn resolve_browser_binary_from(
-    path_commands: &[&str],
-    known_paths: &[&Path],
-) -> Result<PathBuf, BrowserError> {
-    for cmd in path_commands {
-        if let Ok(output) = Command::new("which").arg(cmd).output()
-            && output.status.success()
-        {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            return Ok(PathBuf::from(path));
-        }
-    }
-
-    for path in known_paths {
-        if path.exists() {
-            return Ok(path.to_path_buf());
-        }
-    }
-
-    Err(BrowserError::NotFound)
-}
-
 #[cfg(test)]
-mod browser_binary_tests;
-#[cfg(test)]
-mod browser_request_tests;
-#[cfg(all(test, feature = "js-rendering"))]
 mod cdp_launch_tests;
-#[cfg(all(test, feature = "js-rendering"))]
+#[cfg(test)]
 mod ws_url_parse_tests;
