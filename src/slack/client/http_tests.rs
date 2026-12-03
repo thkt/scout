@@ -266,6 +266,59 @@ async fn present_empty_names_keep_their_endpoint_specific_meaning() {
 }
 
 #[tokio::test]
+async fn only_the_requested_name_object_is_type_checked() {
+    let Some(server) = try_spawn_mock_server("slack::name_schema").await else {
+        return;
+    };
+    let client = client_at(&server);
+    let cases = [
+        (
+            json!({"ok":true,"channel":{"name":"general"},"user":42}),
+            ("#general", false),
+            ("id", true),
+        ),
+        (
+            json!({"ok":true,"channel":false,"user":{"real_name":"Ada"}}),
+            ("id", true),
+            ("Ada", false),
+        ),
+        (
+            json!({"ok":true,"channel":null,"user":null}),
+            ("id", false),
+            ("id", false),
+        ),
+        (
+            json!({"ok":true,"channel":["general"],"user":["Ada"]}),
+            ("#general", false),
+            ("id", true),
+        ),
+        (
+            json!({"ok":true,"channel":[],"user":["Ada",null]}),
+            ("id", true),
+            ("Ada", false),
+        ),
+    ];
+    for (body, channel, user) in cases {
+        server.reset().await;
+        for (lookup, endpoint, (name, failed)) in [
+            (NameLookup::Channel, "/conversations.info", channel),
+            (NameLookup::User, "/users.info", user),
+        ] {
+            mount_get(
+                &server,
+                endpoint,
+                ResponseTemplate::new(200).set_body_json(&body),
+            )
+            .await;
+            assert_eq!(
+                client.resolve_name(lookup, "id").await,
+                (name.to_owned(), failed)
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn target_reply_on_the_second_replies_page_is_found() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;

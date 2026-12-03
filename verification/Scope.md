@@ -1980,3 +1980,19 @@ temporary provider-label string. The timers still surround the original
 operations. The provider and budget tests exercise the selection boundary.
 The repo-read mock waits on hint collection and checks both the warning and
 the returned 404. These tests do not bound scheduler or network latency.
+
+### Slack name lookup schemas after a successful envelope
+
+| Value under the endpoint's key | Channel lookup | User lookup |
+| --- | --- | --- |
+| Null or absent | Raw ID, no failure | Raw ID, no failure |
+| Wrong scalar type | Raw ID, failed | Raw ID, failed |
+| One positional string | Channel name with leading hash | Raw ID, failed |
+| Real name followed by null profile in an array | Invalid array length | Real name |
+
+An invalid sibling under the other endpoint's key is ignored. A prototype
+projected the selected field from the validated envelope and deserialized
+the rest as an optional typed value. After formatting it cost five more
+production lines than the two typed envelopes. The endpoint mock test
+`only_the_requested_name_object_is_type_checked` checks both success and
+the failure flag; retry and logging policy are exercised separately.
