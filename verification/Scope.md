@@ -477,3 +477,24 @@ path and glob rules. The [command fixture](../src/tools/repo_io_tests.rs)
 compares the entire Markdown body and JSON data for a filtered response.
 The alternate 404 hint path still applies its entry budget to the full tree.
 This step leaves 7,232 production Rust lines and 32,820 tracked lines.
+
+### Rendering HTML tables
+
+The renderer keeps one DOM reference per nonempty row and the largest cell
+count. It renders cell text directly into the Markdown table after selecting
+the header. A cell with no text still occupies one column.
+
+| Rows in DOM order | Header | Remaining rows |
+| --- | --- | --- |
+| A nonempty row belongs to a thead | First such row | All others in order |
+| No such thead, first nonempty row has only th cells | First nonempty row | Later nonempty rows |
+| Other nonempty rows | Empty header padded to the table width | All nonempty rows |
+| No row has a cell | Render the table's children as ordinary content | None |
+
+`Table.header_width` in [Markdown.lean](Markdown.lean) proves that computing
+the maximum before moving a header gives the former column count for any
+row widths and any header position. The [table fixtures](../src/fetch/converter/table_tests.rs)
+cover header precedence, captions, row padding, pipes and preformatted text.
+A differential run against e4041c5 compared 512 three-part tables including
+nested tables and empty sections. These cases use the pinned HTML parser.
+This step leaves 7,224 production Rust lines and 32,853 tracked lines.

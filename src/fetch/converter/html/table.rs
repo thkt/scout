@@ -1,40 +1,23 @@
-use super::{block, children, render as render_node, trim};
 use dom_query::NodeRef;
 use std::iter::repeat;
+
+use super::{block, children, render as render_node, trim};
+
+fn cells(row: NodeRef<'_>) -> impl Iterator<Item = NodeRef<'_>> {
+    row.children_it(false)
+        .filter(|cell| cell.has_name("th") || cell.has_name("td"))
+}
 
 pub(super) fn render(table: NodeRef<'_>) -> String {
     let mut output = String::new();
     let mut rows = Vec::new();
-    let mut first_thead = None;
-    let mut first_row_all_th = false;
-    let mut add_row = |row: NodeRef<'_>, in_thead: bool| {
-        let mut values = Vec::new();
-        let mut all_th = true;
-        for cell in row.children_it(false) {
-            let Some(name) = cell.qual_name_ref() else {
-                continue;
-            };
-            match name.local.as_ref() {
-                "th" => {}
-                "td" => all_th = false,
-                _ => continue,
-            }
-            let value = render_node(cell, false)
-                .replace('\n', " ")
-                .replace('\r', "")
-                .replace('|', "\\|");
-            values.push(trim(&value).to_owned());
+    let mut width = 0;
+    let mut add_row = |row| {
+        let count = cells(row).count();
+        if count > 0 {
+            rows.push(row);
+            width = width.max(count);
         }
-        if values.is_empty() {
-            return;
-        }
-        if rows.is_empty() {
-            first_row_all_th = all_th;
-        }
-        if in_thead {
-            first_thead.get_or_insert(rows.len());
-        }
-        rows.push(values);
     };
     for group in table.children_it(false) {
         let Some(name) = group.qual_name_ref() else {
@@ -45,36 +28,47 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
                 output.push_str(trim(&children(group, false)));
                 output.push('\n');
             }
-            section @ ("thead" | "tbody" | "tfoot") => {
-                let rows = group.children_it(false).filter(|node| node.has_name("tr"));
-                for row in rows {
-                    add_row(row, section == "thead");
-                }
+            "thead" | "tbody" | "tfoot" => {
+                group
+                    .children_it(false)
+                    .filter(|node| node.has_name("tr"))
+                    .for_each(&mut add_row);
             }
-            "tr" => add_row(group, false),
+            "tr" => add_row(group),
             _ => {}
         }
     }
-    let header = first_thead
-        .or(first_row_all_th.then_some(0))
-        .map_or_default(|index| rows.remove(index));
-    let width = rows.iter().map(Vec::len).fold(header.len(), usize::max);
-    if width == 0 {
+    let Some(&first) = rows.first() else {
         return block(trim(&children(table, false)));
-    }
-    write_row(&mut output, header.iter().map(String::as_str), width);
+    };
+    let header = rows
+        .iter()
+        .position(|row| row.parent().is_some_and(|p| p.has_name("thead")))
+        .or_else(|| cells(first).all(|cell| cell.has_name("th")).then_some(0))
+        .map(|i| rows.remove(i));
+    let values = |row| {
+        cells(row).map(|cell| {
+            render_node(cell, false)
+                .replace('\n', " ")
+                .replace('\r', "")
+                .replace('|', "\\|")
+        })
+    };
+    write_row(&mut output, header.into_iter().flat_map(values), width);
     write_row(&mut output, repeat("---"), width);
     for row in rows {
-        write_row(&mut output, row.iter().map(String::as_str), width);
+        write_row(&mut output, values(row), width);
     }
     block(output.trim_end_matches('\n'))
 }
 
-fn write_row<'a>(output: &mut String, cells: impl Iterator<Item = &'a str>, width: usize) {
+fn write_row(output: &mut String, mut cells: impl Iterator<Item = impl AsRef<str>>, width: usize) {
     output.push('|');
-    for cell in cells.chain(repeat("")).take(width) {
+    for _ in 0..width {
         output.push(' ');
-        output.push_str(cell);
+        if let Some(value) = cells.next() {
+            output.push_str(trim(value.as_ref()));
+        }
         output.push_str(" |");
     }
     output.push('\n');

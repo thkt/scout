@@ -117,3 +117,21 @@ theorem same_actions (xs : List Event) (depth : Nat) (hard : Bool) :
     cases e <;> cases depth <;> cases hard <;> simp [shared, original, opens, closes, ih]
 
 end Scout.Markdown.Events
+
+namespace Scout.Markdown.Table
+
+-- The widths come from nonempty rows of direct th/td children.
+def widest (seen : Nat) : List Nat → Nat
+  | [] => seen
+  | w :: ws => widest (max seen w) ws
+
+-- The former pass removed the chosen header and seeded the maximum with its
+-- width. The sizing pass now scans the original rows before promoting it.
+theorem header_width (before after : List Nat) (header seed : Nat) :
+    widest seed (before ++ header :: after) = widest (max seed header) (before ++ after) := by
+  induction before generalizing seed with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.cons_append, widest, ih, Nat.max_right_comm]
+
+end Scout.Markdown.Table
