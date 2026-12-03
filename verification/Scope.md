@@ -2068,3 +2068,5 @@ text. A non-math class therefore skips the raw-math text read entirely.
 For a recognized class, the first child must be text with no next sibling.
 The existing whitespace-only and comment-split fixtures exercise the
 distinction from dom_query's nonblank-only text predicate.
+
+At this checkpoint production Rust is 6,988 lines and tracked files contain 36,600 lines.
