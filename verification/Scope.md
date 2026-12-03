@@ -1996,3 +1996,16 @@ the rest as an optional typed value. After formatting it cost five more
 production lines than the two typed envelopes. The endpoint mock test
 `only_the_requested_name_object_is_type_checked` checks both success and
 the failure flag; retry and logging policy are exercised separately.
+
+### GitHub overview headings and row writers
+
+| List | Diagnostic label | Markdown heading |
+| --- | --- | --- |
+| Issues | issues | Recent Issues |
+| Pulls | pull requests | Recent Pull Requests |
+| Releases | releases | Recent Releases |
+
+Associating the heading and writer function with each OverviewItem
+compiled and passed all 14 overview formatting tests. It added eight
+production lines and required exposing three row writers to the parent
+module. The headings and writers stay together in the renderer.
