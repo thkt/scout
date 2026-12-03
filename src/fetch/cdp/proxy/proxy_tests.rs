@@ -1,6 +1,6 @@
 use std::future::pending;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,6 +46,58 @@ const REP_ADDRESS_TYPE_NOT_SUPPORTED: u8 = 0x08;
 // why-not: bytes the server never reads make macOS reset the socket, which corrupts the client's read_to_end
 fn request_header_without_address(version: u8, command: u8, address_type: u8) -> [u8; 4] {
     [version, command, 0x00, address_type]
+}
+
+#[tokio::test]
+async fn request_reader_consumes_one_frame_and_preserves_partial_read_diagnostics() {
+    let port = 0x1234_u16;
+    for (kind, address, expected) in [
+        (ATYP_IPV4, vec![192, 0, 2, 7], "192.0.2.7"),
+        (
+            ATYP_IPV6,
+            "2001:db8::7".parse::<Ipv6Addr>().unwrap().octets().to_vec(),
+            "2001:db8::7",
+        ),
+        (0x03, b"\x04host".to_vec(), "host"),
+    ] {
+        let mut frame = GREETING.to_vec();
+        frame.extend(request_header_without_address(5, CMD_CONNECT, kind));
+        frame.extend(address);
+        frame.extend(port.to_be_bytes());
+        for cut in 0..=frame.len() {
+            let (mut client, mut server) = duplex(64);
+            client.write_all(&frame[..cut]).await.unwrap();
+            if cut == frame.len() {
+                client.write_all(b"X").await.unwrap();
+            }
+            client.shutdown().await.unwrap();
+            let result = super::read_request(&mut server).await;
+            if cut == frame.len() {
+                let (target, parsed_port) = result.unwrap().unwrap();
+                let name = match target {
+                    super::Target::Ip(ip) => ip.to_string(),
+                    super::Target::Domain(name) => name,
+                };
+                assert_eq!((name.as_str(), parsed_port), (expected, port));
+                assert_eq!(server.read_u8().await.unwrap(), b'X');
+            } else {
+                let Err(error) = result else {
+                    panic!("accepted {cut} bytes of {kind}")
+                };
+                assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+                assert_eq!(error.to_string(), "early eof");
+            }
+            drop(server);
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            let greeting = if cut >= GREETING.len() {
+                &[5, 0][..]
+            } else {
+                &[]
+            };
+            assert_eq!(reply, greeting);
+        }
+    }
 }
 
 async fn run_proxy(resolver: Arc<dyn DnsResolver>, client_bytes: Vec<u8>) -> Vec<u8> {

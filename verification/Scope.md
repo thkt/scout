@@ -538,3 +538,18 @@ all three distinct diagnostics. Clap determines which arrays are reachable
 through each command. The timeout bounds waiting on the worker, while
 completion of a blocked OS read depends on the input producer.
 This step leaves 7,211 production Rust lines and 32,947 tracked lines.
+
+### Browser proxy frame boundaries
+
+| Reader state | Bytes needed to advance |
+| --- | --- |
+| Greeting | Two fixed octets and the declared number of methods, then emit the greeting reply |
+| Request header | Four fixed octets before checking the version, command and address type |
+| Address and port | Four or sixteen address octets, or a length-prefixed domain, followed by two big-endian port octets |
+
+Each fixed field uses Tokio's exact read. A test cuts three in-memory
+frames at every byte boundary and checks the error kind, error text and
+reply prefix. Complete frames return the expected address and port and
+leave the first following byte unread. The test ends before any DNS lookup
+or dial. [Proxy tests](../src/fetch/cdp/proxy/proxy_tests.rs)
+This step leaves 7,203 production Rust lines and 33,007 tracked lines.
