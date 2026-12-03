@@ -1445,3 +1445,26 @@ missing values and excess positional input. The provider tests exercise
 credential failures, requests and timeouts using injected sources.
 
 The production count is 7,056 lines. All tracked files contain 35,075 lines.
+
+### Selecting repo-tree output before building either representation
+
+| Selection in the trial | Markdown buffer | JSON data |
+| --- | --- | --- |
+| CLI plain | Format filtered tree | Skip |
+| CLI JSON | Skip | Serialize filtered tree |
+| Both from one fetched tree | Format filtered tree | Serialize filtered tree |
+
+A compiled trial carried the CLI's JSON flag through Scout construction to
+repo-tree. It added ten production lines (7,056 to 7,066). The loopback
+comparison used the same filtered tree in three modes. The selected bytes
+matched the two-format result, and each invocation made one metadata request
+and one tree request. The existing write-error test passed for both modes.
+The retained loopback test pins the exact JSON envelope alongside the Markdown.
+
+The tree's wire fields are strings, integers and booleans with derived
+serialization. The outer JSON encoding and stdout writes stayed at the output
+boundary. The trial saved the unused allocation but left the command result
+able to render the wrong selection as empty Markdown or null data. Extending
+it requires selection branches at each independent formatter or changing the
+result type. We kept the existing result and early Markdown release. This
+experiment did not measure allocator failures or peak process memory.

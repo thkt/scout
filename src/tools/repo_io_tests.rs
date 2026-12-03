@@ -103,6 +103,14 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
             ]
         })
     );
+    assert_eq!(
+        result.clone().render(true),
+        concat!(
+            r#"{"data":{"entries":[{"path":"src/main.rs","size":100,"type":"blob"},"#,
+            r#"{"path":"src/lib.rs","size":200,"type":"blob"}],"owner":"owner","ref":"main","#,
+            r#""repo":"repo","truncated":false},"degraded":false,"notes":[]}"#
+        )
+    );
     let explicit = s
         .repo_tree(RepoTreeParams {
             repository: Some("owner/repo".into()),
