@@ -916,3 +916,24 @@ two application paths. Other supported Unix builds try the four command
 names in order. `cargo test browser_binary_tests` covers absence, absolute
 paths and both orders of a mixed list on Unix. Executability of an existing
 path is checked later when the process is spawned.
+
+### Extraction state carried into reports
+
+| Body source | Shift headings | Readability warning |
+| --- | --- | --- |
+| Plain text | No | No |
+| Readability or explicitly requested raw HTML | Yes | No |
+| Raw HTML after extraction failure | Yes | Yes |
+
+The result carries the HTML extraction mode when one exists. This rules
+out plain text carrying a readability-failure flag. Decode uncertainty is
+independent in all four cases. The converter tests exercise each source with
+both uncertainty values, including the plain text JSON shape and borrowed
+heading output. The source classification itself is an input to these checks.
+
+A prototype borrowing the raw HTML throughout extraction compiled in the
+all-feature build but cost 11 production lines. Downloaded and rendered
+documents have different lifetimes when endpoint discovery retains the
+original document. A separate single hint constructor for service error
+classifications cost 51 formatted production lines in a source-only trial.
+Neither prototype was retained.
