@@ -51,3 +51,20 @@ theorem read_iff (terminal : Bool) (args : List Positional) :
 example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
 
 end Scout.Cli
+
+namespace Scout.Cli
+
+-- Successful writes of all chunks, before interpreting an I/O failure.
+def stdoutWrites (body : List UInt8) : List (List UInt8) :=
+  match body.getLast? with
+  | none => []
+  | some last => if last = 10 then [body] else [body, [10]]
+
+theorem stdout_framing_idempotent (body : List UInt8) :
+    (stdoutWrites (stdoutWrites body).flatten).flatten = (stdoutWrites body).flatten := by
+  cases h : body.getLast? with
+  | none => simp [stdoutWrites, h]
+  | some last =>
+    by_cases newline : last = 10 <;> simp [stdoutWrites, h, newline]
+
+end Scout.Cli
