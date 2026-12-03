@@ -1024,3 +1024,18 @@ DNS correctness, eventual frame delivery or browser availability.
 
 Since a60860c, production Rust fell from 7,129 to 7,114 lines. The tracked
 files grew from 34,070 to 34,242 lines, including tests and proofs.
+
+### Log directive normalization
+
+| Input | Filter construction |
+| --- | --- |
+| No whitespace | Pass the original string to the dependency; its lossy parser skips empty comma-separated entries |
+| Whitespace present | Trim each directive, preserving internal spaces and the order of invalid-directive diagnostics |
+| Valid global level or target prefix matching scout | Honor the supplied level |
+| Only unrelated or invalid directives | Add the default scout info directive |
+
+Only a candidate global level or target prefix needs a second directive parse
+for the default-level decision. The dependency still produces the diagnostics.
+`verification/compare_cli.sh OLD NEW` compares exit status and stdout/stderr
+bytes, including thirteen log filters on version output. The CLI log-visibility
+test separately checks which directives suppress an actual info event.

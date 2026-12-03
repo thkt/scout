@@ -35,3 +35,12 @@ for cmd in search research; do
     compare "$cmd" --lang en --help
     compare "$cmd" --unexpected --help
 done
+
+# Version exits before timestamped application logs. Filter parse diagnostics
+# are still emitted during startup and can be compared byte for byte.
+for RUST_LOG in '' ',,,' 'scout=debug' ' s=off ' '3' 'foo=trace,,scout=' \
+    ' reqwest=debug, off ' 'scout::fetch=warn' 'scout[span]=debug' \
+    ' =debug ' ' scout=garbage , =bad , ' '　scout=error　' 'other[span{a=b}]=trace'; do
+    export RUST_LOG
+    compare --version
+done

@@ -53,15 +53,17 @@ fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
 
 fn init_tracing() {
     let rust_log = env::var("RUST_LOG").unwrap_or_default();
-    let directives: Vec<&str> = rust_log
-        .split(',')
-        .map(str::trim)
-        .filter(|directive| !directive.is_empty())
-        .collect();
+    let directives = rust_log.split(',').map(str::trim).filter(|s| !s.is_empty());
+    let has_scout_level = directives.clone().any(sets_scout_level);
+    let normalized = if rust_log.contains(char::is_whitespace) {
+        directives.collect::<Vec<_>>().join(",")
+    } else {
+        rust_log
+    };
     let mut filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::ERROR.into())
-        .parse_lossy(directives.join(","));
-    if !directives.iter().copied().any(sets_scout_level) {
+        .parse_lossy(normalized);
+    if !has_scout_level {
         filter = filter.add_directive("scout=info".parse().expect("static directive is valid"));
     }
     let colour = stderr().is_terminal() && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
@@ -73,13 +75,11 @@ fn init_tracing() {
 }
 
 fn sets_scout_level(directive: &str) -> bool {
-    if directive.parse::<Directive>().is_err() {
-        return false;
-    }
-    match directive.split_once('=') {
-        Some((target, _)) => "scout".starts_with(target),
-        None => directive.parse::<LevelFilter>().is_ok() || "scout".starts_with(directive),
-    }
+    let target = directive
+        .split_once('=')
+        .map_or(directive, |(target, _)| target);
+    ("scout".starts_with(target) || directive.parse::<LevelFilter>().is_ok())
+        && directive.parse::<Directive>().is_ok()
 }
 
 async fn drive<C, S>(
