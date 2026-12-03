@@ -38,6 +38,16 @@ theorem slack_closed_body_fits (budget endPos width : Nat)
     (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
     endPos + 1 + width + 1 ≤ budget := by omega
 
+-- The parser saw a nonempty opening fence, so the retained prefix cannot
+-- be empty. Both fee comparisons then admit exactly the same prefix.
+theorem slack_prefix_budget (budget endPos start width : Nat)
+    (bounded : endPos ≤ budget) (opened : start < endPos) :
+    endPos ≤ budget - (width + 2) ↔ width + 2 ≤ budget - endPos := by omega
+
+-- Without the opener precondition, saturating subtraction would admit an
+-- empty prefix even when the closing marker itself cannot fit.
+example : 0 ≤ 1 - (3 + 2 : Nat) ∧ ¬ (3 + 2 ≤ 1 - (0 : Nat)) := by decide
+
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
 -- ends at positive byte offset n+1. The old Option<String> tracks any edit.
 def copiedThrough (initial : Nat) : List (Option Nat) → Nat

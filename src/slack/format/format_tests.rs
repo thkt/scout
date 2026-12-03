@@ -346,6 +346,7 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
         "a\npartial",
         "文\n~~~\n🦀\n~~~\nend",
         "```\r\nx\r\n```\t\nlast",
+        "猫\r~~~\r文\r~~~\r\n````````````\n🦀\nmore",
     ] {
         for budget in 0..=source.len() + 1 {
             let output = truncate_slack_output(source, budget);

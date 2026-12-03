@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::iter::repeat_n;
 
 use serde::Deserialize;
 use tracing::{debug, warn};
@@ -117,19 +116,19 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
         let Some((start, _, width)) = fences.dangling else {
             break fences;
         };
-        let overhead = width.saturating_add(2);
-        if overhead <= max_bytes.saturating_sub(end) {
+        let prefix_budget = max_bytes.saturating_sub(width + 2);
+        if end <= prefix_budget {
             break fences;
         }
-        let reduced = line_bounded_prefix(source, max_bytes.saturating_sub(overhead)).len();
+        let reduced = line_bounded_prefix(source, prefix_budget).len();
         end = start.max(reduced);
     };
     let mut out = fences
         .normalize_closing_tabs(normalize_lone_cr(&source[..end]))
         .into_owned();
-    if let Some((_, marker, width)) = fences.dangling {
+    if fences.dangling.is_some() {
         out.push('\n');
-        out.extend(repeat_n(marker, width));
+        fences.close_dangling(&mut out);
         out.push('\n');
     }
     out.push_str(&truncation_note(end, source.len()));

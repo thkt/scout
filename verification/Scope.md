@@ -1120,3 +1120,25 @@ finish in another order. README retains its separate 404 and blob handling.
 exact queries against local HTTP fixtures, the parallel start, filtered
 rows, ordered errors and README cases. Live GitHub responses are outside
 these tests.
+
+### Slack truncation with an open fence
+
+| Observation at end of retained prefix | Action |
+| --- | --- |
+| No open fence | Finish with the ordinary truncation note |
+| Open fence and prefix fits after reserving width + 2 bytes | Append LF, closing marker and LF before the note |
+| Open fence and prefix exceeds that budget | Recut at a line boundary, at or after the opening line's start, and observe again |
+
+`slack_prefix_budget` in Contracts.lean proves the new fit test equivalent
+to the previous one for every prefix with start < end ≤ budget. Marker
+width is bounded by the source string length, so adding two fits usize.
+The adjacent counterexample shows why the opener precondition matters for
+saturating subtraction. The existing `slack_cut_decreases` theorem covers
+strict progress under its line-cut assumptions. These arithmetic results
+do not model the Markdown parser. The Rust test
+`every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close`
+exercises every byte budget of fixtures including long fences, multibyte
+text and mixed CR, LF and CRLF. The explanatory note is outside the cap.
+
+Since 42db8d1, production Rust fell from 7,100 to 7,094 occupied lines.
+All tracked files, including tests and evidence, grew from 34,420 to 34,480.
