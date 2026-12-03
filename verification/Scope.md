@@ -2093,3 +2093,24 @@ A prototype also returned borrowed bodies to report and Slack callers on
 no change. It passed the 24 existing YAML-related tests but added ten
 production lines across the ownership boundaries. The retained gap writer
 uses the existing owned return and reduces production by two lines.
+
+### Last redirect and the response status
+
+| Response or target on the final allowed request | Outcome |
+| --- | --- |
+| Success | Return the response and current validated URL |
+| Neither success nor redirection | Return the status error |
+| Redirect without a usable Location | Return the Location error |
+| Location resolves to a hostname with an empty direct DNS answer | Return the DNS error |
+| Valid target | Log the normalized destination, then report the hop limit |
+
+The success and status-error exits now precede the redirect path. The loop
+advances only after validating its target, including on the final request.
+The zero-hop test checks a mixed-case URL with a default port, dot segment,
+query and fragment. Its static resolver verifies error precedence independently
+of external DNS. The mock cases exercise HTTP responses, not network timing.
+
+A prototype parsed Location relative to the previous validated URL inside
+the shared validation entry point. It passed nine redirect tests, but the
+base argument and choice of raw versus normalized diagnostic text added
+eight production lines. The existing join followed by validation remains.

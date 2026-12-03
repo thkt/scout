@@ -57,35 +57,34 @@ impl Fetcher {
         for _hop in 0..=max_redirects {
             let response = self.client.get(current_url.as_url().clone()).send().await?;
 
-            if response.status().is_redirection() {
-                let location = response
-                    .headers()
-                    .get(LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .ok_or(FetchError::RedirectMissingLocation)?;
-
-                let next_url = current_url.as_url().join(location)?;
-
-                let next_validated =
-                    ssrf_check(next_url.as_str(), self.dns.as_ref(), &self.egress).await?;
-
-                debug!(
-                    from = %RedactedLogUrl(current_url.as_str()),
-                    to = %RedactedLogUrl(next_validated.as_str()),
-                    "following redirect"
-                );
-                current_url = next_validated;
-                continue;
-            }
-
             let status = response.status();
-            if !status.is_success() {
+            if status.is_success() {
+                return Ok(FinalResponse {
+                    url: current_url,
+                    response,
+                });
+            }
+            if !status.is_redirection() {
                 return Err(FetchError::Status(status.as_u16()));
             }
-            return Ok(FinalResponse {
-                url: current_url,
-                response,
-            });
+
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or(FetchError::RedirectMissingLocation)?;
+
+            let next_url = current_url.as_url().join(location)?;
+
+            let next_validated =
+                ssrf_check(next_url.as_str(), self.dns.as_ref(), &self.egress).await?;
+
+            debug!(
+                from = %RedactedLogUrl(current_url.as_str()),
+                to = %RedactedLogUrl(next_validated.as_str()),
+                "following redirect"
+            );
+            current_url = next_validated;
         }
 
         let chain_length = max_redirects + 1;

@@ -267,9 +267,10 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     };
     Mock::given(method("GET"))
         .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "https://example.com/next"),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            "https://EXAMPLE.com:443/base/../next?q=one#section",
+        ))
         .mount(&server)
         .await;
 
@@ -282,6 +283,17 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     assert!(logs_contain("redirect_chain_length"));
     assert!(logs_contain("max_redirects"));
     assert!(logs_contain("final_url"));
+    assert!(logs_contain("https://example.com/next?q=one#section"));
+
+    let empty_dns = fetcher(
+        ssrf::StaticDnsResolver(Vec::new()),
+        ssrf::EgressMode::Direct,
+    )
+    .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+    .await;
+    assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))
+        if detail == "DNS lookup for example.com returned no addresses");
+
     server.reset().await;
     Mock::given(method("GET"))
         .and(path("/redir"))
