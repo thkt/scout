@@ -144,12 +144,8 @@ impl ScoutError {
 
 impl From<InterruptSignal> for ScoutError {
     fn from(signal: InterruptSignal) -> Self {
-        let code = match signal {
-            InterruptSignal::Sigint => ErrorCode::InterruptedSigint,
-            #[cfg(unix)]
-            InterruptSignal::Sigterm => ErrorCode::InterruptedSigterm,
-        };
-        Self::new(code, format!("interrupted ({signal})"))
+        let (name, code) = signal.diagnostic();
+        Self::new(code, format!("interrupted ({name})"))
     }
 }
 

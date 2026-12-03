@@ -1265,3 +1265,19 @@ a CLI error. The local tests `slack_fetch_failure_warning_starts_after_client_in
 and `fetch_slack_timeout_message_states_the_timeout_once` check warning
 presence, order and CLI classification with injected credentials and HTTP
 fixtures. The tests do not constrain the operating system's scheduling.
+
+### Signal names, exit codes and listener fallback
+
+| Listener outcome | Signal reported | CLI exit |
+| --- | --- | --- |
+| Ctrl-C future completes | SIGINT | 130 |
+| Unix termination receiver completes | SIGTERM | 143 |
+| Unix SIGTERM listener installation fails | Warn once, then await Ctrl-C | 130 after completion |
+
+One exhaustive signal match supplies the trace name and the CLI error
+code. The Ctrl-C-only path is shared with non-Unix builds. The existing
+`interruption_output_reports_the_signal_and_exit_status` test covers the
+JSON and plain diagnostic. With js-rendering, the Unix integration test
+`signal_drain_cutoff_reaps_browser_descendant_and_profile` delivers both
+signals to the running CLI. It does not force OS listener registration
+to fail or exercise a non-Unix kernel.

@@ -95,7 +95,8 @@ where
     tokio::select! {
         res = &mut cmd_fut => res,
         sig = signal_fut => {
-            tracing::info!(signal = %sig, "interrupted, draining for graceful close");
+            let (name, _) = sig.diagnostic();
+            tracing::info!(signal = %name, "interrupted, draining for graceful close");
             cancel.send_replace(true);
             if timeout(SHUTDOWN_DRAIN_TIMEOUT, &mut cmd_fut).await.is_err() {
                 tracing::warn!(
