@@ -1513,3 +1513,29 @@ the trimming policy. The corpus included ASCII whitespace, a vertical tab,
 nonbreaking space, a multibyte letter, and Markdown punctuation. The corpus
 does not exhaust Unicode or longer strings. The HTML compatibility fixtures
 exercise the full converter.
+
+### GitHub file line ranges
+
+| Accepted input | Inclusive line numbers |
+| --- | --- |
+| Single count N | 1 through N |
+| A-B | A through B |
+| A- | A through the largest representable index |
+| Option omitted | 1 through the largest representable index |
+
+The parser hands the formatter a single inclusive range. It rejects zero
+and descending ranges before fetching, and invalid input reports the
+trimmed original argument. The formatter uses the same total, padding and
+out-of-range diagnostic for both open and explicit ends.
+`open_range_takes_the_same_rows` in [RepoRead.lean](RepoRead.lean) proves
+the row selection for all finite lists whose lengths fit the index type.
+The Rust tests cover the parser, overflow, multibyte text, CRLF, empty
+lines, numbering width and byte output. The theorem starts after line
+splitting and does not model integer parsing or text formatting.
+
+A differential run against dad82a1 checked all 111,111 strings of at most
+five scalars from digits, signs, separators, whitespace and a non-ASCII
+letter. Accepted inputs selected identical numbered rows on five sample
+files. Rejected inputs produced the same diagnostic value.
+
+At this checkpoint the production count is 7,038 and all tracked files contain 35,256 lines.

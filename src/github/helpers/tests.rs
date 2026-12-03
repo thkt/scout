@@ -144,15 +144,50 @@ fn encode_path_preserves_slashes_and_encodes_non_ascii() {
 
 #[test]
 fn line_range_accepts_range_open_ended_and_first_n_forms() {
-    assert_eq!(parse_line_range("1-80").unwrap(), (1, Some(80)));
-    assert_eq!(parse_line_range("50-").unwrap(), (50, None));
-    assert_eq!(parse_line_range("100").unwrap(), (1, Some(100)));
+    assert_eq!(parse_line_range("1-80").unwrap(), 1..=80);
+    assert_eq!(parse_line_range("50-").unwrap(), 50..=usize::MAX);
+    assert_eq!(parse_line_range("100").unwrap(), 1..=100);
 }
 
 #[test]
 fn line_range_rejects_zero_start_inverted_bounds_and_zero_count() {
     for input in ["0", "80-1", "0-10"] {
         assert!(parse_line_range(input).is_err(), "should reject: {input}");
+    }
+}
+
+#[test]
+fn open_and_maximum_line_endpoints_select_the_same_bytes() {
+    let max = usize::MAX.to_string();
+    let content = "猫\r\n\r\nlast line";
+    for (open, explicit, expected) in [
+        (
+            "2-",
+            format!("2-{max}"),
+            "    2\t\n    3\tlast line".to_owned(),
+        ),
+        (
+            "\u{3000}+1 -  ",
+            max.clone(),
+            "    1\t猫\n    2\t\n    3\tlast line".into(),
+        ),
+        (
+            &format!("{max}-"),
+            format!("{max}-{max}"),
+            format!("(file has 3 lines, requested start at {max})"),
+        ),
+    ] {
+        for input in [open, explicit.as_str()] {
+            let (total, numbered) = apply_line_range(content, parse_line_range(input).unwrap());
+            assert_eq!(total, 3);
+            assert_eq!(numbered, expected, "{input}");
+        }
+    }
+    for invalid in ["", " -2 ", "1-2-3", "０", &format!("{max}0-")] {
+        assert_matches!(
+            parse_line_range(invalid),
+            Err(GitHubError::InvalidLineRange(value)) if value == invalid.trim()
+        );
     }
 }
 
@@ -168,14 +203,14 @@ fn numbered_range_and_total() {
         (4, Some(1), ""),
         (8, None, "(file has 5 lines, requested start at 8)"),
     ] {
-        let (total, text) = apply_line_range(content, start, end);
+        let (total, text) = apply_line_range(content, start..=end.unwrap_or(usize::MAX));
         assert_eq!((total, text.as_str()), (5, expected), "{start} {end:?}");
     }
 }
 
 #[test]
 fn numbered_rows_share_the_width_of_the_largest_line_number() {
-    let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999, Some(100_001));
+    let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999..=100_001);
     assert_eq!(total, 100_001);
     assert_eq!(text, " 99999\tx\n100000\tx\n100001\tx");
 }

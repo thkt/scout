@@ -1,4 +1,5 @@
 use std::fmt::{self, Write};
+use std::ops::RangeInclusive;
 
 use globset::{Glob, GlobMatcher};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -120,30 +121,26 @@ impl<'a> RepoPath<'a> {
     }
 }
 
-pub(crate) fn parse_line_range(range: &str) -> Result<(usize, Option<usize>), GitHubError> {
+pub(crate) fn parse_line_range(range: &str) -> Result<RangeInclusive<usize>, GitHubError> {
     let range = range.trim();
     let err = || GitHubError::InvalidLineRange(range.to_owned());
 
-    let (start, end) = match range.split_once('-') {
-        Some((start, end)) => (start.trim(), end.trim()),
-        None if !range.is_empty() => ("1", range),
-        None => return Err(err()),
+    let number = |value: &str| value.trim().parse::<usize>().map_err(|_| err());
+    let bounds = match range.split_once('-') {
+        None => 1..=number(range)?,
+        Some((start, end)) if end.trim().is_empty() => number(start)?..=usize::MAX,
+        Some((start, end)) => number(start)?..=number(end)?,
     };
-    let start = start.parse().map_err(|_| err())?;
-    let end = if end.is_empty() {
-        None
-    } else {
-        Some(end.parse().map_err(|_| err())?)
-    };
-    if start == 0 || end.is_some_and(|end| end < start) {
+    if *bounds.start() == 0 || bounds.is_empty() {
         return Err(err());
     }
-    Ok((start, end))
+    Ok(bounds)
 }
 
-pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) -> (usize, String) {
+pub(crate) fn apply_line_range(content: &str, range: RangeInclusive<usize>) -> (usize, String) {
     let lines = content.lines();
     let total = lines.clone().count();
+    let (start, end) = range.into_inner();
     let start_idx = start.saturating_sub(1);
     if start_idx >= total {
         return (
@@ -153,7 +150,7 @@ pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) 
     }
     let width = total.to_string().len().max(5);
     let mut numbered = String::new();
-    for (i, line) in lines.take(end.unwrap_or(total)).enumerate().skip(start_idx) {
+    for (i, line) in lines.take(end).enumerate().skip(start_idx) {
         let separator = if i == start_idx { "" } else { "\n" };
         let _ = write!(numbered, "{separator}{:>width$}\t{line}", i + 1);
     }

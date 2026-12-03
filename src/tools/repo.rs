@@ -100,8 +100,8 @@ impl Scout {
 
         let encoded = github.file_body(repo, contents).await?;
         let decode_result = github::decode_content(encoded, hint)?;
-        let (start, end) = line_range.unwrap_or((1, None));
-        let (total, content) = github::apply_line_range(&decode_result.text, start, end);
+        let (total, content) =
+            github::apply_line_range(&decode_result.text, line_range.unwrap_or(1..=usize::MAX));
 
         let markdown = github::format::format_file_content(
             path.as_str(),
