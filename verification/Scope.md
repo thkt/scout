@@ -2364,3 +2364,10 @@ lists. This saved a final list copy but kept the same 6,923 production lines
 and required separate initial buffer, separator and padding states. Expressing
 the empty-list rule as an explicit pair of output strings added one line.
 The existing formatter was retained.
+
+### Overnight reduction checkpoint
+
+Production Rust totals 6,923 lines against the 7,543-line baseline at
+`5c4d8ef`. The target of 3,771 requires another 3,152 lines of reduction.
+The tracked tree totals 37,232 lines, including the verification sources
+and this record, against 32,365 at baseline.
