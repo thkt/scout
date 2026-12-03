@@ -221,3 +221,48 @@ theorem last_extraction_supplies_html (browser forced plain shell raw thin agent
     cases raw <;> cases thin <;> simp_all [oneSite, extractionInputs, page]
 
 end Scout.Render
+
+namespace Scout.TableCell
+
+-- The renderer classifies each scalar before escaping one table cell.
+inductive Token | cr | lf | space | tab | pipe | slash | other (c : Char)
+  deriving DecidableEq
+
+def padding : Token → Bool
+  | .cr | .lf | .space | .tab => true
+  | _ => false
+
+def emit : Token → List Token
+  | .cr => []
+  | .lf => [.space]
+  | .pipe => [.slash, .pipe]
+  | c => [c]
+
+-- Reversing the escaped token handles right trimming, including the pipe
+-- that emits two distinct non-padding characters.
+def oriented (back : Bool) (c : Token) :=
+  if back then (emit c).reverse else emit c
+
+theorem skip_padding (back : Bool) (xs : List Token) :
+    (xs.dropWhile padding).flatMap (oriented back) =
+      (xs.flatMap (oriented back)).dropWhile padding := by
+  induction xs with
+  | nil => rfl
+  | cons c tail ih =>
+    cases back <;> cases c <;> simp_all [oriented, emit, padding, List.dropWhile]
+
+theorem trim_commutes (xs : List Token) :
+    (((xs.dropWhile padding).reverse.dropWhile padding).reverse.flatMap emit) =
+      ((((xs.flatMap emit).dropWhile padding).reverse.dropWhile padding).reverse) := by
+  have rev (ys : List Token) :
+      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse := by
+    induction ys with
+    | nil => rfl
+    | cons h t ih => simp [List.flatMap_append, ih, oriented]
+  apply List.reverse_inj.mp
+  rw [← rev, List.reverse_reverse, skip_padding true, rev]
+  have front : (xs.dropWhile padding).flatMap emit = (xs.flatMap emit).dropWhile padding :=
+    skip_padding false xs
+  simpa only [List.reverse_reverse] using congrArg (fun ys : List Token => ys.reverse.dropWhile padding) front
+
+end Scout.TableCell

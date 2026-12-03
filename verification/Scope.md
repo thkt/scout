@@ -2203,3 +2203,24 @@ The two direct-client tests verify redirects and proxy handling against
 loopback. The override-order test exercises both setter orders. The builder
 tests cover authentication on first use, concurrent initialization, and
 DNS failures. These fixtures do not prove OS proxy discovery or TLS behavior.
+
+### Rendering an HTML table cell into the row
+
+| Input scalar after trimming | Output inside the cell |
+| --- | --- |
+| CR / LF | Nothing / one space |
+| Pipe | Backslash followed by pipe |
+| Any other scalar | Original scalar |
+
+The row writer consumes the child rendering directly, removing the three
+successive replacement strings at the same production line count. Header
+separators and missing cells still use the same row framing. The Lean
+theorem `trim_commutes` proves that trimming either side of this mapping
+gives the same result for any list of classified scalars. Rust compares
+512 three-scalar inputs with the previous replacement order, including
+literal backslash, nonbreaking space and multibyte text. The HTML fixtures
+cover DOM classification and the complete table rendering on examples.
+
+A trial also streamed link titles and shared backslash escaping with table
+cells. It passed 58 converter tests but added eight production lines. Title
+line joining and cell newline replacement have distinct whitespace rules.
