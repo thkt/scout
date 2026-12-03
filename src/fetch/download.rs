@@ -6,7 +6,7 @@ use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 use super::ssrf::{RedactedLogUrl, ValidatedUrl, ssrf_check};
 use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES};
 use crate::body_limit::{read_body_capped, read_rest_capped};
-use crate::charset::{Detection, detect};
+use crate::charset::{decode_clean, detect};
 
 #[derive(Debug)]
 pub(super) struct DownloadedPage {
@@ -221,27 +221,24 @@ struct DecodedBody {
 
 fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
     let label = charset.unwrap_or("utf-8");
-    match encoding_rs::Encoding::for_label(label.as_bytes()) {
-        Some(encoding) => {
-            let (decoded, _, had_errors) = encoding.decode(bytes);
-            if !had_errors {
-                return DecodedBody {
-                    text: decoded.into_owned(),
-                    uncertain: false,
-                };
+    let labeled = encoding_rs::Encoding::for_label(label.as_bytes());
+    let text = labeled
+        .and_then(|encoding| decode_clean(encoding, bytes))
+        .or_else(|| {
+            if labeled.is_some() {
+                debug!(
+                    charset = label,
+                    "labeled decode produced replacement characters, trying detection"
+                );
+            } else {
+                warn!(
+                    charset = label,
+                    "unknown charset label, trying detection then UTF-8"
+                );
             }
-            debug!(
-                charset = label,
-                "labeled decode produced replacement characters, trying detection"
-            );
-        }
-        None => warn!(
-            charset = label,
-            "unknown charset label, trying detection then UTF-8"
-        ),
-    }
-
-    if let Detection::Decoded(_, text) = detect(bytes) {
+            detect(bytes).ok().map(|(_, text)| text)
+        });
+    if let Some(text) = text {
         return DecodedBody {
             text,
             uncertain: false,

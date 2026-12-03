@@ -50,6 +50,14 @@ fn decoding_priority_and_metadata() {
 }
 
 #[test]
+fn explicit_file_label_wins_over_a_conflicting_bom() {
+    let hint = EncodingHint::parse("UtF8").unwrap();
+    let error = decode_bytes(b"\xfe\xff\0A", Some(hint)).unwrap_err();
+    assert_matches!(error, GitHubError::NonUtf8(message) if message ==
+        "Could not decode content as 'UtF8'. Retry with --encoding <label>.");
+}
+
+#[test]
 fn rejection_and_retry_guidance() {
     let single_byte = b"caf\xe9 cr\xe8me br\xfbl\xe9e \xe0 la fran\xe7aise, d\xe9j\xe0 vu";
     let cases: &[(&[u8], Option<&str>, &[&str])] = &[
@@ -98,15 +106,22 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
 
 #[test]
 fn content_decodes_from_plain_and_line_wrapped_base64() {
-    for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
-        assert_eq!(decode_content(encoded, None).unwrap().text, "hello world");
+    for encoded in [
+        "aGVsbG8gd29ybGQ=",
+        "aGVs\nbG8g\nd29y\nbGQ=\n",
+        "aGVs\u{a0}bG8g\u{2003}d29y\tbGQ=",
+    ] {
+        assert_eq!(
+            decode_content(encoded.into(), None).unwrap().text,
+            "hello world"
+        );
     }
 }
 
 #[test]
 fn invalid_base64_returns_decode_error() {
     assert_matches!(
-        decode_content("!!!not-base64!!!", None),
+        decode_content("!!!not-base64!!!".into(), None),
         Err(GitHubError::Decode(_))
     );
 }

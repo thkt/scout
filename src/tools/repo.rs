@@ -98,7 +98,7 @@ impl Scout {
         };
 
         let encoded = github.file_body(repo, contents).await?;
-        let decode_result = github::decode_content(&encoded, hint)?;
+        let decode_result = github::decode_content(encoded, hint)?;
         let (start, end) = line_range.unwrap_or((1, None));
         let (total, content) = github::apply_line_range(&decode_result.text, start, end);
 
@@ -228,7 +228,7 @@ async fn fetch_readme(
             );
         }
     };
-    match github::decode_content(&encoded, None) {
+    match github::decode_content(encoded, None) {
         Ok(result) => (!result.text.is_empty()).then_some(result.text),
         Err(e) => {
             warn!(%e, "failed to decode README");

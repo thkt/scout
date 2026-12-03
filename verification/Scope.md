@@ -498,3 +498,24 @@ cover header precedence, captions, row padding, pipes and preformatted text.
 A differential run against e4041c5 compared 512 three-part tables including
 nested tables and empty sections. These cases use the pinned HTML parser.
 This step leaves 7,224 production Rust lines and 32,853 tracked lines.
+
+### Choosing bytes and encoding for text
+
+| Source | First attempt | On a decoding error |
+| --- | --- | --- |
+| Web response | HTTP charset, default UTF-8, with BOM recognition | Try the detector, then return lossy UTF-8 with the uncertainty flag |
+| GitHub file with encoding hint | Explicit encoding and the entire byte string | Return the hint-specific error |
+| GitHub file with BOM and no hint | BOM encoding and bytes after the BOM | Return the BOM-specific error |
+| Other GitHub file | Reject NUL first, then try the detector | Reject, suggesting a label only for an untrusted guess |
+
+The Web label and the trusted detector guess share the decoder's error
+flag. A literal U+FFFD can be valid input. For bytes FE FF 00 41 under a
+UTF-8 label, Web fetch yields A and an explicit repo-read hint fails.
+[Web fixtures](../src/fetch/download/charset_tests.rs) and
+[file fixtures](../src/github/encoding/tests.rs) cover these cases.
+File and README inputs discard Unicode whitespace in their owned base64
+buffer before decoding. A comparison with the preceding revision matched
+both routes on 1,280 byte strings with each of six hint settings per route,
+including exact file error messages. `repo_decode_agrees` models how the
+selected result becomes output. Detector accuracy is external.
+This step leaves 7,218 production Rust lines and 32,890 tracked lines.
