@@ -1946,3 +1946,19 @@ unnecessary. The two largest integers both render as 17592186044416.0 MB.
 The size fixtures decode these values through the wire type and compare
 whole rows. The fence comparison uses independent literal size suffixes.
 The JSON representation still carries the original integer.
+
+### Row discovery in nested HTML tables
+
+| Row owner | Included by descendant lookup | Included in outer row list |
+| --- | --- | --- |
+| Outer table or one of its direct row groups | Yes | Yes |
+| Table nested inside a cell | Yes | No |
+
+Replacing the manual traversal with dom_query's `find(&["tr"])` reduced
+production from 7,013 to 6,999 lines. It also rendered the inner header
+twice, once inside the outer cell and once as a separate outer row.
+`nested_table_rows_are_rendered_only_inside_their_own_cell` reproduces the
+counterexample. Filtering after the lookup still materializes all nested
+row references. The direct traversal remains.
+
+At this checkpoint production Rust is 7,013 lines and tracked files contain 36386 lines.
