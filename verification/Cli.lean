@@ -28,4 +28,26 @@ theorem positional_suffix_ignored (pre suffix : List Token) :
 example : [Token.delimiter, .json].contains .json = true ∧
     jsonBeforeEnd [.delimiter, .json] = false := by decide
 
+inductive Positional | literal | dash | omitted deriving DecidableEq
+
+-- read_args decides once, before resolving any position in argument order.
+def preflight (terminal : Bool) (args : List Positional) : Bool :=
+  args.any fun arg => match arg with
+    | .literal => false
+    | .dash => true
+    | .omitted => !terminal
+
+theorem read_iff (terminal : Bool) (args : List Positional) :
+    preflight terminal args = true ↔
+    .dash ∈ args ∨ terminal = false ∧ .omitted ∈ args := by
+  induction args with
+  | nil => simp [preflight]
+  | cons arg tail ih =>
+    cases terminal <;> cases arg <;>
+      simp_all [preflight, List.any_cons, or_comm]
+
+-- A terminal omission can precede an explicit stdin consumer. In that
+-- resolver state a read failure is observable before the omission diagnostic.
+example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
+
 end Scout.Cli

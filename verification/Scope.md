@@ -519,3 +519,22 @@ both routes on 1,280 byte strings with each of six hint settings per route,
 including exact file error messages. `repo_decode_agrees` models how the
 selected result becomes output. Detector accuracy is external.
 This step leaves 7,218 production Rust lines and 32,890 tracked lines.
+
+### Standard input and positional diagnostics
+
+| Observation | Next step |
+| --- | --- |
+| Any dash, or an omitted argument on a pipe | Let the detached worker read at most 1 MiB plus one probe byte |
+| Worker read fails, exceeds the cap or returns invalid UTF-8 | Report the corresponding read diagnostic before resolving positions |
+| First stdin consumer after a successful read | Report a terminal omission or empty input, otherwise take the trimmed text |
+| Later consumer | Report the diagnostic for its own spelling, dash or omission |
+| Literal argument | Move its original string through unchanged |
+
+[Cli.lean](Cli.lean) proves the read decision for any argument sequence.
+At the resolver boundary a terminal omission followed by a dash still
+requests a read. The [Rust test](../src/tools/input.rs) gives this same
+array invalid UTF-8, oversized invalid UTF-8 and valid bytes, and checks
+all three distinct diagnostics. Clap determines which arrays are reachable
+through each command. The timeout bounds waiting on the worker, while
+completion of a blocked OS read depends on the input producer.
+This step leaves 7,211 production Rust lines and 32,947 tracked lines.
