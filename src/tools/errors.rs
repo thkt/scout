@@ -1,18 +1,19 @@
-use crate::parallel::ParallelError;
-
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
 use tracing::warn;
 
+#[cfg(test)]
 use crate::brave::client::BraveError;
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
+#[cfg(test)]
 use crate::fetch::FetchError;
 use crate::github;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
+#[cfg(test)]
 use crate::slack::SlackError;
 
 #[derive(Debug)]
@@ -134,33 +135,9 @@ impl From<InterruptSignal> for ScoutError {
     }
 }
 
-impl From<github::GitHubError> for ScoutError {
-    fn from(e: github::GitHubError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<FetchError> for ScoutError {
-    fn from(e: FetchError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<SlackError> for ScoutError {
-    fn from(e: SlackError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<ParallelError> for ScoutError {
-    fn from(e: ParallelError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<BraveError> for ScoutError {
-    fn from(e: BraveError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
+impl<E: Classify> From<E> for ScoutError {
+    fn from(error: E) -> Self {
+        Self::from_classification(error.classify(), error.to_string())
     }
 }
 

@@ -25,31 +25,21 @@ pub(crate) async fn read_error_text(response: reqwest::Response) -> Result<Strin
     Ok(String::from_utf8_lossy_owned(bytes))
 }
 
-pub(crate) async fn read_body_capped<E>(
+pub(crate) async fn read_body_capped<E: From<reqwest::Error>>(
     response: reqwest::Response,
     cap: usize,
-    too_large: impl Fn() -> E,
-    network: impl Fn(reqwest::Error) -> E,
+    too_large: impl FnOnce() -> E,
 ) -> Result<Vec<u8>, E> {
     let content_length = response.content_length();
-    read_rest_capped(
-        response,
-        Vec::new(),
-        content_length,
-        cap,
-        too_large,
-        network,
-    )
-    .await
+    read_rest_capped(response, Vec::new(), content_length, cap, too_large).await
 }
 
-pub(crate) async fn read_rest_capped<E>(
+pub(crate) async fn read_rest_capped<E: From<reqwest::Error>>(
     mut response: reqwest::Response,
     mut body: Vec<u8>,
     content_length: Option<u64>,
     cap: usize,
-    too_large: impl Fn() -> E,
-    network: impl Fn(reqwest::Error) -> E,
+    too_large: impl FnOnce() -> E,
 ) -> Result<Vec<u8>, E> {
     let declared = content_length.map(|len| usize::try_from(len).unwrap_or(usize::MAX));
     if body.len() > cap || declared.is_some_and(|len| len > cap) {
@@ -57,7 +47,7 @@ pub(crate) async fn read_rest_capped<E>(
     }
     let capacity = declared.unwrap_or(UNDECLARED_LENGTH_INITIAL_CAPACITY);
     body.reserve(capacity.saturating_sub(body.len()));
-    while let Some(chunk) = response.chunk().await.map_err(&network)? {
+    while let Some(chunk) = response.chunk().await? {
         if !chunk::chunk_fits(cap, body.len(), chunk.len()) {
             return Err(too_large());
         }

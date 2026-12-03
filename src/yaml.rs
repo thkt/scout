@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::fmt::Write;
-use std::iter::repeat_n;
 
 use crate::markdown::{ReportFences, track_fence, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
@@ -85,12 +84,7 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
         rewrite_from.is_some_and(|start| offset >= start)
             || (!fetched && !track_fence(&mut fence, line))
     });
-    if let Some((_, marker, width)) = fences.dangling {
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.extend(repeat_n(marker, width));
-    }
+    fences.close_dangling(&mut out);
     Cow::Owned(out)
 }
 

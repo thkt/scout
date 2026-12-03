@@ -80,19 +80,13 @@ pub(super) async fn fetch_with_cdp_with(
 
     let (mut process, reader) = spawn_chromium_pgroup(browser_path, proxy_port)?;
 
-    let ws_url = match timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader)).await {
-        Ok(Ok(url)) => url,
-        Ok(Err(e)) => {
-            process.reap().await;
-            return Err(e);
-        }
-        Err(_) => {
-            process.reap().await;
-            return Err(BrowserError::TimedOut);
-        }
-    };
-
-    let connect_result = connection::Connection::connect(&ws_url, resolver).await;
+    let connect_result = async {
+        let ws_url = timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader))
+            .await
+            .map_err(|_| BrowserError::TimedOut)??;
+        connection::Connection::connect(&ws_url, resolver).await
+    }
+    .await;
     let mut browser = match connect_result {
         Ok(browser) => browser,
         Err(error) => {

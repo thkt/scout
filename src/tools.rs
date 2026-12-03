@@ -19,7 +19,6 @@ use config::RuntimeConfig;
 use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::{OnceCell, watch};
@@ -133,15 +132,12 @@ impl Scout {
             .await
     }
 
-    async fn with_command_timeout<F>(
+    async fn with_github_timeout(
         &self,
         label: &str,
-        budget: Duration,
-        fut: F,
-    ) -> Result<CommandOutput, ScoutError>
-    where
-        F: Future<Output = Result<CommandOutput, ScoutError>>,
-    {
+        fut: impl Future<Output = Result<CommandOutput, ScoutError>>,
+    ) -> Result<CommandOutput, ScoutError> {
+        let budget = self.config.github_timeout;
         timeout(budget, fut).await.unwrap_or_else(|_| {
             warn!(
                 command = label,
@@ -174,30 +170,18 @@ impl Scout {
                     })
             }
             Command::RepoTree(params) => {
-                self.with_command_timeout(
-                    "repo-tree",
-                    self.config.github_timeout,
-                    self.repo_tree(params),
-                )
-                .await
+                self.with_github_timeout("repo-tree", self.repo_tree(params))
+                    .await
             }
             Command::RepoRead(params) => {
                 let mut missing = None;
-                self.with_command_timeout(
-                    "repo-read",
-                    self.config.github_timeout,
-                    self.repo_read(params, &mut missing),
-                )
-                .await
-                .map_err(|error| missing.unwrap_or(error))
+                self.with_github_timeout("repo-read", self.repo_read(params, &mut missing))
+                    .await
+                    .map_err(|error| missing.unwrap_or(error))
             }
             Command::RepoOverview(params) => {
-                self.with_command_timeout(
-                    "repo-overview",
-                    self.config.github_timeout,
-                    self.repo_overview(params),
-                )
-                .await
+                self.with_github_timeout("repo-overview", self.repo_overview(params))
+                    .await
             }
         }
     }

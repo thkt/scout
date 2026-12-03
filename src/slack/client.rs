@@ -125,12 +125,7 @@ impl SlackClient {
         method: &str,
         params: &[(&str, &str)],
     ) -> Result<T, SlackError> {
-        retry_with_rate_limit(
-            || self.api_get_once(method, params),
-            self.max_retries,
-            SlackError::classify,
-        )
-        .await
+        retry_with_rate_limit(|| self.api_get_once(method, params), self.max_retries).await
     }
 
     async fn api_get_once<T: DeserializeOwned>(
@@ -160,16 +155,11 @@ impl SlackClient {
             return Err(SlackError::Server(status));
         }
 
-        let bytes = read_body_capped(
-            resp,
-            MAX_API_RESPONSE_BYTES,
-            || {
-                SlackError::Decode(format!(
-                    "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
-                ))
-            },
-            SlackError::from,
-        )
+        let bytes = read_body_capped(resp, MAX_API_RESPONSE_BYTES, || {
+            SlackError::Decode(format!(
+                "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
+            ))
+        })
         .await?;
         let body: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| SlackError::Decode(e.to_string()))?;
@@ -494,6 +484,7 @@ mod constructor_tests;
 mod http_tests;
 #[cfg(test)]
 mod target_validation_tests {
+    use crate::classify::Classify;
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, ResponseTemplate};

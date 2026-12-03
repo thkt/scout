@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
@@ -42,8 +42,8 @@ impl From<reqwest::Error> for ParallelError {
     }
 }
 
-impl ParallelError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for ParallelError {
+    fn classify(&self) -> Classification {
         match self {
             Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError).with_hint(
@@ -114,12 +114,7 @@ impl ParallelClient {
             Lang::Auto => {}
         }
         let body = payload.to_string();
-        let response = retry_with_rate_limit(
-            || self.send_request(&body),
-            self.max_retries,
-            ParallelError::classify,
-        )
-        .await?;
+        let response = retry_with_rate_limit(|| self.send_request(&body), self.max_retries).await?;
         Ok(response
             .results
             .into_iter()
@@ -152,12 +147,9 @@ impl ParallelClient {
             }
             status => return Err(ParallelError::Http(status)),
         }
-        let bytes = read_body_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || ParallelError::ResponseTooLarge,
-            ParallelError::from,
-        )
+        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
+            ParallelError::ResponseTooLarge
+        })
         .await?;
         Ok(serde_json::from_slice(&bytes)?)
     }

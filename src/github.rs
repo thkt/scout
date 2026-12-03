@@ -89,12 +89,7 @@ impl GitHubClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
-        retry_with_rate_limit(
-            || self.get_json_once(path),
-            self.max_retries,
-            GitHubError::classify,
-        )
-        .await
+        retry_with_rate_limit(|| self.get_json_once(path), self.max_retries).await
     }
 
     async fn get_json_once<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
@@ -104,12 +99,9 @@ impl GitHubClient {
         debug!(path, status = %status, "github API response");
 
         if status.is_success() {
-            let bytes = read_body_capped(
-                response,
-                MAX_GITHUB_RESPONSE_BYTES,
-                || GitHubError::ResponseTooLarge,
-                GitHubError::from,
-            )
+            let bytes = read_body_capped(response, MAX_GITHUB_RESPONSE_BYTES, || {
+                GitHubError::ResponseTooLarge
+            })
             .await?;
             return serde_json::from_slice(&bytes).map_err(|e| GitHubError::Decode(e.to_string()));
         }

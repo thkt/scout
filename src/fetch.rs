@@ -25,7 +25,7 @@ use reqwest::Client;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 #[cfg(feature = "js-rendering")]
@@ -131,8 +131,8 @@ impl fmt::Display for DeclaredType {
     }
 }
 
-impl FetchError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for FetchError {
+    fn classify(&self) -> Classification {
         match self {
             Self::BrowserNotFound(_) => Classification::new(ErrorCode::UsageError),
             Self::InvalidScheme => Classification::new(ErrorCode::DataError)

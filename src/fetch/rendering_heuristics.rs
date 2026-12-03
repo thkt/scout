@@ -30,7 +30,7 @@ fn has_thin_body(html: &str) -> bool {
     let mut visible_chars = 0usize;
     let mut tag_start = None;
     let mut skip_text = false;
-    let mut in_whitespace = true;
+    let mut pending_space = false;
 
     for (offset, ch) in body.char_indices() {
         match ch {
@@ -50,15 +50,10 @@ fn has_thin_body(html: &str) -> bool {
                 }
             }
             _ if tag_start.is_some() || skip_text => {}
-            _ if ch.is_whitespace() => {
-                if !in_whitespace {
-                    visible_chars += 1;
-                    in_whitespace = true;
-                }
-            }
+            _ if ch.is_whitespace() => pending_space = visible_chars != 0,
             _ => {
-                visible_chars += 1;
-                in_whitespace = false;
+                visible_chars += 1 + usize::from(pending_space);
+                pending_space = false;
                 if visible_chars >= BODY_TEXT_THRESHOLD {
                     return false;
                 }
@@ -184,6 +179,14 @@ mod tests {
             ),
             (&format!("<body>  {near}\t \na</body>"), false),
             (&format!("<body>  {near}\t \n</body>"), true),
+            (
+                &format!("<body>{near}x \t<style>ignored</style></body>"),
+                true,
+            ),
+            (
+                &format!("<body>{near} \t<style>ignored</style>x</body>"),
+                false,
+            ),
         ] {
             assert_eq!(has_thin_body(html), thin, "{html}");
         }

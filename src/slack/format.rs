@@ -97,12 +97,7 @@ fn finish_message(text: &str) -> String {
     let mut out = neutralize_yaml_markers(&text);
     let fences = ReportFences::observe(&out);
     out = fences.normalize_closing_tabs(out.into()).into_owned();
-    if let Some((_, marker, width)) = fences.dangling {
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.extend(repeat_n(marker, width));
-    }
+    fences.close_dangling(&mut out);
     out
 }
 

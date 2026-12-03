@@ -72,3 +72,54 @@ example : oneSite .succeeds false false false false true true true =
     ⟨1, some ⟨.rendered, some .downloaded, false⟩⟩ := rfl
 
 end Scout.Render
+
+namespace Scout.Render
+
+-- The scanner supplies one Boolean per visible character (true for whitespace).
+-- Tags and skipped script/style text produce no events.
+def eagerThin (limit count : Nat) (inWhitespace : Bool) : List Bool → Bool
+  | [] => true
+  | true :: rest => eagerThin limit (count + (!inWhitespace).toNat) true rest
+  | false :: rest => count + 1 < limit && eagerThin limit (count + 1) false rest
+
+def pendingThin (limit count : Nat) (pending : Bool) : List Bool → Bool
+  | [] => true
+  | true :: rest => pendingThin limit count (count != 0) rest
+  | false :: rest =>
+    let next := count + 1 + pending.toNat
+    next < limit && pendingThin limit next false rest
+
+-- The old counter included the pending space. It suppressed leading whitespace
+-- by starting in the same state as a whitespace run.
+theorem thin_scan_agrees (limit : Nat) (events : List Bool) (n : Nat) (p : Bool)
+    (valid : n = 0 → p = false) :
+    eagerThin limit (n + p.toNat) (n == 0 || p) events =
+      pendingThin limit n p events := by
+  induction events generalizing n p with
+  | nil => rfl
+  | cons space rest ih =>
+    cases space
+    · simp only [eagerThin, pendingThin]
+      have next := ih (n + 1 + p.toNat) false (by omega)
+      rw [show n + p.toNat + 1 = n + 1 + p.toNat by omega]
+      have positive : n + 1 + p.toNat ≠ 0 := by omega
+      have hz : (n + 1 + p.toNat == 0) = false := beq_eq_false_iff_ne.mpr positive
+      simpa [hz] using
+        congrArg (fun b => decide (n + 1 + p.toNat < limit) && b) next
+    · cases n with
+      | zero =>
+        have hp := valid rfl
+        subst p
+        simpa [eagerThin, pendingThin] using ih 0 false (by simp)
+      | succ k =>
+        cases p <;> simpa [eagerThin, pendingThin] using ih (k + 1) true (by simp)
+
+theorem thin_from_empty (limit : Nat) (events : List Bool) :
+    eagerThin limit 0 true events = pendingThin limit 0 false events :=
+  thin_scan_agrees limit events 0 false (by simp)
+
+-- At 99 visible letters, trailing whitespace alone cannot trigger the threshold.
+example : pendingThin 100 99 false [true] = true := rfl
+example : pendingThin 100 99 false [true, false] = false := rfl
+
+end Scout.Render

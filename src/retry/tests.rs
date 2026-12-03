@@ -1,3 +1,5 @@
+use crate::classify::Classification;
+use crate::parallel::ParallelError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::time::Instant;
@@ -29,17 +31,16 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
         let result = retry_with_rate_limit(
             || async {
                 match attempts.fetch_add(1, Ordering::SeqCst) {
-                    0 => Err("rate limited"),
+                    0 => Err(ParallelError::RateLimited { retry_after: hint }),
                     _ => Ok("success"),
                 }
             },
             2,
-            |_| Classification::transient_retry().with_retry_after(hint),
         )
         .await;
         let elapsed = start.elapsed();
         if should_retry {
-            assert_eq!(result, Ok("success"), "{hint:?}");
+            assert_eq!(result.unwrap(), "success", "{hint:?}");
             assert_eq!(attempts.load(Ordering::SeqCst), 2, "{hint:?}");
             if let Some(secs) = hint {
                 let wait = Duration::from_secs(secs);
@@ -54,7 +55,9 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
                 );
             }
         } else {
-            assert_eq!(result, Err("rate limited"), "{hint:?}");
+            assert!(
+                matches!(result, Err(ParallelError::RateLimited { retry_after }) if retry_after == hint)
+            );
             assert_eq!(attempts.load(Ordering::SeqCst), 1, "{hint:?}");
             assert_eq!(elapsed, Duration::ZERO, "{hint:?}");
         }
@@ -69,13 +72,12 @@ async fn retry_budget_limits_attempts_and_backoff() {
         let result: Result<(), _> = retry_with_rate_limit(
             || async {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                Err("transient")
+                Err(ParallelError::Http(503))
             },
             budget,
-            |_| Classification::transient_retry(),
         )
         .await;
-        assert_eq!(result, Err("transient"));
+        assert!(matches!(result, Err(ParallelError::Http(503))));
         assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
         let elapsed = start.elapsed();
         assert!(

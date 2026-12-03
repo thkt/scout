@@ -1,5 +1,6 @@
 use super::test_helpers::FailedLookup;
 use super::*;
+use crate::classify::Classify;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};

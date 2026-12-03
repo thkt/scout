@@ -25,14 +25,18 @@ async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendant
 #[test]
 fn launch_arguments_keep_hardening_flag_order_and_carry_the_proxy_port() {
     for port in [0, 54321] {
-        let args = build_launch_args(port);
-        let (proxy, hardening): (Vec<_>, Vec<_>) = args
-            .iter()
-            .map(String::as_str)
-            .partition(|a| a.starts_with("--proxy-") || *a == "--disable-quic");
+        let cmd = chromium_command(Path::new("chromium"), Path::new("/tmp/profile"), port);
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        let server = format!("--proxy-server=socks5://127.0.0.1:{port}");
         assert_eq!(
-            hardening,
+            args,
             [
+                "--remote-debugging-port=0",
+                "--user-data-dir=/tmp/profile",
                 "--headless=new",
                 "--disable-webrtc",
                 "--disable-background-networking",
@@ -42,16 +46,11 @@ fn launch_arguments_keep_hardening_flag_order_and_carry_the_proxy_port() {
                 "--disable-extensions",
                 "--no-first-run",
                 "--disable-default-apps",
+                server.as_str(),
+                "--proxy-bypass-list=<-loopback>",
+                "--disable-quic",
             ]
         );
-        let server = format!("--proxy-server=socks5://127.0.0.1:{port}");
-        for flag in [
-            server.as_str(),
-            "--proxy-bypass-list=<-loopback>",
-            "--disable-quic",
-        ] {
-            assert!(proxy.contains(&flag), "missing {flag}");
-        }
     }
 }
 

@@ -1,5 +1,5 @@
 use super::MAX_GITHUB_RESPONSE_BYTES;
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,8 +55,8 @@ impl From<reqwest::Error> for GitHubError {
     }
 }
 
-impl GitHubError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for GitHubError {
+    fn classify(&self) -> Classification {
         match self {
             Self::Forbidden(_) => Classification::new(ErrorCode::UsageError)
                 .with_hint("Check that your GITHUB_TOKEN has the required scopes"),

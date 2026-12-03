@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::iter::repeat_n;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -104,6 +105,15 @@ pub(crate) struct ReportFences {
 }
 
 impl ReportFences {
+    pub(crate) fn close_dangling(&self, out: &mut String) {
+        if let Some((_, marker, width)) = self.dangling {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.extend(repeat_n(marker, width));
+        }
+    }
+
     pub(crate) fn observe(body: &str) -> Self {
         let parsed = report_parser_input(body);
         let mut fences = Self::default();

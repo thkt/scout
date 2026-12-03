@@ -1,4 +1,3 @@
-use std::fmt;
 use std::future::Future;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -6,7 +5,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::time::sleep;
 use tracing::warn;
 
-use crate::classify::Classification;
+use crate::classify::Classify;
 use crate::clock::Clock;
 
 mod delay;
@@ -17,19 +16,18 @@ pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
 pub(crate) async fn retry_with_rate_limit<T, E, F, Fut>(
     operation: F,
     max_retries: u32,
-    classify: impl Fn(&E) -> Classification,
 ) -> Result<T, E>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<T, E>>,
-    E: fmt::Display,
+    E: Classify,
 {
     for attempt in 0..max_retries {
         let error = match operation().await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        let classification = classify(&error);
+        let classification = error.classify();
         let Some(delay_ms) = retry_delay_ms(
             classification.kind.is_retryable(),
             classification.retry_after,

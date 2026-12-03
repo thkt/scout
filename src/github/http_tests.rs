@@ -1,3 +1,4 @@
+use crate::classify::Classify;
 use std::assert_matches;
 use std::sync::atomic::Ordering;
 

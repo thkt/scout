@@ -182,3 +182,45 @@ original structured values from the corresponding Markdown output alone.
 | Writing a diagnostic or the version hint to stderr fails | Keep the primary exit status | The diagnostic or hint may be missing |
 
 When a signal and command are both ready, the scheduler supplies the winner. The browser cleanup fixture exercises cancellation, the shutdown deadline, and the resulting process exit status. [Cli.lean](Cli.lean) proves that only an exact `--json` before the first `--` affects usage-error formatting. The executable regression in `tests/cli_integration/display.rs` covers both an option following a parse error and a positional spelling after the delimiter.
+
+## Measured reductions from 5c4d8ef
+
+The primary measure counts nonblank, noncomment physical lines occupied by
+production Rust tokens in the binary and library module trees, including all
+feature and platform branches. It excludes test-only items, test attributes
+and standalone proof harnesses. Run `uv run --script verification/production_lines.py`
+from the checkout. The same script accepts an extracted revision's `src` directory.
+The baseline is 7,543 lines in 60 files. Half requires at most 3,771 lines.
+The secondary measure includes every physical line in tracked text files,
+including tests, proofs, comments, workflows and Cargo.lock. The baseline is
+32,365 lines in 180 files. For a checkout with all candidate files tracked,
+run `git ls-files -z | xargs -0 cat | wc -l` (these files end in LF).
+This change leaves 7,424 production lines (119 fewer) and 32,418 tracked
+lines (53 more, including the counting script and the new proof).
+
+| Change | Contract and evidence |
+| --- | --- |
+| HTTP body cap | The consumed prefix and declared length are checked before reading further. Chunk admission uses the production arithmetic in [the Kani harness](body_chunk.rs). An I/O failure uses each caller's existing error conversion. Rust loopback tests distinguish an oversized declaration from a truncated stream. |
+| Provider failures | Retry and CLI error construction use the same per-type classification. Hint, retry budget, URL redaction and exit code still belong to the respective provider or CLI layer. The retry tests use a real provider error and a paused clock. |
+| Browser startup | After a successful spawn, timeout waiting for the endpoint, invalid stderr and connection failure all await reap before returning their respective errors. Fixture tests check the process group and profile directory after each failure. The launch test checks the entire argument vector in order. |
+| Visible body length | Whitespace between visible characters counts once. Leading and trailing whitespace count zero. In [Render.lean](Render.lean), `thin_from_empty` proves the old and new decisions agree for every threshold and finite stream of visible characters. Rust tests exercise the classifier around ignored markup at the 100-character threshold. |
+| Fence repair | Slack message and YAML formatting both append a missing line ending and the original fence marker at its original width. The Slack truncation path reserves a separate separator. The parser and formatting tests cover that distinction. |
+| GitHub command deadlines | Tree, read and overview receive the same configured budget. Read keeps a confirmed missing-file error across a timeout during the optional suggestion lookup. See [RepoRead.lean](RepoRead.lean) and the request-flow tests. |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Endpoint: child spawned
+    Endpoint --> Connect: DevTools URL
+    Endpoint --> Reap: timeout or stderr failure
+    Connect --> Navigate: connected
+    Connect --> Reap: connection failure
+    Navigate --> Close: result, timeout or cancellation
+    Close --> Reap: close succeeds, fails or times out
+    Reap --> [*]: return saved result
+```
+
+The diagram follows the normally polled future after spawn. Dropping the
+future instead runs the process owner's drop handler. The Stateright
+`command_reply_event_orderings` test explores the separate command-reply gate
+with two interceptions. It includes a reachable counterexample to returning a
+stored successful reply immediately. An interception can still fail.

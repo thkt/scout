@@ -5,7 +5,7 @@ use reqwest::{Client, Url};
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped, read_error_text};
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
@@ -58,8 +58,8 @@ impl From<reqwest::Error> for BraveError {
     }
 }
 
-impl BraveError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for BraveError {
+    fn classify(&self) -> Classification {
         match self {
             Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
@@ -147,12 +147,9 @@ impl BraveClient {
             .await?;
 
         let response = classify_response(response, self.clock).await?;
-        let bytes = read_body_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || BraveError::ResponseTooLarge,
-            BraveError::from,
-        )
+        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
+            BraveError::ResponseTooLarge
+        })
         .await?;
         let parsed: WebSearchResponse = serde_json::from_slice(&bytes).inspect_err(|e| {
             warn!(query_len, error = %e, "Brave search response parse failed");
@@ -223,12 +220,8 @@ impl BraveClient {
         query: &str,
         lang: Lang,
     ) -> Result<Vec<SearchResult>, BraveError> {
-        let response = retry_with_rate_limit(
-            || self.send_request(query, lang),
-            self.max_retries,
-            BraveError::classify,
-        )
-        .await?;
+        let response =
+            retry_with_rate_limit(|| self.send_request(query, lang), self.max_retries).await?;
         Ok(response.into_results())
     }
 }

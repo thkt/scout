@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::Display;
 use std::io;
 use std::iter::successors;
 
@@ -6,6 +7,10 @@ use crate::envelope::ErrorCode;
 
 const HINT_RETRY_DELAY: &str = "Retry after a short delay";
 const HINT_CHECK_NETWORK: &str = "Check your network connection";
+
+pub(crate) trait Classify: Display {
+    fn classify(&self) -> Classification;
+}
 
 pub(crate) struct Classification {
     pub(crate) kind: ErrorCode,

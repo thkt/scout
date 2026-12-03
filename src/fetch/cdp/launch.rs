@@ -50,34 +50,32 @@ pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
     resolve_browser_binary_from(path_commands, known_paths)
 }
 
-// source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
 #[cfg(feature = "js-rendering")]
-const PROXY_LOOPBACK_AND_LINK_LOCAL_TOO: &str = "--proxy-bypass-list=<-loopback>";
+fn chromium_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCommand {
+    use std::process::Stdio;
 
-#[cfg(feature = "js-rendering")]
-const KEEP_ALL_EGRESS_ON_PROXIED_TCP: &str = "--disable-quic";
-
-#[cfg(feature = "js-rendering")]
-fn proxy_server_resolving_hosts_at_the_proxy(proxy_port: u16) -> String {
-    format!("--proxy-server=socks5://127.0.0.1:{proxy_port}")
-}
-
-#[cfg(feature = "js-rendering")]
-fn build_launch_args(proxy_port: u16) -> Vec<String> {
-    vec![
-        "--headless=new".to_owned(),
-        "--disable-webrtc".to_owned(),
-        "--disable-background-networking".to_owned(),
-        "--disable-features=DnsOverHttps".to_owned(),
-        "--disable-domain-reliability".to_owned(),
-        "--no-pings".to_owned(),
-        "--disable-extensions".to_owned(),
-        "--no-first-run".to_owned(),
-        "--disable-default-apps".to_owned(),
-        proxy_server_resolving_hosts_at_the_proxy(proxy_port),
-        PROXY_LOOPBACK_AND_LINK_LOCAL_TOO.to_owned(),
-        KEEP_ALL_EGRESS_ON_PROXIED_TCP.to_owned(),
-    ]
+    let mut cmd = TokioCommand::new(browser);
+    cmd.arg("--remote-debugging-port=0")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--headless=new",
+            "--disable-webrtc",
+            "--disable-background-networking",
+            "--disable-features=DnsOverHttps",
+            "--disable-domain-reliability",
+            "--no-pings",
+            "--disable-extensions",
+            "--no-first-run",
+            "--disable-default-apps",
+        ])
+        .arg(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"))
+        // source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
+        .args(["--proxy-bypass-list=<-loopback>", "--disable-quic"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    cmd
 }
 
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
@@ -128,10 +126,6 @@ impl ChromiumProcess {
         )
         .await;
     }
-
-    fn kill_group(&mut self) {
-        kill_group_with(self.pgid, &mut self.group_armed, kill_process_group);
-    }
 }
 
 #[cfg(feature = "js-rendering")]
@@ -176,7 +170,7 @@ fn kill_group_with(
 impl Drop for ChromiumProcess {
     fn drop(&mut self) {
         if self.group_armed {
-            self.kill_group();
+            kill_group_with(self.pgid, &mut self.group_armed, kill_process_group);
         }
     }
 }
@@ -186,25 +180,11 @@ pub(super) fn spawn_chromium_pgroup(
     browser_path: &Path,
     proxy_port: u16,
 ) -> Result<(ChromiumProcess, BufReader<ChildStderr>), BrowserError> {
-    use std::process::Stdio;
-
     let user_data_dir = Builder::new()
         .prefix("scout-chromium-")
         .tempdir()
         .map_err(|e| BrowserError::ProcessFailed(format!("create chromium profile dir: {e}")))?;
-    let mut cmd = TokioCommand::new(browser_path);
-    cmd.arg("--remote-debugging-port=0")
-        .arg(format!(
-            "--user-data-dir={}",
-            user_data_dir.path().display()
-        ))
-        .args(build_launch_args(proxy_port))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-
-    let child = cmd
+    let child = chromium_command(browser_path, user_data_dir.path(), proxy_port)
         .spawn()
         .map_err(|e| BrowserError::ProcessFailed(format!("spawn chromium: {e}")))?;
     let pid = child

@@ -1,4 +1,4 @@
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 mod client;
@@ -49,8 +49,8 @@ impl From<reqwest::Error> for SlackError {
     }
 }
 
-impl SlackError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for SlackError {
+    fn classify(&self) -> Classification {
         match self {
             Self::TokenNotSet => Classification::new(ErrorCode::UsageError).with_hint(
                 "Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a \"$USER\" -U -w",

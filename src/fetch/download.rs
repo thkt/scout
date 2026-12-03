@@ -72,13 +72,7 @@ pub(super) async fn download(
         },
     }
 
-    let body = read_body_capped(
-        response,
-        MAX_RESPONSE_BYTES,
-        || FetchError::TooLarge,
-        FetchError::from,
-    )
-    .await?;
+    let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
     let decoded = decode_body(&body, charset.as_deref());
     Ok(DownloadedPage {
         url: current_url,
@@ -130,14 +124,9 @@ pub(super) async fn download_image(
         return Err(FetchError::ImageWithJs);
     }
 
-    let bytes = read_rest_capped(
-        response,
-        head,
-        content_length,
-        MAX_RESPONSE_BYTES,
-        || FetchError::TooLarge,
-        FetchError::from,
-    )
+    let bytes = read_rest_capped(response, head, content_length, MAX_RESPONSE_BYTES, || {
+        FetchError::TooLarge
+    })
     .await?;
     if declared_format.is_some() && ImageFormat::from_signature(&bytes) != declared_format {
         return Err(FetchError::ImageSignatureMismatch(format.mime()));
