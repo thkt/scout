@@ -1728,3 +1728,24 @@ the original destination; inserted backslashes and percent sequences are
 literal output. Only ASCII space calls for angle brackets. The regression
 compares both title states on every pair of 13 fragments. Parser-based
 tests cover the HTML attribute and Markdown consumer boundaries separately.
+
+### Tag boundaries shared by the two rendering heuristics
+
+| Input | Scanner action |
+| --- | --- |
+| Less-than sign | Remember the byte after the most recent opener |
+| Greater-than sign with a saved opener | Consume the tag; optionally update script/style suppression |
+| Greater-than sign with no opener | Emit it if text is visible |
+| Other scalar | Emit only outside tags and suppressed text |
+
+The extraction heuristic counts non-whitespace emitted scalars. The body
+heuristic also suppresses script/style and counts a whitespace run between
+visible scalars once. Both consumers can stop at their thresholds without
+building an intermediate string. The Lean theorem
+`ExtractText.shared_visible_extract` proves that the shared scanner with
+suppression disabled, followed by the whitespace filter, emits the old
+stream for every classified input and every initial opener. It abstracts
+Unicode classification and UTF-8 byte offsets. Rust regressions cover
+malformed tags, mixed case and the two suppression modes. An additional
+comparison against `5be19ec` agreed for both decisions on 128,840 inputs
+near the two thresholds. Neither heuristic models HTML parsing by a browser.

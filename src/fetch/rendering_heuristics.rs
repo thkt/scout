@@ -27,58 +27,54 @@ fn has_thin_body(html: &str) -> bool {
         html
     };
 
-    let mut visible_chars = 0usize;
-    let mut tag_start = None;
-    let mut skip_text = false;
+    let mut count = 0;
     let mut pending_space = false;
-
-    for (offset, ch) in body.char_indices() {
-        match ch {
-            '<' => tag_start = Some(offset + 1),
-            '>' if let Some(start) = tag_start.take() => {
-                let tag: &str = &body[start..offset];
-                let name = tag
-                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '/')
-                    .next()
-                    .unwrap_or_default();
-                if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
-                    skip_text = true;
-                } else if name.eq_ignore_ascii_case("/script")
-                    || name.eq_ignore_ascii_case("/style")
-                {
-                    skip_text = false;
-                }
+    for ch in visible_text(body, true) {
+        if ch.is_whitespace() {
+            pending_space = count != 0;
+        } else {
+            count += 1 + usize::from(pending_space);
+            if count >= BODY_TEXT_THRESHOLD {
+                return false;
             }
-            _ if tag_start.is_some() || skip_text => {}
-            _ if ch.is_whitespace() => pending_space = visible_chars != 0,
-            _ => {
-                visible_chars += 1 + usize::from(pending_space);
-                pending_space = false;
-                if visible_chars >= BODY_TEXT_THRESHOLD {
-                    return false;
-                }
-            }
+            pending_space = false;
         }
     }
     true
 }
 
+fn visible_text(html: &str, skip_script_style: bool) -> impl Iterator<Item = char> {
+    let mut tag_start = None;
+    let mut hidden = false;
+    html.char_indices().filter_map(move |(offset, ch)| {
+        match ch {
+            '<' => tag_start = Some(offset + 1),
+            '>' if let Some(start) = tag_start.take() => {
+                if skip_script_style {
+                    let tag: &str = &html[start..offset];
+                    let name = tag
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
+                        .next()
+                        .unwrap_or_default();
+                    let bare = name.strip_prefix('/').unwrap_or(name);
+                    if bare.eq_ignore_ascii_case("script") || bare.eq_ignore_ascii_case("style") {
+                        hidden = !name.starts_with('/');
+                    }
+                }
+            }
+            _ if tag_start.is_none() && !hidden => return Some(ch),
+            _ => {}
+        }
+        None
+    })
+}
+
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
 pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
-    let mut in_tag = false;
     article.extraction == Extraction::RawFallback
-        || article
-            .content_html
-            .chars()
-            .filter(|&ch| {
-                match ch {
-                    '<' => in_tag = true,
-                    '>' if in_tag => in_tag = false,
-                    _ => return !in_tag && !ch.is_whitespace(),
-                }
-                false
-            })
+        || visible_text(&article.content_html, false)
+            .filter(|ch| !ch.is_whitespace())
             .nth(EXTRACT_TEXT_THRESHOLD - 1)
             .is_none()
 }
@@ -86,6 +82,20 @@ pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_boundaries_and_script_suppression_are_independent() {
+        for (html, extract, body) in [
+            (">雪 <unfinished", ">雪 ", ">雪 "),
+            ("x<bad<ScRiPt q>y</STYLE>z", "xyz", "xz"),
+            ("<script/>a<style-x>b<//style>c</style>d", "abcd", "ad"),
+            ("<style x>\t</foo>\n</style> ", "\t\n ", " "),
+            ("<scrİpt>猫</scrİpt>", "猫", "猫"),
+        ] {
+            assert_eq!(visible_text(html, false).collect::<String>(), extract);
+            assert_eq!(visible_text(html, true).collect::<String>(), body);
+        }
+    }
 
     #[test]
     fn all_spa_frameworks_detected() {

@@ -760,6 +760,24 @@ def emitted (inside : Bool) : List Symbol → List Symbol
     let (next, keep) := step inside x
     if keep then x :: emitted next xs else emitted next xs
 
+-- Shared scanner with script/style suppression disabled. Byte offsets come
+-- from the caller; only the presence of the latest opener matters here.
+def sharedVisible (start : Option Nat) : List (Nat × Symbol) → List Symbol
+  | [] => []
+  | (offset, x) :: xs =>
+    match x with
+    | .lt => sharedVisible (some (offset + 1)) xs
+    | .gt => if start.isSome then sharedVisible none xs else .gt :: sharedVisible none xs
+    | _ => if start.isSome then sharedVisible start xs else x :: sharedVisible start xs
+
+theorem shared_visible_extract (xs : List (Nat × Symbol)) (start : Option Nat) :
+    (sharedVisible start xs).filter (· != .space) = emitted start.isSome (xs.map Prod.snd) := by
+  induction xs generalizing start with
+  | nil => rfl
+  | cons head xs ih =>
+    obtain ⟨offset, x⟩ := head
+    cases start <;> cases x <;> simp [sharedVisible, emitted, step, ih]
+
 -- Previous loop, with k+1 characters still needed. The counter advanced
 -- only on the emitting branch and returned immediately at the threshold.
 def oldThin (inside : Bool) (k : Nat) : List Symbol → Bool
