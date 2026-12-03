@@ -794,3 +794,21 @@ The envelope borrows the error's fields directly. The only computed field
 is retryable. `cargo test json_diagnostic` checks exact field order and bytes
 across eight combinations of hint, candidate list and retry class. The CLI
 comparison above also exercises the actual stderr path for parse failures.
+
+### GitHub contents, blobs and diagnostic messages
+
+| Response shape | Accepted by |
+| --- | --- |
+| File with sha and absent, null or empty content | Contents or README, followed by one blob lookup |
+| File with sha and nonempty content | Contents or README, use the inline content |
+| Object containing only string content | Blob endpoint |
+| Directory array | Contents endpoint, produces the directory diagnostic |
+
+The blob fallback reads its stricter type at the only request site.
+`cargo test blob_and_contents_have_different_required_fields` gives both
+counterexamples to using the same response type. Issue filtering retains
+the decoded order. A string message in a GitHub diagnostic transfers its
+allocation to the error. Other shapes use the first 200 characters of the
+original body. `cargo test error_message_is_the_json_message_field_or_the_plain_body`
+covers multibyte boundaries, duplicate keys and non-object responses.
+These are contracts for received bytes; endpoint availability is external.

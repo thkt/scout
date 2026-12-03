@@ -187,15 +187,11 @@ impl GitHubClient {
         contents: ContentsResponse,
     ) -> Result<String, GitHubError> {
         // source: https://docs.github.com/en/rest/repos/contents#get-repository-content
-        match contents.content.filter(|c| !c.is_empty()) {
-            Some(encoded) => Ok(encoded),
-            None => Ok(self.get_blob(repo, &contents.sha).await?.content),
+        if let Some(encoded) = contents.content.filter(|c| !c.is_empty()) {
+            return Ok(encoded);
         }
-    }
-
-    async fn get_blob(&self, repo: RepoRef<'_>, sha: &str) -> Result<BlobResponse, GitHubError> {
-        self.get_json(&format!("/repos/{repo}/git/blobs/{sha}"))
-            .await
+        let path = format!("/repos/{repo}/git/blobs/{}", contents.sha);
+        Ok(self.get_json::<BlobResponse>(&path).await?.content)
     }
 
     pub(crate) async fn get_readme(
@@ -209,15 +205,13 @@ impl GitHubClient {
         &self,
         repo: RepoRef<'_>,
     ) -> Result<Vec<IssueInfo>, GitHubError> {
-        let issues: Vec<IssueInfo> = self
+        let mut issues: Vec<IssueInfo> = self
             .get_json(&format!(
                 "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=5"
             ))
             .await?;
-        Ok(issues
-            .into_iter()
-            .filter(|issue| issue.pull_request.is_none())
-            .collect())
+        issues.retain(|issue| issue.pull_request.is_none());
+        Ok(issues)
     }
 
     pub(crate) async fn get_pulls(&self, repo: RepoRef<'_>) -> Result<Vec<PullInfo>, GitHubError> {
@@ -251,13 +245,16 @@ fn request_url(base_url: &Url, path_and_query: &str) -> Url {
 }
 
 fn extract_error_message(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .inspect_err(
-            |e| debug!(error = %e, "GitHub error body is not JSON, falling back to truncated text"),
-        )
-        .ok()
-        .and_then(|v| v["message"].as_str().map(String::from))
-        .unwrap_or_else(|| body.chars().take(ERROR_BODY_PREVIEW_CHARS).collect())
+    use serde_json::Value;
+    let parsed = serde_json::from_str::<Value>(body).inspect_err(
+        |e| debug!(error = %e, "GitHub error body is not JSON, falling back to truncated text"),
+    );
+    if let Ok(Value::Object(mut fields)) = parsed
+        && let Some(Value::String(message)) = fields.remove("message")
+    {
+        return message;
+    }
+    body.chars().take(ERROR_BODY_PREVIEW_CHARS).collect()
 }
 
 fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {

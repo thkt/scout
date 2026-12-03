@@ -186,6 +186,27 @@ mod tests {
     }
 
     #[test]
+    fn blob_and_contents_have_different_required_fields() {
+        let content_only = r#"{"content":"aGk="}"#;
+        let sha_only = r#"{"sha":"abc"}"#;
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(content_only),
+            Err(_)
+        );
+        assert_eq!(
+            serde_json::from_str::<BlobResponse>(content_only)
+                .unwrap()
+                .content,
+            "aGk="
+        );
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(sha_only),
+            Ok(ContentsPayload::File(_))
+        );
+        assert!(serde_json::from_str::<BlobResponse>(sha_only).is_err());
+    }
+
+    #[test]
     fn a_file_object_reads_as_a_file_with_or_without_content() {
         for body in [r#"{"sha":"abc","content":"aGk="}"#, r#"{"sha":"abc"}"#] {
             assert_matches!(

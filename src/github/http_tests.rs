@@ -266,6 +266,19 @@ fn error_message_is_the_json_message_field_or_the_plain_body() {
         "Not Found"
     );
     assert_eq!(extract_error_message("plain text"), "plain text");
+    let long = "猫".repeat(201);
+    assert_eq!(extract_error_message(&long), "猫".repeat(200));
+    assert_eq!(
+        extract_error_message(&serde_json::json!({"message": long}).to_string()),
+        long
+    );
+    for body in [r#"["message"]"#, r#"{"message":false}"#, "null"] {
+        assert_eq!(extract_error_message(body), body);
+    }
+    assert_eq!(
+        extract_error_message(r#"{"message":"first","message":"last"}"#),
+        "last"
+    );
 }
 
 #[test]
