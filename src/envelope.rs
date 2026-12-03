@@ -131,24 +131,8 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct ErrorEnvelope<'a> {
-    pub(crate) error: ErrorPayload<'a>,
-}
-
 pub(crate) fn to_json_line<T: Serialize>(envelope: &T) -> String {
     serde_json::to_string(envelope).expect("envelope is Serialize")
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ErrorPayload<'a> {
-    pub(crate) code: ErrorCode,
-    pub(crate) message: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next_step: Option<&'a str>,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    pub(crate) candidates: &'a [String],
-    pub(crate) retryable: bool,
 }
 
 #[cfg(test)]

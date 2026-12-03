@@ -3,14 +3,13 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use serde::Serialize;
 use tracing::warn;
 
 #[cfg(test)]
 use crate::brave::client::BraveError;
 use crate::classify::{Classification, Classify};
-use crate::envelope::{
-    Degradation, DegradedReason, ErrorCode, ErrorEnvelope, ErrorPayload, to_json_line,
-};
+use crate::envelope::{Degradation, DegradedReason, ErrorCode, to_json_line};
 #[cfg(test)]
 use crate::fetch::FetchError;
 use crate::github;
@@ -19,11 +18,13 @@ use crate::signals::InterruptSignal;
 #[cfg(test)]
 use crate::slack::SlackError;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(crate) struct ScoutError {
+    code: ErrorCode,
     message: String,
-    kind: ErrorCode,
+    #[serde(skip_serializing_if = "Option::is_none")]
     next_step: Option<Cow<'static, str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<String>,
 }
 
@@ -47,7 +48,7 @@ impl ScoutError {
         let class = class.into();
         Self {
             message: msg.into(),
-            kind: class.kind,
+            code: class.kind,
             next_step: class.next_step,
             candidates: Vec::new(),
         }
@@ -98,28 +99,32 @@ impl ScoutError {
     }
 
     pub(crate) fn exit_code(&self) -> u8 {
-        self.kind.exit_code()
+        self.code.exit_code()
     }
 
     pub(crate) fn retryable(&self) -> bool {
-        self.kind.is_retryable()
+        self.code.is_retryable()
     }
 
     pub(crate) fn json_line(&self) -> String {
-        to_json_line(&ErrorEnvelope {
-            error: ErrorPayload {
-                code: self.kind,
-                message: &self.message,
-                next_step: self.next_step.as_deref(),
-                candidates: &self.candidates,
-                retryable: self.retryable(),
+        #[derive(Serialize)]
+        enum Envelope<'a> {
+            #[serde(rename = "error")]
+            Error {
+                #[serde(flatten)]
+                details: &'a ScoutError,
+                retryable: bool,
             },
+        }
+        to_json_line(&Envelope::Error {
+            details: self,
+            retryable: self.retryable(),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn error_kind(&self) -> ErrorCode {
-        self.kind
+        self.code
     }
 
     pub(crate) fn message(&self) -> &str {

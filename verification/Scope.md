@@ -781,3 +781,16 @@ every finite sequence of ranks and every prefix length. The ranks model the
 ordering of (distance, position). Rust's heap implementation and its ordering
 are exercised separately by `cargo test top_n_matches_a_stable_full_sort`,
 which compares 960 ordered cases, including ties and duplicate paths.
+
+### JSON diagnostics
+
+| Input state | Serialized fields after code and message |
+| --- | --- |
+| Hint present | Emit next_step. |
+| Nonempty candidates | Emit candidates after any hint, in their supplied order. |
+| Any error | Emit retryable last, derived from the exit classification. |
+
+The envelope borrows the error's fields directly. The only computed field
+is retryable. `cargo test json_diagnostic` checks exact field order and bytes
+across eight combinations of hint, candidate list and retry class. The CLI
+comparison above also exercises the actual stderr path for parse failures.

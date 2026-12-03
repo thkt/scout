@@ -143,6 +143,35 @@ fn github_401_carries_an_authentication_hint() {
 }
 
 #[test]
+fn json_diagnostics_preserve_wire_field_order_for_each_optional_field() {
+    for hint in [None, Some("help")] {
+        for candidates in [vec![], vec!["猫".to_owned()]] {
+            for code in [ErrorCode::UsageError, ErrorCode::Timeout] {
+                let mut class = Classification::from(code);
+                if let Some(hint) = hint {
+                    class = class.with_hint(hint);
+                }
+                let error = ScoutError::new(class, "oops").with_candidates(candidates.clone());
+                let step = hint.map_or("", |_| r#","next_step":"help""#);
+                let paths = if candidates.is_empty() {
+                    ""
+                } else {
+                    r#","candidates":["猫"]"#
+                };
+                let code_json = serde_json::to_string(&code).unwrap();
+                assert_eq!(
+                    error.json_line(),
+                    format!(
+                        r#"{{"error":{{"code":{code_json},"message":"oops"{step}{paths},"retryable":{}}}}}"#,
+                        code.is_retryable()
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
     let usage = ScoutError::new(
         Classification::from(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
