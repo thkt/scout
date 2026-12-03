@@ -75,16 +75,16 @@ pub(crate) fn parse_repo(repository: &str) -> Result<RepoRef<'_>, GitHubError> {
 pub(crate) struct GitRef(String);
 
 impl GitRef {
-    pub(crate) fn parse(ref_: &str) -> Result<Self, GitHubError> {
+    pub(crate) fn parse(ref_: String) -> Result<Self, GitHubError> {
         if ref_.is_empty()
             || ref_.contains(['\0', '\n', '\r', ' ', '~', '^', ':', '\\', '*', '?', '['])
             || ref_.contains("..")
             || ref_.ends_with('.')
             || ref_.ends_with(".lock")
         {
-            return Err(GitHubError::InvalidRef(ref_.to_owned()));
+            return Err(GitHubError::InvalidRef(ref_));
         }
-        Ok(Self(ref_.to_owned()))
+        Ok(Self(ref_))
     }
 
     pub(super) fn from_api(ref_: String) -> Self {

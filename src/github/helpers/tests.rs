@@ -53,10 +53,11 @@ fn repo_is_rejected_when_empty_incomplete_or_unsafe() {
 
 #[test]
 fn branch_like_ref_is_accepted() {
-    assert_eq!(
-        GitRef::parse("feature/my-branch").unwrap().as_str(),
-        "feature/my-branch"
-    );
+    let input = String::from("feature/my-branch");
+    let storage = input.as_ptr();
+    let parsed = GitRef::parse(input).unwrap();
+    assert_eq!(parsed.as_str(), "feature/my-branch");
+    assert_eq!(parsed.as_str().as_ptr(), storage);
 }
 
 #[test]
@@ -77,9 +78,11 @@ fn ref_violating_check_ref_format_is_rejected() {
         "branch.",
         "refs/heads/main.lock",
     ] {
+        let owned = input.to_owned();
+        let storage = owned.as_ptr();
         assert_matches!(
-            GitRef::parse(input),
-            Err(GitHubError::InvalidRef(ref r)) if r == input,
+            GitRef::parse(owned),
+            Err(GitHubError::InvalidRef(ref r)) if r == input && r.as_ptr() == storage,
             "should reject ref: {input}"
         );
     }

@@ -884,3 +884,22 @@ preprocessor, independent of the downstream DOM parser.
 [Render.lean](Render.lean) proves the list ordinal formula for every
 start within the limit and every item count, including repeated saturation.
 The DOM traversal and marker formatting are covered by the Rust tests.
+
+### Explicit Git refs in repo-read and repo-tree
+
+| Validation | Ownership of the CLI argument |
+| --- | --- |
+| Accepted | The parsed ref owns the original string. |
+| Rejected | The invalid-ref diagnostic owns the original string. |
+
+The helper tests check the text and storage pointer on both paths. They
+cover the existing valid and invalid fixtures, independent of whether
+the named revision exists on GitHub.
+
+One proposed savings in command output would always use the JSON markdown
+field for text output. `cargo test complete_output_serializes_with_empty_notes`
+provides a counterexample: one output renders `md` as text and carries
+`a\nb` in JSON. Slack can share its text only through a distinct representation.
+
+Since d159b91, production Rust fell from 7,144 to 7,139 lines. Tracked
+files grew from 33,843 to 33,955 lines including tests and proofs.

@@ -23,7 +23,7 @@ impl Scout {
         info!(repository = %repository, "repo_tree");
 
         let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
-        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let ref_ = params.ref_.map(GitRef::parse).transpose()?;
         let matcher = params
             .pattern
             .as_deref()
@@ -65,7 +65,7 @@ impl Scout {
         info!(repository = %repository, path = %path, "repo_read");
 
         let path = RepoPath::parse(&path)?;
-        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let ref_ = params.ref_.map(GitRef::parse).transpose()?;
         let line_range = params
             .lines
             .as_deref()
