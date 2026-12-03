@@ -205,28 +205,27 @@ impl Scout {
 
     async fn fetch_slack(&self, slack_url: SlackUrl) -> Result<CommandOutput, ScoutError> {
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack)");
-        let slack_fetch = async {
-            let client = self.slack().await?;
-            Ok::<_, ScoutError>(client.fetch_message(&slack_url).await)
+        let fetch_failed = |error: SlackError| {
+            warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), %error, "slack fetch failed");
+            ScoutError::from(error)
         };
-        let slack_timeout = self.config.slack_timeout;
-        let outcome = timeout(slack_timeout, slack_fetch)
-            .await
-            .unwrap_or_else(|_| {
-                warn!(
-                    workspace = %slack_url.workspace(),
-                    channel = %slack_url.channel(),
-                    timeout_secs = slack_timeout.as_secs(),
-                    "slack fetch timed out"
-                );
-                Ok(Err(SlackError::Timeout(format!(
-                    "no response within {}s",
-                    slack_timeout.as_secs()
-                ))))
-            })?
-            .inspect_err(|e| {
-                warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), error = %e, "slack fetch failed");
-            })?;
+        let fetch = async {
+            let client = self.slack().await?;
+            client.fetch_message(&slack_url).await.map_err(fetch_failed)
+        };
+        let budget = self.config.slack_timeout;
+        let outcome = timeout(budget, fetch).await.map_err(|_| {
+            let seconds = budget.as_secs();
+            warn!(
+                workspace = %slack_url.workspace(),
+                channel = %slack_url.channel(),
+                timeout_secs = seconds,
+                "slack fetch timed out"
+            );
+            fetch_failed(SlackError::Timeout(format!(
+                "no response within {seconds}s"
+            )))
+        })??;
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack) complete");
 
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);

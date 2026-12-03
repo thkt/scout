@@ -1250,3 +1250,18 @@ answers. DNS freshness and the HTTP client's address selection are external.
 
 After this change the counts are 7,069 production Rust lines and 34,659
 tracked lines.
+
+### Slack fetch failure diagnostics
+
+| Failure point under the command deadline | Warnings from the fetch command |
+| --- | --- |
+| Client initialization | None |
+| Slack API call | Fetch failed |
+| Deadline, including time spent initializing | Timed out, then fetch failed |
+
+Initialization and the API call now produce one Result inside the timeout.
+The shared failure reporter logs the service error before converting it to
+a CLI error. The local tests `slack_fetch_failure_warning_starts_after_client_initialization`
+and `fetch_slack_timeout_message_states_the_timeout_once` check warning
+presence, order and CLI classification with injected credentials and HTTP
+fixtures. The tests do not constrain the operating system's scheduling.
