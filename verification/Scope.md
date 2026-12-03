@@ -1310,3 +1310,17 @@ copies the entire permalink. `permalink_keeps_the_original_spelling_for_output`
 checks bytes and allocation identity alongside the parsed fields. The Slack
 format and mock-client tests cover both output paths. DNS and HTTP admission
 for ordinary URLs are outside this change.
+
+### File handle access at image creation
+
+| Step | Observable outcome |
+| --- | --- |
+| Preflight finds an existing file or dangling symlink | Reject before downloading |
+| Another file exists at exclusive open | Report the existing path and preserve its bytes |
+| Write or sync fails after exclusive creation | Close the handle and attempt to unlink the partial output |
+
+`cargo test --lib tools::save` exercises these paths. The access-mode test
+also shows why substituting `File::create_new` changes the contract: a
+read on the empty file then returns EOF, while a read on the production
+write-only handle fails. Cleanup after process death or a failed unlink
+is outside the tested guarantee.
