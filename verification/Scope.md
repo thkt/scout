@@ -1788,3 +1788,19 @@ Constructor tests read the actual clients' base URLs. A shared
 path-appending helper across Slack and GitHub gave no net reduction and
 needed an extra slash convention. Slack retains its base query and
 appends ordered form pairs; GitHub replaces it with the endpoint query.
+
+### Credential removal from log URLs
+
+| Input | Diagnostic representation |
+| --- | --- |
+| No at sign, or parsed URL without credentials | Original spelling |
+| Failed parse with an at sign, or userinfo setters would reject the host/scheme | Fixed redaction placeholder |
+| Valid nonempty userinfo | Canonical serialization minus the username-to-host interval |
+
+The admitted branch takes the parser's owned serialization and removes
+one range. It avoids separate username and password mutations and another
+serialization copy. The guard matches url 2.5.9's credential setters.
+`Download.omit_userinfo` proves removal preserves both flanking byte
+sequences for arbitrary component lengths. The parser supplies the ranges.
+The Rust differential test compares the actual setters and output for
+360 combinations of scheme, userinfo, host and suffix.

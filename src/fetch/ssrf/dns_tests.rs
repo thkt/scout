@@ -145,3 +145,34 @@ async fn request_and_output_use_the_admitted_url_serialization() {
         assert_eq!(final_url.as_ptr(), storage);
     }
 }
+
+#[test]
+fn removing_the_authority_userinfo_matches_url_setters() {
+    for scheme in ["https", "HTTP", "ftp", "custom", "file"] {
+        for userinfo in ["", "@", "u@", ":pw@", "u:%2F@", "名:abc@@"] {
+            for host in ["", "example.com", "例.test", "[::1]:81"] {
+                for rest in ["", "/a/../b?q=@#port", "/雪?name=%40"] {
+                    let raw = format!("{scheme}://{userinfo}{host}{rest}");
+                    let expected = if !raw.contains('@') {
+                        raw.clone()
+                    } else {
+                        match url::Url::parse(&raw) {
+                            Err(_) => "[redacted-url]".into(),
+                            Ok(u) if u.username().is_empty() && u.password().is_none() => {
+                                raw.clone()
+                            }
+                            Ok(mut u) => {
+                                if u.set_username("").is_err() || u.set_password(None).is_err() {
+                                    "[redacted-url]".into()
+                                } else {
+                                    u.into()
+                                }
+                            }
+                        }
+                    };
+                    assert_eq!(redact_url_credentials(&raw), expected, "{raw}");
+                }
+            }
+        }
+    }
+}

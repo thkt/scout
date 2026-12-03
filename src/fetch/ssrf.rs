@@ -94,14 +94,18 @@ fn redact_url_credentials(raw: &str) -> Cow<'_, str> {
     if !raw.contains('@') {
         return Cow::Borrowed(raw);
     }
-    let Ok(mut parsed) = url::Url::parse(raw) else {
+    let Ok(parsed) = url::Url::parse(raw) else {
         return Cow::Borrowed("[redacted-url]");
     };
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        if parsed.set_username("").is_err() || parsed.set_password(None).is_err() {
+        if parsed.host_str().is_none_or(str::is_empty) || parsed.scheme() == "file" {
             return Cow::Borrowed("[redacted-url]");
         }
-        return Cow::Owned(parsed.to_string());
+        let userinfo = parsed[..url::Position::BeforeUsername].len()
+            ..parsed[..url::Position::BeforeHost].len();
+        let mut safe = String::from(parsed);
+        safe.replace_range(userinfo, "");
+        return Cow::Owned(safe);
     }
     Cow::Borrowed(raw)
 }
