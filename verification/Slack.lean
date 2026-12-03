@@ -55,3 +55,58 @@ example : (if ([] : List (Option Nat)).isEmpty then Target.emptyHistory
            else target [] 1 (some .missingCursor)) ≠ target [] 1 (some .missingCursor) := by decide
 
 end Scout.Slack
+
+namespace Scout.Slack.Mentions
+
+-- A token carries its byte offset. The lexer recognizes the two-byte opener
+-- "<@", the one-byte closer ">", and other text. No delimiter overlaps another.
+inductive Token where
+  | opener (offset : Nat)
+  | closer (offset : Nat)
+  | text
+
+def scan (start : Option Nat) : List Token → List (Nat × Nat)
+  | [] => []
+  | .text :: ts => scan start ts
+  | .opener p :: ts => scan (start.or (some p)) ts
+  | .closer p :: ts => (start.map (fun s => (s, p))).toList ++ scan none ts
+
+-- The split iterator sees zero or more closed chunks and an unterminated tail.
+-- Inside a chunk only opener positions matter. none stands for other text.
+def tokens (xs : List (Option Nat)) :=
+  xs.map fun x => x.elim Token.text Token.opener
+
+theorem scan_chunk (xs : List (Option Nat)) (start : Option Nat) (rest : List Token) :
+    scan start (tokens xs ++ rest) = scan (start.or (xs.findSome? id)) rest := by
+  induction xs generalizing start with
+  | nil => cases start <;> rfl
+  | cons x xs ih =>
+    unfold tokens at ih
+    cases x <;> cases start <;> simp [tokens, scan, List.findSome?, ih, Option.or]
+
+structure Chunk where
+  body : List (Option Nat)
+  closeAt : Nat
+
+def flatten (chunks : List Chunk) (tail : List (Option Nat)) : List Token :=
+  chunks.flatMap (fun c => tokens c.body ++ [.closer c.closeAt]) ++ tokens tail
+
+def spans (chunks : List Chunk) : List (Nat × Nat) :=
+  chunks.filterMap fun c => (c.body.findSome? id).map (fun s => (s, c.closeAt))
+
+theorem split_preserves_spans (chunks : List Chunk) (tail : List (Option Nat)) :
+    scan none (flatten chunks tail) = spans chunks := by
+  induction chunks with
+  | nil =>
+    change scan none (tokens tail) = []
+    simpa [scan] using scan_chunk tail none []
+  | cons c cs ih =>
+    change scan none ((tokens c.body ++ [.closer c.closeAt] ++ _) ++ _) = _
+    simp only [List.append_assoc]
+    rw [scan_chunk]
+    change scan (c.body.findSome? id) (.closer c.closeAt :: flatten cs tail) = spans (c :: cs)
+    rw [scan, ih]
+    simp only [spans, List.filterMap_cons]
+    cases c.body.findSome? id <;> rfl
+
+end Scout.Slack.Mentions

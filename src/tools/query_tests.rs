@@ -168,8 +168,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             let err = result.unwrap_err();
             assert_eq!(err.exit_code(), 64);
             assert_eq!(err.error_kind(), ErrorCode::UsageError);
-            let error: serde_json::Value =
-                serde_json::from_str(&crate::render_json_error(&err)).unwrap();
+            let error: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
             assert_eq!(error["error"]["code"], "USAGE_ERROR");
             assert_eq!(error["error"]["retryable"], false);
             assert!(error.get("data").is_none());

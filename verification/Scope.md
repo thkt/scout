@@ -230,3 +230,22 @@ keeps the configurable builder in tests. Both paths use the same client
 assembly. CDP process launch compiles only with JS rendering, while default
 unit tests still exercise browser discovery and subrequest validation.
 After this step the two counts are 7,373 production lines and 32,392 tracked lines.
+
+### Slack mention boundaries
+
+The cursor scanner used two persistent states. Splitting at each closing
+delimiter gives the same candidate spans without storing byte offsets in Rust.
+
+| State before token | Opener `<@` | Closer `>` | End of input |
+| --- | --- | --- | --- |
+| Outside | Remember this opener | Stay outside | Emit nothing |
+| Inside | Keep the first opener | Emit candidate, return outside | Preserve unmatched text |
+
+A rejected candidate consumes its closer. For example, `<@bad<@U> <@V>`
+leaves the first chunk literal and resolves only V. [Slack.lean](Slack.lean)
+proves equal opener/closer offset pairs on arbitrary finite token streams
+represented by closed chunks and a tail. The lexer and name validation are
+covered by Rust tests. A differential run compared both the collected IDs
+and the rendered bytes against fa3e327 on all 597,871 sequences of up to six
+fragments from `<`, `@`, `<@`, `>`, `|`, `U`, space, `猫`, and `λ`.
+Together with the CLI error formatter change, this leaves 7,359 production Rust lines and 32,462 tracked lines.

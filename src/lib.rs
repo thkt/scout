@@ -28,7 +28,7 @@ use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use envelope::{CommandOutput, ErrorEnvelope, ErrorPayload, to_json_line};
+use envelope::{CommandOutput, to_json_line};
 use signals::{InterruptSignal, wait_for_signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -145,21 +145,9 @@ fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
     }
 }
 
-fn render_json_error(err: &ScoutError) -> String {
-    to_json_line(&ErrorEnvelope {
-        error: ErrorPayload {
-            code: err.error_kind(),
-            message: err.message(),
-            next_step: err.next_step(),
-            candidates: err.candidates(),
-            retryable: err.retryable(),
-        },
-    })
-}
-
 fn diagnostic_line(err: &ScoutError, json_mode: bool) -> String {
     if json_mode {
-        render_json_error(err)
+        err.json_line()
     } else {
         format!("error: {err}")
     }

@@ -337,8 +337,7 @@ mod tests {
             if let Some(candidates) = candidates {
                 expected["error"]["candidates"] = serde_json::json!(candidates);
             }
-            let actual: serde_json::Value =
-                serde_json::from_str(&crate::render_json_error(&err)).unwrap();
+            let actual: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
             assert_eq!(actual, expected, "{ref_}");
             assert_eq!(
                 err.to_string(),

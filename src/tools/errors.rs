@@ -7,7 +7,9 @@ use tracing::warn;
 #[cfg(test)]
 use crate::brave::client::BraveError;
 use crate::classify::{Classification, Classify};
-use crate::envelope::{Degradation, DegradedReason, ErrorCode};
+use crate::envelope::{
+    Degradation, DegradedReason, ErrorCode, ErrorEnvelope, ErrorPayload, to_json_line,
+};
 #[cfg(test)]
 use crate::fetch::FetchError;
 use crate::github;
@@ -107,6 +109,19 @@ impl ScoutError {
         self.kind.is_retryable()
     }
 
+    pub(crate) fn json_line(&self) -> String {
+        to_json_line(&ErrorEnvelope {
+            error: ErrorPayload {
+                code: self.kind,
+                message: &self.message,
+                next_step: self.next_step.as_deref(),
+                candidates: &self.candidates,
+                retryable: self.retryable(),
+            },
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn error_kind(&self) -> ErrorCode {
         self.kind
     }
@@ -115,10 +130,12 @@ impl ScoutError {
         &self.message
     }
 
+    #[cfg(test)]
     pub(crate) fn next_step(&self) -> Option<&str> {
         self.next_step.as_deref()
     }
 
+    #[cfg(test)]
     pub(crate) fn candidates(&self) -> &[String] {
         &self.candidates
     }

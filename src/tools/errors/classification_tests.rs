@@ -145,7 +145,7 @@ fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
         "did you mean",
     )
     .with_candidates(vec!["query".into(), "queries".into()]);
-    let line = crate::render_json_error(&usage);
+    let line = usage.json_line();
     for field in [
         r#""code":"USAGE_ERROR""#,
         r#""next_step":"Pass <QUERY>""#,
@@ -154,7 +154,7 @@ fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
         assert!(line.contains(field), "{line}");
     }
     for message in ["Missing query", "invalid"] {
-        let line = crate::render_json_error(&ScoutError::user_error(message));
+        let line = ScoutError::user_error(message).json_line();
         assert!(line.starts_with(r#"{"error":"#), "{line}");
         assert!(line.contains(r#""code":"USAGE_ERROR""#), "{line}");
         assert!(
@@ -182,7 +182,7 @@ fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
             }}),
         ),
     ] {
-        let line = crate::render_json_error(&err);
+        let line = err.json_line();
         assert!(line.starts_with(r#"{"error":"#), "{line}");
         assert!(!line.contains(['\r', '\n']), "{line}");
         if err.error_kind() == ErrorCode::Internal {
