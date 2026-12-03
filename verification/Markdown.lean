@@ -176,3 +176,39 @@ theorem firstGap_spec (xs : List Nat) (ordered : xs.Pairwise (· ≤ ·)) (k : N
         exact Ne.symm eq
 
 end Scout.Markdown.InlineCode
+
+namespace Scout.Markdown.TreeFence
+
+-- True denotes a backtick. Each row contributes its path, optional size
+-- annotation (all non-backticks), and one non-backtick line terminator.
+def longest (current : Nat) : List Bool → Nat
+  | [] => current
+  | true :: rest => longest (current + 1) rest
+  | false :: rest => max current (longest 0 rest)
+
+theorem split_at_separator (left right : List Bool) (k : Nat) :
+    longest k (left ++ false :: right) = max (longest k left) (longest 0 right) := by
+  induction left generalizing k with
+  | nil => rfl
+  | cons b xs ih => cases b <;> simp [longest, ih, Nat.max_assoc]
+
+private theorem padding (n : Nat) (tail : List Bool) :
+    longest 0 (List.replicate n false ++ tail) = longest 0 tail := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, longest, ih]
+
+def rows : List (List Bool × Nat) → List Bool
+  | [] => []
+  | (path, paddingBytes) :: tail =>
+      path ++ false :: (List.replicate paddingBytes false ++ rows tail)
+
+theorem tree_fence (entries : List (List Bool × Nat)) :
+    longest 0 (rows entries) = (entries.map (fun e => longest 0 e.1)).foldr max 0 := by
+  induction entries with
+  | nil => rfl
+  | cons head tail ih =>
+    rcases head with ⟨path, size⟩
+    simp [rows, split_at_separator, padding, ih]
+
+end Scout.Markdown.TreeFence

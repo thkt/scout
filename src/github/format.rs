@@ -26,28 +26,21 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-fn lang_for_path(path: &str) -> &'static str {
+fn lang_for_path(path: &str) -> &str {
     let ext = path.rsplit_once('.').map_or_default(|(_, e)| e);
     match ext {
         "rs" => "rust",
         "ts" => "typescript",
-        "tsx" => "tsx",
         "js" => "javascript",
-        "jsx" => "jsx",
         "py" => "python",
         "rb" => "ruby",
-        "go" => "go",
-        "java" => "java",
-        "c" | "h" => "c",
-        "cpp" | "hpp" => "cpp",
+        "h" => "c",
+        "hpp" => "cpp",
         "md" => "markdown",
-        "json" => "json",
-        "yaml" | "yml" => "yaml",
-        "toml" => "toml",
-        "sh" | "bash" => "bash",
-        "sql" => "sql",
-        "html" => "html",
-        "css" => "css",
+        "yml" => "yaml",
+        "sh" => "bash",
+        "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "json" | "yaml" | "toml" | "bash" | "sql"
+        | "html" | "css" => ext,
         _ => "",
     }
 }
@@ -59,7 +52,7 @@ pub(crate) fn format_file_content(
     encoding: Option<&str>,
 ) -> String {
     let lang = lang_for_path(path);
-    let fence = fence_delimiter(content);
+    let fence = fence_delimiter([content]);
     let header = match encoding {
         Some(enc) => format!("{path} ({total} lines) [encoding: {enc}]"),
         None => format!("{path} ({total} lines)"),
@@ -76,16 +69,16 @@ impl TreeResponse {
         }
         out.push_str("\n\n");
 
-        let mut paths = String::new();
+        let fence = fence_delimiter(self.tree.iter().map(|entry| entry.path.as_str()));
+        let _ = writeln!(out, "{fence}");
         for entry in &self.tree {
-            paths.push_str(&entry.path);
+            out.push_str(&entry.path);
             if let Some(size) = entry.size {
-                let _ = write!(paths, " ({})", format_size(size));
+                let _ = write!(out, " ({})", format_size(size));
             }
-            paths.push('\n');
+            out.push('\n');
         }
-        let fence = fence_delimiter(&paths);
-        let _ = write!(out, "{fence}\n{paths}{fence}\n");
+        let _ = writeln!(out, "{fence}");
 
         out
     }

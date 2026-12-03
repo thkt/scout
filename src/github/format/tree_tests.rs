@@ -46,3 +46,38 @@ fn empty_truncated_tree_reports_the_truncation() {
     .markdown(parse_repo("o/r").unwrap(), "main");
     assert!(output.contains("truncated"));
 }
+
+#[test]
+fn path_runs_alone_select_the_same_fence_as_the_formatted_rows() {
+    let paths = ["", "`", "```", "```猫`", "`\n`", "a\r\nb"];
+    for left in paths {
+        for right in paths {
+            for size in [None, Some(0), Some(1024), Some(u64::MAX)] {
+                let tree = TreeResponse {
+                    tree: [left, right]
+                        .map(|path| TreeEntry {
+                            path: path.to_owned(),
+                            entry_type: EntryType::Blob,
+                            size,
+                        })
+                        .into(),
+                    truncated: false,
+                };
+                let mut rows = String::new();
+                for entry in &tree.tree {
+                    rows.push_str(&entry.path);
+                    if let Some(bytes) = entry.size {
+                        let _ = write!(rows, " ({})", format_size(bytes));
+                    }
+                    rows.push('\n');
+                }
+                let run = rows.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(run.max(2) + 1);
+                assert_eq!(
+                    tree.markdown(parse_repo("o/r").unwrap(), "main"),
+                    format!("o/r (ref: main)\nfiles: 2\n\n{fence}\n{rows}{fence}\n")
+                );
+            }
+        }
+    }
+}

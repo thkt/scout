@@ -80,8 +80,9 @@ pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
         .map(<[u8]>::len)
 }
 
-pub(crate) fn fence_delimiter(content: &str) -> String {
-    let longest = backtick_runs(content).max().unwrap_or(0);
+/// A non-backtick separator keeps runs in adjacent parts independent.
+pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let longest = parts.into_iter().flat_map(backtick_runs).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }
 
@@ -550,8 +551,8 @@ mod tests {
 
     #[test]
     fn fence_width_and_opening_marker() {
-        assert_eq!(fence_delimiter("some ```` text"), "`````");
-        assert_eq!(fence_delimiter("plain content, no backticks here"), "```");
+        assert_eq!(fence_delimiter(["some ```` text"]), "`````");
+        assert_eq!(fence_delimiter(["plain content, no backticks here"]), "```");
         assert_eq!(fence_marker("```"), Some(('`', 3)));
         assert_eq!(fence_marker("``"), None);
         assert_eq!(fence_marker("~~~"), Some(('~', 3)));

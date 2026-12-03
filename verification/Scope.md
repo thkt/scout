@@ -696,3 +696,21 @@ Slack, Brave and Parallel. It increased production Rust from 7,174 to 7,195
 lines. GitHub has a separate cap, Slack first needs a generic JSON value,
 and only Brave logs the parse error at this boundary. The prototype was
 discarded.
+
+### GitHub file and tree fences
+
+| Input to the renderer | Contribution to delimiter width |
+| --- | --- |
+| Raw path, including embedded newlines | Longest run of backticks in the path |
+| Optional size annotation and row terminator | End the preceding run |
+| Empty file list | Opening and closing fences of width three |
+
+Tree output scans path widths before writing rows into the final report.
+[Markdown.lean](Markdown.lean) proves that the longest run over any list
+of paths with non-backtick padding and a separator equals the maximum
+of the individual path widths. The [tree tests](../src/github/format/tree_tests.rs)
+compare the resulting bytes with fencing the complete formatted body in
+144 combinations. Size formatting itself is covered by Rust fixtures.
+For file contents, canonical language names borrow the extension. The
+[file tests](../src/github/format/file_content_tests.rs) cover all 23
+accepted extensions, aliases and unsupported names.

@@ -212,7 +212,7 @@ fn render_pre(node: NodeRef<'_>) -> String {
 }
 
 fn fenced(content: &str, language: &str) -> String {
-    let fence = fence_delimiter(content);
+    let fence = fence_delimiter([content]);
     format!("{fence}{language}\n{content}\n{fence}")
 }
 
