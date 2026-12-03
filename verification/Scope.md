@@ -1493,3 +1493,23 @@ article extraction calls, excluding DOM work inside Readability, endpoint
 discovery and Markdown conversion. The existing download and JS fallback
 tests exercise the Rust paths, including late success retaining the original
 document's advertised endpoint.
+
+### Escaping visible HTML text without a normalized copy
+
+| Raw text | Markdown treatment |
+| --- | --- |
+| Run of Rust ASCII whitespace | Emit one ordinary space |
+| List or heading marker followed by such a run | Apply the marker escape using the raw byte offset |
+| Vertical tab, nonbreaking or ideographic space | Preserve the character, including after a marker |
+| Text-only sibling of code in a preformatted block | Trim ASCII whitespace at the edges before escaping |
+
+Normal DOM text, image alt text and non-code siblings in a preformatted
+block now normalize whitespace while writing the escaped output. This
+removes the intermediate normalized string on all three paths. The test
+`markdown_escapes_use_collapsed_ascii_whitespace` checks concrete output
+bytes. A differential run against 2e37412 checked all 3,368,421 strings
+of length zero through five over a 20-scalar alphabet, with and without
+the trimming policy. The corpus included ASCII whitespace, a vertical tab,
+nonbreaking space, a multibyte letter, and Markdown punctuation. The corpus
+does not exhaust Unicode or longer strings. The HTML compatibility fixtures
+exercise the full converter.

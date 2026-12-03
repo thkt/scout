@@ -53,7 +53,7 @@ fn children(node: NodeRef<'_>, preformatted: bool) -> String {
                 out.push_str(&text);
                 continue;
             }
-            escape_text(&collapse(&text))
+            escape_text(&text)
         } else {
             render_element(child, preformatted)
         };
@@ -84,9 +84,7 @@ fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
             let Some(src) = node.attr("src") else {
                 return String::new();
             };
-            let alt = node
-                .attr("alt")
-                .map_or_default(|alt| escape_text(&collapse(&alt)));
+            let alt = node.attr("alt").map_or_default(|alt| escape_text(&alt));
             format!("![{alt}]({}{})", destination(&src), normalize_title(node))
         }
         "ul" | "ol" => render_list(node),
@@ -202,7 +200,7 @@ fn render_pre(node: NodeRef<'_>) -> String {
                 language.unwrap_or_default(),
             )
         } else {
-            escape_text(trim(&collapse(&raw_text(child))))
+            escape_text(raw_text(child).trim_ascii())
         }
     });
     block_parts(parts, "\n\n")
@@ -372,30 +370,30 @@ fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) ->
     out
 }
 
-fn collapse(text: &str) -> String {
-    let mut out = String::new();
-    for ch in text.chars() {
-        if !ch.is_ascii_whitespace() {
-            out.push(ch);
-        } else if !out.ends_with(' ') {
-            out.push(' ');
-        }
-    }
-    out
-}
-
 fn escape_text(text: &str) -> String {
     let mut out = String::new();
-    let indent = text.len() - text.trim_start_matches(' ').len();
-    let body = &text[indent..];
+    let body = text.trim_ascii_start();
+    let indent = text.len() - body.len();
+    let starts_with_space = |suffix: &str| {
+        suffix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_whitespace)
+    };
     let leading = match body.chars().next() {
         Some('=' | '~' | '>') => true,
-        Some('-' | '+') => body.as_bytes().get(1) == Some(&b' '),
-        Some('#') => body.trim_start_matches('#').starts_with(' '),
+        Some('-' | '+') => starts_with_space(&body[1..]),
+        Some('#') => starts_with_space(body.trim_start_matches('#')),
         _ => false,
     };
     let ordered = indent + body.bytes().take_while(u8::is_ascii_digit).count();
     for (offset, ch) in text.char_indices() {
+        if ch.is_ascii_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
         if leading && offset == indent {
             out.push('\\');
         }
@@ -410,7 +408,7 @@ fn escape_text(text: &str) -> String {
             || (ordered > indent
                 && offset == ordered
                 && ch == '.'
-                && text.as_bytes().get(offset + 1) == Some(&b' '))
+                && starts_with_space(&text[offset + 1..]))
         {
             out.push('\\');
         }

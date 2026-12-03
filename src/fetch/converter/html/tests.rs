@@ -422,3 +422,27 @@ fn block_parts_frame_only_nonempty_output_and_keep_separators_between_parts() {
         }
     }
 }
+
+#[test]
+fn markdown_escapes_use_collapsed_ascii_whitespace() {
+    for ws in [" ", "\t", "\n", "\r", "\x0c", "\r\n", "\t \n"] {
+        for (input, expected) in [
+            (" ~~", r" \~~"),
+            (" + item", r" \+ item"),
+            ("### title", r"\### title"),
+            (" 123. 猫", r" 123\. 猫"),
+            (" a. x", " a. x"),
+            ("< tag [x] &amp;", r"< tag \[x\] \&amp;"),
+            ("<tag> # x ", r"\<tag> # x "),
+        ] {
+            let raw = input.replace(' ', ws);
+            assert_eq!(super::escape_text(&raw), expected, "{raw:?}");
+        }
+    }
+    for other in ['\x0b', '\u{00a0}', '\u{3000}'] {
+        for marker in ["-", "+", "##", "123."] {
+            let text = format!("{marker}{other}猫");
+            assert_eq!(super::escape_text(&text), text);
+        }
+    }
+}
