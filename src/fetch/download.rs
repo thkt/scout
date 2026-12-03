@@ -122,7 +122,7 @@ impl FinalResponse {
         let charset = extract_charset(header);
 
         let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
-        Ok((url, format, decode_body(&body, charset.as_deref())))
+        Ok((url, format, decode_body(body, charset.as_deref())))
     }
 
     pub(super) async fn image(self, js: bool) -> Result<DownloadedImage, FetchError> {
@@ -209,11 +209,11 @@ pub(super) struct DecodedBody {
     pub(super) uncertain: bool,
 }
 
-fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
+fn decode_body(mut bytes: Vec<u8>, charset: Option<&str>) -> DecodedBody {
     let label = charset.unwrap_or("utf-8");
     let labeled = encoding_rs::Encoding::for_label(label.as_bytes());
     let text = labeled
-        .and_then(|encoding| decode_clean(encoding, bytes))
+        .and_then(|encoding| decode_clean(encoding, &mut bytes))
         .or_else(|| {
             if labeled.is_some() {
                 debug!(
@@ -226,7 +226,7 @@ fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
                     "unknown charset label, trying detection then UTF-8"
                 );
             }
-            detect(bytes).ok().map(|(_, text)| text)
+            detect(&mut bytes).ok().map(|(_, text)| text)
         });
     if let Some(text) = text {
         return DecodedBody {
@@ -240,7 +240,7 @@ fn decode_body(bytes: &[u8], charset: Option<&str>) -> DecodedBody {
         "decode uncertain: returning best-effort lossy body (DECODE_UNCERTAIN)"
     );
     DecodedBody {
-        text: String::from_utf8_lossy(bytes).into_owned(),
+        text: String::from_utf8_lossy(&bytes).into_owned(),
         uncertain: true,
     }
 }

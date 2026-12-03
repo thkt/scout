@@ -3,7 +3,7 @@ use encoding_rs::Encoding;
 use tracing::debug;
 
 use super::GitHubError;
-use crate::charset::{DetectionError, detect};
+use crate::charset::{DetectionError, decode_selected, detect};
 
 #[derive(Debug)]
 pub(crate) struct DecodeResult {
@@ -36,22 +36,24 @@ pub(crate) fn decode_content(
     let bytes = STANDARD
         .decode(encoded)
         .map_err(|e| GitHubError::Decode(e.to_string()))?;
-    decode_bytes(&bytes, hint)
+    decode_bytes(bytes, hint)
 }
 
-fn decode_bytes(bytes: &[u8], hint: Option<EncodingHint<'_>>) -> Result<DecodeResult, GitHubError> {
+fn decode_bytes(
+    mut bytes: Vec<u8>,
+    hint: Option<EncodingHint<'_>>,
+) -> Result<DecodeResult, GitHubError> {
     let declared = hint
         .map(|h| (h.encoding, 0))
-        .or_else(|| Encoding::for_bom(bytes));
+        .or_else(|| Encoding::for_bom(&bytes));
     let (encoding_label, text) = if let Some((encoding, skip)) = declared {
-        let (text, had_errors) = encoding.decode_without_bom_handling(&bytes[skip..]);
-        if had_errors {
+        let text = decode_selected(&mut bytes, (encoding, skip)).ok_or_else(|| {
             let reason = if let Some(EncodingHint { label, .. }) = hint {
                 format!("Could not decode content as '{label}'. Retry with --encoding <label>.")
             } else {
                 debug!(
                     encoding = encoding.name(),
-                    had_errors,
+                    had_errors = true,
                     "BOM-identified encoding produced replacement characters during decode"
                 );
                 format!(
@@ -59,9 +61,9 @@ fn decode_bytes(bytes: &[u8], hint: Option<EncodingHint<'_>>) -> Result<DecodeRe
                     encoding.name()
                 )
             };
-            return Err(GitHubError::NonUtf8(reason));
-        }
-        (Some(encoding), text.into_owned())
+            GitHubError::NonUtf8(reason)
+        })?;
+        (Some(encoding), text)
     } else {
         if bytes.contains(&0) {
             return Err(GitHubError::NonUtf8(
@@ -70,7 +72,7 @@ fn decode_bytes(bytes: &[u8], hint: Option<EncodingHint<'_>>) -> Result<DecodeRe
                     .to_owned(),
             ));
         }
-        let (encoding, text) = detect(bytes).map_err(|failure| {
+        let (encoding, text) = detect(&mut bytes).map_err(|failure| {
             let retry = match failure {
                 DetectionError::Untrusted(encoding) => format!(
                     "Retry with --encoding {}. ",

@@ -1812,3 +1812,22 @@ prefixes of three pairs, including duplicate keys, on absent, empty and
 populated base queries and checks the complete serialized URL.
 
 At this checkpoint production Rust is 7,021 lines and the tracked total is 35,950 lines.
+
+### Ownership after selecting a character encoding
+
+| Selected input | Result |
+| --- | --- |
+| UTF-8, no BOM skipped, exact-size buffer, valid bytes | Transfer the buffer to the output string |
+| Same case with malformed bytes | Restore the original bytes for detection, diagnostics or lossy fallback |
+| A BOM must be skipped, spare capacity exists, or another encoding was selected | Decode the selected slice with encoding_rs; reject malformed input |
+
+The Web path still sniffs the BOM before applying its label. A GitHub
+explicit label takes precedence and keeps an initial UTF-8 BOM when UTF-8
+is requested. Automatic detection still runs before choosing its encoding.
+The success fast path saves a 1,050,000-byte copy at both entries in pointer
+tests. Excess reserved input capacity is never transferred to an otherwise
+small output. The comparison with encoding_rs checks 1,797 byte strings
+under six encodings and two capacities, including ISO-2022-JP escape
+sequences, legitimate U+FFFD and conflicting BOMs. These tests concern
+equivalence to the selected decoder; they cannot identify an author's
+intended encoding. The ownership change costs 19 production lines.

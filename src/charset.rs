@@ -6,7 +6,7 @@ pub(crate) enum DetectionError {
     Invalid,
 }
 
-pub(crate) fn detect(bytes: &[u8]) -> Result<(&'static Encoding, String), DetectionError> {
+pub(crate) fn detect(bytes: &mut Vec<u8>) -> Result<(&'static Encoding, String), DetectionError> {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
     let encoding = detector.guess(None, Utf8Detection::Allow);
@@ -18,9 +18,27 @@ pub(crate) fn detect(bytes: &[u8]) -> Result<(&'static Encoding, String), Detect
         .ok_or(DetectionError::Invalid)
 }
 
-pub(crate) fn decode_clean(encoding: &'static Encoding, bytes: &[u8]) -> Option<String> {
-    let (text, _, had_errors) = encoding.decode(bytes);
-    (!had_errors).then(|| text.into_owned())
+pub(crate) fn decode_clean(encoding: &'static Encoding, bytes: &mut Vec<u8>) -> Option<String> {
+    let selected = Encoding::for_bom(bytes).unwrap_or((encoding, 0));
+    decode_selected(bytes, selected)
+}
+
+pub(crate) fn decode_selected(
+    bytes: &mut Vec<u8>,
+    (encoding, skip): (&'static Encoding, usize),
+) -> Option<String> {
+    if encoding == encoding_rs::UTF_8 && skip == 0 && bytes.capacity() == bytes.len() {
+        return match String::from_utf8(std::mem::take(bytes)) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                *bytes = error.into_bytes();
+                None
+            }
+        };
+    }
+    encoding
+        .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+        .map(std::borrow::Cow::into_owned)
 }
 
 fn is_reliable_detection(encoding: &'static Encoding) -> bool {
@@ -39,10 +57,55 @@ mod tests {
     use encoding_rs::{Encoding, UTF_8};
 
     #[test]
+    fn clean_decoding_matches_encoding_rs_and_preserves_failed_inputs() {
+        let pairs = (0..=255).flat_map(|a| [0, 27, 65, 127, 128, 190, 255].map(|b| vec![a, b]));
+        for input in pairs.chain([
+            b"\x1b$B%F%9%H\x1b(B".to_vec(),
+            b"\xef\xbb\xbfA".to_vec(),
+            b"\xfe\xff\0A".to_vec(),
+            b"\xff\xfe\0".to_vec(),
+            "雪�".as_bytes().to_vec(),
+        ]) {
+            for encoding in [
+                UTF_8,
+                encoding_rs::ISO_2022_JP,
+                encoding_rs::SHIFT_JIS,
+                encoding_rs::UTF_16BE,
+                encoding_rs::REPLACEMENT,
+                encoding_rs::WINDOWS_1252,
+            ] {
+                let (reference, _, malformed) = encoding.decode(&input);
+                for extra in [0, 8192] {
+                    let mut bytes = Vec::with_capacity(input.len() + extra);
+                    bytes.extend_from_slice(&input);
+                    let decoded = decode_clean(encoding, &mut bytes);
+                    assert_eq!(
+                        decoded.as_deref(),
+                        (!malformed).then_some(reference.as_ref())
+                    );
+                    if let Some(text) = decoded {
+                        if extra > 0 {
+                            assert!(text.capacity() < extra);
+                        }
+                    } else {
+                        assert_eq!(bytes, input);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn clean_decoding_distinguishes_literal_replacement_from_malformed_input() {
-        assert_eq!(decode_clean(UTF_8, "�".as_bytes()).as_deref(), Some("�"));
-        assert_eq!(decode_clean(UTF_8, b"\xef\xbf"), None);
-        assert_eq!(decode_clean(UTF_8, b"\xfe\xff\0A").as_deref(), Some("A"));
+        assert_eq!(
+            decode_clean(UTF_8, &mut "�".as_bytes().to_vec()).as_deref(),
+            Some("�")
+        );
+        assert_eq!(decode_clean(UTF_8, &mut b"\xef\xbf".to_vec()), None);
+        assert_eq!(
+            decode_clean(UTF_8, &mut b"\xfe\xff\0A".to_vec()).as_deref(),
+            Some("A")
+        );
     }
 
     #[test]
