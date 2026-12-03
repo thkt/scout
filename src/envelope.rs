@@ -21,16 +21,18 @@ pub(crate) enum DegradedReason {
     DecodeUncertain,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Degradation {
     notes: Vec<String>,
-    reasons: Vec<DegradedReason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    degraded_reasons: Vec<DegradedReason>,
 }
 
 impl Degradation {
     pub(crate) fn push(&mut self, message: String, reason: DegradedReason) {
         self.notes.push(message);
-        self.reasons.push(reason);
+        self.degraded_reasons.push(reason);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -43,7 +45,7 @@ impl Degradation {
 
     #[cfg(test)]
     pub(crate) fn into_parts(self) -> (Vec<String>, Vec<DegradedReason>) {
-        (self.notes, self.reasons)
+        (self.notes, self.degraded_reasons)
     }
 }
 
@@ -54,9 +56,8 @@ pub(crate) struct CommandOutput {
     markdown: String,
     data: serde_json::Value,
     degraded: bool,
-    notes: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    degraded_reasons: Vec<DegradedReason>,
+    #[serde(flatten)]
+    degradation: Degradation,
 }
 
 impl CommandOutput {
@@ -73,8 +74,7 @@ impl CommandOutput {
             markdown,
             data,
             degraded: !degradation.is_empty(),
-            notes: degradation.notes,
-            degraded_reasons: degradation.reasons,
+            degradation,
         }
     }
 
@@ -100,7 +100,7 @@ impl CommandOutput {
     }
 
     pub(crate) fn degraded_reasons(&self) -> &[DegradedReason] {
-        &self.degraded_reasons
+        &self.degradation.degraded_reasons
     }
 }
 

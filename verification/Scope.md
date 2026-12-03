@@ -1089,3 +1089,17 @@ proxy behavior and the suitability of the policy itself are outside it.
 
 Since 78b28d2, production Rust fell from 7,114 to 7,100 lines. All tracked
 files grew from 34,242 to 34,420 lines, including proofs and tests.
+
+### Success envelope ownership
+
+| Format | Data used at render time |
+| --- | --- |
+| Text | Move out the Markdown |
+| JSON | Drop the Markdown, then serialize data, degraded, notes and optional degraded_reasons in order |
+
+The note and reason arrays now stay in their original Degradation object
+through serialization. The flag is computed once as the object is moved
+into an immutable CommandOutput. A render-only envelope deriving the flag
+later cost five extra production lines and broke direct serialization at
+nine test call sites. The retained version saves one production line.
+`cargo test envelope::tests` compares complete and partial JSON byte strings.
