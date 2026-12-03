@@ -9,7 +9,7 @@ use tracing::warn;
 #[cfg(test)]
 use crate::brave::client::BraveError;
 use crate::classify::{Classification, Classify};
-use crate::envelope::{Degradation, DegradedReason, ErrorCode, to_json_line};
+use crate::envelope::{Degradation, ErrorCode, to_json_line};
 #[cfg(test)]
 use crate::fetch::FetchError;
 use crate::github;
@@ -159,29 +159,15 @@ impl<E: Classify> From<E> for ScoutError {
     }
 }
 
-pub(super) enum OverviewList {
-    Issues,
-    Pulls,
-    Releases,
-}
-
-impl OverviewList {
-    pub(super) fn items<T>(
-        self,
-        result: Result<Vec<T>, github::GitHubError>,
-        degradation: &mut Degradation,
-    ) -> Vec<T> {
-        result.unwrap_or_else(|e| {
-            let (label, reason) = match self {
-                Self::Issues => ("issues", DegradedReason::IssuesFetchFailed),
-                Self::Pulls => ("pull requests", DegradedReason::PullsFetchFailed),
-                Self::Releases => ("releases", DegradedReason::ReleasesFetchFailed),
-            };
-            warn!(%e, "failed to fetch {}", label);
-            degradation.push(format!("Could not fetch {label}"), reason);
-            Vec::new()
-        })
-    }
+pub(super) fn overview_items<T: github::OverviewItem>(
+    result: Result<Vec<T>, github::GitHubError>,
+    degradation: &mut Degradation,
+) -> Vec<T> {
+    result.unwrap_or_else(|e| {
+        warn!(%e, "failed to fetch {}", T::LABEL);
+        degradation.push(format!("Could not fetch {}", T::LABEL), T::FAILURE);
+        Vec::new()
+    })
 }
 
 #[cfg(test)]

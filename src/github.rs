@@ -11,6 +11,7 @@ use tracing::{debug, info, warn};
 
 use crate::body_limit::{read_body_capped, read_error_text};
 use crate::clock::Clock;
+use crate::envelope::DegradedReason;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
@@ -201,33 +202,42 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}/readme")).await
     }
 
-    pub(crate) async fn get_issues(
+    pub(crate) async fn overview_list<T: OverviewItem>(
         &self,
         repo: RepoRef<'_>,
-    ) -> Result<Vec<IssueInfo>, GitHubError> {
-        let mut issues: Vec<IssueInfo> = self
-            .get_json(&format!(
-                "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=5"
-            ))
-            .await?;
-        issues.retain(|issue| issue.pull_request.is_none());
-        Ok(issues)
+    ) -> Result<Vec<T>, GitHubError> {
+        let mut items: Vec<T> = self.get_json(&format!("/repos/{repo}/{}", T::PATH)).await?;
+        T::filter(&mut items);
+        Ok(items)
     }
+}
 
-    pub(crate) async fn get_pulls(&self, repo: RepoRef<'_>) -> Result<Vec<PullInfo>, GitHubError> {
-        self.get_json(&format!(
-            "/repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=5"
-        ))
-        .await
-    }
+pub(crate) trait OverviewItem: DeserializeOwned {
+    const PATH: &'static str;
+    const LABEL: &'static str;
+    const FAILURE: DegradedReason;
+    fn filter(_items: &mut Vec<Self>) {}
+}
 
-    pub(crate) async fn get_releases(
-        &self,
-        repo: RepoRef<'_>,
-    ) -> Result<Vec<ReleaseInfo>, GitHubError> {
-        self.get_json(&format!("/repos/{repo}/releases?per_page=3"))
-            .await
+impl OverviewItem for IssueInfo {
+    const PATH: &'static str = "issues?state=open&sort=updated&direction=desc&per_page=5";
+    const LABEL: &'static str = "issues";
+    const FAILURE: DegradedReason = DegradedReason::IssuesFetchFailed;
+    fn filter(items: &mut Vec<Self>) {
+        items.retain(|issue| issue.pull_request.is_none());
     }
+}
+
+impl OverviewItem for PullInfo {
+    const PATH: &'static str = "pulls?state=open&sort=updated&direction=desc&per_page=5";
+    const LABEL: &'static str = "pull requests";
+    const FAILURE: DegradedReason = DegradedReason::PullsFetchFailed;
+}
+
+impl OverviewItem for ReleaseInfo {
+    const PATH: &'static str = "releases?per_page=3";
+    const LABEL: &'static str = "releases";
+    const FAILURE: DegradedReason = DegradedReason::ReleasesFetchFailed;
 }
 
 fn api_base() -> Url {

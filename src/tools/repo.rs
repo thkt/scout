@@ -5,9 +5,10 @@ use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::github::format::Overview;
+use crate::github::types::{IssueInfo, PullInfo, ReleaseInfo};
 use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
 
-use super::errors::OverviewList;
+use super::errors::overview_items;
 use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
 use super::{Scout, ScoutError, input, typo};
 
@@ -136,16 +137,16 @@ impl Scout {
         let mut degradation = Degradation::default();
         let (readme, issues, pulls, releases) = tokio::join!(
             fetch_readme(github, repo, &mut degradation),
-            github.get_issues(repo),
-            github.get_pulls(repo),
-            github.get_releases(repo),
+            github.overview_list::<IssueInfo>(repo),
+            github.overview_list::<PullInfo>(repo),
+            github.overview_list::<ReleaseInfo>(repo),
         );
         let overview = Overview {
             repository,
             readme,
-            issues: OverviewList::Issues.items(issues, &mut degradation),
-            pulls: OverviewList::Pulls.items(pulls, &mut degradation),
-            releases: OverviewList::Releases.items(releases, &mut degradation),
+            issues: overview_items(issues, &mut degradation),
+            pulls: overview_items(pulls, &mut degradation),
+            releases: overview_items(releases, &mut degradation),
             degradation,
         };
         let markdown = overview.markdown();

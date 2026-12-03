@@ -1103,3 +1103,20 @@ into an immutable CommandOutput. A render-only envelope deriving the flag
 later cost five extra production lines and broke direct serialization at
 nine test call sites. The retained version saves one production line.
 `cargo test envelope::tests` compares complete and partial JSON byte strings.
+
+### GitHub overview list requests
+
+| Decoded row | Request under the repository | Post-decode rule | Failure reason |
+| --- | --- | --- | --- |
+| IssueInfo | issues, open, updated descending, 5 | Keep rows with absent or null pull_request | ISSUES_FETCH_FAILED |
+| PullInfo | pulls, open, updated descending, 5 | Keep all rows | PULLS_FETCH_FAILED |
+| ReleaseInfo | releases, 3 | Keep all rows | RELEASES_FETCH_FAILED |
+
+The decoded row type selects the request, filter, warning label and reason.
+The three lists and README start together after the repository request
+succeeds. List diagnostics are consumed in table order even if requests
+finish in another order. README retains its separate 404 and blob handling.
+`SCOUT_NETWORK_TESTS=1 cargo test --all-features repo_overview` checks the
+exact queries against local HTTP fixtures, the parallel start, filtered
+rows, ordered errors and README cases. Live GitHub responses are outside
+these tests.
