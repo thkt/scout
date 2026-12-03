@@ -81,17 +81,13 @@ pub(crate) struct ParallelClient {
 }
 
 impl ParallelClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        api_key: Option<Redacted>,
-        retry: RetryPolicy,
-    ) -> Result<Self, ParallelError> {
-        Ok(Self {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
             http,
-            api_key: api_key.ok_or(ParallelError::ApiKeyNotSet)?,
+            api_key,
             endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
             retry,
-        })
+        }
     }
 
     #[cfg(test)]

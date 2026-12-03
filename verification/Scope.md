@@ -818,3 +818,18 @@ An array alone does not establish a directory. Serde also accepts positional
 struct fields. The untagged contents decoder tries the file first, so
 `["sha","aGk="]` is a file. The blob decoder accepts `["aGk="]`. Reproduce
 with `cargo test positional_arrays_matching_file_fields`.
+
+### Required search keys at cache initialization
+
+| Credential result | Cache and client state |
+| --- | --- |
+| Lookup error | Empty cache, propagate the provider's lookup error |
+| No key | Empty cache, report that provider's missing-key error |
+| Nonempty key | Construct an authenticated client and cache it |
+
+Brave and Parallel constructors now take a validated key. The cache
+initializer handles absence. The [selection proof](Search.lean) covers
+automatic fallback and explicit selection for all three outcomes. The
+builder tests exercise overlapping first uses and recovery after a missing
+key, and the provider tests inspect which loopback server receives requests.
+Tokio's OnceCell implementation and the OS credential store are external.

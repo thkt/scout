@@ -56,9 +56,12 @@ impl Scout {
         let parallel = self
             .parallel
             .get_or_try_init(|| async {
-                let key = self.secrets.fetch(Credential::Parallel).await?;
-                let client =
-                    ParallelClient::from_secret(self.search_http.clone(), key, self.config.retry)?;
+                let key = self
+                    .secrets
+                    .fetch(Credential::Parallel)
+                    .await?
+                    .ok_or(ParallelError::ApiKeyNotSet)?;
+                let client = ParallelClient::new(self.search_http.clone(), key, self.config.retry);
                 #[cfg(test)]
                 let client = match &self.parallel_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),

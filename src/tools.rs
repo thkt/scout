@@ -81,9 +81,12 @@ impl Scout {
     async fn brave(&self) -> Result<&BraveClient, BraveError> {
         self.brave
             .get_or_try_init(|| async {
-                let api_key = self.secrets.fetch(Credential::Brave).await?;
-                let client =
-                    BraveClient::from_secret(self.search_http.clone(), api_key, self.config.retry)?;
+                let key = self
+                    .secrets
+                    .fetch(Credential::Brave)
+                    .await?
+                    .ok_or(BraveError::ApiKeyNotSet)?;
+                let client = BraveClient::new(self.search_http.clone(), key, self.config.retry);
                 #[cfg(test)]
                 let client = match &self.brave_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),

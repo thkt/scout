@@ -420,3 +420,14 @@ async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fa
     assert_eq!(error.error_kind(), ErrorCode::UsageError);
     assert!(error.message().contains("SLACK_TOKEN"));
 }
+
+#[tokio::test]
+async fn missing_brave_key_is_api_key_not_set() {
+    let scout = ScoutBuilder::for_test().build();
+    let result = scout.brave().await;
+    std::assert_matches!(
+        result,
+        Err(BraveError::ApiKeyNotSet),
+        "expected ApiKeyNotSet, got: {result:?}"
+    );
+}

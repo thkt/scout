@@ -1,23 +1,7 @@
-use std::assert_matches;
-
 use super::*;
 use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, ResponseTemplate};
-
-#[test]
-fn missing_brave_key_is_api_key_not_set() {
-    let result = BraveClient::from_secret(
-        test_client(),
-        None,
-        RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
-    );
-    assert_matches!(
-        result,
-        Err(BraveError::ApiKeyNotSet),
-        "expected ApiKeyNotSet, got: {result:?}"
-    );
-}
 
 #[tokio::test]
 async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
@@ -35,12 +19,11 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
         .mount(&server)
         .await;
 
-    let client = BraveClient::from_secret(
+    let client = BraveClient::new(
         test_client(),
-        Redacted::new("real-key"),
+        Redacted::new("real-key").unwrap(),
         RetryPolicy::new(0, Clock::System),
-    )
-    .expect("expected Ok(client) from valid key");
+    );
     let debug = format!("{client:?}");
     assert!(
         debug.contains(API_BASE),

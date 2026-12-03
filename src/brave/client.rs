@@ -95,28 +95,22 @@ impl fmt::Debug for BraveClient {
 }
 
 impl BraveClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        api_key: Option<Redacted>,
-        retry: RetryPolicy,
-    ) -> Result<Self, BraveError> {
-        let api_key = api_key.ok_or(BraveError::ApiKeyNotSet)?;
-        Ok(Self {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
             http,
             api_key,
             base_url: api_base(),
             retry,
-        })
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self::from_secret(
+        Self::new(
             http,
-            Redacted::new("test-key"),
+            Redacted::new("test-key").unwrap(),
             RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
         )
-        .expect("valid test credential")
         .at_base_url(base_url)
     }
 

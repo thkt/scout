@@ -7,12 +7,11 @@ use super::*;
 use crate::test_support::{connection_refused_error, test_client, try_spawn_mock_server};
 
 fn client_at(uri: &str) -> ParallelClient {
-    ParallelClient::from_secret(
+    ParallelClient::new(
         test_client(),
-        Redacted::new("parallel-test"),
+        Redacted::new("parallel-test").unwrap(),
         RetryPolicy::new(2, Clock::System),
     )
-    .unwrap()
     .at_base_url(uri)
 }
 
