@@ -1,11 +1,10 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use tokio::net::lookup_host;
 use tokio::time::timeout;
@@ -68,8 +67,7 @@ pub(super) async fn check_browser_request(url: &str, resolver: &dyn DnsResolver)
 #[cfg(test)]
 mod browser_request_tests;
 
-type DnsLookupFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + 'a>>;
+type DnsLookupFuture<'a> = BoxFuture<'a, Result<Vec<IpAddr>, FetchError>>;
 
 pub(crate) trait DnsResolver: Send + Sync {
     fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_>;
@@ -206,21 +204,11 @@ fn is_blocked_host(parsed: &url::Url) -> bool {
 
 const PORT_REQWEST_REPLACES: u16 = 0;
 
-pub(crate) struct SsrfResolver {
-    inner: Arc<dyn DnsResolver>,
-}
-
-impl SsrfResolver {
-    pub(crate) fn new(inner: impl DnsResolver + 'static) -> Self {
-        Self {
-            inner: Arc::new(inner),
-        }
-    }
-}
+pub(crate) struct SsrfResolver(pub(crate) Arc<dyn DnsResolver>);
 
 impl Resolve for SsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let inner = self.inner.clone();
+        let inner = self.0.clone();
         Box::pin(async move {
             let host = name.as_str();
             let ips = inner.lookup(host, PORT_REQWEST_REPLACES).await?;

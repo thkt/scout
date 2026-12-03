@@ -2009,3 +2009,24 @@ Associating the heading and writer function with each OverviewItem
 compiled and passed all 14 overview formatting tests. It added eight
 production lines and required exposing three row writers to the parent
 module. The headings and writers stay together in the renderer.
+
+### Resolver ownership across direct HTTP lookups
+
+| Phase for a DNS host | Resolver input and output |
+| --- | --- |
+| Direct preflight | Look up the actual URL port and validate the returned IPs |
+| Create a reqwest connect lookup | Retain the resolver until the future runs or is dropped |
+| Poll that lookup | Resolve again with port zero, check the fresh IPs, return them in order |
+| Configured proxy | Do not install the direct connect resolver |
+
+The production builder shares one stateless Tokio resolver between preflight
+and direct HTTP connection setup. It previously allocated an independent
+resolver for each. The reqwest adapter owns the shared handle and caches
+no answers. The test `sharing_the_resolver_still_obtains_a_fresh_answer_at_connect`
+returns two different public addresses, checking the ports, call count
+before polling and the address actually delivered. Existing resolver tests
+cover empty and mixed answers. This covers the adapter when reqwest asks
+for a lookup. Connection pooling, the OS resolver and DNS cache lifetimes
+are outside this model.
+
+At this checkpoint production Rust is 6,992 lines and tracked files contain 36,520 lines.

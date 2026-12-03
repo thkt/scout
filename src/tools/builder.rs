@@ -21,7 +21,7 @@ use crate::secret_source::StaticSecretSource;
 #[cfg(test)]
 use crate::slack::SlackClient;
 #[cfg(test)]
-use crate::test_support::test_client_builder;
+use crate::test_support::{real_resolver, test_client_builder};
 
 use super::{RuntimeConfig, Scout, ScoutError};
 
@@ -53,6 +53,7 @@ pub(super) struct ScoutBuilder {
 fn build_clients_from(
     egress: &EgressMode,
     base: fn() -> ClientBuilder,
+    dns: Arc<dyn DnsResolver>,
 ) -> Result<HttpClients, ScoutError> {
     let client = || {
         base()
@@ -84,7 +85,7 @@ fn build_clients_from(
         ),
         EgressMode::Direct => fetch_builder
             .no_proxy()
-            .dns_resolver(Arc::new(SsrfResolver::new(TokioDnsResolver))),
+            .dns_resolver(Arc::new(SsrfResolver(dns))),
     };
     Ok(HttpClients {
         api,
@@ -101,13 +102,9 @@ impl Scout {
     pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
-        let clients = build_clients_from(&egress, Client::builder)?;
-        Ok(clients.into_scout(
-            egress,
-            Arc::new(TokioDnsResolver),
-            config,
-            not_found_candidates,
-        ))
+        let dns: Arc<dyn DnsResolver> = Arc::new(TokioDnsResolver);
+        let clients = build_clients_from(&egress, Client::builder, dns.clone())?;
+        Ok(clients.into_scout(egress, dns, config, not_found_candidates))
     }
 }
 
@@ -143,12 +140,13 @@ impl ScoutBuilder {
     pub(super) fn for_test() -> Self {
         let egress = EgressMode::Direct;
         Self {
-            clients: build_clients_from(&egress, test_client_builder).expect("test client init"),
+            clients: build_clients_from(&egress, test_client_builder, real_resolver())
+                .expect("test client init"),
             egress,
             config: RuntimeConfig::for_test(),
             fetch_http_override: None,
             secret_source: Arc::<StaticSecretSource>::default(),
-            dns: Arc::new(TokioDnsResolver),
+            dns: real_resolver(),
             not_found_candidates: true,
             github_endpoint: None,
             brave_endpoint: None,
@@ -179,7 +177,7 @@ impl ScoutBuilder {
     }
 
     pub(super) fn with_egress(mut self, egress: EgressMode) -> Self {
-        self.clients.fetch = build_clients_from(&egress, test_client_builder)
+        self.clients.fetch = build_clients_from(&egress, test_client_builder, real_resolver())
             .expect("test client init")
             .fetch;
         self.egress = egress;
@@ -275,7 +273,7 @@ mod tests {
 
     use super::build_clients_from;
     use crate::fetch::EgressMode;
-    use crate::test_support::{test_client_builder, try_spawn_mock_server};
+    use crate::test_support::{real_resolver, test_client_builder, try_spawn_mock_server};
 
     const CLOSED_PROXY: &str = "http://127.0.0.1:9";
 
@@ -292,8 +290,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(302).insert_header("location", "/next"))
             .mount(&server)
             .await;
-        let clients =
-            build_clients_from(&EgressMode::Direct, test_client_builder).expect("client builds");
+        let clients = build_clients_from(&EgressMode::Direct, test_client_builder, real_resolver())
+            .expect("client builds");
 
         let response = clients.fetch.get(server.uri()).send().await.unwrap();
 
@@ -310,8 +308,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let clients = build_clients_from(&EgressMode::Direct, builder_with_inherited_proxy)
-            .expect("client builds");
+        let clients = build_clients_from(
+            &EgressMode::Direct,
+            builder_with_inherited_proxy,
+            real_resolver(),
+        )
+        .expect("client builds");
 
         let response = clients.fetch.get(server.uri()).send().await.unwrap();
 

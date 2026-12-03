@@ -45,7 +45,7 @@ async fn domain_resolving_to_no_addresses_fails_closed() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn connect_time_resolution_to_a_private_ip_is_blocked_with_a_warning() {
-    let resolver = SsrfResolver::new(StaticDnsResolver::single("10.0.0.1"));
+    let resolver = SsrfResolver(Arc::new(StaticDnsResolver::single("10.0.0.1")));
     let name = "evil.com".parse::<Name>().unwrap();
     let result = resolver.resolve(name).await;
     assert!(
@@ -64,7 +64,7 @@ async fn connect_time_resolution_preserves_public_address_order_and_duplicates()
     ] {
         let ips: Vec<IpAddr> = labels.iter().map(|s| s.parse().unwrap()).collect();
         let expected: Vec<_> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
-        let resolver = SsrfResolver::new(StaticDnsResolver(ips));
+        let resolver = SsrfResolver(Arc::new(StaticDnsResolver(ips)));
         let addrs = resolver
             .resolve("example.com".parse().unwrap())
             .await
@@ -175,4 +175,32 @@ fn removing_the_authority_userinfo_matches_url_setters() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn sharing_the_resolver_still_obtains_a_fresh_answer_at_connect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Sequence(AtomicUsize);
+
+    impl DnsResolver for Sequence {
+        fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_> {
+            assert_eq!(host, "example.com");
+            let call = self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(port, [443, PORT_REQWEST_REPLACES][call]);
+            let ip = ["8.8.8.8", "1.1.1.1"][call].parse().unwrap();
+            Box::pin(async move { Ok(vec![ip]) })
+        }
+    }
+
+    let dns = Arc::new(Sequence::default());
+    ssrf_check("https://example.com", &*dns, &EgressMode::Direct)
+        .await
+        .unwrap();
+    let pending = SsrfResolver(dns.clone()).resolve("example.com".parse().unwrap());
+    assert_eq!(dns.0.load(Ordering::Relaxed), 1);
+    let answers: Vec<_> = pending.await.unwrap().collect();
+    assert_eq!(answers, ["1.1.1.1:0".parse::<SocketAddr>().unwrap()]);
+    assert_eq!(dns.0.load(Ordering::Relaxed), 2);
 }

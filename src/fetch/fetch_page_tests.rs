@@ -63,9 +63,9 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
 async fn a_domain_resolving_public_at_preflight_and_private_at_connect_is_blocked_at_connect() {
     let client = test_client_builder()
         .redirect(Policy::none())
-        .dns_resolver(Arc::new(SsrfResolver::new(StaticDnsResolver::single(
+        .dns_resolver(Arc::new(SsrfResolver(Arc::new(StaticDnsResolver::single(
             "10.0.0.1",
-        ))))
+        )))))
         .build()
         .unwrap();
     let preflight: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::public());
