@@ -1,12 +1,12 @@
 use std::future::Future;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::time::sleep;
 use tracing::warn;
 
 use crate::classify::Classify;
-use crate::clock::Clock;
+use crate::clock::{Clock, epoch_seconds};
 
 mod delay;
 use delay::retry_delay_ms;
@@ -62,19 +62,10 @@ pub(crate) fn parse_retry_after(headers: &HeaderMap, clock: Clock) -> Option<u64
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(secs);
     }
-    match httpdate::parse_http_date(raw) {
-        Ok(target) => Some(
-            target
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .saturating_sub(clock.now_secs()),
-        ),
-        Err(e) => {
-            warn!(value = %raw, error = %e, "unparseable Retry-After header");
-            None
-        }
-    }
+    let target = httpdate::parse_http_date(raw)
+        .inspect_err(|e| warn!(value = %raw, error = %e, "unparseable Retry-After header"))
+        .ok()?;
+    Some(clock.seconds_until(epoch_seconds(target)))
 }
 
 #[cfg(test)]

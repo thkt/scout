@@ -2129,3 +2129,18 @@ three local implementations. It was rejected on size before compilation.
 The Lean gap theorem covers the classified YAML fragments only.
 
 This checkpoint has 6,985 production Rust lines and 36,728 tracked lines.
+
+### Relative delays and absolute reset times
+
+| Header | Delay at the retry boundary |
+| --- | --- |
+| Retry-After containing an unsigned integer | The integer, independent of the clock |
+| Retry-After containing an HTTP date | Epoch seconds minus the current seconds, floored at zero |
+| GitHub reset timestamp on a rate-limited response | The same subtraction, only when Retry-After supplied no delay |
+
+The clock owns the saturating subtraction and both system-time conversions use
+the same pre-epoch floor. The retry-header and loopback GitHub rate-limit tests
+cover equal, expired and future timestamps, malformed values and header
+precedence. The same decimal spelling of the largest u64 gives the largest
+relative delay but zero remaining seconds at that absolute timestamp.
+Clock adjustments during a real request remain outside the fixed-clock cases.

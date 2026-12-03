@@ -7,15 +7,19 @@ pub(crate) enum Clock {
     Fixed(u64),
 }
 
+pub(crate) fn epoch_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or_default(|d| d.as_secs())
+}
+
 impl Clock {
-    pub(crate) fn now_secs(self) -> u64 {
-        match self {
-            Self::System => SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or_default(|d| d.as_secs()),
+    pub(crate) fn seconds_until(self, timestamp: u64) -> u64 {
+        let now = match self {
+            Self::System => epoch_seconds(SystemTime::now()),
             #[cfg(test)]
             Self::Fixed(secs) => secs,
-        }
+        };
+        timestamp.saturating_sub(now)
     }
 }
 
@@ -27,10 +31,6 @@ mod tests {
 
     #[test]
     fn system_clock_returns_post_2020_epoch_seconds() {
-        let now = Clock::System.now_secs();
-        assert!(
-            now > JAN_1_2020_UNIX_SECS,
-            "system clock should be after 2020-01-01, got {now}"
-        );
+        assert_eq!(Clock::System.seconds_until(JAN_1_2020_UNIX_SECS + 1), 0);
     }
 }

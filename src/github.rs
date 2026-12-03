@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
 use crate::body_limit::{read_body_capped, read_error_text};
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::DegradedReason;
 use crate::redacted::Redacted;
@@ -109,8 +110,10 @@ impl GitHubClient {
             let retry_after = parse_retry_after(headers, self.retry.clock);
             let quota_exhausted = header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0;
             if status == 429 || retry_after.is_some() || quota_exhausted {
-                let retry_after =
-                    retry_after.or_else(|| secs_until_ratelimit_reset(headers, self.retry.clock));
+                let retry_after = retry_after.or_else(|| {
+                    header_number(headers, "x-ratelimit-reset")
+                        .map(|reset| self.retry.clock.seconds_until(reset))
+                });
                 if status == 429 {
                     warn!(retry_after_secs = retry_after, "GitHub API rate limited");
                 } else {
@@ -267,11 +270,6 @@ fn extract_error_message(body: &str) -> String {
 
 fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.parse().ok()
-}
-
-fn secs_until_ratelimit_reset(headers: &HeaderMap, clock: Clock) -> Option<u64> {
-    let reset_ts = header_number(headers, "x-ratelimit-reset")?;
-    Some(reset_ts.saturating_sub(clock.now_secs()))
 }
 
 #[cfg(test)]

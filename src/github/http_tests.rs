@@ -70,6 +70,13 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
         (403, &[(REMAINING, "50"), (RETRY, "7")], 1000, Some(7), 2),
         (403, &[(REMAINING, "0"), (RESET, "1060")], 1000, Some(60), 2),
         (429, &[(RESET, "100")], 200, Some(0), 2),
+        (
+            429,
+            &[(RESET, "18446744073709551615")],
+            u64::MAX,
+            Some(0),
+            2,
+        ),
         (429, &[(RETRY, "30")], 1000, Some(30), 2),
         (429, &[(RETRY, "303")], 1000, Some(303), 1),
         (429, &[(RETRY, "2"), (RESET, "1009")], 1000, Some(2), 2),

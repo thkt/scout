@@ -167,6 +167,8 @@ fn retry_after_header_and_clock() {
     let date = "Wed, 21 Oct 2015 07:28:00 GMT";
     for (value, now, delay) in [
         (Some("120"), 0, Some(120)),
+        (Some("18446744073709551615"), u64::MAX, Some(u64::MAX)),
+        (Some(date), 1_445_412_480, Some(0)),
         (Some("120"), 1_445_412_180, Some(120)),
         (Some(date), 1_445_412_180, Some(300)),
         (Some(date), 2_000_000_000, Some(0)),
