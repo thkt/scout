@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod command_model;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
@@ -35,6 +37,55 @@ struct Reply {
     session_id: Option<String>,
     result: Option<Value>,
     error: Option<Value>,
+}
+
+impl Reply {
+    fn process_interception(
+        &self,
+        session: Option<&str>,
+        interceptions: &mut HashSet<u64>,
+    ) -> Result<(), BrowserError> {
+        if self.session_id.as_deref() == session && interceptions.remove(&self.id) {
+            if let Some(error) = &self.error {
+                return Err(failed(format!("CDP intercept execute failed: {error}")));
+            }
+            if self.result.is_none() {
+                return Err(failed("CDP intercept reply missing result"));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_for_command(
+        self,
+        id: u64,
+        session: Option<&str>,
+        method: &str,
+        saved: &mut Option<Value>,
+    ) -> Result<(), BrowserError> {
+        if self.id == id && self.session_id.as_deref() == session {
+            if let Some(error) = self.error {
+                return Err(failed(format!("CDP {method}: {error}")));
+            }
+            *saved = Some(
+                self.result
+                    .ok_or_else(|| failed(format!("CDP {method}: missing result")))?,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn take_ready_reply(
+    saved: &mut Option<Value>,
+    checks: usize,
+    interceptions: usize,
+) -> Option<Value> {
+    if checks == 0 && interceptions == 0 {
+        saved.take()
+    } else {
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -286,9 +337,8 @@ impl Connection {
         let expected_session = if page { self.session.clone() } else { None };
         let mut reply = None;
         loop {
-            if self.interceptions.is_empty()
-                && self.checks.is_empty()
-                && let Some(reply) = reply.take()
+            if let Some(reply) =
+                take_ready_reply(&mut reply, self.checks.len(), self.interceptions.len())
             {
                 return serde_json::from_value(reply)
                     .map_err(|error| failed(format!("CDP {method} reply: {error}")));
@@ -298,17 +348,7 @@ impl Connection {
             let Envelope::Reply(message) = message else {
                 continue;
             };
-            if message.id != id || message.session_id != expected_session {
-                continue;
-            }
-            if let Some(error) = message.error {
-                return Err(failed(format!("CDP {method}: {error}")));
-            }
-            reply = Some(
-                message
-                    .result
-                    .ok_or_else(|| failed(format!("CDP {method}: missing result")))?,
-            );
+            message.save_for_command(id, expected_session.as_deref(), method, &mut reply)?;
         }
     }
 
@@ -343,15 +383,8 @@ impl Connection {
     async fn process(&mut self, message: &Envelope) -> Result<(), BrowserError> {
         let message = match message {
             Envelope::Reply(reply) => {
-                if reply.session_id == self.session && self.interceptions.remove(&reply.id) {
-                    if let Some(error) = &reply.error {
-                        return Err(failed(format!("CDP intercept execute failed: {error}")));
-                    }
-                    if reply.result.is_none() {
-                        return Err(failed("CDP intercept reply missing result"));
-                    }
-                }
-                return Ok(());
+                return reply
+                    .process_interception(self.session.as_deref(), &mut self.interceptions);
             }
             Envelope::Event(event) => event,
         };

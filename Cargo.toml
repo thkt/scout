@@ -63,6 +63,7 @@ flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
 # `Response::json` is banned in production (clippy.toml); only retry tests call it.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+stateright = "0.31"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tracing-test = "0.2"
