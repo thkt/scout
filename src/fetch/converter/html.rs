@@ -85,7 +85,7 @@ fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
                 return String::new();
             };
             let alt = node.attr("alt").map_or_default(|alt| escape_text(&alt));
-            format!("![{alt}]({}{})", destination(&src), normalize_title(node))
+            format!("![{alt}]({})", link_target(&src, Some(node)))
         }
         "ul" | "ol" => render_list(node),
         "blockquote" => {
@@ -257,12 +257,8 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
             format!("{label} ({}){trailing}", escape_md_inline(&inert))
         };
     }
-    let title = if empty {
-        normalize_title(node)
-    } else {
-        String::new()
-    };
-    format!("[{label}]({}{title}){trailing}", destination(&href))
+    let target = link_target(&href, empty.then_some(node));
+    format!("[{label}]({target}){trailing}")
 }
 
 fn non_http_scheme_href(href: &str) -> Option<String> {
@@ -279,36 +275,37 @@ fn non_http_scheme_href(href: &str) -> Option<String> {
     (named && !http).then(|| href.chars().filter(visible).collect())
 }
 
-fn normalize_title(node: NodeRef<'_>) -> String {
-    let Some(title) = node.attr("title") else {
-        return String::new();
-    };
-    let escaped = title
-        .split(['\n', '\r'])
-        .map(trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('\\', "\\\\")
-        .replace('&', "\\&")
-        .replace('"', "\\\"");
-    format!(" \"{escaped}\"")
-}
-
-fn destination(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('&', "\\&")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
-        .replace('<', "%3C")
-        .replace('>', "%3E")
-        .replace(['\n', '\r'], "");
-    if escaped.contains(' ') {
-        format!("<{escaped}>")
-    } else {
-        escaped
+fn link_target(value: &str, titled: Option<NodeRef<'_>>) -> String {
+    let mut target = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '&' | '(' | ')' => {
+                target.push('\\');
+                target.push(ch);
+            }
+            '<' => target.push_str("%3C"),
+            '>' => target.push_str("%3E"),
+            '\n' | '\r' => {}
+            _ => target.push(ch),
+        }
     }
+    if target.contains(' ') {
+        target.insert(0, '<');
+        target.push('>');
+    }
+    if let Some(title) = titled.and_then(|node| node.attr("title")) {
+        let escaped = title
+            .split(['\n', '\r'])
+            .map(trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('\\', "\\\\")
+            .replace('&', "\\&")
+            .replace('"', "\\\"");
+        let _ = write!(target, " \"{escaped}\"");
+    }
+    target
 }
 
 fn render_list(node: NodeRef<'_>) -> String {

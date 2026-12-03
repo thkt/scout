@@ -1715,3 +1715,16 @@ first remaining marker and rebuilt its suffix. All 18 existing YAML tests
 passed, but this cost five production lines. With a protected marker near
 the start it copied nearly the entire rebuilt suffix back into the first
 buffer, an extra copy over the existing fallback. We discarded the trial.
+
+### HTML image and link targets
+
+| Source | Emit attribute title |
+| --- | --- |
+| Image with src; ordinary link with empty label | When the title attribute exists, including an explicitly empty title |
+| Ordinary link with a visible label; inert link | Never |
+
+Image and link destinations use one target buffer. A scalar pass escapes
+the original destination; inserted backslashes and percent sequences are
+literal output. Only ASCII space calls for angle brackets. The regression
+compares both title states on every pair of 13 fragments. Parser-based
+tests cover the HTML attribute and Markdown consumer boundaries separately.

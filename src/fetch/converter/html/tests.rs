@@ -497,3 +497,40 @@ fn scheme_decisions_ignore_ascii_controls_and_space_at_every_boundary() {
         }
     }
 }
+
+#[test]
+fn adjacent_destination_escapes_and_title_placement() {
+    let document = parse("<img title='  A&#13;&#10;B  '>");
+    let selection = document.select_single("img");
+    let titled = Some(selection.nodes()[0]);
+    let fragments = [
+        ("", ""),
+        ("雪", "雪"),
+        (" ", " "),
+        ("\t", "\t"),
+        ("\r", ""),
+        ("\n", ""),
+        ("\\", "\\\\"),
+        ("&", "\\&"),
+        ("(", "\\("),
+        (")", "\\)"),
+        ("<", "%3C"),
+        (">", "%3E"),
+        ("%3C", "%3C"),
+    ];
+    for (a, x) in fragments {
+        for (b, y) in fragments {
+            let value = format!("{a}{b}");
+            let expected = if value.contains(' ') {
+                format!("<{x}{y}>")
+            } else {
+                format!("{x}{y}")
+            };
+            assert_eq!(super::link_target(&value, None), expected);
+            assert_eq!(
+                super::link_target(&value, titled),
+                format!("{expected} \"A B\"")
+            );
+        }
+    }
+}
