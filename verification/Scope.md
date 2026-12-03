@@ -995,3 +995,23 @@ rendered fragments and excludes DOM parsing. The converter tests cover
 Unicode text, spaces following newlines, an empty comment and the existing
 HTML compatibility fixtures. The new join cases also passed against the
 previous renderer.
+
+### CDP check completion and command scope
+
+| Input during a command | Result |
+| --- | --- |
+| Request check permits the URL | Carry its request ID to the continue command |
+| Request check denies the URL | Carry its ID and URL; log the redacted URL and send the failure |
+| Saved reply, with a check or an interception pending | Keep the reply for the next dispatch |
+| Saved reply, both sets empty | Transfer the value to its caller |
+
+Only attachment changes the page session. A command holds exclusive access
+to the connection and the receive loop keeps that session, so a reply can use
+the current session for page commands and no session for browser commands.
+The socket tests check the outbound session field, both interception commands
+and what happens to malformed text and binary frames. Ordinary commands
+reject these frames; close skips both and accepts a dropped connection.
+This is a counterexample to using the same receive rules for both waits.
+`cargo test --all-features fetch::cdp::connection` runs the socket tests and
+the Stateright model. The model explores two requests and does not establish
+DNS correctness, eventual frame delivery or browser availability.

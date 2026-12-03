@@ -203,6 +203,7 @@ async fn replies_from_other_sessions_are_ignored_and_pings_are_answered() {
     let command = client.command::<Value>("Page.enable", json!({}), true);
     let server = async {
         let request = receive(&mut peer, "Page.enable").await;
+        assert_eq!(request["sessionId"], "page");
         send(
             &mut peer,
             json!({"id": request["id"], "sessionId": "other", "result": {"wrong": true}}),
@@ -304,6 +305,28 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
 }
 
 #[tokio::test]
+async fn ordinary_command_rejects_frames_ignored_during_close() {
+    for (frame, error) in [
+        (Message::Text("not json".into()), "CDP invalid message:"),
+        (
+            Message::Binary(vec![0].into()),
+            "CDP expected a text message",
+        ),
+    ] {
+        let (mut client, mut peer) = pair().await;
+        client.session = Some("page".into());
+        let command = client.command::<Value>("Target.createTarget", json!({}), false);
+        let server = async move {
+            let request = receive(&mut peer, "Target.createTarget").await;
+            assert!(!request.as_object().unwrap().contains_key("sessionId"));
+            peer.send(frame).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(command, server);
+        assert!(result.unwrap_err().to_string().contains(error));
+    }
+}
+
+#[tokio::test]
 async fn close_returns_on_its_reply_and_answers_no_paused_request() {
     let (mut client, mut peer) = pair().await;
     client.session = Some("page".into());
@@ -311,13 +334,13 @@ async fn close_returns_on_its_reply_and_answers_no_paused_request() {
     client.checks.push(Box::pin(async {
         CheckedRequest {
             request_id: "pending".into(),
-            url: "https://example.com".into(),
-            allowed: true,
+            blocked_url: None,
         }
     }));
     let close = client.close();
     let server = async {
         let request = receive(&mut peer, "Browser.close").await;
+        assert!(!request.as_object().unwrap().contains_key("sessionId"));
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "late", "request": {"url": "https://example.com"}}})).await;
         peer.send(Message::Text("not json".into())).await.unwrap();
         peer.send(Message::Binary(vec![0].into())).await.unwrap();

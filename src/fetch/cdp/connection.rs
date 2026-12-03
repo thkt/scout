@@ -83,11 +83,7 @@ fn take_ready_reply(
     checks: usize,
     interceptions: usize,
 ) -> Option<Value> {
-    if checks == 0 && interceptions == 0 {
-        saved.take()
-    } else {
-        None
-    }
+    saved.take_if(|_| checks == 0 && interceptions == 0)
 }
 
 #[derive(Deserialize)]
@@ -199,8 +195,7 @@ const MAX_CONCURRENT_CHECKS: usize = 5;
 
 struct CheckedRequest {
     request_id: String,
-    url: String,
-    allowed: bool,
+    blocked_url: Option<String>,
 }
 
 pub(super) struct Connection {
@@ -338,7 +333,6 @@ impl Connection {
         page: bool,
     ) -> Result<T, BrowserError> {
         let id = self.send(method, params, page).await?;
-        let expected_session = if page { self.session.clone() } else { None };
         let mut reply = None;
         loop {
             if let Some(reply) =
@@ -348,7 +342,8 @@ impl Connection {
                     .map_err(|error| failed(format!("CDP {method} reply: {error}")));
             }
             if let Some(message) = self.receive_and_dispatch().await? {
-                message.save_for_command(id, expected_session.as_deref(), method, &mut reply)?;
+                let session = self.session.as_deref().filter(|_| page);
+                message.save_for_command(id, session, method, &mut reply)?;
             }
         }
     }
@@ -396,14 +391,12 @@ impl Connection {
                     self.complete_check(checked).await?;
                 }
                 let resolver = Arc::clone(&self.resolver);
-                let request_id = event.request_id;
-                let url = event.request.url;
                 self.checks.push(Box::pin(async move {
-                    let allowed = check_browser_request(&url, resolver.as_ref()).await;
+                    let allowed =
+                        check_browser_request(&event.request.url, resolver.as_ref()).await;
                     CheckedRequest {
-                        request_id,
-                        url,
-                        allowed,
+                        request_id: event.request_id,
+                        blocked_url: (!allowed).then_some(event.request.url),
                     }
                 }));
             }
@@ -419,16 +412,16 @@ impl Connection {
     }
 
     async fn complete_check(&mut self, checked: CheckedRequest) -> Result<(), BrowserError> {
-        let (method, params) = if checked.allowed {
-            (
-                "Fetch.continueRequest",
-                json!({"requestId": checked.request_id}),
-            )
-        } else {
-            warn!(blocked_url = %RedactedLogUrl(&checked.url), "SSRF: blocked browser subrequest");
+        let (method, params) = if let Some(url) = checked.blocked_url {
+            warn!(blocked_url = %RedactedLogUrl(&url), "SSRF: blocked browser subrequest");
             (
                 "Fetch.failRequest",
                 json!({"requestId": checked.request_id, "errorReason": "BlockedByClient"}),
+            )
+        } else {
+            (
+                "Fetch.continueRequest",
+                json!({"requestId": checked.request_id}),
             )
         };
         let id = self.send(method, params, true).await?;
