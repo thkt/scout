@@ -1912,3 +1912,21 @@ initializer required 7,025 production lines versus 7,022 before the trial.
 The existing separate constructors remain. The Brave constructor test also
 checks the exact Debug representation with a fixture key. These tests cover
 local initialization and request routing, not external credential stores.
+
+### Edits to a report fence closing line
+
+| Observation | Work on final output |
+| --- | --- |
+| No accepted closer contains a tab | Return the existing borrowed or owned string |
+| Accepted closer has a tab | Fill from its first tab to the end of its padding with ASCII spaces |
+| Slack tries a smaller truncation budget | Discard the recorded ranges; apply edits only to the chosen prefix |
+
+The parser input preserves byte offsets. A recognized closer has spaces
+before the markers and only horizontal padding after them. Line endings
+are outside the recorded span. The range now describes the exact suffix
+to fill, eliminating the second per-byte tab check. The Lean theorem
+`fill_closing_padding` covers any suffix of spaces and tabs. The Rust
+test `closing_fence_padding_is_the_only_range_filled` exercises 576
+combinations of padding, indentation, delimiters and newlines, with tabs
+in surrounding Unicode text. The proof assumes the recognizer found the
+suffix; the fixtures exercise the pinned parser.

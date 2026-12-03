@@ -156,8 +156,8 @@ impl ReportFences {
                 let close = parsed
                     .substr_range(line)
                     .expect("closing line belongs to parser input");
-                if body[close].contains('\t') {
-                    fences.closing_tabs.push(close.into());
+                if let Some(first_tab) = body[close].find('\t') {
+                    fences.closing_tabs.push(close.start + first_tab..close.end);
                 }
             }
         }
@@ -170,11 +170,7 @@ impl ReportFences {
         }
         let mut bytes = body.into_owned().into_bytes();
         for close in &self.closing_tabs {
-            for byte in &mut bytes[close.clone()] {
-                if *byte == b'\t' {
-                    *byte = b' ';
-                }
-            }
+            bytes[close.clone()].fill(b' ');
         }
         Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
     }
@@ -321,6 +317,29 @@ mod tests {
     fn lone_cr_edits_keep_source_offsets_and_only_copy_when_needed() {
         assert_matches!(normalize_lone_cr("猫\r\n犬"), Cow::Borrowed(_));
         assert_eq!(normalize_lone_cr("猫\r\r\n犬\r"), "猫\n\r\n犬\n");
+    }
+
+    #[test]
+    fn closing_fence_padding_is_the_only_range_filled() {
+        for newline in ["\n", "\r\n", "\r"] {
+            for indent in ["", " ", "   "] {
+                for marker in ["```", "~~~~"] {
+                    for mask in 0..32 {
+                        let pad: String = (0..5)
+                            .map(|bit| if mask & (1 << bit) == 0 { ' ' } else { '\t' })
+                            .collect();
+                        let before =
+                            format!("猫\t{newline}{marker}{newline}犬\t{newline}{indent}{marker}");
+                        let after = format!("{newline}終\t");
+                        let body = format!("{before}{pad}{after}");
+                        let actual = ReportFences::observe(&body)
+                            .normalize_closing_tabs(Cow::Borrowed(&body));
+                        assert_eq!(actual, format!("{before}     {after}"));
+                        assert_eq!(matches!(actual, Cow::Borrowed(_)), mask == 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -245,3 +245,17 @@ theorem filter_scheme_prefix (keep : Char → Bool) (colon : keep ':' = true)
       cases kept : keep c <;> simp [kept, different, ih]
 
 end Scout.LinkScheme
+
+namespace Scout.Markdown
+
+-- The closing-line recognizer has consumed indentation and all fence markers.
+theorem fill_closing_padding (padding : List UInt8)
+    (onlyPadding : ∀ b ∈ padding, b = 9 ∨ b = 32) :
+    padding.map (fun b => if b = 9 then 32 else b) = List.replicate padding.length 32 := by
+  induction padding with
+  | nil => rfl
+  | cons b rest ih =>
+    have tail : ∀ c ∈ rest, c = 9 ∨ c = 32 := fun c h => onlyPadding c (by simp [h])
+    rcases onlyPadding b (by simp) with rfl | rfl <;> simp [ih tail, List.replicate_succ]
+
+end Scout.Markdown
