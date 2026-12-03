@@ -1930,3 +1930,19 @@ test `closing_fence_padding_is_the_only_range_filled` exercises 576
 combinations of padding, indentation, delimiters and newlines, with tabs
 in surrounding Unicode text. The proof assumes the recognizer found the
 suffix; the fixtures exercise the pinned parser.
+
+### File sizes in repository tree rows
+
+| Decoded size | Row suffix |
+| --- | --- |
+| Absent | Empty |
+| Below 1,024 bytes | Exact integer bytes |
+| Below 1,048,576 bytes | Binary kilobytes rounded to one decimal |
+| Otherwise | Binary megabytes rounded to one decimal |
+
+The row writer appends the size directly to the output buffer. The wire
+type accepts any u64; the previous comment's small-size assumption is
+unnecessary. The two largest integers both render as 17592186044416.0 MB.
+The size fixtures decode these values through the wire type and compare
+whole rows. The fence comparison uses independent literal size suffixes.
+The JSON representation still carries the original integer.

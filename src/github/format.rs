@@ -12,20 +12,6 @@ use crate::yaml::{ReportBody, finish_report_body};
 const MAX_README_BYTES: usize = 24_000;
 const ISO_DATE_LEN: usize = "YYYY-MM-DD".len();
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "sizes come from the GitHub API and stay far below 2^53 bytes"
-)]
-fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
 fn lang_for_path(path: &str) -> &str {
     let ext = path.rsplit_once('.').map_or_default(|(_, e)| e);
     match ext {
@@ -73,8 +59,16 @@ impl TreeResponse {
         let _ = writeln!(out, "{fence}");
         for entry in &self.tree {
             out.push_str(&entry.path);
-            if let Some(size) = entry.size {
-                let _ = write!(out, " ({})", format_size(size));
+            if let Some(bytes) = entry.size {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "preserve the rounded binary-unit display for all wire sizes"
+                )]
+                let _ = match bytes {
+                    0..1024 => write!(out, " ({bytes} B)"),
+                    1024..1_048_576 => write!(out, " ({:.1} KB)", bytes as f64 / 1024.0),
+                    _ => write!(out, " ({:.1} MB)", bytes as f64 / 1_048_576.0),
+                };
             }
             out.push('\n');
         }

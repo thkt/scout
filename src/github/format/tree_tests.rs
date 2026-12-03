@@ -52,7 +52,12 @@ fn path_runs_alone_select_the_same_fence_as_the_formatted_rows() {
     let paths = ["", "`", "```", "```猫`", "`\n`", "a\r\nb"];
     for left in paths {
         for right in paths {
-            for size in [None, Some(0), Some(1024), Some(u64::MAX)] {
+            for (size, suffix) in [
+                (None, ""),
+                (Some(0), " (0 B)"),
+                (Some(1024), " (1.0 KB)"),
+                (Some(u64::MAX), " (17592186044416.0 MB)"),
+            ] {
                 let tree = TreeResponse {
                     tree: [left, right]
                         .map(|path| TreeEntry {
@@ -66,9 +71,7 @@ fn path_runs_alone_select_the_same_fence_as_the_formatted_rows() {
                 let mut rows = String::new();
                 for entry in &tree.tree {
                     rows.push_str(&entry.path);
-                    if let Some(bytes) = entry.size {
-                        let _ = write!(rows, " ({})", format_size(bytes));
-                    }
+                    rows.push_str(suffix);
                     rows.push('\n');
                 }
                 let run = rows.split(|c| c != '`').map(str::len).max().unwrap_or(0);
