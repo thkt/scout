@@ -777,8 +777,8 @@ records during insertion and three between iterations. The distance rows,
 cell accounting, yield points and tree-entry limit are independent of ranking.
 [RepoRead.lean](RepoRead.lean) proves by induction that truncating after each
 insertion gives the same prefix as truncating after the last insertion, for
-every finite sequence of ranks and every prefix length. The ranks model the
-ordering of (distance, position). Rust's heap implementation and its ordering
+every finite sequence of ranks and every prefix length. The model also proves the retained-count bound and that, within the
+4,096-entry tree limit, numeric ranks order distance first and position second. Rust's heap implementation and its ordering
 are exercised separately by `cargo test top_n_matches_a_stable_full_sort`,
 which compares 960 ordered cases, including ties and duplicate paths.
 

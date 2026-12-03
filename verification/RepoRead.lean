@@ -101,4 +101,14 @@ theorem bounded_ranking_matches_full (k : Nat) (keys initial : List Nat) :
     simp only [List.foldl_cons, insert_prefix]
     exact ih _
 
+-- At most 4,096 entries reach the matcher. This representation gives the
+-- model the lexicographic comparison used by Rust without sorting path text.
+theorem rank_orders_distance_then_position (d e i j : Nat) (hi : i < 4096) (hj : j < 4096) :
+    d * 4096 + i < e * 4096 + j ↔ d < e ∨ (d = e ∧ i < j) := by omega
+
+theorem bounded_ranking_count (k : Nat) (keys initial : List Nat) :
+    (keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k)).length ≤ k := by
+  rw [bounded_ranking_matches_full]
+  simp [Nat.min_le_left]
+
 end Scout.RepoRead
