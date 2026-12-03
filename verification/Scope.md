@@ -714,3 +714,18 @@ compare the resulting bytes with fencing the complete formatted body in
 For file contents, canonical language names borrow the extension. The
 [file tests](../src/github/format/file_content_tests.rs) cover all 23
 accepted extensions, aliases and unsupported names.
+
+### Ownership of an admitted fetch URL
+
+| Stage | URL and checks |
+| --- | --- |
+| Input or redirect | Parse and apply the scheme and host checks. A blocked host logs the redacted input at the rejection site. |
+| Direct domain request | Check the DNS answer before constructing the validated value. |
+| Direct literal or proxy mode | The static checks suffice for preflight. |
+| HTTP request and final output | Give reqwest a clone of the parsed URL. Transfer its original serialization to the page or image result. |
+
+Joining a redirect produces an ordinary URL that undergoes admission on
+the next hop. [DNS tests](../src/fetch/ssrf/dns_tests.rs) compare requests
+built from string and URL inputs and check reuse of the serialization's
+allocation for three canonicalization cases. These checks cover the request
+builder and output, without making a claim about DNS or remote servers.

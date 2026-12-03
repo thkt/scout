@@ -123,8 +123,8 @@ impl ValidatedUrl {
         &self.0
     }
 
-    pub(super) fn join(&self, relative: &str) -> Result<url::Url, url::ParseError> {
-        self.0.join(relative)
+    pub(super) fn into_string(self) -> String {
+        self.0.into()
     }
 
     #[cfg(test)]
@@ -138,18 +138,11 @@ pub(super) async fn ssrf_check(
     resolver: &dyn DnsResolver,
     mode: &EgressMode,
 ) -> Result<ValidatedUrl, FetchError> {
-    let parsed = validate_url_sync(raw).map_err(|e| {
-        if matches!(e, FetchError::InternalHost) {
-            warn!(url = %redact_url_credentials(raw), "blocked fetch to internal/private host");
-        }
-        e
-    })?;
+    let parsed = validate_url_sync(raw)?;
 
-    if matches!(mode, EgressMode::Proxied(_)) {
-        return Ok(ValidatedUrl(parsed));
-    }
-
-    if let Some(url::Host::Domain(domain)) = parsed.host() {
+    if matches!(mode, EgressMode::Direct)
+        && let Some(url::Host::Domain(domain)) = parsed.host()
+    {
         let port = parsed
             .port()
             .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
@@ -181,6 +174,7 @@ fn validate_url_sync(raw: &str) -> Result<url::Url, FetchError> {
         _ => return Err(FetchError::InvalidScheme),
     }
     if is_blocked_host(&parsed) {
+        warn!(url = %redact_url_credentials(raw), "blocked fetch to internal/private host");
         return Err(FetchError::InternalHost);
     }
     Ok(parsed)

@@ -63,7 +63,7 @@ impl Fetcher {
         max_redirects: usize,
     ) -> Result<FinalResponse, FetchError> {
         for _hop in 0..=max_redirects {
-            let response = self.client.get(current_url.as_str()).send().await?;
+            let response = self.client.get(current_url.as_url().clone()).send().await?;
 
             if response.status().is_redirection() {
                 let location = response
@@ -72,9 +72,10 @@ impl Fetcher {
                     .and_then(|v| v.to_str().ok())
                     .ok_or(FetchError::RedirectMissingLocation)?;
 
-                let next_url = current_url.join(location)?.to_string();
+                let next_url = current_url.as_url().join(location)?;
 
-                let next_validated = ssrf_check(&next_url, self.dns.as_ref(), &self.egress).await?;
+                let next_validated =
+                    ssrf_check(next_url.as_str(), self.dns.as_ref(), &self.egress).await?;
 
                 debug!(
                     from = %RedactedLogUrl(current_url.as_str()),
@@ -181,7 +182,7 @@ impl FinalResponse {
             return Err(FetchError::ImageSignatureMismatch(format.mime()));
         }
         Ok(DownloadedImage {
-            url: url.as_str().to_owned(),
+            url: url.into_string(),
             format,
             bytes,
         })

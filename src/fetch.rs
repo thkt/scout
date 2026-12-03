@@ -221,7 +221,7 @@ impl Fetcher {
         if format == PageFormat::SourceText && !opts.js {
             return Ok(plain_text_result(
                 &html,
-                final_url.as_str().to_owned(),
+                final_url.into_string(),
                 decode_uncertain,
             ));
         }
@@ -291,7 +291,7 @@ impl Fetcher {
         Ok(to_fetch_result(
             &article,
             endpoint.as_deref(),
-            final_url.as_str().to_owned(),
+            final_url.into_string(),
             decode_uncertain,
         ))
     }

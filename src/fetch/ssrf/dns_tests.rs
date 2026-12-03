@@ -121,3 +121,26 @@ fn url_with_an_at_sign_in_the_path_is_returned_verbatim() {
         "URL without userinfo must be returned verbatim"
     );
 }
+
+#[tokio::test]
+async fn request_and_output_use_the_admitted_url_serialization() {
+    use crate::test_support::test_client;
+    let client = test_client();
+    let resolver = StaticDnsResolver::public();
+    for raw in [
+        "HTTPS://EXAMPLE.COM:443/",
+        "https://example.com/é?a=%2f#part",
+        "http://example.com/a/../b?q=hello world",
+    ] {
+        let url = ssrf_check(raw, &resolver, &EgressMode::Direct)
+            .await
+            .unwrap();
+        let old = client.get(url.as_str()).build().unwrap();
+        let request = client.get(url.as_url().clone()).build().unwrap();
+        assert_eq!(request.url(), old.url());
+        let storage = url.as_str().as_ptr();
+        let final_url = url.into_string();
+        assert_eq!(final_url, old.url().as_str());
+        assert_eq!(final_url.as_ptr(), storage);
+    }
+}
