@@ -1871,9 +1871,31 @@ The tests do not model browser availability or delivery of an OS signal.
 
 The launch module now owns browser discovery through process reaping. Its
 feature gate replaces thirteen separate gates on imports and entry points.
-Only the render entry point and the announcement reader cross that module
-boundary in production. Creation and reaping of the process owner are
+The render entry point, announcement reader and CDP timeout are shared
+across that boundary. Creation and reaping of the process owner are
 private. Close warnings retain the original tracing target. The state
 diagram above still applies. Both feature builds exercise the diagnostic
 test, and the JS-enabled fixtures exercise startup, cancellation and reap.
 This consolidation reduces production Rust by 15 lines.
+
+### Fetch notes at the command byte limit
+
+| Budget ends in the first body line, after one or both fetch notes | Last retained byte |
+| --- | --- |
+| No complete body line, including a split multibyte scalar or split CRLF | Final LF of the notes |
+| Lone CR exactly at the cap, followed by ordinary text | That CR |
+| Earlier complete body line before the partial line | End of the earlier line |
+
+`Markdown.note_precedes_partial_line` proves the first-line selection for
+any delimiter-free byte fragment after an LF at the UTF-8 floor. The
+existing split-CRLF theorem covers the one-byte lookahead. The new Rust
+test runs 18 exact-output cases against the 100,000-byte command cap.
+The experiment appended only through the scalar containing the lookahead
+and passed the original byte count separately for the truncation note.
+The new cases and existing truncation tests passed. Keeping the uncut
+ownership contract and accounting for the omitted bytes added seven
+production lines, so the full concatenation on annotated pages remains.
+The proof concerns byte selection. Heap usage and the Markdown parser
+are outside its scope.
+
+At this checkpoint production Rust is 7,022 lines and the tracked files contain 36,267 lines.

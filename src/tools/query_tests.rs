@@ -492,3 +492,33 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
     assert_eq!(err.message(), "Brave search timed out after 0s");
     assert_eq!(err.exit_code(), 124);
 }
+
+#[test]
+fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
+    for (raw, uncertain) in [(true, false), (false, true), (true, true)] {
+        let render = |markdown: String| {
+            let page = FetchResult::for_test("https://example.com".into(), markdown, raw)
+                .with_decode_uncertain(uncertain);
+            format_fetch_output(&page)
+        };
+        let notes = render(String::new());
+        let room = MAX_FETCH_OUTPUT_BYTES - notes.len();
+        let fill = "x".repeat(room - 1);
+        for (body, kept) in [
+            (format!("{fill}x"), format!("{fill}x")),
+            (format!("{fill}xy"), String::new()),
+            (format!("{fill}猫"), String::new()),
+            (format!("{fill}\r\nend"), String::new()),
+            (format!("{fill}\rend"), format!("{fill}\r")),
+            (format!("ok\r\n{fill}"), "ok\r\n".into()),
+        ] {
+            let total = notes.len() + body.len();
+            let mut expected = format!("{notes}{kept}");
+            if total > MAX_FETCH_OUTPUT_BYTES {
+                let shown = expected.len();
+                expected.push_str(&format!("\n\n(truncated: showing {shown} / {total} bytes)"));
+            }
+            assert_eq!(render(body), expected);
+        }
+    }
+}

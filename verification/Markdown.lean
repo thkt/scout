@@ -39,6 +39,20 @@ theorem cut_prefers_complete (rev : List UInt8) (next : Option UInt8) :
     by_cases lf : b = 10 <;> by_cases cr : b = 13 <;> by_cases n : next = some 10 <;>
       simp [cutDistance, nearestComplete, nearestDelimiter, lf, cr, n, scan_agrees_after_non_lf]
 
+-- A fetch note ends in LF. When the following partial line has no line
+-- ending, the last complete line ends at the note for any UTF-8 floor.
+theorem note_precedes_partial_line (fragment notes : List UInt8) (next : Option UInt8)
+    (noEnding : ∀ b ∈ fragment, b ≠ 10 ∧ b ≠ 13) :
+    nearestComplete (fragment ++ 10 :: notes) next = some fragment.length := by
+  induction fragment generalizing next with
+  | nil => simp [nearestComplete]
+  | cons b rest ih =>
+    obtain ⟨notLF, notCR⟩ := noEnding b (by simp)
+    have restOk : ∀ c ∈ rest, c ≠ 10 ∧ c ≠ 13 := by
+      intro c member
+      exact noEnding c (by simp [member])
+    simp [nearestComplete, notLF, notCR, ih _ restOk]
+
 -- Model the link formatter's explicit escape alphabet. The surrounding
 -- CommonMark parser also recognizes other inline syntax; delimiter roundtrip
 -- here makes no claim about arbitrary Markdown parsing.
