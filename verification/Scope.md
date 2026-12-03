@@ -2062,3 +2062,9 @@ and pre ancestor walks and passed all 58 converter tests, but increased
 production by 35 lines. The two ancestor checks remain local. The four
 exact outputs in `math_span_uses_dom_ancestry_independently_of_whitespace_mode`
 exercise the pinned HTML parser; they do not model every repaired DOM.
+
+The retained change checks the exact class before fetching the child's
+text. A non-math class therefore skips the raw-math text read entirely.
+For a recognized class, the first child must be text with no next sibling.
+The existing whitespace-only and comment-split fixtures exercise the
+distinction from dom_query's nonblank-only text predicate.

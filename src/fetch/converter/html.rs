@@ -121,22 +121,18 @@ fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
     {
         return children(node, preformatted);
     }
-    let mut parts = node.children_it(false);
     if let Some(element) = node.element_ref()
         && let [class] = element.attrs.as_slice()
         && &*class.name.local == "class"
-        && let (Some(child), None) = (parts.next(), parts.next())
+        && let Some((_, delimiter)) = [("math math-inline", "$"), ("math math-display", "$$")]
+            .into_iter()
+            .find(|(name, _)| *name == class.value.as_ref())
+        && let Some(child) = node.first_child()
+        && child.next_sibling().is_none()
         && child.is_text()
     {
-        let delimiter = match class.value.as_ref() {
-            "math math-inline" => Some("$"),
-            "math math-display" => Some("$$"),
-            _ => None,
-        };
         let text = child.text();
-        if let Some(delimiter) = delimiter
-            && !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH)
-        {
+        if !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH) {
             return format!("{delimiter}{text}{delimiter}");
         }
     }
