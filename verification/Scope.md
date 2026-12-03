@@ -1601,3 +1601,22 @@ removes the closing fence. These checks cover output construction after
 decoding, without measuring total process memory.
 
 This checkpoint has 7,031 production Rust lines and 35,393 tracked lines.
+
+### DOM sharing for raw articles
+
+| Head content before the advertised method and endpoint | Discovery tree | Markdown tree |
+| --- | --- | --- |
+| Both meta elements inside noscript | Sees both | Sees neither |
+| Self-closing script immediately before the meta elements | Sees neither | Sees both |
+
+The Rust test `endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles`
+uses the production endpoint reader and converter parser. Discovery uses
+dom_query with scripting disabled. The converter enables scripting and
+repairs self-closing raw-text tags before parsing. A compiled trial shared
+one DOM for explicitly raw articles after the meta prefilter, excluding
+possible noscript and self-closing markup. Production grew by 16 lines,
+with extra source scans and a second prefilter on some fallback paths.
+Automatic late rendering can also select a different article and endpoint
+document. The original sequential parsers release the discovery tree before
+building the article tree. We retained those lifetimes. The two examples
+disprove unconditional sharing; they do not characterize every parser difference.

@@ -446,3 +446,23 @@ fn markdown_escapes_use_collapsed_ascii_whitespace() {
         }
     }
 }
+
+#[test]
+fn endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles() {
+    use crate::fetch::agent_search::endpoint;
+    use url::Url;
+
+    let page = Url::parse("https://example.org/page").unwrap();
+    let template = "https://example.org/search?q={query}";
+    let meta = format!(
+        r#"<meta name="agent:method" content="GET"><meta name="agent:endpoint" content="{template}">"#
+    );
+    for (head, advertised, converter_metas) in [
+        (format!("<noscript>{meta}</noscript>"), Some(template), 0),
+        (format!("<script/>{meta}"), None, 2),
+    ] {
+        let html = format!("<html><head>{head}</head><body>article</body></html>");
+        assert_eq!(endpoint(&html, &page).as_deref(), advertised);
+        assert_eq!(parse(&html).select("meta").length(), converter_metas);
+    }
+}
