@@ -2046,3 +2046,19 @@ stdin consumer takes ownership. The worker and its timeout are unchanged.
 The pointer test covers an exact 1 MiB allocation and a three-byte result from
 a 1 MiB reservation. Allocator behavior when shrinking spare capacity is
 unspecified. Unicode endpoint cases exercise the CLI argument resolver.
+
+### DOM ancestry and whitespace mode in HTML spans
+
+| Ancestors of the math span | Whitespace mode | Math delimiters |
+| --- | --- | --- |
+| Inline code outside pre | Preserve | Present |
+| Code inside pre | Preserve | Absent |
+| List item inside pre | Normal | Absent |
+| Table cell inside pre | Normal | Absent |
+
+A prototype propagated three flags (whitespace, pre ancestry and cell
+ancestry) through children, lists, tables and code. It eliminated the span
+and pre ancestor walks and passed all 58 converter tests, but increased
+production by 35 lines. The two ancestor checks remain local. The four
+exact outputs in `math_span_uses_dom_ancestry_independently_of_whitespace_mode`
+exercise the pinned HTML parser; they do not model every repaired DOM.

@@ -534,3 +534,24 @@ fn adjacent_destination_escapes_and_title_placement() {
         }
     }
 }
+
+#[test]
+fn math_span_uses_dom_ancestry_independently_of_whitespace_mode() {
+    let span = "<span class='math math-inline'>a_b</span>";
+    for (open, close, expected) in [
+        ("<code>", "</code>", "`$a_b$`"),
+        ("<pre><ul><li>", "</li></ul></pre>", "```\n*   a\\_b\n```"),
+        (
+            "<pre><table><tr><td>",
+            "</td></tr></table></pre>",
+            "```\n|  |\n| --- |\n| a\\_b |\n```",
+        ),
+        (
+            "<table><tr><td><pre><code>",
+            "</code></pre></td></tr></table>",
+            "|  |\n| --- |\n| `a_b` |",
+        ),
+    ] {
+        assert_eq!(convert(&format!("{open}{span}{close}")), expected);
+    }
+}
