@@ -1142,3 +1142,17 @@ text and mixed CR, LF and CRLF. The explanatory note is outside the cap.
 
 Since 42db8d1, production Rust fell from 7,100 to 7,094 occupied lines.
 All tracked files, including tests and evidence, grew from 34,420 to 34,480.
+
+### Character encodings eligible for automatic detection
+
+| Encoding reported by the detector | Decision |
+| --- | --- |
+| Legacy single-byte encoding, including x-user-defined | Reject |
+| UTF-16BE, UTF-16LE or replacement | Reject |
+| Remaining multibyte encoding | Decode and check for errors |
+
+The classifier uses encoding_rs's single-byte property. The Rust test
+`only_multi_byte_encodings_pass_the_reliability_gate` compares all 40
+encodings exported by the locked encoding_rs 0.8.35 against the previous
+eight accepted values. Label aliases resolve to the same Encoding.
+This check covers acceptance after detection, not the accuracy of guesses.
