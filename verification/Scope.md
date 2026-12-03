@@ -388,3 +388,24 @@ choice: html5ever's default suppresses the nested image, whereas dom_query's
 default document constructor moves it into the rendered body. These are
 fixture comparisons; the full HTML grammar is outside the verification.
 This step leaves 7,261 production Rust lines and 32,696 tracked lines.
+
+### Slack message source and user lookup budget
+
+| Message source | Context after selecting the first matching timestamp |
+| --- | --- |
+| History | Render the target alone |
+| Complete replies | Render the other messages in order |
+| Truncated replies | Keep that order and retain the page-cap or missing-cursor diagnostic |
+
+MessageSource encodes those three cases. Message resolution consumes the
+rows, moving their timestamps and unresolved author IDs. Across authors
+then mentions, the first insertion of each ID determines its rank.
+Only the first 50 unique IDs enter the lookup vector. The set still
+counts every distinct ID so the diagnostic reports the full count.
+
+[Slack.lean](Slack.lean) proves that collecting below the rank cap equals
+taking the prefix of the complete distinct-ID stream for arbitrary lists
+and caps. The proof assumes that successful set insertions emit the first
+occurrence. Rust tests check duplicates, author priority, 50 versus 51
+users, untimed messages, and both truncation reasons.
+This step leaves 7,255 production Rust lines and 32,737 tracked lines.

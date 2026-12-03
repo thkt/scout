@@ -110,3 +110,29 @@ theorem split_preserves_spans (chunks : List Chunk) (tail : List (Option Nat)) :
     cases c.body.findSome? id <;> rfl
 
 end Scout.Slack.Mentions
+
+namespace Scout.Slack
+
+-- Each newly inserted ID gets its rank in the authors-then-mentions stream.
+-- Duplicates never reach this selection. We keep scanning after the cap so
+-- the warning can report the full number of distinct IDs.
+def withinCap (cap rank : Nat) : List α → List α
+  | [] => []
+  | x :: xs =>
+    let rest := withinCap cap (rank + 1) xs
+    if rank < cap then x :: rest else rest
+
+theorem lookup_prefix (cap rank : Nat) (ids : List α) :
+    withinCap cap rank ids = ids.take (cap - rank) := by
+  induction ids generalizing rank with
+  | nil => simp [withinCap]
+  | cons x xs ih =>
+    simp only [withinCap, ih]
+    by_cases h : rank < cap
+    · have slots : cap - rank = (cap - (rank + 1)) + 1 := by omega
+      simp [h, slots]
+    · have empty : cap - rank = 0 := by omega
+      have later : cap - (rank + 1) = 0 := by omega
+      simp [h, empty, later]
+
+end Scout.Slack
