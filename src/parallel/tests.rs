@@ -130,3 +130,27 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
     assert!(results[0].title.is_empty());
     assert_eq!(results[0].description, "first excerpt\n\nsecond excerpt");
 }
+
+#[tokio::test]
+async fn objective_and_query_bytes_follow_the_selected_language() {
+    let Some(server) = try_spawn_mock_server("parallel::wire_language").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"results":[]}"#))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let client = client_at(&server.uri());
+    for lang in [Lang::Auto, Lang::En, Lang::Ja] {
+        client.search("é\t\\\"猫", lang).await.unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    for (request, expected) in requests.iter().zip([
+        r#"{"mode":"fast","search_queries":["é\t\\\"猫"]}"#,
+        r#"{"mode":"fast","objective":"Prefer sources written in English.","search_queries":["é\t\\\"猫"]}"#,
+        r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["é\t\\\"猫"]}"#,
+    ]) {
+        assert_eq!(request.body, expected.as_bytes());
+    }
+}

@@ -2272,3 +2272,17 @@ The retained implementation transfers the owned error string out of the
 existing JSON tree. Syntax diagnostics still come from the first parser and
 the capped body read and retry decisions are unchanged. The fixtures exercise
 local HTTP responses. They do not establish a contract for Slack's servers.
+
+### Parallel search request bytes
+
+| Language | Keys in wire order |
+| --- | --- |
+| Automatic | mode, search_queries |
+| English or Japanese | mode, objective, search_queries |
+
+A borrowed serializable request removed the dynamic JSON tree, but the typed
+fields and optional-field rule added nine production lines. Both versions
+passed the three-language loopback comparison with a quote, backslash, tab
+and multibyte characters in the query. We kept the existing request builder.
+The retry test independently observes identical bytes on consecutive sends.
+These checks cover the generated body, not the service's interpretation.
