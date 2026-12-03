@@ -75,22 +75,14 @@ impl ScoutError {
         Self::new(ErrorCode::Internal, msg)
     }
 
-    pub(super) fn timeout(label: &str, budget: Duration) -> Self {
-        Self::new(
-            ErrorCode::Timeout,
-            format!("{label} timed out after {}s", budget.as_secs()),
-        )
-    }
-
-    pub(super) fn search_timeout(
-        label: &str,
-        budget: Duration,
-        selected: Option<Provider>,
-    ) -> Self {
-        match selected {
-            Some(provider) => Self::timeout(&format!("{provider} {label}"), budget),
-            None => Self::timeout(label, budget),
-        }
+    pub(super) fn timeout(label: &str, budget: Duration, selected: Option<Provider>) -> Self {
+        let seconds = budget.as_secs();
+        let timeout = format_args!("{label} timed out after {seconds}s");
+        let message = match selected {
+            Some(provider) => format!("{provider} {timeout}"),
+            None => timeout.to_string(),
+        };
+        Self::new(ErrorCode::Timeout, message)
     }
 
     pub(super) fn with_candidates(mut self, candidates: Vec<String>) -> Self {

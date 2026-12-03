@@ -50,6 +50,7 @@ async fn repo_read_exits_124_when_github_answers_after_the_timeout() {
 }
 
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
     let Some(server) = try_spawn_mock_server("repo_read_hint_deadline").await else {
         return;
@@ -91,6 +92,8 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     assert_eq!(err.exit_code(), 66);
     assert_eq!(err.message(), "Not found: REDME.md");
     assert!(err.candidates().is_empty());
+    assert!(logs_contain("command timed out"));
+    assert!(logs_contain("repo-read"));
     server.verify().await;
 }
 

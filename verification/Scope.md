@@ -1962,3 +1962,21 @@ counterexample. Filtering after the lookup still materializes all nested
 row references. The direct traversal remains.
 
 At this checkpoint production Rust is 7,013 lines and tracked files contain 36386 lines.
+
+### Deadline diagnostics and a confirmed missing file
+
+| State at expiry | Diagnostic returned |
+| --- | --- |
+| Search or research before provider selection | Command label and budget in whole seconds |
+| Search or research after provider selection | Provider, command label and budget |
+| GitHub before a confirmed 404 | Command timeout (exit 124) |
+| Repo-read collecting hints after a 404 | GitHub timeout warning, then the original missing path (exit 66) |
+
+A compiled prototype used one timeout around a second match on the command.
+It saved five production lines but repeated command classification, introduced
+unreachable fetch arms, and selected diagnostics by string comparison.
+Sharing just the diagnostic constructor saves seven lines and removes the
+temporary provider-label string. The timers still surround the original
+operations. The provider and budget tests exercise the selection boundary.
+The repo-read mock waits on hint collection and checks both the warning and
+the returned 404. These tests do not bound scheduler or network latency.

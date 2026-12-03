@@ -119,7 +119,7 @@ impl Scout {
                 timeout_secs = budget.as_secs(),
                 "command timed out"
             );
-            Err(ScoutError::timeout(label, budget))
+            Err(ScoutError::timeout(label, budget, None))
         })
     }
 
@@ -130,7 +130,7 @@ impl Scout {
                 let mut selected = None;
                 timeout(budget, self.search(params, &mut selected))
                     .await
-                    .map_err(|_| ScoutError::search_timeout("search", budget, selected))?
+                    .map_err(|_| ScoutError::timeout("search", budget, selected))?
             }
             Command::Fetch(params) => self.fetch(params).await,
             Command::Research(params) => {
@@ -141,7 +141,7 @@ impl Scout {
                     .await
                     .unwrap_or_else(|_| {
                         warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
-                        Err(ScoutError::search_timeout("research", budget, selected))
+                        Err(ScoutError::timeout("research", budget, selected))
                     })
             }
             Command::RepoTree(params) => {
