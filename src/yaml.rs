@@ -308,6 +308,18 @@ mod tests {
     }
 
     #[test]
+    fn dangling_fence_changes_a_marker_in_an_earlier_closed_block() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let lines = ["---  ", "雪", "```", "...\t", "```", "--- keep", "~~~"];
+            let expected = ["***", "雪", "```", "***", "```", "*** keep", "~~~"];
+            assert_eq!(
+                neutralize_yaml_markers_outside_fences(&lines.join(eol)),
+                expected.join(eol)
+            );
+        }
+    }
+
+    #[test]
     fn yaml_marker_inside_closed_fence_is_preserved() {
         assert_eq!(
             neutralize_yaml_markers_outside_fences("```\n---\n```\n...\nafter"),

@@ -1700,3 +1700,18 @@ byte regression covers a long plain message. A differential run against
 `0e95cee` agreed on 177,156 strings of up to five fragments drawn from
 delimiters, two IDs, text and whitespace. This measures local substitution;
 Slack transport, allocator behavior on growth and timing are outside it.
+
+### Earliest changed marker on a dangling fence
+
+| Final conservative fence state | Markers requiring the unconditional policy |
+| --- | --- |
+| Closed | None |
+| Open | All protected markers, including ones in previously closed blocks |
+
+The regression exercises LF, CRLF and lone CR. Blank marker suffixes
+before the first protected marker shorten the output, so input and output
+byte offsets can differ. A trial searched the first-pass output for the
+first remaining marker and rebuilt its suffix. All 18 existing YAML tests
+passed, but this cost five production lines. With a protected marker near
+the start it copied nearly the entire rebuilt suffix back into the first
+buffer, an extra copy over the existing fallback. We discarded the trial.
