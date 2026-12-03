@@ -164,3 +164,31 @@ example : pendingThin 100 99 false [true] = true := rfl
 example : pendingThin 100 99 false [true, false] = false := rfl
 
 end Scout.Render
+
+namespace Scout.RawPreformatted
+
+-- The DOM classifier supplies visible text/line breaks as byte chunks.
+-- An ignored subtree contributes nothing; a group visits children before siblings.
+inductive Forest where
+  | empty
+  | chunk (bytes : List UInt8) (rest : Forest)
+  | ignored (children rest : Forest)
+  | group (children rest : Forest)
+
+def rendered : Forest → List UInt8
+  | .empty => []
+  | .chunk bs rest => bs ++ rendered rest
+  | .ignored _ rest => rendered rest
+  | .group children rest => rendered children ++ rendered rest
+
+def write (out : List UInt8) : Forest → List UInt8
+  | .empty => out
+  | .chunk bs rest => write (out ++ bs) rest
+  | .ignored _ rest => write out rest
+  | .group children rest => write (write out children) rest
+
+theorem write_agrees (forest : Forest) (out : List UInt8) :
+    write out forest = out ++ rendered forest := by
+  induction forest generalizing out <;> simp_all [write, rendered, List.append_assoc]
+
+end Scout.RawPreformatted

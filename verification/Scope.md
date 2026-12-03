@@ -1413,7 +1413,10 @@ a 6,145-byte visible body. At depth 128 the old visitor returned 798,850
 aggregate bytes across the recursive calls. This counts bytes in returned
 strings, not allocator traffic. The compatibility corpus and converter tests
 cover the surrounding preformatted rendering. The writer costs one production
-line and retains recursive DOM traversal.
+line and retains recursive DOM traversal. The Lean theorem
+`Scout.RawPreformatted.write_agrees` in `Render.lean` proves byte equality
+for any finite classified forest and initial output. The Rust fixture tests
+the node classification; the theorem assumes that classification as input.
 
 ### URL lists in research diagnostics
 
@@ -1440,3 +1443,5 @@ note text, order and reason codes for supplied page outcomes.
 Both trials were removed. The argument comparison covers help, invalid options,
 missing values and excess positional input. The provider tests exercise
 credential failures, requests and timeouts using injected sources.
+
+The production count is 7,056 lines. All tracked files contain 35,075 lines.
