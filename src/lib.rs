@@ -49,17 +49,6 @@ fn into_trimmed(value: String) -> Box<str> {
     }
 }
 
-fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
-    if output.is_empty() {
-        return Ok(());
-    }
-    w.write_all(output.as_bytes())?;
-    if !output.ends_with('\n') {
-        w.write_all(b"\n")?;
-    }
-    Ok(())
-}
-
 fn init_tracing() {
     let rust_log = env::var("RUST_LOG").unwrap_or_default();
     let directives = rust_log.split(',').map(str::trim).filter(|s| !s.is_empty());
@@ -140,7 +129,14 @@ pub async fn run() -> ExitCode {
 
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
     let rendered = output.render(json_mode);
-    stdout_exit(write_output(writer, &rendered), json_mode)
+    let result = match rendered.as_bytes() {
+        [] => Ok(()),
+        bytes @ [.., b'\n'] => writer.write_all(bytes),
+        bytes => writer
+            .write_all(bytes)
+            .and_then(|()| writer.write_all(b"\n")),
+    };
+    stdout_exit(result, json_mode)
 }
 
 fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
@@ -175,7 +171,7 @@ mod tests {
 
     use super::{
         CommandOutput, InterruptSignal, ScoutError, diagnostic_line, drive, emit_success,
-        init_tracing, sets_scout_level, write_output,
+        init_tracing, sets_scout_level,
     };
 
     #[tokio::test(start_paused = true)]
@@ -279,49 +275,62 @@ mod tests {
     #[test]
     fn write_output_writes_no_line_for_empty_output() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "").unwrap();
+        let output = CommandOutput::ok("".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert!(buf.is_empty());
     }
 
     #[test]
     fn write_output_appends_newline_when_missing() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "hello").unwrap();
+        let output = CommandOutput::ok("hello".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert_eq!(&buf, b"hello\n");
     }
 
     #[test]
     fn write_output_preserves_existing_newline() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "hello\n").unwrap();
+        let output = CommandOutput::ok("hello\n".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert_eq!(&buf, b"hello\n");
     }
 
     #[test]
     fn emit_success_preserves_write_failure_exit_codes() {
-        struct FailingWriter(io::ErrorKind);
+        struct FailingWriter {
+            remaining: usize,
+            kind: io::ErrorKind,
+        }
         impl Write for FailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                Err(io::Error::from(self.0))
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(io::Error::from(self.kind));
+                }
+                let count = self.remaining.min(buf.len());
+                self.remaining -= count;
+                Ok(count)
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
         for json_mode in [false, true] {
-            for (kind, expected) in [
-                (io::ErrorKind::BrokenPipe, ExitCode::SUCCESS),
-                (io::ErrorKind::StorageFull, ExitCode::from(74)),
-            ] {
-                let output = CommandOutput::ok(
-                    String::from("hello"),
-                    serde_json::json!({"markdown": "hello"}),
-                );
-                assert_eq!(
-                    emit_success(output, json_mode, &mut FailingWriter(kind)),
-                    expected,
-                    "incorrect exit code for {kind:?} with json_mode={json_mode}"
-                );
+            let output =
+                CommandOutput::ok("hello".into(), serde_json::json!({"markdown": "hello"}));
+            let body_len = output.clone().render(json_mode).len();
+            for remaining in [0, 2, body_len] {
+                for (kind, expected) in [
+                    (io::ErrorKind::BrokenPipe, ExitCode::SUCCESS),
+                    (io::ErrorKind::StorageFull, ExitCode::from(74)),
+                ] {
+                    let mut writer = FailingWriter { remaining, kind };
+                    assert_eq!(
+                        emit_success(output.clone(), json_mode, &mut writer),
+                        expected,
+                        "failure after {remaining} bytes, {kind:?}, json_mode={json_mode}"
+                    );
+                }
             }
         }
     }

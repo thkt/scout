@@ -2160,3 +2160,19 @@ the caller could reject it. It also made repo-tree path filtering a separate
 pass. The existing single-pass selection and early candidate exit remain.
 The wire test includes an unknown kind with a valid path and malformed
 non-files on a truncated response. These cases use local JSON and mock HTTP.
+
+### Framing a successful CLI rendering
+
+| Selected rendering | Writes in order |
+| --- | --- |
+| Empty | None |
+| Ends in LF | Body |
+| Nonempty without final LF | Body, then one LF if the body write succeeded |
+
+The success path now frames the selected bytes directly. A failing writer
+test injects broken pipe and storage errors before the first byte, inside
+the body and at the added newline, for Markdown and JSON. Broken pipe exits
+successfully; a storage error exits 74. The regular byte-output tests use
+the same rendering entry point. Clap still writes its own help/version, and
+shares the exit conversion. Its version hint depends on that exit result.
+The boundary tests use Rust writers and the existing executable fixtures.
