@@ -20,6 +20,7 @@ use super::{
     resolve_messages,
 };
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum MessageSource {
     History,
     Replies,
@@ -27,6 +28,7 @@ enum MessageSource {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Truncation {
     PageCap,
     MissingCursor,
@@ -292,7 +294,18 @@ impl SlackClient {
         let mut messages = Vec::new();
         let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..SLACK_MAX_REPLY_PAGES {
+        let mut remaining = SLACK_MAX_REPLY_PAGES;
+        let source = loop {
+            if remaining == 0 {
+                warn!(
+                    channel = %channel,
+                    ts = %ts,
+                    max_pages = SLACK_MAX_REPLY_PAGES,
+                    "conversations.replies hit the page cap, thread truncated"
+                );
+                break MessageSource::TruncatedReplies(Truncation::PageCap);
+            }
+            remaining -= 1;
             let mut params = vec![
                 ("channel", channel),
                 ("ts", ts),
@@ -303,13 +316,12 @@ impl SlackClient {
             }
             let body: MessagesBody = self.api_get("conversations.replies", &params).await?;
             for msg in body.messages {
-                match &msg.ts {
-                    Some(t) if !seen_ts.insert(t.clone()) => continue,
-                    _ => messages.push(msg),
+                if msg.ts.as_ref().is_none_or(|ts| seen_ts.insert(ts.clone())) {
+                    messages.push(msg);
                 }
             }
             if !body.has_more {
-                return Ok((messages, MessageSource::Replies));
+                break MessageSource::Replies;
             }
             cursor = body
                 .response_metadata
@@ -321,22 +333,10 @@ impl SlackClient {
                     ts = %ts,
                     "conversations.replies advertised more replies without a cursor, thread truncated"
                 );
-                return Ok((
-                    messages,
-                    MessageSource::TruncatedReplies(Truncation::MissingCursor),
-                ));
+                break MessageSource::TruncatedReplies(Truncation::MissingCursor);
             }
-        }
-        warn!(
-            channel = %channel,
-            ts = %ts,
-            max_pages = SLACK_MAX_REPLY_PAGES,
-            "conversations.replies hit the page cap, thread truncated"
-        );
-        Ok((
-            messages,
-            MessageSource::TruncatedReplies(Truncation::PageCap),
-        ))
+        };
+        Ok((messages, source))
     }
 
     async fn fetch_thread(

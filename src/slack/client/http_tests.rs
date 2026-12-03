@@ -440,6 +440,50 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
 }
 
 #[tokio::test]
+async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
+    for (more, cursor, reason) in [
+        (false, "stale", MessageSource::Replies),
+        (
+            true,
+            "",
+            MessageSource::TruncatedReplies(Truncation::MissingCursor),
+        ),
+        (
+            true,
+            "another",
+            MessageSource::TruncatedReplies(Truncation::PageCap),
+        ),
+    ] {
+        let Some(server) = try_spawn_mock_server("slack::last_replies_page").await else {
+            return;
+        };
+        Mock::given(method("GET"))
+            .and(path("/conversations.replies"))
+            .respond_with(move |request: &wiremock::Request| {
+                let page = request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "cursor")
+                    .map_or(1, |(_, value)| value.parse::<usize>().unwrap());
+                if page == SLACK_MAX_REPLY_PAGES {
+                    return ResponseTemplate::new(200).set_body_json(json!({
+                        "ok": true, "messages": [{"text": "last"}], "has_more": more,
+                        "response_metadata": {"next_cursor": cursor}
+                    }));
+                }
+                replies_page(&json!([{"text": "earlier"}]), &(page + 1).to_string())
+            })
+            .expect(SLACK_MAX_REPLY_PAGES as u64)
+            .mount(&server)
+            .await;
+        let (messages, source) = client_at(&server).fetch_replies("C1", "1").await.unwrap();
+        assert_eq!(messages.len(), SLACK_MAX_REPLY_PAGES);
+        assert_eq!(messages.last().unwrap().text, "last");
+        assert_eq!(source, reason);
+    }
+}
+
+#[tokio::test]
 async fn missing_target_in_a_capped_thread_names_the_page_cap() {
     let Some(server) = try_spawn_mock_server("slack::http").await else {
         return;

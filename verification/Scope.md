@@ -961,3 +961,21 @@ No peak-memory measurement was made.
 
 Since 255ceed, production Rust fell from 7,139 to 7,129 lines. Tracked
 files grew from 33,955 to 34,070 lines, including tests and the Lean proof.
+
+### Slack replies at the page limit
+
+| Observation, in priority order | Returned messages and source |
+| --- | --- |
+| The request fails after its retries | Return the API error and discard all pages |
+| The page reports no more replies | Include the page and return complete replies |
+| More replies, missing or empty cursor | Include the page and report a missing cursor |
+| More replies, valid cursor, budget exhausted | Include the page and report the page cap |
+| More replies, valid cursor, budget left | Query with that cursor |
+
+Each accepted page retains the first message with each exact timestamp and
+every untimed message in arrival order. The page budget counts logical pages;
+the existing retry policy applies within each page. `cargo test
+slack::client::http_tests` exercises all three successful stop reasons on page
+50, duplicates across pages, untimed rows and an error on page two. The mock
+checks the request count. Slack's consistency across requests is outside
+these tests.
