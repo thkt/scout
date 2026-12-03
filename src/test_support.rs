@@ -87,7 +87,7 @@ pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer>
     Some(MockServer::builder().listener(listener).start().await)
 }
 
-fn spawn_accept_loop<F>(
+pub(crate) fn spawn_accept_loop<F>(
     test_name: &str,
     accept_count: usize,
     respond: F,

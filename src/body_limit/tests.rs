@@ -147,3 +147,24 @@ async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
     assert_eq!(result, Err(BodyError::TooLarge));
     join_server_thread(handle);
 }
+
+#[tokio::test]
+async fn diagnostic_prefix_finishes_before_a_missing_chunk_terminator() {
+    use crate::test_support::spawn_accept_loop;
+    use std::io::Write;
+
+    let Some((url, _, server)) = spawn_accept_loop("incomplete chunk", 2, |stream| {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+    }) else {
+        return;
+    };
+    let client = no_redirect_client();
+    let diagnostic = client.get(&url).send().await.unwrap();
+    assert_eq!(read_body_snippet(diagnostic, 5).await.unwrap(), b"hello");
+    let success = client.get(url).send().await.unwrap();
+    assert_eq!(
+        read_body_capped(success, 5, || BodyError::TooLarge).await,
+        Err(BodyError::Network)
+    );
+    join_server_thread(server);
+}

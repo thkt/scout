@@ -1753,3 +1753,17 @@ comparison against `5be19ec` agreed for both decisions on 128,840 inputs
 near the two thresholds. Neither heuristic models HTML parsing by a browser.
 
 At this checkpoint production Rust is 7,025 lines and the tracked total is 35768 lines.
+
+### Final HTTP chunk ownership
+
+| Consumer at its threshold | Action on the chunk crossing it | Poll again |
+| --- | --- | --- |
+| Diagnostic | Keep just the requested prefix | No |
+| Image signature | Retain the whole chunk for the subsequent image body | No, until image validation requests the rest |
+| Capped success | Reject overflow; accept equality provisionally | At equality, yes, to distinguish EOF, overflow and network failure |
+
+The loopback test sends exactly five chunk data bytes and omits the terminal
+chunk. Diagnosis returns the prefix; success at the same limit reports the
+network error. An Exact/WholeChunks prefix reader passed the six existing
+body-limit tests but added five production lines and still required a separate
+EOF-checking success loop. The separate readers preserve these poll boundaries.
