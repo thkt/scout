@@ -123,3 +123,41 @@ theorem open_range_takes_the_same_rows (rows : List α) (limit start : Nat)
   simp [List.take_of_length_le fits]
 
 end Scout.RepoRead
+
+namespace Scout.RepoRead.DistanceRows
+
+-- A Row is a function from column indices to distances. The slot layout
+-- gives the whole row selected by each of the three fixed column slots.
+inductive Slot where | first | second | third deriving DecidableEq
+
+def next : Slot → Slot
+  | .first => .second
+  | .second => .third
+  | .third => .first
+
+def logical (slots : Slot → Row) (older : Slot) : Row × Row :=
+  (slots older, slots (next older))
+
+def advanceSlots (step : Row → Row → Row) (slots : Slot → Row) (older : Slot) :
+    Slot → Row :=
+  fun slot => if slot = next (next older)
+    then step (slots older) (slots (next older)) else slots slot
+
+def logicalRun : List (Row → Row → Row) → Row × Row → Row × Row
+  | [], pair => pair
+  | step :: rest, (a, b) => logicalRun rest (b, step a b)
+
+def slotRun : List (Row → Row → Row) → (Slot → Row) → Slot → Row × Row
+  | [], slots, older => logical slots older
+  | step :: rest, slots, older => slotRun rest (advanceSlots step slots older) (next older)
+
+theorem same_rows_after_any_rotation (steps : List (Row → Row → Row))
+    (slots : Slot → Row) (older : Slot) :
+    slotRun steps slots older = logicalRun steps (logical slots older) := by
+  induction steps generalizing slots older with
+  | nil => rfl
+  | cons step rest ih =>
+    simp only [slotRun, ih]
+    cases older <;> rfl
+
+end Scout.RepoRead.DistanceRows

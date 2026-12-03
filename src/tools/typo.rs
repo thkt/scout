@@ -83,6 +83,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::iter::repeat_n;
+    use std::task::Poll;
     use tokio::time::{advance, timeout};
 
     #[tokio::test]
@@ -95,7 +96,7 @@ mod tests {
                 tokio::pin!(score);
                 let mut pending = 0;
                 loop {
-                    if let std::task::Poll::Ready(distance) = futures_util::poll!(score.as_mut()) {
+                    if let Poll::Ready(distance) = futures_util::poll!(score.as_mut()) {
                         assert_eq!(distance, rows.abs_diff(width));
                         break;
                     }
@@ -290,8 +291,6 @@ mod tests {
 
     #[tokio::test]
     async fn length_rejected_entries_still_yield_to_the_scheduler() {
-        use std::task::Poll;
-
         let matching = closest_matches("", repeat_n("long", 2), 3, 3);
         tokio::pin!(matching);
         assert_eq!(futures_util::poll!(matching.as_mut()), Poll::Pending);
@@ -300,7 +299,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn timeout_interrupts_matching_in_progress() {
-        use std::task::Poll;
         use std::time::Duration;
 
         let target = "a".repeat(400);

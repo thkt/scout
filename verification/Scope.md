@@ -1554,6 +1554,9 @@ allocate no cells. The change costs one production line. Optimized isolated
 runs over roughly four million cells per case gave 7.8 ms versus 11–12 ms
 at width 8 and overlapping 11–12 ms times at width 512. These observations
 exclude scheduler time and do not bound elapsed time.
+`same_rows_after_any_rotation` in RepoRead.lean proves the logical row pair
+is preserved after any finite sequence of row computations. It assumes each
+row computes the same recurrence from its two inputs.
 The edit-script comparison checks short Unicode inputs. The poll test checks
 the suspension count at the row boundaries, alongside the existing timeout
 and candidate-budget tests. The synchronous strsim 0.11 implementation has
@@ -1597,4 +1600,4 @@ The existing fetch tests cover prefix ordering and marker repair when a cut
 removes the closing fence. These checks cover output construction after
 decoding, without measuring total process memory.
 
-This checkpoint has 7,031 production Rust lines and 35,354 tracked lines.
+This checkpoint has 7,031 production Rust lines and 35,393 tracked lines.
