@@ -5,6 +5,45 @@ fn convert(html: &str) -> String {
 }
 
 #[test]
+fn nested_raw_text_emits_each_visible_leaf_once() {
+    fn old(node: dom_query::NodeRef<'_>, returned_bytes: &mut usize) -> String {
+        let text = if node
+            .qual_name_ref()
+            .is_some_and(|name| super::suppressed(&name))
+        {
+            String::new()
+        } else if node.is_text() {
+            node.text().to_string()
+        } else if node.has_name("br") {
+            "\n".into()
+        } else {
+            node.children_it(false)
+                .map(|child| old(child, returned_bytes))
+                .collect()
+        };
+        *returned_bytes += text.len();
+        text
+    }
+
+    let body = "猫".repeat(2048);
+    for depth in [0, 1, 32, 128] {
+        let source = format!(
+            "<pre>{}{body}<br><svg><desc>skip</desc></svg>{}</pre>",
+            "<span>".repeat(depth),
+            "</span>".repeat(depth)
+        );
+        let document = parse(&source);
+        let selection = document.select_single("pre");
+        let node = selection.nodes()[0];
+        let mut returned_bytes = 0;
+        let expected = old(node, &mut returned_bytes);
+        assert_eq!(expected, format!("{body}\n"));
+        assert_eq!(super::raw_text(node), expected);
+        assert_eq!(returned_bytes, expected.len() * (depth + 2));
+    }
+}
+
+#[test]
 fn raw_preformatted_text_has_distinct_dom_text_rules() {
     let document = parse(
         "<table><tr><td><pre>A  猫<br>B<script>hidden</script><!--comment-->末</pre></td></tr></table>",

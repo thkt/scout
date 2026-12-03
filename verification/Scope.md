@@ -1397,3 +1397,20 @@ An additional trial normalized fetched line endings while emitting YAML
 markers. Carrying that choice through the other marker writers added six
 production lines. The original boundary remains. At the end of this pass
 the counts are 7,057 production Rust lines and 34,961 tracked lines.
+
+### Raw text accumulation in preformatted HTML
+
+| Node | Contribution to the output buffer |
+| --- | --- |
+| Text | Append its stored text |
+| Suppressed element | Skip its entire subtree |
+| br | Append LF |
+| Other node | Visit children in document order |
+
+One buffer now owns the returned raw text. The old visitor returned a String
+from every subtree. The differential test checks depths 0, 1, 32 and 128 with
+a 6,145-byte visible body. At depth 128 the old visitor returned 798,850
+aggregate bytes across the recursive calls. This counts bytes in returned
+strings, not allocator traffic. The compatibility corpus and converter tests
+cover the surrounding preformatted rendering. The writer costs one production
+line and retains recursive DOM traversal.

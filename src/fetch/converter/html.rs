@@ -3,7 +3,7 @@ mod table;
 mod tests;
 pub(super) mod xhtml;
 
-use dom_query::{Document, NodeRef};
+use dom_query::{Document, NodeData, NodeRef};
 use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, QualName, parse_document};
 use std::fmt::Write;
@@ -166,16 +166,17 @@ fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
 }
 
 fn raw_text(node: NodeRef<'_>) -> String {
-    if node.qual_name_ref().is_some_and(|name| suppressed(&name)) {
-        return String::new();
+    fn write(node: NodeRef<'_>, out: &mut String) {
+        node.query(|tree_node| match &tree_node.data {
+            NodeData::Text { contents } => out.push_str(contents),
+            NodeData::Element(e) if suppressed(&e.name) => {}
+            NodeData::Element(e) if &*e.name.local == "br" => out.push('\n'),
+            _ => node.children_it(false).for_each(|child| write(child, out)),
+        });
     }
-    if node.is_text() {
-        return node.text().to_string();
-    }
-    if node.has_name("br") {
-        return "\n".into();
-    }
-    node.children_it(false).map(raw_text).collect()
+    let mut out = String::new();
+    write(node, &mut out);
+    out
 }
 
 fn render_pre(node: NodeRef<'_>) -> String {
