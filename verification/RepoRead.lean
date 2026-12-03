@@ -74,4 +74,31 @@ theorem tree_request_order (explicit defaultReply : Option String) :
         (explicit.or defaultReply).toList.map TreeRequest.tree := by
   cases explicit <;> cases defaultReply <;> rfl
 
+-- A key ranks a candidate by distance and then input position. Inserting
+-- into the retained prefix suffices even if smaller keys arrive later.
+private def insertKey (x : Nat) : List Nat → List Nat
+  | [] => [x]
+  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertKey x ys
+
+private theorem insert_prefix (k x : Nat) (xs : List Nat) :
+    (insertKey x (xs.take k)).take k = (insertKey x xs).take k := by
+  induction k generalizing xs with
+  | zero => simp
+  | succ k ih =>
+    cases xs with
+    | nil => rfl
+    | cons y ys =>
+      by_cases le : x ≤ y
+      · cases k <;> simp [insertKey, le, List.take_take]
+      · simp [insertKey, le, ih]
+
+theorem bounded_ranking_matches_full (k : Nat) (keys initial : List Nat) :
+    keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k) =
+      (keys.foldl (fun all x => insertKey x all) initial).take k := by
+  induction keys generalizing initial with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.foldl_cons, insert_prefix]
+    exact ih _
+
 end Scout.RepoRead

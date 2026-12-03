@@ -1,3 +1,5 @@
+use std::collections::BinaryHeap;
+
 use tokio::task::yield_now;
 
 const MAX_PATH_CHARS: usize = 512;
@@ -46,9 +48,9 @@ pub(super) async fn closest_matches<'a>(
         return Vec::new();
     }
     let mut remaining_cells = MAX_DISTANCE_CELLS;
-    let mut scored = Vec::new();
-    for c in pool {
-        let candidate: Vec<char> = c.chars().take(MAX_PATH_CHARS + 1).collect();
+    let mut closest = BinaryHeap::new();
+    for (index, path) in pool.into_iter().enumerate() {
+        let candidate: Vec<char> = path.chars().take(MAX_PATH_CHARS + 1).collect();
         if candidate.len() > MAX_PATH_CHARS {
             return Vec::new();
         }
@@ -60,16 +62,18 @@ pub(super) async fn closest_matches<'a>(
             remaining_cells = remaining;
             let distance = osa_distance_chars(&target, &candidate).await;
             if distance <= max_distance {
-                scored.push((distance, c));
+                closest.push((distance, index, path));
+                if closest.len() > top_n {
+                    closest.pop();
+                }
             }
         }
         yield_now().await;
     }
-    scored.sort_by_key(|(d, _)| *d);
-    scored
+    closest
+        .into_sorted_vec()
         .into_iter()
-        .take(top_n)
-        .map(|(_, c)| c.to_owned())
+        .map(|(_, _, path)| path.to_owned())
         .collect()
 }
 
@@ -190,6 +194,34 @@ mod tests {
             ["abcd", "abdc", "abce", "ab", "a"]
         );
         assert_eq!(closest_matches("abcd", pool, 3, 2).await, ["abcd", "abdc"]);
+    }
+
+    #[tokio::test]
+    async fn top_n_matches_a_stable_full_sort() {
+        let options = [("cut", 1), ("cat", 0), ("bat", 1), ("dog", 3)];
+        for first in options {
+            for second in options {
+                for third in options {
+                    let pool = [first, second, third];
+                    for threshold in [0, 1, 3] {
+                        let mut sorted = pool;
+                        sorted.sort_by_key(|&(_, distance)| distance);
+                        for n in 0..=4 {
+                            let expected: Vec<_> = sorted
+                                .iter()
+                                .filter(|&&(_, distance)| distance <= threshold)
+                                .take(n)
+                                .map(|&(path, _)| path)
+                                .collect();
+                            assert_eq!(
+                                closest_matches("cat", pool.map(|(p, _)| p), threshold, n).await,
+                                expected
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

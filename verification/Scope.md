@@ -762,3 +762,22 @@ Build the all-feature scout executable at each revision with the same basename,
 then run `sh verification/compare_cli.sh OLD/scout NEW/scout`. The script
 compares stdout, stderr and exit status for 33 offline help and error cases.
 Provider selection and successful execution are covered by the tools tests.
+
+### Bounded ranking for missing file hints
+
+| Event while scanning tree entries | Effect on retained hints |
+| --- | --- |
+| Distance qualifies | Insert by (distance, input position), then remove the worst if over the requested count. |
+| Distance exceeds threshold | Retain earlier matches. |
+| Path or work limit exceeded | Discard all hints, including exact matches already found. |
+| End of input | Emit the retained paths in rank order. |
+
+The CLI asks for three hints. Ranking now holds at most four candidate
+records during insertion and three between iterations. The distance rows,
+cell accounting, yield points and tree-entry limit are independent of ranking.
+[RepoRead.lean](RepoRead.lean) proves by induction that truncating after each
+insertion gives the same prefix as truncating after the last insertion, for
+every finite sequence of ranks and every prefix length. The ranks model the
+ordering of (distance, position). Rust's heap implementation and its ordering
+are exercised separately by `cargo test top_n_matches_a_stable_full_sort`,
+which compares 960 ordered cases, including ties and duplicate paths.
