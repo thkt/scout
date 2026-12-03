@@ -40,6 +40,15 @@ const SUBPROCESS_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration =
     fetch::BROWSER_CLOSE_TIMEOUT.saturating_add(SUBPROCESS_CLEANUP_GRACE);
 
+fn into_trimmed(value: String) -> Box<str> {
+    let trimmed = value.trim();
+    if trimmed.len() == value.len() {
+        value.into_boxed_str()
+    } else {
+        trimmed.into()
+    }
+}
+
 fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
     if output.is_empty() {
         return Ok(());
@@ -198,6 +207,21 @@ mod tests {
             *rx.borrow(),
             "cancel handle must be notified so CDP can close gracefully"
         );
+    }
+
+    #[test]
+    fn trimmed_input_reuses_exact_storage_and_releases_excess_capacity() {
+        let large = "x".repeat(1_048_576).into_boxed_str().into_string();
+        let address = large.as_ptr();
+        let trimmed = super::into_trimmed(large);
+        assert_eq!(trimmed.as_ptr(), address);
+        assert_eq!(trimmed.len(), 1_048_576);
+
+        let mut padded = String::with_capacity(1_048_576);
+        padded.push_str("　猫　");
+        let small = super::into_trimmed(padded).into_string();
+        assert_eq!(small, "猫");
+        assert_eq!(small.capacity(), small.len());
     }
 
     #[tokio::test]

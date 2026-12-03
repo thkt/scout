@@ -5,15 +5,8 @@ pub(crate) struct Redacted(Box<str>);
 
 impl Redacted {
     pub(crate) fn new(value: impl Into<String>) -> Option<Self> {
-        let value = value.into();
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            None
-        } else if trimmed.len() == value.len() {
-            Some(Self(value.into_boxed_str()))
-        } else {
-            Some(Self(trimmed.into()))
-        }
+        let value = crate::into_trimmed(value.into());
+        (!value.is_empty()).then_some(Self(value))
     }
 
     pub(crate) fn expose(&self) -> &str {

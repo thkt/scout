@@ -28,7 +28,7 @@ async fn read_args<const N: usize>(
     let needs_stdin = args
         .iter()
         .any(|(value, _, _)| value.as_deref().map_or(!terminal, |arg| arg == "-"));
-    let buffer = if needs_stdin {
+    let mut remaining = Some(if needs_stdin {
         // why-not: spawn_blocking; runtime shutdown waits for its blocking workers, so a stalled stdin read would outlive deadlines and signals
         let (sender, receiver) = oneshot::channel();
         let read_error = |e| ScoutError::user_error(format!("failed to read stdin: {e}"));
@@ -55,15 +55,12 @@ async fn read_args<const N: usize>(
             .map_err(read_error)?
     } else {
         String::new()
-    };
+    });
 
-    let mut remaining = Some(buffer.trim());
     let mut resolved = [const { String::new() }; N];
     for ((value, label, value_name), slot) in args.into_iter().zip(&mut resolved) {
         let dash = value.is_some();
-        if let Some(arg) = value
-            && arg != "-"
-        {
+        if let Some(arg) = value.filter(|arg| arg != "-") {
             *slot = arg;
             continue;
         }
@@ -76,10 +73,12 @@ async fn read_args<const N: usize>(
                 "no {label} provided. Pass <{value_name}> as an argument (stdin was already read by the previous argument)"
             ),
             Some(_) if terminal && !dash => format!("missing {label}. {guidance}"),
-            Some("") => format!("no {label} provided. {guidance}"),
             Some(text) => {
-                slot.push_str(text);
-                continue;
+                *slot = crate::into_trimmed(text).into_string();
+                if !slot.is_empty() {
+                    continue;
+                }
+                format!("no {label} provided. {guidance}")
             }
         };
         return Err(ScoutError::user_error(message));
@@ -169,6 +168,13 @@ mod tests {
         for (value, terminal, bytes, expected) in [
             (Some(" from_arg "), false, &[0xff][..], Ok(" from_arg ")),
             (None, false, b"  facebook/react\n", Ok("facebook/react")),
+            (None, false, "\u{3000}猫 文\u{a0}".as_bytes(), Ok("猫 文")),
+            (
+                None,
+                false,
+                "\u{2002}\u{a0}".as_bytes(),
+                Err("no query provided"),
+            ),
             (Some("-"), true, b"from_stdin", Ok("from_stdin")),
             (None, true, &[0xff], Err("missing query")),
             (None, false, b"   ", Err("no query provided")),

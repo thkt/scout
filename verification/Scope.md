@@ -2030,3 +2030,19 @@ for a lookup. Connection pooling, the OS resolver and DNS cache lifetimes
 are outside this model.
 
 At this checkpoint production Rust is 6,992 lines and tracked files contain 36,520 lines.
+
+### Owned text at the stdin and credential boundaries
+
+| Consumed input | Owned result |
+| --- | --- |
+| Exact allocation, no surrounding Unicode whitespace | Transfer the allocation |
+| Leading or trailing whitespace | Copy just the trimmed slice |
+| Untrimmed input with spare capacity | Box the string, releasing spare capacity |
+
+Both boundaries now consume an owned string and produce tightly sized text.
+Literal positional arguments bypass this operation. Stdin reads, byte-limit
+checks and UTF-8 validation still precede positional errors. Only a successful
+stdin consumer takes ownership. The worker and its timeout are unchanged.
+The pointer test covers an exact 1 MiB allocation and a three-byte result from
+a 1 MiB reservation. Allocator behavior when shrinking spare capacity is
+unspecified. Unicode endpoint cases exercise the CLI argument resolver.
