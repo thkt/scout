@@ -2238,3 +2238,5 @@ creates it once and lends its sender to the command driver and save check.
 The owner outlives both borrows. The existing late-subscriber and interrupted
 image-save tests exercise the transition. The Lean `sticky_interrupt` theorem
 models the stored value for any receiver count; Tokio scheduling is external.
+
+This checkpoint has 6,949 production Rust lines and 36,920 tracked lines.
