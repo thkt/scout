@@ -255,3 +255,25 @@ fn raw_title_decodes_character_references() {
         );
     }
 }
+
+#[test]
+fn head_noscript_keeps_its_image_out_of_the_rendered_body() {
+    let html = "<head><noscript><img src=x></noscript></head><body>visible</body>";
+    assert_eq!(convert(html), "visible");
+    let other = dom_query::Document::from(html);
+    assert_eq!(markdown(&other), "![](x)visible");
+}
+
+#[test]
+fn raw_math_requires_one_class_and_exactly_one_text_child() {
+    for (extra, children, expected) in [
+        ("", " ", "$ $"),
+        ("", "a_b", "$a_b$"),
+        (" title=x", "a_b", r"a\_b"),
+        ("", "a<!-- split -->_b", r"a\_b"),
+        ("", "<em>x</em>", "*x*"),
+    ] {
+        let html = format!("<span class='math math-inline'{extra}>{children}</span>");
+        assert_eq!(convert(&html), expected, "{html}");
+    }
+}

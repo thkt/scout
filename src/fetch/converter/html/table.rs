@@ -1,4 +1,4 @@
-use super::{block, children, render as render_node, tag, trim};
+use super::{block, children, render as render_node, trim};
 use dom_query::NodeRef;
 use std::iter::repeat;
 
@@ -11,7 +11,10 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
         let mut values = Vec::new();
         let mut all_th = true;
         for cell in row.children_it(false) {
-            match tag(cell).as_str() {
+            let Some(name) = cell.qual_name_ref() else {
+                continue;
+            };
+            match name.local.as_ref() {
                 "th" => {}
                 "td" => all_th = false,
                 _ => continue,
@@ -34,16 +37,18 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
         rows.push(values);
     };
     for group in table.children_it(false) {
-        let name = tag(group);
-        match name.as_str() {
+        let Some(name) = group.qual_name_ref() else {
+            continue;
+        };
+        match name.local.as_ref() {
             "caption" => {
                 output.push_str(trim(&children(group, false)));
                 output.push('\n');
             }
-            "thead" | "tbody" | "tfoot" => {
-                let rows = group.children_it(false).filter(|node| tag(*node) == "tr");
+            section @ ("thead" | "tbody" | "tfoot") => {
+                let rows = group.children_it(false).filter(|node| node.has_name("tr"));
                 for row in rows {
-                    add_row(row, name == "thead");
+                    add_row(row, section == "thead");
                 }
             }
             "tr" => add_row(group, false),

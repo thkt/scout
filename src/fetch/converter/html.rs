@@ -5,8 +5,7 @@ pub(super) mod xhtml;
 
 use dom_query::{Document, NodeRef};
 use html5ever::tendril::TendrilSink;
-use html5ever::tree_builder::TreeBuilderOpts;
-use html5ever::{ParseOpts, parse_document};
+use html5ever::{ParseOpts, QualName, parse_document};
 
 use crate::markdown::{
     backtick_runs, escape_md_inline, fence_delimiter, starts_character_reference,
@@ -14,17 +13,7 @@ use crate::markdown::{
 
 pub(super) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
-    parse_document(
-        Document::default(),
-        ParseOpts {
-            tree_builder: TreeBuilderOpts {
-                scripting_enabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .one(&*source)
+    parse_document(Document::default(), ParseOpts::default()).one(&*source)
 }
 
 pub(super) fn markdown(document: &Document) -> String {
@@ -48,18 +37,9 @@ pub(super) fn document_title(document: &Document) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
-fn tag(node: NodeRef<'_>) -> String {
-    node.node_name().map_or_default(|name| name.to_string())
-}
-
-fn suppressed(node: NodeRef<'_>) -> bool {
-    match tag(node).as_str() {
-        name if xhtml::RAW_TEXT_TAGS.contains(&name) => true,
-        "desc" => node
-            .qual_name_ref()
-            .is_some_and(|name| &*name.ns == "http://www.w3.org/2000/svg"),
-        _ => false,
-    }
+fn suppressed(name: &QualName) -> bool {
+    xhtml::RAW_TEXT_TAGS.contains(&name.local.as_ref())
+        || (&*name.local == "desc" && &*name.ns == "http://www.w3.org/2000/svg")
 }
 
 fn children(node: NodeRef<'_>, preformatted: bool) -> String {
@@ -94,11 +74,11 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
             escape_text(&collapse(&text))
         };
     }
-    if !node.is_element() || suppressed(node) {
+    let Some(name) = node.qual_name_ref().filter(|name| !suppressed(name)) else {
         return String::new();
-    }
-    let name = tag(node);
-    match name.as_str() {
+    };
+    let name = name.local.as_ref();
+    match name {
         "pre" => render_pre(node),
         "span" => render_span(node, preformatted),
         "table" => table::render(node),
@@ -147,25 +127,24 @@ const MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH: [char; 6] = ['\n', '\r', '[', ']', '<
 
 fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
     if node
-        .ancestors(None)
-        .into_iter()
-        .any(|ancestor| tag(ancestor) == "pre")
+        .ancestors_it(None)
+        .any(|ancestor| ancestor.has_name("pre"))
     {
         return children(node, preformatted);
     }
-    let attrs = node.attrs();
-    let parts = node.children();
-    if attrs.len() == 1
-        && parts.len() == 1
-        && parts[0].is_text()
-        && let Some(class) = node.attr("class")
+    let mut parts = node.children_it(false);
+    if let Some(element) = node.element_ref()
+        && let [class] = element.attrs.as_slice()
+        && &*class.name.local == "class"
+        && let (Some(child), None) = (parts.next(), parts.next())
+        && child.is_text()
     {
-        let delimiter = match class.as_ref() {
+        let delimiter = match class.value.as_ref() {
             "math math-inline" => Some("$"),
             "math math-display" => Some("$$"),
             _ => None,
         };
-        let text = parts[0].text();
+        let text = child.text();
         if let Some(delimiter) = delimiter
             && !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH)
         {
@@ -196,13 +175,13 @@ fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
 }
 
 fn raw_text(node: NodeRef<'_>) -> String {
-    if suppressed(node) {
+    if node.qual_name_ref().is_some_and(|name| suppressed(&name)) {
         return String::new();
     }
     if node.is_text() {
         return node.text().to_string();
     }
-    if tag(node) == "br" {
+    if node.has_name("br") {
         return "\n".into();
     }
     node.children_it(false).map(raw_text).collect()
@@ -210,19 +189,18 @@ fn raw_text(node: NodeRef<'_>) -> String {
 
 fn render_pre(node: NodeRef<'_>) -> String {
     if node
-        .ancestors(None)
-        .into_iter()
-        .any(|ancestor| matches!(tag(ancestor).as_str(), "td" | "th"))
+        .ancestors_it(None)
+        .any(|ancestor| ancestor.has_name("td") || ancestor.has_name("th"))
     {
         return inline_code(raw_text(node).trim_matches('\n'), false);
     }
-    if !node.children_it(false).any(|child| tag(child) == "code") {
+    if !node.children_it(false).any(|child| child.has_name("code")) {
         return block(&fenced(children(node, true).trim_matches('\n'), ""));
     }
     let parts: Vec<String> = node
         .children_it(false)
         .map(|child| {
-            if tag(child) != "code" {
+            if !child.has_name("code") {
                 return escape_text(trim(&collapse(&raw_text(child))));
             }
             let classes = child.attr("class").or_else(|| node.attr("class"));
@@ -346,7 +324,7 @@ fn destination(value: &str) -> String {
 }
 
 fn render_list(node: NodeRef<'_>) -> String {
-    let ordered = tag(node) == "ol";
+    let ordered = node.has_name("ol");
     let start = node
         .attr("start")
         .and_then(|start| start.parse::<usize>().ok())
@@ -354,7 +332,7 @@ fn render_list(node: NodeRef<'_>) -> String {
     let mut out = String::new();
     let mut index = start;
     for child in node.children_it(false) {
-        if tag(child) != "li" {
+        if !child.has_name("li") {
             continue;
         }
         let marker = if ordered {
@@ -382,7 +360,7 @@ fn render_list(node: NodeRef<'_>) -> String {
         }
         index = index.saturating_add(1);
     }
-    if node.parent().is_some_and(|parent| tag(parent) == "li") {
+    if node.parent().is_some_and(|parent| parent.has_name("li")) {
         format!("\n{}\n", out.trim_end_matches('\n'))
     } else {
         block(out.trim_end_matches('\n'))

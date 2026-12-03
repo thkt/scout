@@ -367,3 +367,24 @@ signature/body budgets retain their own tests and Kani harnesses. The model
 assumes the HTTP client hands redirects back to this loop and takes URL
 admission as input. It does not prove DNS, proxy or transport behavior.
 This step leaves 7,277 production Rust lines and 32,670 tracked lines.
+
+### HTML element and ancestor selection
+
+Rendering reads local names and namespaces from the parsed DOM. Looking for
+a preformatted or table ancestor stops at the first match. Math span
+selection inspects at most two children and borrows the attributes.
+
+| Node or parser input | Consequence |
+| --- | --- |
+| SVG desc, or a raw-text tag in the suppression list | Omit its contents; an HTML desc still renders |
+| Math span in pre | Render its children without math delimiters |
+| Span with just the recognized class and one safe text child | Preserve the text between math delimiters, including whitespace-only text |
+| An extra attribute, sibling comment or element child | Use ordinary span rendering |
+
+[HTML renderer tests](../src/fetch/converter/html/tests.rs) replay the 22
+stored compatibility examples and check the singleton and namespace rules
+with the pinned DOM parser. The head-noscript fixture exposes a parser
+choice: html5ever's default suppresses the nested image, whereas dom_query's
+default document constructor moves it into the rendered body. These are
+fixture comparisons; the full HTML grammar is outside the verification.
+This step leaves 7,261 production Rust lines and 32,696 tracked lines.
