@@ -1039,3 +1039,18 @@ for the default-level decision. The dependency still produces the diagnostics.
 `verification/compare_cli.sh OLD NEW` compares exit status and stdout/stderr
 bytes, including thirteen log filters on version output. The CLI log-visibility
 test separately checks which directives suppress an actual info event.
+
+### Credential command outcomes
+
+| Observation after the environment lookup | Lookup result |
+| --- | --- |
+| Search key command succeeds | Require valid UTF-8 and nonempty trimmed text |
+| Slack or GitHub command succeeds | Decode lossily and treat empty trimmed text as absent |
+| Keychain exits 44 | Absent |
+| GitHub CLI exits 44 or another command failure occurs | Preserve the provider's diagnostic and return a lookup error |
+
+The decoder consumes owned stdout and the stored secret holds exactly its
+trimmed text. `cargo test secret_source::` covers invalid bytes, exit 44 for
+both command types, environment precedence, timeout, spawn failure and log
+redaction using injected child results. `cargo test redacted::` checks
+trimming and debug output. These tests do not access a credential store.

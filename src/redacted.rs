@@ -1,15 +1,18 @@
 use std::fmt;
 
 #[derive(Clone)]
-pub(crate) struct Redacted(String);
+pub(crate) struct Redacted(Box<str>);
 
 impl Redacted {
-    pub(crate) fn new(s: &str) -> Option<Self> {
-        let trimmed = s.trim();
+    pub(crate) fn new(value: impl Into<String>) -> Option<Self> {
+        let value = value.into();
+        let trimmed = value.trim();
         if trimmed.is_empty() {
             None
+        } else if trimmed.len() == value.len() {
+            Some(Self(value.into_boxed_str()))
         } else {
-            Some(Self(trimmed.to_owned()))
+            Some(Self(trimmed.into()))
         }
     }
 

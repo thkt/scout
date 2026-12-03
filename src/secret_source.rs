@@ -108,7 +108,7 @@ impl SecretSource for StaticSecretSource {
             Ok(credential
                 .env_names()
                 .iter()
-                .find_map(|name| Redacted::new(self.0.get(name)?)))
+                .find_map(|name| Redacted::new(*self.0.get(name)?)))
         })
     }
 }
@@ -120,10 +120,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     run: impl FnOnce(Command) -> Fut,
 ) -> Result<Option<Redacted>, SecretLookupError> {
     let names = credential.env_names();
-    for name in names {
-        if let Some(secret) = env_reader(name).and_then(|value| Redacted::new(&value)) {
-            return Ok(Some(secret));
-        }
+    if let Some(secret) = names
+        .iter()
+        .find_map(|name| env_reader(name).and_then(Redacted::new))
+    {
+        return Ok(Some(secret));
     }
 
     let name = names[0];
@@ -138,18 +139,44 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     };
     let mut command = Command::new(program);
     command.args(args).kill_on_drop(true);
-    let output = match timeout(LOOKUP_TIMEOUT, run(command)).await {
-        Ok(Ok(output)) => output,
+    let reason = match timeout(LOOKUP_TIMEOUT, run(command)).await {
+        Ok(Ok(output)) if output.status.success() => match credential {
+            Credential::Brave | Credential::Parallel => {
+                if let Some(key) = String::from_utf8(output.stdout)
+                    .ok()
+                    .and_then(Redacted::new)
+                {
+                    return Ok(Some(key));
+                }
+                "Keychain returned an empty or invalid key".into()
+            }
+            Credential::GitHub | Credential::Slack => {
+                return Ok(Redacted::new(String::from_utf8_lossy_owned(output.stdout)));
+            }
+        },
+        Ok(Ok(output)) => {
+            let code = output.status.code().unwrap_or(-1);
+            if credential == Credential::GitHub {
+                warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, redacted_reason = %format!("non-zero exit (code {code}); stderr withheld"),
+                    "gh auth token failed; falling back to unauthenticated");
+            } else if code == SECURITY_ITEM_NOT_FOUND_EXIT {
+                debug!(secret = name, code, "no keychain item; stderr withheld");
+                return Ok(None);
+            } else {
+                warn!(
+                    secret = name,
+                    code, "keychain lookup failed; stderr withheld"
+                );
+            }
+            format!("credential command exited with code {code}")
+        }
         Ok(Err(e)) => {
             if credential == Credential::GitHub {
                 warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, error = %e, "gh auth token command failed; falling back to unauthenticated");
             } else {
                 warn!(secret = name, error = %e, "keychain lookup could not start");
             }
-            return Err(SecretLookupError::new(
-                credential,
-                "credential command could not start",
-            ));
+            "credential command could not start".into()
         }
         Err(_) => {
             let seconds = LOOKUP_TIMEOUT.as_secs();
@@ -158,42 +185,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
             } else {
                 warn!(secret = name, "keychain lookup timed out after {seconds}s");
             }
-            return Err(SecretLookupError::new(
-                credential,
-                format!("credential command timed out after {seconds}s"),
-            ));
+            format!("credential command timed out after {seconds}s")
         }
     };
 
-    if output.status.success() {
-        if matches!(credential, Credential::Brave | Credential::Parallel) {
-            let key = str::from_utf8(&output.stdout)
-                .ok()
-                .and_then(Redacted::new)
-                .ok_or_else(|| {
-                    SecretLookupError::new(credential, "Keychain returned an empty or invalid key")
-                })?;
-            return Ok(Some(key));
-        }
-        return Ok(Redacted::new(&String::from_utf8_lossy(&output.stdout)));
-    }
-    let code = output.status.code().unwrap_or(-1);
-    if credential == Credential::GitHub {
-        warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, redacted_reason = %format!("non-zero exit (code {code}); stderr withheld"),
-            "gh auth token failed; falling back to unauthenticated");
-    } else if code == SECURITY_ITEM_NOT_FOUND_EXIT {
-        debug!(secret = name, code, "no keychain item; stderr withheld");
-        return Ok(None);
-    } else {
-        warn!(
-            secret = name,
-            code, "keychain lookup failed; stderr withheld"
-        );
-    }
-    Err(SecretLookupError::new(
-        credential,
-        format!("credential command exited with code {code}"),
-    ))
+    Err(SecretLookupError::new(credential, reason))
 }
 
 #[cfg(test)]
