@@ -9,8 +9,8 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufRead;
 use tokio::net::TcpStream;
@@ -28,7 +28,8 @@ use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl, check_browse
 #[serde(untagged)]
 enum Envelope {
     Reply(Reply),
-    Event(EventEnvelope),
+    #[serde(deserialize_with = "decode_event")]
+    Event(Option<String>, Event),
 }
 
 #[derive(Deserialize)]
@@ -87,14 +88,6 @@ fn take_ready_reply(
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(Debug))]
-#[serde(try_from = "WireEvent")]
-struct EventEnvelope {
-    session_id: Option<String>,
-    event: Event,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireEvent {
     session_id: Option<String>,
@@ -111,21 +104,16 @@ enum Event {
     Other,
 }
 
-impl TryFrom<WireEvent> for EventEnvelope {
-    type Error = serde_json::Error;
-
-    fn try_from(wire: WireEvent) -> Result<Self, Self::Error> {
-        let event = match wire.method.as_str() {
-            "Fetch.requestPaused" => Event::Paused(serde_json::from_value(wire.params)?),
-            "Page.lifecycleEvent" => Event::Lifecycle(serde_json::from_value(wire.params)?),
-            "Inspector.detached" | "Inspector.targetCrashed" => Event::Detached,
-            _ => Event::Other,
-        };
-        Ok(Self {
-            session_id: wire.session_id,
-            event,
-        })
-    }
+fn decode_event<'de, D: Deserializer<'de>>(input: D) -> Result<(Option<String>, Event), D::Error> {
+    use serde::de::Error;
+    let wire = WireEvent::deserialize(input)?;
+    let event = match wire.method.as_str() {
+        "Fetch.requestPaused" => serde_json::from_value(wire.params).map(Event::Paused),
+        "Page.lifecycleEvent" => serde_json::from_value(wire.params).map(Event::Lifecycle),
+        "Inspector.detached" | "Inspector.targetCrashed" => Ok(Event::Detached),
+        _ => Ok(Event::Other),
+    };
+    Ok((wire.session_id, event.map_err(D::Error::custom)?))
 }
 
 #[derive(Deserialize)]
@@ -374,17 +362,17 @@ impl Connection {
                 Some(Err(error)) => return Err(failed(format!("CDP receive: {error}"))),
             }
         };
-        let message = match envelope {
+        let (session, event) = match envelope {
             Envelope::Reply(reply) => {
                 reply.process_interception(self.session.as_deref(), &mut self.interceptions)?;
                 return Ok(Some(reply));
             }
-            Envelope::Event(event) => event,
+            Envelope::Event(session, event) => (session, event),
         };
-        if message.session_id != self.session || self.session.is_none() {
+        if session != self.session || self.session.is_none() {
             return Ok(None);
         }
-        match message.event {
+        match event {
             Event::Paused(event) => {
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
                     let checked = self.checks.next().await.expect("checks are non-empty");

@@ -1207,3 +1207,30 @@ channel lookup still overlaps the thread future. The former explicit
 second buffer is gone from the resolver. Reuse of the original allocation
 by Vec collection is an implementation detail. The Slack test group covers
 missing-field logs, lookup limits, a target on a later page and row order.
+
+### CDP envelope decoding
+
+| Input at the untagged envelope boundary | Outcome |
+| --- | --- |
+| Valid reply, including an object with a method as well | Reply wins |
+| Paused or lifecycle method | Decode params before checking the session |
+| Detached or crashed method | Detached, regardless of params |
+| Other method | Other, regardless of params |
+| Neither a valid reply nor a valid event | Return the untagged envelope error |
+
+The retained decoder places the session and typed event directly in the
+envelope. WireEvent still reads positional fields and materializes params
+as a JSON value. Duplicate params object keys follow Value's last-value
+rule, whereas duplicate method fields fail event decoding. The change
+keeps both decoding steps and their order. A flattened, adjacently tagged
+derive saved 16 production lines but rejected an unknown method with an
+object payload in the existing known-events test.
+
+`envelope_selection_preserves_wire_shapes_and_error_text` checks nine
+inputs against outcomes also run on the 334eccf decoder. The Stateright
+test `command_reply_event_orderings` checks reply release after decoding
+with two intercepted requests. Neither test quantifies over all JSON
+inputs or establishes progress of the browser or network.
+
+Since 334eccf, production Rust fell from 7,088 to 7,072 lines. Tracked
+files grew from 34,579 to 34,645 lines, including tests and evidence.
