@@ -207,6 +207,23 @@ mod tests {
     }
 
     #[test]
+    fn positional_arrays_matching_file_fields_win_before_directory_fallback() {
+        let positional = r#"["sha","aGk="]"#;
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(positional),
+            Ok(ContentsPayload::File(file)) if file.sha == "sha" && file.content.as_deref() == Some("aGk=")
+        );
+        assert_matches!(
+            serde_json::from_str::<ContentsResponse>(positional),
+            Ok(file) if file.sha == "sha"
+        );
+        assert_matches!(
+            serde_json::from_str::<BlobResponse>(r#"["aGk="]"#),
+            Ok(blob) if blob.content == "aGk="
+        );
+    }
+
+    #[test]
     fn a_file_object_reads_as_a_file_with_or_without_content() {
         for body in [r#"{"sha":"abc","content":"aGk="}"#, r#"{"sha":"abc"}"#] {
             assert_matches!(

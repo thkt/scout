@@ -802,7 +802,8 @@ comparison above also exercises the actual stderr path for parse failures.
 | File with sha and absent, null or empty content | Contents or README, followed by one blob lookup |
 | File with sha and nonempty content | Contents or README, use the inline content |
 | Object containing only string content | Blob endpoint |
-| Directory array | Contents endpoint, produces the directory diagnostic |
+| Array of listing objects | Contents endpoint, produces the directory diagnostic |
+| Positional array containing sha and string content | Contents and README accept a file |
 
 The blob fallback reads its stricter type at the only request site.
 `cargo test blob_and_contents_have_different_required_fields` gives both
@@ -812,3 +813,8 @@ allocation to the error. Other shapes use the first 200 characters of the
 original body. `cargo test error_message_is_the_json_message_field_or_the_plain_body`
 covers multibyte boundaries, duplicate keys and non-object responses.
 These are contracts for received bytes; endpoint availability is external.
+
+An array alone does not establish a directory. Serde also accepts positional
+struct fields. The untagged contents decoder tries the file first, so
+`["sha","aGk="]` is a file. The blob decoder accepts `["aGk="]`. Reproduce
+with `cargo test positional_arrays_matching_file_fields`.
