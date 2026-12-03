@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt;
 use std::iter::repeat_n;
 use std::ops::Range;
 
@@ -86,9 +87,9 @@ pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> S
     "`".repeat(longest.max(2) + 1)
 }
 
-pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl std::fmt::Display + 'a {
+pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl fmt::Display + 'a {
     let fence = fence_delimiter([content]);
-    std::fmt::from_fn(move |f| write!(f, "{fence}{language}\n{content}\n{fence}"))
+    fmt::from_fn(move |f| write!(f, "{fence}{language}\n{content}\n{fence}"))
 }
 
 type LocatedFence = (usize, char, usize);
