@@ -212,3 +212,22 @@ theorem tree_fence (entries : List (List Bool × Nat)) :
     simp [rows, split_at_separator, padding, ih]
 
 end Scout.Markdown.TreeFence
+
+namespace Scout.LinkScheme
+
+-- Deleting controls or spaces anywhere in a destination cannot move another
+-- character across the first colon. The application also retains that colon.
+theorem filter_scheme_prefix (keep : Char → Bool) (colon : keep ':' = true)
+    (url : List Char) :
+    (url.filter keep).takeWhile (· != ':') =
+      (url.takeWhile (· != ':')).filter keep := by
+  induction url with
+  | nil => rfl
+  | cons c cs ih =>
+    by_cases eq : c = ':'
+    · subst c
+      simp [colon]
+    · have different : (c != ':') = true := by simp [eq]
+      cases kept : keep c <;> simp [kept, different, ih]
+
+end Scout.LinkScheme

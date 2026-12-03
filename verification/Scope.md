@@ -1684,7 +1684,9 @@ still use their original attribute value for Markdown escaping. The Rust
 test inserts each byte 0–32 and 127 at every scalar boundary of 13
 representative destinations. It includes Unicode, relative references,
 mixed-case HTTP(S) and valid punctuation. The converter fixtures also cover
-entity decoding, inert rendering and title placement.
+entity decoding, inert rendering and title placement. The Lean theorem
+`LinkScheme.filter_scheme_prefix` proves for arbitrary character lists and
+any filter retaining the colon that prefix selection commutes with filtering.
 
 ### Slack message ownership during mention substitution
 
@@ -1749,3 +1751,5 @@ Unicode classification and UTF-8 byte offsets. Rust regressions cover
 malformed tags, mixed case and the two suppression modes. An additional
 comparison against `5be19ec` agreed for both decisions on 128,840 inputs
 near the two thresholds. Neither heuristic models HTML parsing by a browser.
+
+At this checkpoint production Rust is 7,025 lines and the tracked total is 35768 lines.
