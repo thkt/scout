@@ -327,3 +327,20 @@ paths and query strings for an omitted ref followed by an explicit ref
 containing a hash. The model excludes HTTP retries, timeouts and remote
 branch changes. Candidate lookup errors still return the primary file 404.
 This step leaves 7,303 production Rust lines and 32,618 tracked lines.
+
+### Article extraction
+
+| Input | Article body | Title, author and date | Raw fallback flag |
+| --- | --- | --- | --- |
+| Raw requested | Original HTML | Renderer reads the document title | Clear |
+| Readability succeeds | Extracted HTML | Readability fields, omitting an empty title | Clear |
+| Readability fails | Original HTML | Renderer reads the document title | Set |
+
+One entry point now owns this choice. The [extractor tests](../src/fetch/extractor.rs)
+check raw requests, constructor failures and parse failures. A differential run
+against add39d3 compared all 384 combinations of four heads, eight bodies,
+three suffixes, absolute or relative URL, and raw mode on or off. The article
+fields, thinness flag and Markdown matched byte for byte. [Render.lean](Render.lean)
+covers the downstream dispatch given the extraction result. The dependency's
+article-selection algorithm is outside that proof.
+This step leaves 7,296 production Rust lines and 32,626 tracked lines.

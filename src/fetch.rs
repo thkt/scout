@@ -33,7 +33,7 @@ use cdp::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
 use download::{DownloadedPage, PageFormat, download, download_image};
-use extractor::{extract_article, extract_raw};
+use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
 use rendering_heuristics::{is_js_dependent, is_thin_extract};
@@ -253,13 +253,7 @@ impl Fetcher {
                 decode_uncertain,
             ));
         }
-        let extract = |html: &str| {
-            if opts.raw {
-                extract_raw(html)
-            } else {
-                extract_article(html, final_url.as_str())
-            }
-        };
+        let extract = |html: &str| extract_article(html, final_url.as_str(), opts.raw);
         let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
             None
