@@ -15,6 +15,8 @@ scout repo-read thkt/scout Cargo.toml --lines 1-20
 
 macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --path .` を実行します。Chrome または Chromium で JavaScript をレンダリングするには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
 
+JavaScript の描画には既定で Chrome または Chromium を使います。[Lightpanda](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) を使う場合は、実行ファイルのパスを指定して `SCOUT_LIGHTPANDA=/path/to/lightpanda scout fetch --js URL` を実行してください。
+
 ## コマンド
 
 | コマンド | 用途 | 実行例 |

@@ -135,3 +135,23 @@ fn fetch(
     };
     Some((markdown, stderr))
 }
+
+#[cfg(feature = "js-rendering")]
+#[test]
+fn forced_js_reports_the_missing_selected_lightpanda_executable() {
+    let Some((proxy, _, handle)) = common::spawn_mock_proxy_raw_response(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let output = common::scout_with_clean_env()
+        .env("HTTP_PROXY", proxy)
+        .env("SCOUT_LIGHTPANDA", dir.path().join("missing"))
+        .args(["fetch", "--js", "http://scout-audit.example/article"])
+        .output()
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(output.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SCOUT_LIGHTPANDA"));
+}

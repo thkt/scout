@@ -19,7 +19,7 @@ async fn first_browser_url_in_stderr_wins_even_after_unrelated_lines() {
 
 #[tokio::test]
 async fn eof_without_a_browser_url_and_a_failed_stderr_read_are_distinct_errors() {
-    let eof = "chromium exited before announcing DevTools URL";
+    let eof = "browser exited before announcing DevTools URL";
     let cases: &[(&[u8], &str)] = &[
         (b"chromium crashed before opening port\n", eof),
         (
@@ -60,5 +60,21 @@ async fn rightmost_announcement_and_first_terminal_line_determine_the_result() {
                     .contains("exited before announcing")
             ),
         }
+    }
+}
+
+#[tokio::test]
+async fn lightpanda_uses_the_announced_loopback_port_for_the_root_socket() {
+    let log = |address: &str| {
+        format!(
+            r#"$time=1 $scope=note $level=note $msg="server running" address={address} max_connections=100"#
+        )
+    };
+    for invalid in ["192.0.2.1:4321", "127.0.0.1:0", "127.0.0.1:broken"] {
+        let lines = format!("{}\n{}\n", log(invalid), log("127.0.0.1:54321"));
+        assert_eq!(
+            parse_ws_url_from_lines(lines.as_bytes()).await.unwrap(),
+            "ws://127.0.0.1:54321/"
+        );
     }
 }

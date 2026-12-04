@@ -21,7 +21,7 @@ async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
         let completed = Cell::new(false);
         let command = async {
             let (mut process, _reader) =
-                spawn_chromium_pgroup(&browser.binary, 0).expect("fake launch");
+                spawn_browser_pgroup(Browser::Chromium(&browser.binary), 0).expect("fake launch");
             rx.wait_for(|&cancelled| cancelled)
                 .await
                 .expect("cancel notification");
@@ -56,7 +56,12 @@ async fn devtools_url_timeout_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::new(false);
     let (cancel, _rx) = watch::channel(false);
     let url = ValidatedUrl::for_test("https://example.com");
-    let fetch = fetch_with_cdp_with(&url, &browser.binary, Arc::new(TokioDnsResolver), &cancel);
+    let fetch = fetch_with_cdp_with(
+        &url,
+        Browser::Chromium(&browser.binary),
+        Arc::new(TokioDnsResolver),
+        &cancel,
+    );
     tokio::pin!(fetch);
     tokio::select! {
         result = &mut fetch => panic!("browser must wait for DevTools: {result:?}"),
@@ -81,7 +86,7 @@ async fn stderr_eof_without_a_devtools_url_leaves_no_browser_group_or_profile() 
     let (cancel, _rx) = watch::channel(false);
     let error = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
-        &browser.binary,
+        Browser::Chromium(&browser.binary),
         Arc::new(TokioDnsResolver),
         &cancel,
     )
@@ -97,7 +102,7 @@ async fn nonexistent_browser_path_fails_at_chromium_spawn() {
     let bogus = Path::new("/nonexistent/scout-test-no-such-chromium");
     let err = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
-        bogus,
+        Browser::Chromium(bogus),
         Arc::new(TokioDnsResolver),
         &cancel,
     )
@@ -139,7 +144,7 @@ exec '{browser}' "$@"
     let (cancel, _) = watch::channel(false);
     let html = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
-        &wrapper,
+        Browser::Chromium(&wrapper),
         Arc::new(TokioDnsResolver),
         &cancel,
     )
@@ -165,7 +170,7 @@ async fn unconnectable_devtools_endpoint_leaves_no_browser_group_or_profile() {
     let (cancel, _rx) = watch::channel(false);
     let error = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
-        &browser.binary,
+        Browser::Chromium(&browser.binary),
         Arc::new(TokioDnsResolver),
         &cancel,
     )

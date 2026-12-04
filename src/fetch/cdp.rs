@@ -13,6 +13,9 @@ use super::FetchError;
 pub(super) enum BrowserError {
     #[error("Chrome/Chromium not found. Install Chrome or set PATH to include chromium")]
     NotFound,
+    #[cfg(feature = "js-rendering")]
+    #[error("cannot open SCOUT_LIGHTPANDA executable: {0}")]
+    LightpandaUnavailable(String),
     #[error("browser failed: {0}")]
     ProcessFailed(String),
     #[error("browser rendering did not finish")]
@@ -25,6 +28,8 @@ pub(super) enum BrowserError {
 impl From<BrowserError> for FetchError {
     fn from(e: BrowserError) -> Self {
         match e {
+            #[cfg(feature = "js-rendering")]
+            BrowserError::LightpandaUnavailable(_) => Self::BrowserNotFound(e.to_string()),
             BrowserError::NotFound => Self::BrowserNotFound(e.to_string()),
             BrowserError::ProcessFailed(msg) => Self::BrowserFailed(msg),
             BrowserError::TimedOut | BrowserError::Cancelled => Self::Timeout(e.to_string()),
