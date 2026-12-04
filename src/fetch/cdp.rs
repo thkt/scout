@@ -1,3 +1,4 @@
+#[cfg(feature = "js-rendering")]
 mod binary;
 #[cfg(feature = "js-rendering")]
 mod connection;
@@ -11,7 +12,9 @@ use super::FetchError;
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BrowserError {
-    #[error("Chrome/Chromium not found. Install Chrome or set PATH to include chromium")]
+    #[error(
+        "Lightpanda not found. Install lightpanda from https://github.com/lightpanda-io/browser/releases and add it to PATH"
+    )]
     NotFound,
     #[cfg(feature = "js-rendering")]
     #[error("cannot open SCOUT_LIGHTPANDA executable: {0}")]
@@ -45,7 +48,7 @@ mod diagnostic_tests {
 
     #[test]
     fn fallback_warning_and_forced_render_have_distinct_diagnostics() {
-        let install = "Chrome/Chromium not found. Install Chrome or set PATH to include chromium";
+        let install = "Lightpanda not found. Install lightpanda from https://github.com/lightpanda-io/browser/releases and add it to PATH";
         for (inner, warning, debug, forced, code, hint) in [
             (
                 BrowserError::NotFound,

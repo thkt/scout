@@ -13,7 +13,7 @@ type Peer = WebSocketStream<TcpStream>;
 async fn announcement_deadline_ends_before_the_websocket_handshake() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let announcement = format!(
-        "listening on ws://{}/devtools/browser/test\n",
+        "test $scope=note $level=note $msg=\"server running\" address={}\n",
         listener.local_addr().unwrap()
     );
     let connect = Connection::from_announcement(
@@ -38,7 +38,7 @@ async fn pair() -> (Connection, Peer) {
 async fn pair_with(resolver: Arc<dyn DnsResolver>) -> (Connection, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let announcement = format!(
-        "DevTools listening on ws://{}/devtools/browser/test\n",
+        "test $scope=note $level=note $msg=\"server running\" address={}\n",
         listener.local_addr().unwrap()
     );
     let client = Connection::from_announcement(announcement.as_bytes(), resolver);
@@ -353,7 +353,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
 }
 
 #[tokio::test]
-async fn ordinary_command_rejects_frames_ignored_during_close() {
+async fn ordinary_command_rejects_invalid_frames() {
     for (frame, error) in [
         (Message::Text("not json".into()), "CDP invalid message:"),
         (
@@ -372,88 +372,6 @@ async fn ordinary_command_rejects_frames_ignored_during_close() {
         let (result, ()) = tokio::join!(command, server);
         assert!(result.unwrap_err().to_string().contains(error));
     }
-}
-
-#[tokio::test]
-async fn close_returns_on_its_reply_and_answers_no_paused_request() {
-    let (mut client, mut peer) = pair().await;
-    client.session = Some("page".into());
-    client.interceptions.insert(u64::MAX);
-    client.checks.push(Box::pin(async {
-        CheckedRequest {
-            request_id: "pending".into(),
-            blocked_url: None,
-        }
-    }));
-    let close = client.close();
-    let server = async {
-        let request = receive(&mut peer, "Browser.close").await;
-        assert!(!request.as_object().unwrap().contains_key("sessionId"));
-        send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "late", "request": {"url": "https://example.com"}}})).await;
-        peer.send(Message::Text("not json".into())).await.unwrap();
-        peer.send(Message::Binary(vec![0].into())).await.unwrap();
-        peer.send(Message::Ping(vec![1].into())).await.unwrap();
-        send(&mut peer, json!({"sessionId": "page", "id": request["id"], "error": {"message": "not the close reply"}})).await;
-        reply(&mut peer, &request, json!({})).await;
-        let mut commands = Vec::new();
-        while let Ok(Some(Ok(frame))) = timeout(Duration::from_millis(200), peer.next()).await {
-            if frame.is_text() {
-                commands.push(frame);
-            }
-        }
-        commands
-    };
-    let (result, commands) = timeout(Duration::from_secs(5), async {
-        tokio::join!(close, server)
-    })
-    .await
-    .expect("close must return once its reply arrives");
-    result.expect("a browser that acknowledged the close has closed");
-    assert!(
-        commands.is_empty(),
-        "close must send no command after Browser.close, got: {commands:?}"
-    );
-}
-
-#[tokio::test]
-async fn close_error_reply_surfaces_as_an_error_naming_browser_close() {
-    let (mut client, mut peer) = pair().await;
-    let close = client.close();
-    let server = async {
-        let request = receive(&mut peer, "Browser.close").await;
-        send(
-            &mut peer,
-            json!({"id": request["id"], "error": {"code": -32000, "message": "refused"}}),
-        )
-        .await;
-    };
-    let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(close, server)
-    })
-    .await
-    .unwrap();
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("CDP Browser.close")
-    );
-}
-
-#[tokio::test]
-async fn close_treats_a_dropped_connection_as_closed() {
-    let (mut client, mut peer) = pair().await;
-    let close = client.close();
-    let server = async {
-        receive(&mut peer, "Browser.close").await;
-        drop(peer);
-    };
-    let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(close, server)
-    })
-    .await
-    .unwrap();
-    result.expect("the browser going away is what close asked for");
 }
 
 #[tokio::test]

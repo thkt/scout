@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{env, fs};
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -18,63 +17,30 @@ use tokio::time::{sleep, timeout};
 use tracing::warn;
 
 use super::{BrowserError, binary, connection, proxy};
-use crate::fetch::BROWSER_CLOSE_TIMEOUT;
 use crate::fetch::ssrf::{self, ValidatedUrl};
 
-#[derive(Clone, Copy)]
-enum Browser<'a> {
-    Chromium(&'a Path),
-    Lightpanda(&'a Path),
-}
-
-fn browser_command(browser: Browser<'_>, profile: &Path, proxy_port: u16) -> TokioCommand {
+fn browser_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCommand {
     use std::process::Stdio;
-    let mut cmd = match browser {
-        Browser::Lightpanda(path) => {
-            let mut cmd = TokioCommand::new(path);
-            cmd.env_clear()
-                .env("HOME", profile)
-                .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
-                .args([
-                    "serve",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    "0",
-                    "--log-format",
-                    "logfmt",
-                    "--block-private-networks",
-                    "--block-cidrs",
-                    "-127.0.0.1/32",
-                    "--block-urls",
-                    "file:*",
-                    "--http-proxy",
-                ])
-                .arg(format!("socks5h://127.0.0.1:{proxy_port}"));
-            cmd
-        }
-        Browser::Chromium(browser) => {
-            let mut cmd = TokioCommand::new(browser);
-            cmd.arg("--remote-debugging-port=0")
-                .arg(format!("--user-data-dir={}", profile.display()))
-                .args([
-                    "--headless=new",
-                    "--use-mock-keychain",
-                    "--disable-webrtc",
-                    "--disable-background-networking",
-                    "--disable-features=DnsOverHttps",
-                    "--disable-domain-reliability",
-                    "--no-pings",
-                    "--disable-extensions",
-                    "--no-first-run",
-                    "--disable-default-apps",
-                ])
-                .arg(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"))
-                // source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
-                .args(["--proxy-bypass-list=<-loopback>", "--disable-quic"]);
-            cmd
-        }
-    };
+    let mut cmd = TokioCommand::new(browser);
+    cmd.env_clear()
+        .env("HOME", profile)
+        .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
+        .args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--log-format",
+            "logfmt",
+            "--block-private-networks",
+            "--block-cidrs",
+            "-127.0.0.1/32",
+            "--block-urls",
+            "file:*",
+            "--http-proxy",
+        ])
+        .arg(format!("socks5h://127.0.0.1:{proxy_port}"));
     cmd.stdout(Stdio::null())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -149,20 +115,16 @@ impl Drop for BrowserProcess {
 }
 
 fn spawn_browser_pgroup(
-    browser: Browser<'_>,
+    browser: &Path,
     proxy_port: u16,
 ) -> Result<(BrowserProcess, BufReader<ChildStderr>), BrowserError> {
     let user_data_dir = Builder::new()
         .prefix("scout-browser-")
         .tempdir()
         .map_err(|e| BrowserError::ProcessFailed(format!("create browser profile dir: {e}")))?;
-    let name = match browser {
-        Browser::Chromium(_) => "chromium",
-        Browser::Lightpanda(_) => "lightpanda",
-    };
     let child = browser_command(browser, user_data_dir.path(), proxy_port)
         .spawn()
-        .map_err(|e| BrowserError::ProcessFailed(format!("spawn {name}: {e}")))?;
+        .map_err(|e| BrowserError::ProcessFailed(format!("spawn lightpanda: {e}")))?;
     let pid = child
         .id()
         .ok_or_else(|| BrowserError::ProcessFailed("browser pid unavailable".into()))?;
@@ -206,12 +168,6 @@ where
         {
             return Ok(format!("ws://{addr}/"));
         }
-        if let Some((_, ws)) = line.rsplit_once("listening on ")
-            && ws.starts_with("ws")
-            && ws.contains("devtools/browser")
-        {
-            return Ok(ws.trim().to_owned());
-        }
     }
     Err(BrowserError::ProcessFailed(
         "browser exited before announcing DevTools URL".into(),
@@ -225,21 +181,13 @@ pub(in crate::fetch) async fn fetch_with_cdp(
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
 ) -> Result<String, BrowserError> {
-    let path;
-    let browser = if let Some(value) = env::var_os("SCOUT_LIGHTPANDA") {
-        path = fs::canonicalize(&value)
-            .map_err(|e| BrowserError::LightpandaUnavailable(e.to_string()))?;
-        Browser::Lightpanda(&path)
-    } else {
-        path = binary::resolve_browser_binary()?;
-        Browser::Chromium(&path)
-    };
-    fetch_with_cdp_with(url, browser, resolver, cancel).await
+    let browser = binary::resolve_browser_binary()?;
+    fetch_with_cdp_with(url, &browser, resolver, cancel).await
 }
 
 async fn fetch_with_cdp_with(
     url: &ValidatedUrl,
-    browser: Browser<'_>,
+    browser: &Path,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
 ) -> Result<String, BrowserError> {
@@ -258,28 +206,13 @@ async fn fetch_with_cdp_with(
         Err(error) => Err(error),
         Ok(mut connection) => {
             rx = cancel.subscribe();
-            let result = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
                 r = timeout(CDP_TIMEOUT, connection.navigate(url)) => {
                     r.unwrap_or(Err(BrowserError::TimedOut))
                 }
-            };
-
-            if matches!(browser, Browser::Chromium(_)) {
-                match timeout(BROWSER_CLOSE_TIMEOUT, connection.close()).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => {
-                        warn!(target: "scout::fetch::cdp", error = ?e, "CDP browser.close() returned error")
-                    }
-                    Err(_) => warn!(
-                        target: "scout::fetch::cdp",
-                        timeout_secs = BROWSER_CLOSE_TIMEOUT.as_secs(),
-                        "CDP browser.close() exceeded timeout; falling back to process group cleanup"
-                    ),
-                }
             }
-            result
         }
     };
     process.reap().await;

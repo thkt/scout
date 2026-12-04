@@ -292,7 +292,7 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
     );
 }
 
-// why-not: with js-rendering this test launches chromium, whose profile directory interferes with the concurrent CDP cleanup test
+// why-not: with js-rendering this test launches Lightpanda, whose profile directory interferes with the concurrent CDP cleanup test
 #[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
 #[tracing_test::traced_test]

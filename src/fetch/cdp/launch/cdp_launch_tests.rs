@@ -10,8 +10,7 @@ use tokio::time::pause;
 #[tokio::test]
 async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendants() {
     let browser = FakeBrowser::new(false);
-    let (mut process, _reader) =
-        spawn_browser_pgroup(Browser::Chromium(&browser.binary), 0).expect("fake launch");
+    let (mut process, _reader) = spawn_browser_pgroup(&browser.binary, 0).expect("fake launch");
     browser.wait_ready();
     pause();
     {
@@ -21,43 +20,6 @@ async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendant
     }
     drop(process);
     browser.assert_clean();
-}
-
-#[test]
-fn launch_arguments_keep_hardening_flag_order_and_carry_the_proxy_port() {
-    for port in [0, 54321] {
-        let cmd = browser_command(
-            Browser::Chromium(Path::new("chromium")),
-            Path::new("/tmp/profile"),
-            port,
-        );
-        let args: Vec<_> = cmd
-            .as_std()
-            .get_args()
-            .map(|arg| arg.to_str().unwrap())
-            .collect();
-        let server = format!("--proxy-server=socks5://127.0.0.1:{port}");
-        assert_eq!(
-            args,
-            [
-                "--remote-debugging-port=0",
-                "--user-data-dir=/tmp/profile",
-                "--headless=new",
-                "--use-mock-keychain",
-                "--disable-webrtc",
-                "--disable-background-networking",
-                "--disable-features=DnsOverHttps",
-                "--disable-domain-reliability",
-                "--no-pings",
-                "--disable-extensions",
-                "--no-first-run",
-                "--disable-default-apps",
-                server.as_str(),
-                "--proxy-bypass-list=<-loopback>",
-                "--disable-quic",
-            ]
-        );
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -138,7 +100,7 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
 #[test]
 fn lightpanda_delegates_dns_to_scout_and_has_an_isolated_home() {
     let cmd = browser_command(
-        Browser::Lightpanda(Path::new("/bin/lightpanda")),
+        Path::new("/bin/lightpanda"),
         Path::new("/tmp/profile"),
         45123,
     );

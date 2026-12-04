@@ -13,9 +13,9 @@ brew install thkt/tap/scout
 scout repo-read thkt/scout Cargo.toml --lines 1-20
 ```
 
-Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Chrome or Chromium. Prebuilt binaries include this feature.
+Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Lightpanda. Prebuilt binaries include this feature.
 
-Set `SCOUT_LIGHTPANDA` to the path of a [Lightpanda](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) executable to use it for JavaScript rendering. For example, run `SCOUT_LIGHTPANDA=/path/to/lightpanda scout fetch --js URL`. The default renderer is Chrome or Chromium.
+Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
 
 ## Commands
 

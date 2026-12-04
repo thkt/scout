@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
-use tempfile::tempdir;
+use tempfile::{tempdir, tempdir_in};
 
 #[test]
 fn cleanup_never_signals_an_invalid_group_record_and_reports_every_os_failure() {
@@ -36,7 +36,7 @@ fn cleanup_never_signals_an_invalid_group_record_and_reports_every_os_failure() 
     }
     fs::write(browser.path().join("group"), "42").unwrap();
     fs::write(browser.path().join("descendant"), "43").unwrap();
-    let safe_owned_profile = tempdir().unwrap();
+    let safe_owned_profile = tempdir_in(browser.path()).unwrap();
     fs::write(
         browser.path().join("profile"),
         safe_owned_profile.path().to_str().unwrap(),
@@ -56,7 +56,7 @@ fn cleanup_never_signals_an_invalid_group_record_and_reports_every_os_failure() 
             Err("owned fixture group survived backstop SIGKILL".into())
         },
         |path| {
-            assert_eq!(path, safe_owned_profile.path());
+            assert_eq!(path, fs::canonicalize(safe_owned_profile.path()).unwrap());
             operations.borrow_mut().push("remove");
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -83,13 +83,33 @@ fn cleanup_never_signals_an_invalid_group_record_and_reports_every_os_failure() 
 }
 
 #[test]
+fn cleanup_skips_profiles_outside_its_owned_directory() {
+    let browser = FakeBrowser::new(false);
+    let unrelated = tempdir().unwrap();
+    fs::write(
+        browser.path().join("profile"),
+        unrelated.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        browser
+            .cleanup_with(
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+                |_| panic!("unowned profile")
+            )
+            .is_empty()
+    );
+}
+
+#[test]
 fn fixture_dropped_during_a_panic_stops_its_group_removes_its_profile_and_keeps_the_panic() {
     let browser = FakeBrowser::new(false);
-    let profile = tempdir().unwrap();
+    let profile = tempdir_in(browser.path()).unwrap();
     let profile_path = profile.path().to_path_buf();
     let mut parent = OwnedScout(
         Command::new(&browser.binary)
-            .arg(format!("--user-data-dir={}", profile_path.display()))
+            .env("HOME", &profile_path)
             .stderr(Stdio::null())
             .process_group(0)
             .spawn()
