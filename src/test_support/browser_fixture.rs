@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, getpgid, kill_process_group};
 use tempfile::{TempDir, tempdir};
 
 const PID_WHOSE_GROUP_KILL_SIGNALS_EVERY_USER_PROCESS: i32 = 1;
@@ -75,13 +75,9 @@ touch "$record/ready"
         assert!(self.profile().is_dir(), "launch must create its profile");
         assert_pid_running_with(descendant, query_pid);
         for pid in [group, descendant] {
-            let output = Command::new("ps")
-                .args(["-o", "pgid=", "-p", &pid.to_string()])
-                .output()
-                .expect("recorded process group");
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout).trim(),
-                group.to_string(),
+                getpgid(Some(pid)).expect("recorded process group"),
+                group,
                 "fixture must run in its owned browser group"
             );
         }
@@ -100,8 +96,7 @@ touch "$record/ready"
         let group = self.pid("group");
         let descendant = self.pid("descendant");
         assert!(
-            wait_until(Duration::from_secs(3), || !pid_running(group)
-                && !pid_running(descendant)),
+            wait_stopped(group, Some(descendant)),
             "owned browser or descendant survived cleanup"
         );
         assert!(
@@ -158,9 +153,7 @@ impl Drop for FakeBrowser {
         let failures = self.cleanup_with(
             |group| kill_process_group(group, Signal::KILL),
             |group, descendant| {
-                if wait_until(Duration::from_secs(3), || {
-                    !pid_running(group) && !descendant.is_some_and(pid_running)
-                }) {
+                if wait_stopped(group, descendant) {
                     Ok(())
                 } else {
                     Err("owned fixture group survived backstop SIGKILL".to_owned())
@@ -172,6 +165,12 @@ impl Drop for FakeBrowser {
             cleanup_failed(&failures.join("; "));
         }
     }
+}
+
+fn wait_stopped(group: Pid, descendant: Option<Pid>) -> bool {
+    wait_until(Duration::from_secs(3), || {
+        !pid_running(group) && !descendant.is_some_and(pid_running)
+    })
 }
 
 pub(crate) fn wait_until(budget: Duration, mut complete: impl FnMut() -> bool) -> bool {
