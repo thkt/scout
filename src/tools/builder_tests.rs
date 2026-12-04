@@ -9,8 +9,8 @@ use crate::redacted::Redacted;
 use crate::search::Lang;
 use crate::secret_source::SecretFuture;
 use crate::test_support::{
-    expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get, spawn_forward_proxy,
-    try_spawn_mock_server,
+    expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get, recorded_requests,
+    spawn_forward_proxy, try_spawn_mock_server,
 };
 use std::collections::VecDeque;
 use std::ptr;
@@ -180,7 +180,7 @@ async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<
         .await;
     let github = scout.github.take().unwrap().at_base_url(&server.uri());
     let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
-    let requests = server.received_requests().await.unwrap();
+    let requests = recorded_requests(server).await;
     assert_eq!(requests.len(), 1);
     requests[0]
         .headers
@@ -361,10 +361,10 @@ async fn search_mock_endpoints_are_independent_of_their_credentials() {
                 scout.brave().await.unwrap_err().classify().kind,
                 ErrorCode::UsageError
             );
-            assert!(brave.received_requests().await.unwrap().is_empty());
+            assert!(recorded_requests(&brave).await.is_empty());
         }
     }
-    assert!(parallel.received_requests().await.unwrap().is_empty());
+    assert!(recorded_requests(&parallel).await.is_empty());
 }
 
 #[tokio::test]

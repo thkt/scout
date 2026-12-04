@@ -1,8 +1,8 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip,
-    mount_get, mount_users_info_resolving, spawn_mid_stream_drop_server, test_client,
-    test_client_builder,
+    expect_get, expect_retry, get_route, join_server_thread, json_ok, log_event,
+    mock_server_or_skip, mount_get, mount_users_info_resolving, recorded_requests,
+    spawn_mid_stream_drop_server, test_client, test_client_builder,
 };
 use std::assert_matches;
 use std::time::Duration;
@@ -109,7 +109,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
             SlackError::RateLimited { retry_after } if retry_after == expected_delay
         );
         assert_eq!(
-            server.received_requests().await.unwrap().len(),
+            recorded_requests(&server).await.len(),
             attempts,
             "{status} {hint:?}"
         );
@@ -157,7 +157,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
             SlackError::Decode(_) => assert_eq!(expected_kind, ErrorCode::Internal),
             other => panic!("unexpected {status} error: {other:?}"),
         }
-        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+        assert_eq!(recorded_requests(&server).await.len(), attempts);
     }
 }
 
@@ -211,15 +211,7 @@ async fn missing_names_warn_and_fall_back_to_the_requested_id() {
             client.resolve_name(lookup, id).await,
             (id.to_owned(), false)
         );
-        logs_assert(|lines| {
-            assert!(
-                lines
-                    .iter()
-                    .any(|line| line.contains("WARN") && line.contains(warning)),
-                "{lines:?}"
-            );
-            Ok(())
-        });
+        logs_assert(log_event(["WARN", warning]));
     }
 }
 
@@ -415,7 +407,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let outcome = fetch_permalink(&server, &url)
         .await
         .expect("thread spanning two pages resolves");
-    let requests = server.received_requests().await.unwrap();
+    let requests = recorded_requests(&server).await;
     let mut looked_up: Vec<_> = requests
         .iter()
         .filter(|r| r.url.path() == "/users.info")
@@ -726,10 +718,7 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
         ErrorCode::Unknown,
         "a redirect loop is neither timeout nor transient"
     );
-    let requests = server
-        .received_requests()
-        .await
-        .expect("request recording is on by default");
+    let requests = recorded_requests(&server).await;
     assert_eq!(
         requests.len(),
         2,

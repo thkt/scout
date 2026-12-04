@@ -138,12 +138,9 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         expect_get(&server, endpoint, 1, response).await;
     }
     expect_get(&server, "/not-requested", 0, ResponseTemplate::new(200)).await;
-    let scout = ScoutBuilder {
-        brave_endpoint: Some(format!("{}/search", server.uri())),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .with_page_client(https_fixture_client(&server, &["articles.example"]).await)
-    .build();
+    let scout = ScoutBuilder::with_brave_endpoint(format!("{}/search", server.uri()))
+        .with_page_client(https_fixture_client(&server, &["articles.example"]).await)
+        .build();
     let result = scout
         .run(cli_command([
             "research",
@@ -253,9 +250,8 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
     expect_get(&server, "/", 1, json_ok(json!({"web":{"results":sources}}))).await;
     let (started, mut lookups) = mpsc::unbounded_channel();
     let scout = ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
         dns: Some(Arc::new(PageLookups(started))),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+        ..ScoutBuilder::with_brave_endpoint(server.uri())
     }
     .build();
     let research = scout.run(cli_command(["research", "capacity", "--depth", "6"]));

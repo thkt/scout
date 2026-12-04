@@ -245,7 +245,7 @@ async fn fetch_readme(
 mod tests {
     use super::*;
     use crate::test_support::json_ok;
-    use crate::test_support::{expect_get, get_route};
+    use crate::test_support::{expect_get, get_route, recorded_requests};
     use crate::test_support::{mock_server_or_skip, try_spawn_mock_server};
     use crate::tools::ScoutBuilder;
     use crate::tools::test_helpers::{cli_command, mount_repo_info, scout_with_github};
@@ -418,10 +418,7 @@ mod tests {
             .run(cli_command(["repo-overview", "owner/repo"]))
             .await
             .unwrap();
-        assert_eq!(
-            server.received_requests().await.unwrap().len(),
-            expected_requests
-        );
+        assert_eq!(recorded_requests(&server).await.len(), expected_requests);
         Some(output)
     }
 

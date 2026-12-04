@@ -1,9 +1,12 @@
-use crate::test_support::{expect_retry, get_route, json_ok, mock_server_or_skip, test_client};
+use crate::test_support::{
+    expect_get, expect_retry, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
+    recorded_requests, test_client,
+};
 use std::assert_matches;
 
 use super::*;
-use wiremock::matchers::{header, method, query_param};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::ResponseTemplate;
+use wiremock::matchers::{header, query_param};
 
 fn ok_body() -> serde_json::Value {
     serde_json::json!({
@@ -33,17 +36,15 @@ async fn search_sends_each_language_filter_with_the_key_and_logs_completion() {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].url, "https://example.com");
         if matches!(lang, Lang::Auto) {
-            for expected in [
-                "Brave search dispatching",
+            assert!(logs_contain("Brave search dispatching"));
+            logs_assert(log_event([
                 "Brave search complete",
                 "result_count=1",
                 "elapsed_ms",
-            ] {
-                assert!(logs_contain(expected), "missing log field: {expected}");
-            }
+            ]));
         }
     }
-    let requests = server.received_requests().await.unwrap();
+    let requests = recorded_requests(&server).await;
     let languages: Vec<_> = requests
         .iter()
         .map(|request| {
@@ -68,7 +69,7 @@ async fn search_retries_then_reads_the_successful_response() {
         server.reset().await;
         expect_retry(&server, || get_route("/"), response, json_ok(ok_body())).await;
         assert_eq!(client.search("foo", Lang::Auto).await.unwrap().len(), 1);
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(recorded_requests(&server).await.len(), 2);
     }
 }
 
@@ -93,10 +94,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
             (400, _) => response.set_body_string("bad query"),
             _ => response,
         };
-        Mock::given(method("GET"))
-            .respond_with(response)
-            .mount(&server)
-            .await;
+        mount_get(&server, "/", response).await;
         let err = client.search("foo", Lang::Auto).await.unwrap_err();
         let event = match (status, &err) {
             (429, BraveError::RateLimited { retry_after }) if *retry_after == delay => {
@@ -112,11 +110,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
             _ => panic!("unexpected {status} error: {err:?}"),
         };
         assert!(logs_contain(event), "{event}");
-        assert_eq!(
-            server.received_requests().await.unwrap().len(),
-            attempts,
-            "{status}"
-        );
+        assert_eq!(recorded_requests(&server).await.len(), attempts, "{status}");
     }
     assert!(logs_contain("delay_ms=1000"));
 }
@@ -125,11 +119,13 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
 async fn oversized_success_payload_is_rejected_after_one_request() {
     let server = mock_server_or_skip!("brave::http");
     let body = vec![b'x'; MAX_API_RESPONSE_BYTES + 1];
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
-        .expect(1)
-        .mount(&server)
-        .await;
+    expect_get(
+        &server,
+        "/",
+        1,
+        ResponseTemplate::new(200).set_body_bytes(body),
+    )
+    .await;
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foo", Lang::Auto).await;
@@ -144,10 +140,12 @@ async fn oversized_success_payload_is_rejected_after_one_request() {
 #[tokio::test]
 async fn malformed_json_returns_and_logs_the_parse_error() {
     let server = mock_server_or_skip!("brave::http");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("{\"web\":"))
-        .mount(&server)
-        .await;
+    mount_get(
+        &server,
+        "/",
+        ResponseTemplate::new(200).set_body_string("{\"web\":"),
+    )
+    .await;
 
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     let result = client.search("foobar", Lang::Auto).await;
@@ -162,19 +160,12 @@ async fn malformed_json_returns_and_logs_the_parse_error() {
         }
         other => panic!("expected ParseJson, got: {other:?}"),
     }
-    assert!(
-        logs_contain("Brave search response parse failed"),
-        "expected the parse-failure WARN event"
-    );
-    assert!(logs_contain("WARN"), "event level should be WARN");
-    assert!(
-        logs_contain("query_len=6"),
-        "event should carry query_len (length, not the raw query)"
-    );
-    assert!(
-        logs_contain("error="),
-        "event should carry the serde error field"
-    );
+    logs_assert(log_event([
+        "WARN",
+        "Brave search response parse failed",
+        "query_len=6",
+        "error=",
+    ]));
 }
 
 #[test]

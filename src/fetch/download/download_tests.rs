@@ -2,7 +2,9 @@ use std::assert_matches;
 use std::io::Write;
 use std::sync::Arc;
 
-use crate::test_support::{expect_get, mock_server_or_skip, mount_get, no_redirect_client};
+use crate::test_support::{
+    expect_get, log_event, mock_server_or_skip, mount_get, no_redirect_client,
+};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use wiremock::{MockServer, ResponseTemplate};
@@ -265,11 +267,12 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     let at_cap = |resolver| follow(&server, "/redir", resolver, ssrf::EgressMode::Direct, 0);
     let result = at_cap(public_resolver()).await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
-    assert!(logs_contain("redirect cap exceeded"));
-    assert!(logs_contain("redirect_chain_length"));
-    assert!(logs_contain("max_redirects"));
-    assert!(logs_contain("final_url"));
-    assert!(logs_contain("https://example.com/next?q=one#section"));
+    logs_assert(log_event([
+        "redirect cap exceeded",
+        "redirect_chain_length=1",
+        "max_redirects=0",
+        "final_url=https://example.com/next?q=one#section",
+    ]));
 
     let empty_dns = at_cap(ssrf::StaticDnsResolver(Vec::new())).await;
     assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))

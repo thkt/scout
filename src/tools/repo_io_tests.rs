@@ -1,5 +1,5 @@
 use super::test_helpers::*;
-use crate::test_support::{json_ok, mock_server_or_skip};
+use crate::test_support::{json_ok, mock_server_or_skip, recorded_requests};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -107,7 +107,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         .await
         .unwrap();
     assert_eq!(explicit.data()["ref"], "release#1");
-    let requests = server.received_requests().await.unwrap();
+    let requests = recorded_requests(&server).await;
     let routes: Vec<_> = requests
         .iter()
         .map(|r| &r.url[url::Position::BeforePath..])
@@ -160,5 +160,5 @@ async fn invalid_repo_options_fail_before_any_request() {
         assert_eq!(err.exit_code(), 65, "{err}");
         assert!(err.message().starts_with(expected), "{err}");
     }
-    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(recorded_requests(&server).await.is_empty());
 }

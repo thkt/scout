@@ -1,6 +1,6 @@
 use crate::test_support::{
     expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    try_spawn_mock_server,
+    recorded_requests, try_spawn_mock_server,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -38,12 +38,9 @@ async fn expect_search_results(server: &MockServer, query: &str, rows: impl serd
 }
 
 async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
-    ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .with_page_client(https_fixture_client(server, hosts).await)
-    .build()
+    ScoutBuilder::with_brave_endpoint(server.uri())
+        .with_page_client(https_fixture_client(server, hosts).await)
+        .build()
 }
 
 #[tokio::test]
@@ -374,7 +371,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
         assert!(markdown.contains("This article explains"));
     }
 
-    let requests = server.received_requests().await.unwrap();
+    let requests = recorded_requests(&server).await;
     let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
     assert_eq!(
         paths,
@@ -436,11 +433,7 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
         .mount(&server)
         .await;
 
-    let mut s = ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .build();
+    let mut s = ScoutBuilder::with_brave_endpoint(server.uri()).build();
     s.config.search_timeout = Duration::from_millis(200);
     let err = s
         .run(cli_command(["search", "rust"]))
@@ -538,9 +531,8 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
         sources.extend(extra.iter().map(|url| json!({"url":url,"title":"Other"})));
         expect_search_results(&server, "evals", &sources).await;
         let result = ScoutBuilder {
-            brave_endpoint: Some(server.uri()),
             dns: Some(Arc::new(StaticDnsResolver(Vec::new()))),
-            ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+            ..ScoutBuilder::with_brave_endpoint(server.uri())
         }
         .build()
         .run(cli_command(["search", "evals"]))

@@ -1,7 +1,7 @@
 use crate::classify::Classify;
 use crate::test_support::{
     expect_get, expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip,
-    mount_get, spawn_mid_stream_drop_server, test_client,
+    mount_get, recorded_requests, spawn_mid_stream_drop_server, test_client,
 };
 use std::assert_matches;
 use std::sync::atomic::Ordering;
@@ -117,7 +117,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             "{status} {headers:?}: {err:?}"
         );
         assert_eq!(
-            server.received_requests().await.unwrap().len(),
+            recorded_requests(&server).await.len(),
             attempts,
             "{headers:?}"
         );
@@ -155,7 +155,7 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
             }
             (_, err) => panic!("unexpected {status} error: {err:?}"),
         }
-        assert_eq!(server.received_requests().await.unwrap().len(), attempts);
+        assert_eq!(recorded_requests(&server).await.len(), attempts);
     }
 }
 
@@ -350,7 +350,7 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
             .unwrap_err();
         assert_eq!(stage, "get_repo");
         assert_eq!(error.classify().kind, ErrorCode::Internal);
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(recorded_requests(&server).await.len(), 1);
     }
 
     let metadata = r#"["o/r",null,"url","main",null,0,0,0,[],null]"#;
@@ -374,7 +374,7 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
             .await
             .unwrap();
         assert_eq!(resolved.as_str(), "main");
-        let requests = server.received_requests().await.unwrap();
+        let requests = recorded_requests(&server).await;
         let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
         let expected = ["/repos/o/r", "/repos/o/r/git/trees/main"];
         assert_eq!(paths, &expected[usize::from(explicit)..]);

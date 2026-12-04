@@ -1,6 +1,8 @@
 use super::test_helpers::*;
 use super::*;
-use crate::test_support::{expect_get, get_route, mock_server_or_skip, try_spawn_mock_server};
+use crate::test_support::{
+    expect_get, get_route, log_event, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
+};
 use std::time::Duration;
 use wiremock::matchers::{method, query_param};
 use wiremock::{Mock, ResponseTemplate};
@@ -70,8 +72,7 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     assert_eq!(err.exit_code(), 66);
     assert_eq!(err.message(), "Not found: REDME.md");
     assert!(err.candidates().is_empty());
-    assert!(logs_contain("command timed out"));
-    assert!(logs_contain("repo-read"));
+    logs_assert(log_event(["command timed out", "repo-read"]));
     server.verify().await;
 }
 
@@ -93,7 +94,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
         .await
         .unwrap_err();
     assert_eq!(err.exit_code(), 66);
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(recorded_requests(&server).await.len(), 1);
 }
 
 #[tokio::test]

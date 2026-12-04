@@ -1,5 +1,5 @@
 use crate::test_support::{
-    expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+    expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get, recorded_requests,
 };
 use std::iter;
 use std::sync::Arc;
@@ -75,8 +75,8 @@ impl Providers {
 
     async fn counts(&self) -> (usize, usize) {
         (
-            self.brave.received_requests().await.unwrap().len(),
-            self.parallel.received_requests().await.unwrap().len(),
+            recorded_requests(&self.brave).await.len(),
+            recorded_requests(&self.parallel).await.len(),
         )
     }
 }
@@ -179,19 +179,19 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 );
                 if name == "search" {
                     assert_eq!(output.markdown(), format!("{ARTICLE}\n{OUTSIDE_DEPTH}"));
-                    assert!(pages.received_requests().await.unwrap().is_empty());
+                    assert!(recorded_requests(&pages).await.is_empty());
                 } else {
                     assert_eq!(output.data()["fetched_pages"][0]["url"], ARTICLE);
                     assert!(output.markdown().contains("Primary source body"));
                     assert!(output.markdown().ends_with(&format!(
                         "## Sources\n\n- [Notes]({ARTICLE})\n- [{OUTSIDE_DEPTH}]({OUTSIDE_DEPTH})\n"
                     )));
-                    assert_eq!(pages.received_requests().await.unwrap().len(), 1);
+                    assert_eq!(recorded_requests(&pages).await.len(), 1);
                 }
 
                 if provider == "brave" {
                     assert_eq!(servers.counts().await, (1, 0));
-                    let req = &servers.brave.received_requests().await.unwrap()[0];
+                    let req = &recorded_requests(&servers.brave).await[0];
                     assert_eq!(req.headers["x-subscription-token"], BRAVE.1);
                     let mut pairs = req.url.query_pairs();
                     assert!(
@@ -211,7 +211,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                         servers.counts().await,
                         (0, if name == "search" { 2 } else { 1 })
                     );
-                    let req = &servers.parallel.received_requests().await.unwrap()[0];
+                    let req = &recorded_requests(&servers.parallel).await[0];
                     assert_eq!(req.headers["x-api-key"], PARALLEL.1);
                     let body: Value = serde_json::from_slice(&req.body).unwrap();
                     assert_eq!(body["mode"], "fast");
@@ -295,7 +295,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|source| source["url"].as_str().unwrap())
         .collect();
     assert_eq!(urls, expected);
-    let requests = servers.parallel.received_requests().await.unwrap();
+    let requests = recorded_requests(&servers.parallel).await;
     assert_eq!(requests.len(), 2);
     let refill: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(refill["mode"], "fast");
@@ -305,7 +305,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
     assert!(objective.contains("Prefer sources written in Japanese."));
     assert!(expected[..9].iter().all(|url| objective.contains(url)));
     pages.verify().await;
-    assert_eq!(pages.received_requests().await.unwrap().len(), 3);
+    assert_eq!(recorded_requests(&pages).await.len(), 3);
 }
 
 #[tokio::test]
@@ -573,7 +573,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
                 assert!(result.is_err());
             }
             server.verify().await;
-            assert!(other.received_requests().await.unwrap().is_empty());
+            assert!(recorded_requests(&other).await.is_empty());
         }
     }
 }
@@ -588,7 +588,7 @@ async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
         "AIエージェント 評価 eval ハーネス 設計",
     ] {
         scout.run(cli_command(["research", query])).await.unwrap();
-        let requests = servers.parallel.received_requests().await.unwrap();
+        let requests = recorded_requests(&servers.parallel).await;
         let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
         assert_eq!(body["search_queries"], json!([query]));
         assert_eq!(body["mode"], "fast");

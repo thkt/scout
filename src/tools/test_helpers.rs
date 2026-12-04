@@ -50,9 +50,8 @@ pub(super) fn scout_with_slack(endpoint: String) -> Scout {
 
 pub(super) fn scout_with_github(brave_uri: &str, github_uri: &str) -> Scout {
     ScoutBuilder {
-        brave_endpoint: Some(brave_uri.to_owned()),
         github_endpoint: Some(github_uri.to_owned()),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+        ..ScoutBuilder::with_brave_endpoint(brave_uri.to_owned())
     }
     .build()
 }
@@ -72,6 +71,13 @@ pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
 }
 
 impl ScoutBuilder {
+    pub(super) fn with_brave_endpoint(endpoint: String) -> Self {
+        Self {
+            brave_endpoint: Some(endpoint),
+            ..Self::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+        }
+    }
+
     pub(super) fn with_page_client(mut self, client: reqwest::Client) -> Self {
         self.fetch_http = Some(client);
         self.dns = Some(Arc::new(StaticDnsResolver::public()));

@@ -294,8 +294,9 @@ mod tests {
 
     #[test]
     fn parser_normalization_preserves_offsets_across_mixed_line_endings() {
-        fn compare(input: &mut String, remaining: usize) {
-            let line_endings = normalize_lone_cr(input);
+        use crate::test_support::words_over;
+        for input in words_over(['猫', ' ', '\t', '\r', '\n'], 6) {
+            let line_endings = normalize_lone_cr(&input);
             let mut expected = String::new();
             for line in line_endings.split_inclusive(['\r', '\n']) {
                 let body = line.trim_end_matches(['\r', '\n']);
@@ -304,18 +305,10 @@ mod tests {
                 expected.push_str(&body[prefix.len()..].replace('\t', " "));
                 expected.push_str(&line[body.len()..]);
             }
-            let actual = report_parser_input(input);
+            let actual = report_parser_input(&input);
             assert_eq!(actual, expected, "{input:?}");
             assert_eq!(actual.len(), input.len());
-            if remaining > 0 {
-                for c in ['猫', ' ', '\t', '\r', '\n'] {
-                    input.push(c);
-                    compare(input, remaining - 1);
-                    input.pop();
-                }
-            }
         }
-        compare(&mut String::new(), 6);
     }
     use crate::yaml::{ReportBody, finish_report_body};
 

@@ -1,5 +1,8 @@
 use super::test_helpers::{cli_command, scout_with_slack};
-use crate::test_support::{json_ok, mock_server_or_skip, mount_get, mount_users_info_resolving};
+use crate::test_support::{
+    json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving,
+    recorded_requests,
+};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -121,8 +124,7 @@ async fn thread_reaching_the_page_cap_is_flagged_truncated_with_a_note_before_th
     assert_degradation(&output, &[THREAD, LOOKUP]);
     assert!(output.markdown().contains("parent body"));
     assert_eq!(request_count(&server, "/conversations.replies").await, 50);
-    assert!(logs_contain("hit the page cap"));
-    assert!(logs_contain("WARN"));
+    logs_assert(log_event(["WARN", "hit the page cap"]));
     assert!(output.markdown().contains("channel: \"C1\"\n"));
     assert!(output.markdown().contains("author: \"Someone\"\n"));
 }
@@ -134,10 +136,8 @@ fn mentions(ids: Range<u32>) -> String {
 }
 
 async fn request_count(server: &MockServer, path: &str) -> usize {
-    server
-        .received_requests()
+    recorded_requests(server)
         .await
-        .unwrap()
         .iter()
         .filter(|r| r.url.path() == path)
         .count()

@@ -55,6 +55,7 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::log_event;
 
     const BLOG_HTML: &str = r#"
 <!DOCTYPE html>
@@ -140,15 +141,7 @@ mod tests {
         );
 
         assert_eq!(result.extraction, Extraction::RawFallback);
-        assert!(
-            logs_contain("using raw fallback"),
-            "expected the fallback WARN event"
-        );
-        assert!(logs_contain("WARN"), "event level should be WARN");
-        assert!(
-            logs_contain("example.com"),
-            "url field should retain the host for diagnosis"
-        );
+        logs_assert(log_event(["WARN", "using raw fallback", "example.com"]));
         assert!(
             !logs_contain("s3cret"),
             "url credentials must be redacted before logging"

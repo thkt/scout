@@ -180,6 +180,28 @@ pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
     .await;
 }
 
+pub(crate) fn log_event<const N: usize>(
+    fields: [&str; N],
+) -> impl Fn(&[&str]) -> Result<(), String> {
+    move |lines| {
+        if lines
+            .iter()
+            .any(|line| fields.iter().all(|field| line.contains(field)))
+        {
+            Ok(())
+        } else {
+            Err(format!("no event contains {fields:?} in {lines:?}"))
+        }
+    }
+}
+
+pub(crate) async fn recorded_requests(server: &MockServer) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .expect("test server must record all requests")
+}
+
 pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
     use wiremock::matchers::{method, path};
     wiremock::Mock::given(method("GET")).and(path(route))
