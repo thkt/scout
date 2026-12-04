@@ -44,33 +44,30 @@ impl Providers {
     }
 
     async fn respond(&self, status: u16, results: bool) {
-        self.brave.reset().await;
-        self.parallel.reset().await;
-        let (brave, parallel) = if results {
-            (
-                json!([
+        for provider in ["brave", "parallel"] {
+            let (server, verb, route) = self.endpoint(provider);
+            server.reset().await;
+            let rows = match (results, provider) {
+                (false, _) => json!([]),
+                (true, "brave") => json!([
                     {"url": ARTICLE, "title": "Notes", "description": "Brave snippet"},
                     {"url": OUTSIDE_DEPTH, "title": "  ", "description": "Previous release"}
                 ]),
-                json!([
+                _ => json!([
                     {"url": ARTICLE, "title": "Notes", "excerpts": ["Parallel snippet"]},
                     {"url": OUTSIDE_DEPTH, "title": null, "excerpts": ["Previous release"]}
                 ]),
-            )
-        } else {
-            (json!([]), json!([]))
-        };
-        mount_get(
-            &self.brave,
-            "/res/v1/web/search",
-            ResponseTemplate::new(status).set_body_json(json!({"web": {"results": brave}})),
-        )
-        .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/search"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"results": parallel})))
-            .mount(&self.parallel)
-            .await;
+            };
+            let mut body = json!({"results": rows});
+            if provider == "brave" {
+                body = json!({"web": body});
+            }
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(server)
+                .await;
+        }
     }
 
     fn endpoint(&self, provider: &str) -> (&MockServer, &'static str, &'static str) {
@@ -162,8 +159,8 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                 }
                 let scout = servers.builder(secrets).build();
                 assert_eq!(
-                    scout.parallel_endpoint.as_deref(),
-                    Some(format!("{}/v1/search", servers.parallel.uri()).as_str())
+                    scout.parallel_endpoint,
+                    format!("{}/v1/search", servers.parallel.uri())
                 );
                 let result = scout.run_query(name, explicit, None).await;
                 let selected = explicit.or(default).unwrap_or("parallel");

@@ -1,11 +1,17 @@
+use crate::retry::DEFAULT_MAX_RETRIES;
+use crate::search::Provider;
 use crate::test_support::{
     expect_get, expect_sequence, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
-    recorded_requests, test_client,
+    recorded_requests,
 };
 
 use super::*;
 use wiremock::ResponseTemplate;
 use wiremock::matchers::{header, query_param};
+
+fn client_at(url: &str) -> SearchClient {
+    Provider::Brave.test_client(url, "test-key", DEFAULT_MAX_RETRIES)
+}
 
 fn ok_body() -> serde_json::Value {
     serde_json::json!({
@@ -20,13 +26,10 @@ fn ok_body() -> serde_json::Value {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key_in_debug() {
-    let client = BraveClient::new(
-        test_client(),
-        Redacted::new("real-key").unwrap(),
-        RetryPolicy::new(0, Clock::System),
-    );
-    assert_eq!(client.base_url.as_str(), API_BASE);
-    assert_eq!(client.base_url.scheme(), "https");
+    let client = Provider::Brave.test_client(API_BASE, "real-key", 0);
+    let request = client.request([]).build().unwrap();
+    assert_eq!(request.url().as_str(), API_BASE);
+    assert_eq!(request.url().scheme(), "https");
     let debug = format!("{client:?}");
     assert!(!debug.contains("real-key"), "{debug}");
     assert_eq!(
@@ -38,11 +41,11 @@ async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key
 
     let server = mock_server_or_skip!("brave::http");
     for (client, key) in [
-        (client.at_base_url(&server.uri()), "real-key"),
         (
-            BraveClient::with_base_url(test_client(), &server.uri()),
-            "test-key",
+            Provider::Brave.test_client(&server.uri(), "real-key", 0),
+            "real-key",
         ),
+        (client_at(&server.uri()), "test-key"),
     ] {
         server.reset().await;
         get_route("/")
@@ -53,7 +56,7 @@ async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key
             .mount(&server)
             .await;
         for lang in [Lang::Auto, Lang::Ja, Lang::En] {
-            let results = client.search("foo", lang).await.unwrap();
+            let results = client.search_brave("foo", lang).await.unwrap();
             assert_eq!(
                 serde_json::to_value(results).unwrap(),
                 ok_body()["web"]["results"]
@@ -89,15 +92,19 @@ async fn search_retries_then_reads_the_successful_response() {
         ("foo", Lang::En, "q=foo&search_lang=en"),
         ("", Lang::Auto, "q="),
     ];
-    let base = Url::parse(API_BASE).unwrap();
+    let base = client_at(API_BASE);
     for (query, lang, expected) in cases {
         assert_eq!(
-            build_url(&base, query, lang).as_str(),
+            base.brave_request(query, lang)
+                .build()
+                .unwrap()
+                .url()
+                .as_str(),
             format!("https://api.search.brave.com/res/v1/web/search?{expected}")
         );
     }
     let server = mock_server_or_skip!("brave::retry_success");
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server.uri());
     for response in [
         ResponseTemplate::new(429).insert_header("Retry-After", "0"),
         ResponseTemplate::new(408).set_body_string("request timeout"),
@@ -110,7 +117,7 @@ async fn search_retries_then_reads_the_successful_response() {
                 [response.clone(), json_ok(ok_body())],
             )
             .await;
-            assert_eq!(client.search(query, lang).await.unwrap().len(), 1);
+            assert_eq!(client.search_brave(query, lang).await.unwrap().len(), 1);
             let requests = recorded_requests(&server).await;
             assert_eq!(requests.len(), 2);
             for request in requests {
@@ -126,7 +133,7 @@ async fn search_retries_then_reads_the_successful_response() {
 #[tokio::test]
 async fn persistent_status_returns_the_expected_error_and_request_count() {
     let server = mock_server_or_skip!("brave::http_failures");
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server.uri());
     for (status, delay, attempts) in [
         (429, Some(0), 3),
         (429, Some(1), 3),
@@ -144,7 +151,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
             _ => response,
         };
         mount_get(&server, "/", response).await;
-        let err = client.search("foo", Lang::Auto).await.unwrap_err();
+        let err = client.search_brave("foo", Lang::Auto).await.unwrap_err();
         let event = match (status, &err) {
             (429, BraveError::RateLimited { retry_after }) if *retry_after == delay => {
                 "Brave API rate limited"
@@ -168,7 +175,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
 #[tokio::test]
 async fn invalid_success_bodies_fail_once_and_only_malformed_json_logs_a_parse_error() {
     let server = mock_server_or_skip!("brave::invalid_body");
-    let client = BraveClient::with_base_url(test_client(), &server.uri());
+    let client = client_at(&server.uri());
     for (query, body) in [
         ("foo", vec![b'x'; MAX_API_RESPONSE_BYTES + 1]),
         ("foobar", br#"{"web":"#.to_vec()),
@@ -181,7 +188,7 @@ async fn invalid_success_bodies_fail_once_and_only_malformed_json_logs_a_parse_e
             ResponseTemplate::new(200).set_body_bytes(body),
         )
         .await;
-        let err = client.search(query, Lang::Auto).await.unwrap_err();
+        let err = client.search_brave(query, Lang::Auto).await.unwrap_err();
         match err {
             BraveError::ResponseTooLarge if query == "foo" => {
                 assert!(!logs_contain("response parse failed"))

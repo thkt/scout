@@ -2,17 +2,18 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
+use std::slice;
 
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
-use crate::brave::client::{BraveClient, BraveError};
+use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
-use crate::parallel::{ParallelClient, ParallelError, SearchRefill};
+use crate::parallel::{ParallelError, SearchRefill};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
-use crate::search::{Provider, normalize_sources};
-use crate::secret_source::Credential;
+use crate::search::{Provider, SearchClient, normalize_sources};
+use crate::secret_source::{Credential, SecretLookupError};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
@@ -20,57 +21,50 @@ use super::params::{FetchParams, QUERY, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
 use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, input};
 
-enum SelectedClient<'a> {
-    Parallel(&'a ParallelClient),
-    Brave(&'a BraveClient),
-}
-
-impl SelectedClient<'_> {
-    fn provider(&self) -> Provider {
-        match self {
-            Self::Parallel(_) => Provider::Parallel,
-            Self::Brave(_) => Provider::Brave,
-        }
-    }
-}
-
 impl Scout {
-    pub(super) async fn parallel(&self) -> Result<&ParallelClient, ParallelError> {
-        self.parallel
-            .get_or_try_init(|| async {
+    pub(super) async fn search_client(
+        &self,
+        requested: Option<Provider>,
+    ) -> Result<&SearchClient, ScoutError> {
+        let providers = requested
+            .as_ref()
+            .map_or(&[Provider::Parallel, Provider::Brave][..], slice::from_ref);
+        for &provider in providers {
+            let (cache, credential, url) = match provider {
+                Provider::Brave => (&self.brave, Credential::Brave, &self.brave_endpoint),
+                Provider::Parallel => (
+                    &self.parallel,
+                    Credential::Parallel,
+                    &self.parallel_endpoint,
+                ),
+            };
+            let load = async || -> Result<_, Option<SecretLookupError>> {
+                // An absent key leaves the cell empty, just like a failed lookup.
                 let key = self
                     .secrets
-                    .fetch(Credential::Parallel)
-                    .await?
-                    .ok_or(ParallelError::ApiKeyNotSet)?;
-                let client = ParallelClient::new(self.search_http.clone(), key, self.config.retry);
-                #[cfg(test)]
-                let client = match &self.parallel_endpoint {
-                    Some(endpoint) => client.at_base_url(endpoint),
-                    None => client,
-                };
-                Ok(client)
-            })
-            .await
-    }
-
-    async fn search_client(
-        &self,
-        provider: Option<Provider>,
-    ) -> Result<SelectedClient<'_>, ScoutError> {
-        if provider != Some(Provider::Brave) {
-            match self.parallel().await {
-                Ok(client) => return Ok(SelectedClient::Parallel(client)),
-                Err(ParallelError::ApiKeyNotSet) if provider.is_none() => {}
-                Err(error) => return Err(error.into()),
+                    .fetch(credential)
+                    .await
+                    .map_err(Some)?
+                    .ok_or(None)?;
+                Ok(SearchClient::new(
+                    provider,
+                    self.search_http.clone(),
+                    key,
+                    self.config.retry,
+                    url,
+                ))
+            };
+            match cache.get_or_try_init(load).await {
+                Ok(client) => return Ok(client),
+                Err(Some(error)) => return Err(ScoutError::io_error(error.to_string())),
+                Err(None) => continue,
             }
         }
-        match self.brave().await {
-            Err(BraveError::ApiKeyNotSet) if provider.is_none() => {
-                Err(ScoutError::missing_search_keys())
-            }
-            result => Ok(SelectedClient::Brave(result?)),
-        }
+        Err(match requested {
+            Some(Provider::Brave) => BraveError::ApiKeyNotSet.into(),
+            Some(Provider::Parallel) => ParallelError::ApiKeyNotSet.into(),
+            None => ScoutError::missing_search_keys(),
+        })
     }
 
     pub(super) async fn search(
@@ -88,17 +82,17 @@ impl Scout {
             info!(query = %query, "search");
         }
         let client = self.search_client(params.provider).await?;
-        let provider = client.provider();
+        let provider = client.provider;
         *selected = Some(provider);
-        let parallel_search = matches!(client, SelectedClient::Parallel(_)) && depth.is_none();
+        let parallel_search = provider == Provider::Parallel && depth.is_none();
         let mut identities = HashMap::new();
-        let lookup: Result<_, ScoutError> = match &client {
-            SelectedClient::Parallel(parallel) => parallel
-                .search(&query, params.lang, None)
+        let lookup: Result<_, ScoutError> = match provider {
+            Provider::Parallel => client
+                .search_parallel(&query, params.lang, None)
                 .await
                 .map_err(Into::into),
-            SelectedClient::Brave(brave) => brave
-                .search(&query, params.lang)
+            Provider::Brave => client
+                .search_brave(&query, params.lang)
                 .await
                 .map(|sources| (sources, None))
                 .map_err(Into::into),
@@ -145,10 +139,10 @@ impl Scout {
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
         let mut results = report.search;
-        if let SelectedClient::Parallel(parallel) = client {
+        if provider == Provider::Parallel {
             const TARGET: usize = 10;
             if results.sources.len() < TARGET && Instant::now() < deadline {
-                let refill = parallel.search(
+                let refill = client.search_parallel(
                     &query,
                     params.lang,
                     Some(SearchRefill {

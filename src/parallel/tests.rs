@@ -1,6 +1,5 @@
-use crate::test_support::{
-    expect_sequence, json_ok, mock_server_or_skip, recorded_requests, test_client,
-};
+use crate::search::Provider;
+use crate::test_support::{expect_sequence, json_ok, mock_server_or_skip, recorded_requests};
 use serde_json::json;
 use std::assert_matches;
 
@@ -9,13 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 
-fn client_at(uri: &str) -> ParallelClient {
-    ParallelClient::new(
-        test_client(),
-        Redacted::new("parallel-test").unwrap(),
-        RetryPolicy::new(2, Clock::System),
-    )
-    .at_base_url(uri)
+fn client_at(uri: &str) -> SearchClient {
+    Provider::Parallel.test_client(uri, "parallel-test", 2)
 }
 
 async fn expect_post(server: &MockServer, count: u64, response: ResponseTemplate) {
@@ -43,7 +37,7 @@ async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_
         session_id: None,
     };
     client_at(&server.uri())
-        .search("docs", Lang::Auto, Some(refill))
+        .search_parallel("docs", Lang::Auto, Some(refill))
         .await
         .unwrap();
     let request = &recorded_requests(&server).await[0];
@@ -72,7 +66,10 @@ async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget_or_refill_is
             ResponseTemplate::new(429).insert_header("Retry-After", seconds.to_string()),
         )
         .await;
-        let error = client.search("docs", Lang::Auto, refill).await.unwrap_err();
+        let error = client
+            .search_parallel("docs", Lang::Auto, refill)
+            .await
+            .unwrap_err();
         assert_matches!(error, ParallelError::RateLimited { retry_after } if retry_after == Some(seconds));
         let classification = error.classify();
         assert_eq!(classification.kind, ErrorCode::TempFailure);
@@ -111,7 +108,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
                 limited.into_iter().chain([success]),
             )
             .await;
-            client.search(query, lang, None).await.unwrap();
+            client.search_parallel(query, lang, None).await.unwrap();
             let requests = recorded_requests(&server).await;
             assert_eq!(requests.len(), 1 + usize::from(retry));
             for request in requests {
@@ -139,7 +136,10 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
     ] {
         server.reset().await;
         expect_post(&server, 1, ResponseTemplate::new(200).set_body_bytes(body)).await;
-        let error = client.search("docs", Lang::Auto, None).await.unwrap_err();
+        let error = client
+            .search_parallel("docs", Lang::Auto, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         if oversized {
             assert_matches!(error, ParallelError::ResponseTooLarge);
@@ -161,7 +161,7 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
         ]}))).await;
 
     let (results, _) = client_at(&server.uri())
-        .search("docs", Lang::Auto, None)
+        .search_parallel("docs", Lang::Auto, None)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);

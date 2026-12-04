@@ -1,3 +1,4 @@
+use crate::search::{Provider, SearchClient};
 use std::fmt::Debug;
 use std::io::Write;
 use std::net::TcpStream;
@@ -95,6 +96,19 @@ pub(crate) fn test_client() -> Client {
     test_client_builder()
         .build()
         .expect("a test client without a proxy builds")
+}
+
+impl Provider {
+    pub(crate) fn test_client(self, url: &str, key: &str, retries: u32) -> SearchClient {
+        use crate::{clock::Clock, redacted::Redacted, retry::RetryPolicy};
+        SearchClient::new(
+            self,
+            test_client(),
+            Redacted::new(key).unwrap(),
+            RetryPolicy::new(retries, Clock::System),
+            url,
+        )
+    }
 }
 
 pub(crate) fn no_redirect_client() -> Client {

@@ -1,7 +1,9 @@
 use std::time::Duration;
 use std::{fmt, mem};
 
-use url::Url;
+use crate::redacted::Redacted;
+use crate::retry::RetryPolicy;
+use reqwest::{Client, Method, Url};
 
 pub(crate) mod engine;
 
@@ -19,6 +21,65 @@ pub(crate) enum Lang {
 pub(crate) enum Provider {
     Parallel,
     Brave,
+}
+
+pub(crate) struct SearchClient {
+    pub(crate) provider: Provider,
+    http: Client,
+    api_key: Redacted,
+    url: Url,
+    pub(crate) retry: RetryPolicy,
+}
+
+impl SearchClient {
+    pub(crate) fn new(
+        provider: Provider,
+        http: Client,
+        api_key: Redacted,
+        retry: RetryPolicy,
+        url: &str,
+    ) -> Self {
+        Self {
+            provider,
+            http,
+            api_key,
+            retry,
+            url: Url::parse(url).expect("valid search endpoint"),
+        }
+    }
+
+    pub(crate) fn request<'a>(
+        &self,
+        query: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> reqwest::RequestBuilder {
+        let mut url = self.url.clone();
+        for (name, value) in query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+        let (method, key_header, json_header) = match self.provider {
+            Provider::Brave => (Method::GET, "X-Subscription-Token", "Accept"),
+            Provider::Parallel => (Method::POST, "x-api-key", "Content-Type"),
+        };
+        self.http
+            .request(method, url)
+            .header(key_header, self.api_key.expose())
+            .header(json_header, "application/json")
+            .timeout(REQUEST_TIMEOUT)
+    }
+}
+
+impl fmt::Debug for SearchClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self.provider {
+            Provider::Brave => "BraveClient",
+            Provider::Parallel => "ParallelClient",
+        };
+        f.debug_struct(name)
+            .field("base_url", &self.url.as_str())
+            .field("max_retries", &self.retry.max_retries)
+            .field("api_key", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Display for Provider {

@@ -1,11 +1,12 @@
 use super::test_helpers::{failed_lookup, mount_overview, scout_with_slack};
 use super::*;
-use crate::classify::Classify;
+use crate::brave::client::BraveError;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, StaticDnsResolver, failing_dns, unexpected_dns};
 use crate::github::parse_repo;
 use crate::redacted::Redacted;
+use crate::search::Provider;
 use crate::test_support::{
     PROXIED_ARTICLE, expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get,
     recorded_requests, spawn_forward_proxy, try_spawn_mock_server,
@@ -13,6 +14,7 @@ use crate::test_support::{
 use std::array;
 use std::collections::VecDeque;
 use std::fmt::Debug;
+use std::iter::repeat_n;
 use std::ptr;
 use std::sync::Mutex;
 use tokio::task::yield_now;
@@ -197,22 +199,45 @@ async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_auth
 async fn overlapping_first_uses_share_one_authenticated_client_per_service() {
     async fn check<'a, T: 'a, E: Debug, F: Future<Output = Result<&'a T, E>>>(
         load: impl Fn() -> F,
-    ) {
-        let (first, second) = tokio::join!(load(), load());
+        cancel: bool,
+    ) -> &'a T {
+        let mut owner = Box::pin(load());
+        let mut waiter = Box::pin(load());
+        assert!(futures_util::poll!(&mut owner).is_pending());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        if cancel {
+            drop(owner);
+            owner = Box::pin(load());
+        }
+        let (first, second) = tokio::join!(waiter, owner);
         let first = first.unwrap();
         assert!(ptr::eq(first, second.unwrap()));
         assert!(ptr::eq(first, load().await.unwrap()));
+        first
     }
-    let (scout, remaining) = scripted_scout([
-        (Credential::Brave, Some("key-from-source")),
-        (Credential::Parallel, Some("parallel-from-source")),
-        (Credential::Slack, Some("xoxp-from-source")),
-    ]);
-    assert_eq!(remaining(), 3);
-    check(|| scout.brave()).await;
-    check(|| scout.parallel()).await;
-    check(|| scout.slack()).await;
-    assert_eq!(remaining(), 0);
+    for cancel in [false, true] {
+        let attempts = 1 + usize::from(cancel);
+        let answers = [
+            (Credential::Brave, Some("key-from-source")),
+            (Credential::Parallel, Some("parallel-from-source")),
+            (Credential::Slack, Some("xoxp-from-source")),
+        ];
+        let (scout, remaining) =
+            scripted_scout(answers.into_iter().flat_map(|a| repeat_n(a, attempts)));
+        assert_eq!(remaining(), 3 * attempts);
+        for (provider, url) in [
+            (
+                Provider::Brave,
+                "https://api.search.brave.com/res/v1/web/search",
+            ),
+            (Provider::Parallel, "https://api.parallel.ai/v1/search"),
+        ] {
+            let client = check(|| scout.search_client(Some(provider)), cancel).await;
+            assert_eq!(client.request([]).build().unwrap().url().as_str(), url);
+        }
+        check(|| scout.slack(), cancel).await;
+        assert_eq!(remaining(), 0);
+    }
 }
 
 #[tokio::test]
@@ -229,7 +254,7 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    scout.brave().await.unwrap();
+    scout.search_client(Some(Provider::Brave)).await.unwrap();
     for _ in 0..2 {
         let err = scout.slack().await.map(|_| ()).unwrap_err();
         assert_eq!(err.error_kind(), ErrorCode::UsageError);
@@ -292,11 +317,17 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
 async fn for_test_resolves_no_secret() {
     let scout = ScoutBuilder::default().build();
 
-    let brave = scout.brave().await.unwrap_err();
-    std::assert_matches!(brave, BraveError::ApiKeyNotSet);
+    let brave = scout
+        .search_client(Some(Provider::Brave))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(&brave).unwrap(),
+        serde_json::to_value(ScoutError::from(BraveError::ApiKeyNotSet)).unwrap()
+    );
     let slack = scout.slack().await.map(|_| ()).unwrap_err();
 
-    assert_eq!(brave.classify().kind, ErrorCode::UsageError);
+    assert_eq!(brave.error_kind(), ErrorCode::UsageError);
     assert_eq!(slack.error_kind(), ErrorCode::UsageError);
 }
 

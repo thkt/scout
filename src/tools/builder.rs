@@ -1,3 +1,5 @@
+use crate::brave::client::API_BASE as BRAVE_URL;
+use crate::parallel::SEARCH_URL as PARALLEL_URL;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,10 +93,8 @@ fn build_scout(
         slack: OnceCell::new(),
         brave: OnceCell::new(),
         parallel: OnceCell::new(),
-        #[cfg(test)]
-        brave_endpoint: None,
-        #[cfg(test)]
-        parallel_endpoint: None,
+        brave_endpoint: BRAVE_URL.into(),
+        parallel_endpoint: PARALLEL_URL.into(),
     })
 }
 
@@ -141,8 +141,12 @@ impl ScoutBuilder {
         if let Some(clock) = self.clock {
             scout.config.retry.clock = clock;
         }
-        scout.brave_endpoint = self.brave_endpoint;
-        scout.parallel_endpoint = self.parallel_endpoint;
+        if let Some(url) = self.brave_endpoint {
+            scout.brave_endpoint = url.into();
+        }
+        if let Some(url) = self.parallel_endpoint {
+            scout.parallel_endpoint = url.into();
+        }
         if let Some(endpoint) = self.github_endpoint {
             scout.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
                 scout.http.clone(),

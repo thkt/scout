@@ -1,23 +1,17 @@
 use bytes::Bytes;
-use reqwest::{Client, Url};
+
 use serde::{Deserialize, Serialize};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::classify::{Classification, Classify};
-#[cfg(test)]
-use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::redacted::Redacted;
-use crate::retry::{RetryPolicy, parse_retry_after};
-use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult, is_search_url_line};
-use crate::secret_source::SecretLookupError;
+use crate::retry::parse_retry_after;
+use crate::search::{Lang, SearchClient, SearchResult, is_search_url_line};
 
-const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
+pub(crate) const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ParallelError {
-    #[error(transparent)]
-    CredentialLookup(#[from] SecretLookupError),
     #[error("PARALLEL_API_KEY not set. Get one at https://platform.parallel.ai/")]
     ApiKeyNotSet,
     #[error("Parallel API unauthorized: check your PARALLEL_API_KEY")]
@@ -39,7 +33,6 @@ crate::redacted::redact_request_url!(ParallelError);
 impl Classify for ParallelError {
     fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
@@ -72,30 +65,8 @@ pub(crate) struct SearchRefill<'a> {
     pub(crate) session_id: Option<&'a str>,
 }
 
-pub(crate) struct ParallelClient {
-    http: Client,
-    api_key: Redacted,
-    endpoint: Url,
-    retry: RetryPolicy,
-}
-
-impl ParallelClient {
-    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
-        Self {
-            http,
-            api_key,
-            endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
-            retry,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.endpoint = Url::parse(base_url).expect("valid mock search URL");
-        self
-    }
-
-    pub(crate) async fn search(
+impl SearchClient {
+    pub(crate) async fn search_parallel(
         &self,
         query: &str,
         lang: Lang,
@@ -159,15 +130,7 @@ impl ParallelClient {
     }
 
     async fn send_request(&self, body: Bytes) -> Result<SearchResponse, ParallelError> {
-        let response = self
-            .http
-            .post(self.endpoint.clone())
-            .header("x-api-key", self.api_key.expose())
-            .header("Content-Type", "application/json")
-            .body(body)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await?;
+        let response = self.request([]).body(body).send().await?;
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err(ParallelError::Unauthorized),

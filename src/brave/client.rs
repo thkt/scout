@@ -1,30 +1,22 @@
-use std::fmt;
 use std::time::Instant;
 
-use reqwest::{Client, Url};
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_error_text, read_json_capped};
 use crate::classify::{Classification, Classify};
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::redacted::Redacted;
-#[cfg(test)]
-use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{RetryPolicy, parse_retry_after};
-use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult};
-use crate::secret_source::SecretLookupError;
+use crate::retry::parse_retry_after;
+use crate::search::{Lang, SearchClient, SearchResult};
 
 use super::types::WebSearchResponse;
 
-const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
+pub(crate) const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
 pub(crate) const API_KEY_VAR: &str = "BRAVE_SEARCH_API_KEY";
 const BODY_SNIPPET_BYTES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BraveError {
-    #[error(transparent)]
-    CredentialLookup(#[from] SecretLookupError),
     #[error("BRAVE_SEARCH_API_KEY not set. Get one at https://api-dashboard.search.brave.com/")]
     ApiKeyNotSet,
 
@@ -55,7 +47,6 @@ crate::redacted::redact_request_url!(BraveError);
 impl Classify for BraveError {
     fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
             Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
@@ -71,50 +62,8 @@ impl Classify for BraveError {
     }
 }
 
-pub(crate) struct BraveClient {
-    http: Client,
-    api_key: Redacted,
-    base_url: Url,
-    retry: RetryPolicy,
-}
-
-impl fmt::Debug for BraveClient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BraveClient")
-            .field("base_url", &self.base_url.as_str())
-            .field("max_retries", &self.retry.max_retries)
-            .field("api_key", &"<redacted>")
-            .finish_non_exhaustive()
-    }
-}
-
-impl BraveClient {
-    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
-        Self {
-            http,
-            api_key,
-            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
-            retry,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self::new(
-            http,
-            Redacted::new("test-key").unwrap(),
-            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
-        )
-        .at_base_url(base_url)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.base_url = Url::parse(base_url).expect("test base URL must parse");
-        self
-    }
-
-    pub(crate) async fn search(
+impl SearchClient {
+    pub(crate) async fn search_brave(
         &self,
         query: &str,
         lang: Lang,
@@ -125,15 +74,7 @@ impl BraveClient {
                 info!(query_len, "Brave search dispatching");
                 let started = Instant::now();
 
-                let response = self
-                    .http
-                    .get(build_url(&self.base_url, query, lang))
-                    .header("X-Subscription-Token", self.api_key.expose())
-                    .header("Accept", "application/json")
-                    .timeout(REQUEST_TIMEOUT)
-                    .send()
-                    .await?;
-
+                let response = self.brave_request(query, lang).send().await?;
                 let response = classify_response(response, self.retry.clock).await?;
                 let parsed: WebSearchResponse = read_json_capped(
                     response,
@@ -156,18 +97,14 @@ impl BraveClient {
             })
             .await
     }
-}
-
-fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
-    let mut url = base_url.clone();
-    url.query_pairs_mut().append_pair("q", query);
-    let code = match lang {
-        Lang::Ja => "ja",
-        Lang::En => "en",
-        Lang::Auto => return url,
-    };
-    url.query_pairs_mut().append_pair("search_lang", code);
-    url
+    fn brave_request(&self, query: &str, lang: Lang) -> reqwest::RequestBuilder {
+        let lang = match lang {
+            Lang::Ja => Some(("search_lang", "ja")),
+            Lang::En => Some(("search_lang", "en")),
+            Lang::Auto => None,
+        };
+        self.request([("q", query)].into_iter().chain(lang))
+    }
 }
 
 async fn classify_response(

@@ -53,6 +53,19 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
+-- The ordered client-cache scan skips only missing keys. A lookup failure
+-- stops the scan just as an available client does.
+theorem ordered_lookup (requested parallel brave) :
+    (resolve requested parallel brave).2 =
+      let key := fun p => if p == Provider.brave then brave else parallel
+      let candidates := requested.elim [.parallel, .brave] List.singleton
+      match candidates.find? (fun p => key p != .missing) with
+      | some p => chooseOne p (key p)
+      | none => requested.elim .bothMissing Choice.missing := by
+  cases requested with
+  | none => cases parallel <;> cases brave <;> decide
+  | some p => cases p <;> cases parallel <;> cases brave <;> decide
+
 -- A rank identifies an occurrence in the selected prefix, even for equal URLs.
 -- A completion writes its own rank. Its outcome includes both page errors and timeouts.
 def fillSlots (outcome : Fin n → α) (slots : Fin n → Option α) :
@@ -138,7 +151,7 @@ theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used
 
 example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
 
--- Success decoding in BraveClient can move inside the retry loop. Observe
+-- Success decoding in Brave search can move inside the retry loop. Observe
 -- both the last request index and its result, for any provider response stream.
 def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
     (i : Nat) : Nat → Nat × Except ε α

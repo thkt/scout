@@ -1,4 +1,4 @@
-use crate::parallel::ParallelClient;
+use crate::search::SearchClient;
 
 mod builder;
 mod config;
@@ -27,7 +27,6 @@ use tokio::sync::{OnceCell, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
 
-use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
@@ -47,12 +46,10 @@ pub(crate) struct Scout {
     http: Client,
     search_http: Client,
     fetcher: Fetcher,
-    brave: OnceCell<BraveClient>,
-    parallel: OnceCell<ParallelClient>,
-    #[cfg(test)]
-    brave_endpoint: Option<String>,
-    #[cfg(test)]
-    parallel_endpoint: Option<String>,
+    brave: OnceCell<SearchClient>,
+    parallel: OnceCell<SearchClient>,
+    brave_endpoint: Cow<'static, str>,
+    parallel_endpoint: Cow<'static, str>,
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
@@ -70,25 +67,6 @@ impl Scout {
             .get_or_init(|| async {
                 let token = self.secrets.optional_token(Credential::GitHub).await;
                 GitHubClient::from_secret(self.http.clone(), token, self.config.retry)
-            })
-            .await
-    }
-
-    async fn brave(&self) -> Result<&BraveClient, BraveError> {
-        self.brave
-            .get_or_try_init(|| async {
-                let key = self
-                    .secrets
-                    .fetch(Credential::Brave)
-                    .await?
-                    .ok_or(BraveError::ApiKeyNotSet)?;
-                let client = BraveClient::new(self.search_http.clone(), key, self.config.retry);
-                #[cfg(test)]
-                let client = match &self.brave_endpoint {
-                    Some(endpoint) => client.at_base_url(endpoint),
-                    None => client,
-                };
-                Ok(client)
             })
             .await
     }

@@ -32,35 +32,25 @@ mod tests {
     #[test]
     fn search_results_keep_url_and_title_and_default_the_missing_description() {
         use serde_json::json;
-        for (body, url, title, description) in [
-            (
-                json!({"web":{"results":[{"url":"https://example.com","title":"Example","description":"snippet"}]}}),
-                "https://example.com",
-                "Example",
-                "snippet",
-            ),
-            (
-                json!({"web":{"results":[{"url":"https://example.com","title":"Example"}]}}),
-                "https://example.com",
-                "Example",
-                "",
-            ),
-            (
-                json!({"type":"search","mixed":{"main":[]},"web":{"type":"search","results":[
-                    {"url":"https://a.com","title":"A","description":"d","extra_field":"ignored"}
-                ]}}),
-                "https://a.com",
-                "A",
-                "d",
-            ),
-        ] {
-            let response: WebSearchResponse = serde_json::from_str(&body.to_string()).unwrap();
-            assert_eq!(
-                serde_json::to_value(response.into_results()).unwrap(),
-                json!([
-                    {"url":url, "title":title, "description":description}
-                ])
-            );
+        for (url, title) in [("https://example.com", "Example"), ("https://a.com", "A")] {
+            for description in [None, Some("snippet"), Some("d")] {
+                let mut row = json!({"url":url, "title":title});
+                if let Some(text) = description {
+                    row["description"] = json!(text);
+                }
+                let plain = json!({"web":{"results":[row]}});
+                row["extra_field"] = json!("ignored");
+                let extended = json!({"type":"search","mixed":{"main":[]},"web":{"type":"search","results":[row]}});
+                for body in [plain, extended] {
+                    let response: WebSearchResponse =
+                        serde_json::from_str(&body.to_string()).unwrap();
+                    let expected = json!([{"url":url, "title":title, "description":description.unwrap_or_default()}]);
+                    assert_eq!(
+                        serde_json::to_value(response.into_results()).unwrap(),
+                        expected
+                    );
+                }
+            }
         }
     }
 
