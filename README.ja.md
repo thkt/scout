@@ -40,6 +40,8 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 scout search "Rust async runtime" --provider brave
 ```
 
+Parallel で `search` を実行すると、scout は重複を除いて最大10件を返します。10件に満たない場合は、同じ検索語と言語設定で最大1回、ほかのページを検索します。初回の結果に続けて、新しく見つかったページを順位順に追加します。追加の検索に失敗した場合や、新しいページが足りない場合は、取得できた件数で終了します。
+
 macOS では検索キーと `SLACK_TOKEN` を同名のサービスとしてキーチェーンに保存できます。環境変数が未設定か空白だけのときに読み込みます。たとえば次のコマンドは Parallel のキーを対話入力で登録します。
 
 ```sh

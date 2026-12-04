@@ -196,6 +196,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         1,
         Duration::from_secs(1),
         Instant::now() + Duration::from_secs(5),
+        None,
     )
     .await;
 

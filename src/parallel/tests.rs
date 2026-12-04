@@ -25,7 +25,7 @@ async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
         .await;
 
     let error = client_at(&server.uri())
-        .search("docs", Lang::Auto)
+        .search("docs", Lang::Auto, None)
         .await
         .unwrap_err();
     let classification = error.classify();
@@ -44,7 +44,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
     )
     .await;
     client_at(&server.uri())
-        .search("cat \"猫\"\n", Lang::Ja)
+        .search("cat \"猫\"\n", Lang::Ja, None)
         .await
         .unwrap();
     let requests = server.received_requests().await.unwrap();
@@ -76,7 +76,7 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
             .expect(1)
             .mount(&server)
             .await;
-        let error = client.search("docs", Lang::Auto).await.unwrap_err();
+        let error = client.search("docs", Lang::Auto, None).await.unwrap_err();
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         if oversized {
             assert_matches!(error, ParallelError::ResponseTooLarge);
@@ -99,8 +99,8 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
         ]})))
         .expect(1).mount(&server).await;
 
-    let results = client_at(&server.uri())
-        .search("docs", Lang::Auto)
+    let (results, _) = client_at(&server.uri())
+        .search("docs", Lang::Auto, None)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -119,7 +119,7 @@ async fn objective_and_query_bytes_follow_the_selected_language() {
         .await;
     let client = client_at(&server.uri());
     for lang in [Lang::Auto, Lang::En, Lang::Ja] {
-        client.search("é\t\\\"猫", lang).await.unwrap();
+        client.search("é\t\\\"猫", lang, None).await.unwrap();
     }
     let requests = server.received_requests().await.unwrap();
     for (request, expected) in requests.iter().zip([

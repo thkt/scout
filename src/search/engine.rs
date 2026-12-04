@@ -1,5 +1,6 @@
 mod candidates;
 use candidates::{comparison_groups, is_duplicate};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::mem;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use url::Url;
 
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
-use crate::fetch::{FetchError, Fetcher, PageOptions};
+use crate::fetch::{FetchError, Fetcher, PageIdentity, PageOptions};
 use crate::markdown::{escape_md_inline, md_link, truncate_with_note};
 use crate::search::Provider;
 use crate::search::SearchResult;
@@ -51,6 +52,7 @@ impl<'q> SearchResults<'q> {
         depth: u8,
         source_timeout: Duration,
         command_deadline: Instant,
+        mut identities: Option<&mut HashMap<String, Option<PageIdentity>>>,
     ) -> ResearchReport<'q> {
         let mut report = ResearchReport {
             search: self,
@@ -72,6 +74,7 @@ impl<'q> SearchResults<'q> {
                 .take(count)
                 .map(|(source, memberships)| (source, memberships, None, None))
                 .collect();
+            let cached = identities.as_deref();
             stream::iter(&mut slots)
                 .for_each_concurrent(
                     MAX_CONCURRENT_PAGE_FETCHES,
@@ -96,6 +99,10 @@ impl<'q> SearchResults<'q> {
                                 *identity = evidence;
                                 body
                             }));
+                        } else if let Some(previous) =
+                            cached.and_then(|cache| cache.get(&source.url))
+                        {
+                            *identity = previous.clone();
                         } else if !memberships.is_empty() && Instant::now() < deadline {
                             *identity = timeout_at(deadline, fetcher.page_identity(&source.url))
                                 .await
@@ -106,6 +113,11 @@ impl<'q> SearchResults<'q> {
                 )
                 .await;
             for (source, memberships, identity, page) in slots {
+                if !memberships.is_empty()
+                    && let Some(cache) = identities.as_deref_mut()
+                {
+                    cache.insert(source.url.clone(), identity.clone());
+                }
                 if let Some(identity) = identity {
                     let original = Url::parse(&source.url).expect("validated search URL");
                     if is_duplicate(&mut groups, &memberships, &original, &identity) {

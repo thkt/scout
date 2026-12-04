@@ -2,6 +2,7 @@ use crate::test_support::{
     expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
     try_spawn_mock_server,
 };
+use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -112,7 +113,9 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                 let selected = explicit.or(default);
                 let expected = match selected {
                     Some("brave") if secrets.contains(&BRAVE) => (1, 0),
-                    Some("parallel") if secrets.contains(&PARALLEL) => (0, 1),
+                    Some("parallel") if secrets.contains(&PARALLEL) => {
+                        (0, if name == "search" { 2 } else { 1 })
+                    }
                     _ => (0, 0),
                 };
                 assert_eq!(
@@ -207,7 +210,10 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                         language
                     );
                 } else {
-                    assert_eq!(servers.counts().await, (0, 1));
+                    assert_eq!(
+                        servers.counts().await,
+                        (0, if name == "search" { 2 } else { 1 })
+                    );
                     let req = &servers.parallel.received_requests().await.unwrap()[0];
                     assert_eq!(req.headers["x-api-key"], PARALLEL.1);
                     let body: Value = serde_json::from_slice(&req.body).unwrap();
@@ -217,6 +223,135 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 }
             }
         }
+    }
+}
+
+fn parallel_page(route: &str) -> Value {
+    json!({"url": format!("https://articles.example/{route}"), "title": route, "excerpts": []})
+}
+
+async fn parallel_batch(server: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/v1/search"))
+        .respond_with(response)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batches() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    let pages = mock_server_or_skip!("provider_tests::refill");
+    let fixture = https_fixture_client(&pages, &["articles.example"]).await;
+    let mut first = vec![
+        parallel_page("repo"),
+        parallel_page("repo?from_theconsensus=1"),
+    ];
+    let others: Vec<_> = (2..=9)
+        .map(|n| parallel_page(&format!("page-{n}")))
+        .collect();
+    first.extend(others.iter().cloned());
+    parallel_batch(
+        &servers.parallel,
+        json_ok(json!({"results": first, "session_id":"session_first"})),
+    )
+    .await;
+    let extra = [
+        "repo?from_theconsensus=1",
+        "repo?read=full",
+        "page-2",
+        "new",
+        "overflow",
+    ]
+    .map(parallel_page);
+    parallel_batch(&servers.parallel, json_ok(json!({"results": extra}))).await;
+    expect_get(
+        &pages,
+        "/repo",
+        3,
+        ResponseTemplate::new(200).set_body_raw(
+            "<html><head><link rel='canonical' href='/repo'></head></html>",
+            "text/html",
+        ),
+    )
+    .await;
+    let scout = servers
+        .builder(&[PARALLEL])
+        .with_page_client(fixture)
+        .build();
+    let result = scout
+        .run(command("search", None, Some("ja")))
+        .await
+        .unwrap();
+    let expected: Vec<_> = iter::once(parallel_page("repo"))
+        .chain(others)
+        .chain([parallel_page("new")])
+        .map(|source| source["url"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(result.markdown(), expected.join("\n"));
+    let urls: Vec<_> = result.data()["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, expected);
+    let requests = servers.parallel.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let refill: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(refill["mode"], "fast");
+    assert_eq!(refill["session_id"], "session_first");
+    assert_eq!(refill["search_queries"], json!([QUERY]));
+    let objective = refill["objective"].as_str().unwrap();
+    assert!(objective.contains("Prefer sources written in Japanese."));
+    assert!(expected[..9].iter().all(|url| objective.contains(url)));
+    pages.verify().await;
+    assert_eq!(pages.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn ten_distinct_parallel_results_use_one_request() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    let first: Vec<_> = (0..10)
+        .map(|n| parallel_page(&format!("page-{n}")))
+        .collect();
+    parallel_batch(&servers.parallel, json_ok(json!({"results": first}))).await;
+    let result = servers
+        .builder(&[PARALLEL])
+        .build()
+        .run(command("search", None, None))
+        .await
+        .unwrap();
+    assert_eq!(result.data()["sources"].as_array().unwrap().len(), 10);
+    assert_eq!(servers.counts().await, (0, 1));
+}
+
+#[tokio::test]
+async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    let batch = json_ok(json!({"results": [parallel_page("repo")]}));
+    for refill in [
+        batch.clone(),
+        ResponseTemplate::new(503),
+        batch.clone().set_delay(Duration::from_secs(10)),
+    ] {
+        servers.parallel.reset().await;
+        parallel_batch(&servers.parallel, batch.clone()).await;
+        parallel_batch(&servers.parallel, refill).await;
+        let mut scout = servers.builder(&[PARALLEL]).build();
+        scout.config.search_timeout = Duration::from_millis(300);
+        let result = scout.run(command("search", None, None)).await.unwrap();
+        assert_eq!(result.markdown(), "https://articles.example/repo");
+        assert!(result.degraded_reasons().is_empty());
+        assert_eq!(servers.counts().await, (0, 2));
     }
 }
 
@@ -432,16 +567,21 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
             } else {
                 other.uri()
             };
+            let calls = if provider == "parallel" && local {
+                2
+            } else {
+                1
+            };
             Mock::given(method(verb))
                 .and(path(entry))
                 .respond_with(ResponseTemplate::new(307).insert_header("Location", next))
-                .expect(1)
+                .expect(calls)
                 .mount(server)
                 .await;
             Mock::given(method(verb))
                 .and(path("/same-origin"))
                 .respond_with(json_ok(&empty))
-                .expect(if local { 1 } else { 0 })
+                .expect(if local { calls } else { 0 })
                 .mount(server)
                 .await;
             let scout = servers.builder(&[BRAVE, PARALLEL]).build();
