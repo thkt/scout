@@ -62,6 +62,8 @@ js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 flate2 = "1"
 # `poll!` in tests.
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 # `Response::json` is banned in production (clippy.toml); only retry tests call it.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }

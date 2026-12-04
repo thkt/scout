@@ -79,7 +79,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
 
 #[tokio::test]
 async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
-    use crate::test_support::http_fixture::HttpFixture;
+    use crate::test_support::http_fixture::with_routes;
     use serde_json::json;
 
     const REPO: &str = "/repos/owner/repo";
@@ -117,15 +117,14 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
                 if inline { &SECTIONS[..] } else { &[BLOB][..] },
             ));
         }
-        let server = HttpFixture::start(&routes).await;
-        let scout = scout_with_github(server.uri.clone());
-        let result = timeout(
-            Duration::from_secs(5),
-            scout.run_cli(["repo-overview", "owner/repo"]),
-        )
-        .await
-        .expect("independent requests must progress together")
-        .unwrap();
+        let command = ["repo-overview", "owner/repo"];
+        let fetch = with_routes(&routes, async |uri| {
+            scout_with_github(uri).run_cli(command).await
+        });
+        let result = timeout(Duration::from_secs(5), fetch)
+            .await
+            .expect("independent requests must progress together")
+            .unwrap();
         assert!(result.markdown().contains("README body"));
         let wire = serde_json::to_value(result).unwrap();
         metadata["topics"] = json!([]);

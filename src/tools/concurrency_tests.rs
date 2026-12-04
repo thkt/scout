@@ -12,11 +12,11 @@ use wiremock::matchers::query_param;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::test_support::http_fixture::HttpFixture;
+use crate::test_support::http_fixture::{Route, with_routes};
 
 #[tokio::test]
 async fn slack_fetch_overlaps_channel_and_message_resolution() {
-    let server = HttpFixture::start(&[
+    let routes: &[Route] = &[
         (
             "/conversations.history",
             json!({"ok": true, "messages": [
@@ -34,19 +34,18 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
             json!({"ok": true, "user": {"real_name": "Alice"}}),
             &[],
         ),
-    ])
-    .await;
-    let scout = scout_with_slack(server.uri.clone());
-    let result = timeout(
-        Duration::from_secs(5),
-        scout.run_cli([
-            "fetch",
-            "https://team.slack.com/archives/C123/p1111111111222222",
-        ]),
-    )
-    .await
-    .expect("channel lookup must overlap both history and user lookups")
-    .unwrap();
+    ];
+    let command = [
+        "fetch",
+        "https://team.slack.com/archives/C123/p1111111111222222",
+    ];
+    let fetch = with_routes(routes, async |uri| {
+        scout_with_slack(uri).run_cli(command).await
+    });
+    let result = timeout(Duration::from_secs(5), fetch)
+        .await
+        .expect("channel lookup must overlap both history and user lookups")
+        .unwrap();
     assert!(result.markdown().contains("channel: \"#general\""));
     assert!(result.markdown().contains("author: \"Alice\""));
     assert!(result.markdown().contains("Hello @Alice"));

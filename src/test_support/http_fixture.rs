@@ -1,64 +1,44 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use futures_util::{StreamExt, stream};
+use futures_util::{FutureExt, StreamExt, stream};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response, body::Incoming};
+use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 
-type Route = (&'static str, Value, &'static [&'static str]);
+pub(crate) type Route<'a> = (&'a str, Value, &'a [&'a str]);
 
-pub(crate) struct HttpFixture {
-    pub(crate) uri: String,
-    task: JoinHandle<()>,
-}
-
-impl HttpFixture {
-    pub(crate) async fn start(routes: &[Route]) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let uri = format!("http://{}", listener.local_addr().unwrap());
-        let routes: HashMap<_, _> = routes
+pub(crate) async fn with_routes<T>(routes: &[Route<'_>], run: impl AsyncFnOnce(String) -> T) -> T {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    let seen = watch::Sender::new(HashSet::new());
+    let service = service_fn(async |request: Request<Incoming>| {
+        let (route, body, dependencies) = routes
             .iter()
-            .map(|(path, body, dependencies)| (*path, (body.to_string(), *dependencies)))
-            .collect();
-        let task = tokio::spawn(async move {
-            let requests = &watch::Sender::new(HashSet::new());
-            let routes = &routes;
-            let connections =
-                stream::poll_fn(|cx| listener.poll_accept(cx).map(|r| Some(r.unwrap().0)));
-            connections.for_each_concurrent(None, |mut stream| async move {
-                let mut input = BufReader::new(&mut stream);
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    if input.read_until(b'\n', &mut head).await.unwrap() == 0 {
-                        return;
-                    }
-                }
-                let start = str::from_utf8(&head).unwrap();
-                let target = start.split_whitespace().nth(1).unwrap();
-                let path = target.split('?').next().unwrap();
-                let (&route, (body, dependencies)) =
-                    routes.get_key_value(path).expect("unexpected fixture request");
-                requests.send_modify(|seen| {
-                    seen.insert(route);
-                });
-                requests.subscribe()
-                    .wait_for(|seen| dependencies.iter().all(|path| seen.contains(path)))
-                    .await.unwrap();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }).await;
-        });
-        Self { uri, task }
-    }
-}
-
-impl Drop for HttpFixture {
-    fn drop(&mut self) {
-        self.task.abort();
+            .rfind(|(path, _, _)| *path == request.uri().path())
+            .expect("unexpected fixture request");
+        // Publish arrival before waiting. A cycle can finish only if its requests overlap.
+        seen.send_if_modified(|paths| paths.insert(*route));
+        seen.subscribe()
+            .wait_for(|paths| dependencies.iter().all(|p| paths.contains(p)))
+            .await
+            .unwrap();
+        Response::builder()
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+    });
+    let mut http = http1::Builder::new();
+    http.keep_alive(false);
+    let connections = stream::poll_fn(|cx| listener.poll_accept(cx).map(|r| Some(r.unwrap().0)));
+    let serve = connections.for_each_concurrent(None, |socket| {
+        http.serve_connection(TokioIo::new(socket), &service)
+            .map(Result::unwrap)
+    });
+    tokio::select! {
+        output = run(uri) => output,
+        () = serve => unreachable!("fixture accepts until the command finishes"),
     }
 }

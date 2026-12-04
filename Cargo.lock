@@ -2059,6 +2059,8 @@ dependencies = [
  "globset",
  "html5ever",
  "httpdate",
+ "hyper",
+ "hyper-util",
  "percent-encoding",
  "pulldown-cmark",
  "rcgen",

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
-use crate::test_support::http_fixture::HttpFixture;
+use crate::test_support::http_fixture::{Route, with_routes};
 use crate::test_support::markdown_prose_and_blocks;
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
@@ -325,7 +325,7 @@ fn note_opens_output_that_has_no_frontmatter() {
 
 #[tokio::test]
 async fn slack_reply_permalink_preserves_target_and_context() {
-    let server = HttpFixture::start(&[
+    let routes: &[Route] = &[
         (
             "/conversations.replies",
             json!({"ok": true, "messages": [
@@ -345,16 +345,15 @@ async fn slack_reply_permalink_preserves_target_and_context() {
             json!({"ok": true, "user": {"real_name": "Alice"}}),
             &[],
         ),
-    ])
-    .await;
-    let scout = scout_with_slack(server.uri.clone());
-    let result = scout
-        .run_cli([
-            "fetch",
-            "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
-        ])
-        .await
-        .unwrap();
+    ];
+    let command = [
+        "fetch",
+        "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
+    ];
+    let fetch = with_routes(routes, async |uri| {
+        scout_with_slack(uri).run_cli(command).await
+    });
+    let result = fetch.await.unwrap();
     assert_eq!(
         result.markdown(),
         "---\nworkspace: \"team\"\nchannel: \"#general\"\nauthor: \"Alice\"\nts: \"1111111111.222222\"\ncontext_messages: 2\nurl: \"https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000\"\n---\n\nTarget body\n\n---\n\nAlice (1111111111.000000):\nParent body\n\n---\n\nAlice (1111111111.333333):\nLast body\n"
