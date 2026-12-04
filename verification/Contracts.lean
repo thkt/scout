@@ -452,13 +452,16 @@ theorem page_continues_iff (m c l : Bool) :
 def stdinUses (available : Bool) : List Bool → Nat
   | [] => 0
   | wants :: rest => if wants then (if available then 1 + stdinUses false rest else 0) else stdinUses available rest
-theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
+theorem stdin_uses_exact (a : Bool) (xs : List Bool) :
+    stdinUses a xs = (a && xs.contains true).toNat := by
   induction xs generalizing a with
-  | nil => simp [stdinUses]
-  | cons w rest ih =>
-    have h := ih false
-    have k := ih true
-    cases w <;> cases a <;> simp_all [stdinUses]
+  | nil => cases a <;> rfl
+  | cons w rest ih => cases a <;> cases w <;> simp [stdinUses, ih]
+theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
+  rw [stdin_uses_exact]
+  cases a <;> cases xs.contains true <;> decide
+-- Resolving repository and path independently would offer the same buffer twice.
+example : stdinUses true [true, true] = 1 ∧ stdinUses true [true] + stdinUses true [true] = 2 := by decide
 
 -- Old watch::Sender::send stores nothing at zero receivers. send_replace stores
 -- the new value for any receiver count. No transition resets it during a run.

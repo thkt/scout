@@ -4,11 +4,10 @@ use crate::search::{Lang, Provider};
 
 pub(super) const QUERY: &str = "QUERY";
 pub(super) const URL: &str = "URL";
-pub(super) const OWNER_REPO: &str = "OWNER/REPO";
+const OWNER_REPO: &str = "OWNER/REPO";
 pub(super) const FILE_PATH: &str = "FILE_PATH";
 
 #[derive(Subcommand)]
-#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Command {
     /// Search the web using Parallel fast or Brave
     #[command(after_help = "\
@@ -33,11 +32,24 @@ Environment:
     /// Read a file from a remote GitHub repository
     RepoRead(RepoReadParams),
     /// Get a comprehensive overview of a remote GitHub repository
-    RepoOverview(RepoOverviewParams),
+    #[command(after_help = "\
+Examples:
+  scout repo-overview facebook/react
+  scout repo-overview rust-lang/rust
+  echo \"facebook/react\" | scout repo-overview
+  scout repo-overview -
+
+Output:
+  Metadata, README, the 5 open issues and 5 open pull requests GitHub returns
+  first, and the 3 most recent releases. Not paginated: each list is one page,
+  so a busier repository holds more than this shows.
+
+Environment:
+  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
+    RepoOverview(RepositoryArg),
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
 pub(crate) struct SearchParams {
     /// Search query
     #[arg(value_name = QUERY)]
@@ -51,7 +63,6 @@ pub(crate) struct SearchParams {
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout fetch https://example.com
@@ -81,7 +92,6 @@ pub(crate) struct FetchParams {
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout research \"state management\"
@@ -105,7 +115,6 @@ pub(crate) struct ResearchParams {
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout repo-tree facebook/react
@@ -118,9 +127,8 @@ Examples:
 Environment:
   GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
 pub(crate) struct RepoTreeParams {
-    /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
-    #[arg(value_name = OWNER_REPO)]
-    pub(super) repository: Option<String>,
+    #[command(flatten)]
+    pub(super) repo: RepositoryArg,
     /// Git ref: branch name, tag, or commit SHA
     #[arg(long, name = "ref")]
     pub(super) ref_: Option<String>,
@@ -134,7 +142,6 @@ pub(crate) struct RepoTreeParams {
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
 Examples:
   scout repo-read facebook/react README.md
@@ -147,9 +154,8 @@ Examples:
 Environment:
   GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
 pub(crate) struct RepoReadParams {
-    /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
-    #[arg(value_name = OWNER_REPO)]
-    pub(super) repository: Option<String>,
+    #[command(flatten)]
+    pub(super) repo: RepositoryArg,
     /// File path within the repository (e.g., "src/index.ts")
     #[arg(value_name = FILE_PATH)]
     pub(super) path: Option<String>,
@@ -168,86 +174,61 @@ pub(crate) struct RepoReadParams {
 }
 
 #[derive(Args)]
-#[cfg_attr(test, derive(Debug))]
-#[command(after_help = "\
-Examples:
-  scout repo-overview facebook/react
-  scout repo-overview rust-lang/rust
-  echo \"facebook/react\" | scout repo-overview
-  scout repo-overview -
-
-Output:
-  Metadata, README, the 5 open issues and 5 open pull requests GitHub returns
-  first, and the 3 most recent releases. Not paginated: each list is one page,
-  so a busier repository holds more than this shows.
-
-Environment:
-  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
-pub(crate) struct RepoOverviewParams {
+pub(crate) struct RepositoryArg {
     /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
     #[arg(value_name = OWNER_REPO)]
-    pub(super) repository: Option<String>,
+    repository: Option<String>,
+}
+
+impl RepositoryArg {
+    pub(super) fn into_input(self) -> super::input::Positional {
+        (self.repository, "repository", OWNER_REPO)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use clap::{Parser, error::ErrorKind};
 
     use crate::cli::Cli;
 
-    fn help_text(name: &str) -> String {
-        let help = Cli::try_parse_from(["scout", name, "--help"])
-            .err()
-            .expect("--help should display the subcommand help");
-        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}: {help}");
-        help.to_string()
-    }
-
     #[test]
-    fn repo_tree_help_states_pattern_matches_the_repo_relative_path() {
-        let help = help_text("repo-tree");
-        assert!(
-            help.contains("repo-relative path"),
-            "--pattern help must say the glob matches the repo-relative path:\n{help}"
-        );
-        assert!(
-            help.contains("src/*.rs"),
-            "--pattern help must show a path-scoped example:\n{help}"
-        );
-    }
-
-    #[test]
-    fn repo_overview_help_states_item_caps_and_no_pagination() {
-        let help = help_text("repo-overview");
-        for expected in [
-            "5 open issues",
-            "5 open pull requests",
-            "3 most recent",
-            "Not paginated",
-        ] {
-            assert!(
-                help.contains(expected),
-                "repo-overview help must state {expected:?}:\n{help}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_subcommand_help_documents_env_and_stdin_and_its_examples_parse() {
+    fn every_subcommand_help_documents_its_contract_and_its_examples_parse() {
         let mut checked = 0;
-        for (name, env_key) in [
-            ("search", "BRAVE_SEARCH_API_KEY"),
-            ("fetch", "SLACK_TOKEN"),
-            ("research", "BRAVE_SEARCH_API_KEY"),
-            ("repo-tree", "GITHUB_TOKEN"),
-            ("repo-read", "GITHUB_TOKEN"),
-            ("repo-overview", "GITHUB_TOKEN"),
+        for (name, required) in [
+            ("search", &["BRAVE_SEARCH_API_KEY"][..]),
+            ("fetch", &["SLACK_TOKEN"]),
+            ("research", &["BRAVE_SEARCH_API_KEY"]),
+            (
+                "repo-tree",
+                &["GITHUB_TOKEN", "repo-relative path", "src/*.rs"],
+            ),
+            ("repo-read", &["GITHUB_TOKEN"]),
+            (
+                "repo-overview",
+                &[
+                    "GITHUB_TOKEN",
+                    "5 open issues",
+                    "5 open pull requests",
+                    "3 most recent",
+                    "Not paginated",
+                ],
+            ),
         ] {
-            let help = help_text(name);
-            for required in ["Examples:", "Environment:", env_key] {
-                assert!(help.contains(required), "{name} help missing {required}");
+            let response = Cli::try_parse_from(["scout", name, "--help"])
+                .err()
+                .expect("subcommand help");
+            assert_eq!(
+                response.kind(),
+                ErrorKind::DisplayHelp,
+                "{name}: {response}"
+            );
+            let help = response.to_string();
+            for text in ["Examples:", "Environment:"]
+                .into_iter()
+                .chain(required.iter().copied())
+            {
+                assert!(help.contains(text), "{name} help missing {text}: {help}");
             }
             assert!(
                 help.contains(&format!("| scout {name}")),
@@ -275,13 +256,19 @@ mod tests {
 
     #[test]
     fn research_depth_valid_range() {
-        for val in ["1", "3", "10"] {
-            let result = Cli::try_parse_from(["scout", "research", "test query", "--depth", val]);
-            assert!(result.is_ok(), "depth={val} should be accepted");
-        }
-        for val in ["0", "11", "255"] {
-            let result = Cli::try_parse_from(["scout", "research", "test query", "--depth", val]);
-            assert!(result.is_err(), "depth={val} should be rejected");
+        for depth in 0..=u8::MAX {
+            let value = depth.to_string();
+            let result =
+                Cli::try_parse_from(["scout", "research", "test query", "--depth", &value]);
+            let parsed = result.ok().map(|cli| match cli.command {
+                super::Command::Research(params) => params.depth,
+                _ => panic!("expected research"),
+            });
+            assert_eq!(
+                parsed,
+                (1..=10).contains(&depth).then_some(depth),
+                "depth={depth}"
+            );
         }
     }
 
@@ -289,9 +276,8 @@ mod tests {
     fn optional_positional_is_none_when_omitted() {
         let cli = Cli::try_parse_from(["scout", "search"])
             .expect("parse should succeed with query omitted");
-        assert_matches!(
-            cli.command,
-            super::Command::Search(ref p) if p.query.is_none(),
+        assert!(
+            matches!(cli.command, super::Command::Search(p) if p.query.is_none()),
             "`scout search` must parse as the search command with no query"
         );
     }

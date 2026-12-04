@@ -11,13 +11,17 @@ use crate::fetch::StaticDnsResolver;
 use crate::redacted::Redacted;
 use crate::secret_source::SecretLookupError;
 
-pub(super) fn cli_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
-    use crate::cli::Cli;
-    use clap::Parser;
-    use std::iter::once;
-    Cli::try_parse_from(once("scout").chain(args))
-        .expect("valid test command")
-        .command
+impl Scout {
+    pub(super) fn run_cli<'a>(
+        &self,
+        args: impl IntoIterator<Item = &'a str>,
+    ) -> impl Future<Output = Result<CommandOutput, ScoutError>> {
+        use crate::cli::Cli;
+        use clap::Parser;
+        use std::iter::once;
+        let cli = Cli::try_parse_from(once("scout").chain(args)).expect("valid test command");
+        self.run(cli.command)
+    }
 }
 
 pub(super) async fn expect_repo_get(

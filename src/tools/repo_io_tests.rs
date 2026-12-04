@@ -30,7 +30,7 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         if let Some(hint) = hint {
             args.extend(["--encoding", hint]);
         }
-        let result = scout.run(cli_command(args)).await.unwrap();
+        let result = scout.run_cli(args).await.unwrap();
         server.verify().await;
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
         assert_eq!(
@@ -72,7 +72,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 
     let s = scout_with_github(server.uri());
     let result = s
-        .run(cli_command(["repo-tree", "owner/repo", "--path", "src/"]))
+        .run_cli(["repo-tree", "owner/repo", "--path", "src/"])
         .await
         .unwrap();
     assert_eq!(
@@ -98,12 +98,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         )
     );
     let explicit = s
-        .run(cli_command([
-            "repo-tree",
-            "owner/repo",
-            "--ref",
-            "release#1",
-        ]))
+        .run_cli(["repo-tree", "owner/repo", "--ref", "release#1"])
         .await
         .unwrap();
     assert_eq!(explicit.data()["ref"], "release#1");
@@ -126,32 +121,25 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 async fn invalid_repo_options_fail_before_any_request() {
     let server = mock_server_or_skip!("invalid_repo_options");
     let scout = scout_with_github(server.uri());
-    let read = |flag, value| {
-        cli_command([
-            "repo-read",
-            "owner/repo",
-            "missing.txt",
-            "--ref",
-            "main",
-            flag,
-            value,
-        ])
-    };
-    for (cmd, expected) in [
+    let read = ["repo-read", "owner/repo", "missing.txt", "--ref", "main"];
+    let tree = ["repo-tree", "owner/repo", "--ref", "main"];
+    for (cmd, option, expected) in [
+        (tree.as_slice(), ["--pattern", "["], "Invalid glob pattern:"),
         (
-            cli_command(["repo-tree", "owner/repo", "--ref", "main", "--pattern", "["]),
-            "Invalid glob pattern:",
-        ),
-        (
-            read("--encoding", "not-a-charset"),
+            read.as_slice(),
+            ["--encoding", "not-a-charset"],
             "Unknown encoding: 'not-a-charset'. Valid examples: utf-8, shift_jis, euc-jp, gbk",
         ),
         (
-            read("--lines", "not-a-range"),
+            read.as_slice(),
+            ["--lines", "not-a-range"],
             "Invalid line range: 'not-a-range'",
         ),
     ] {
-        let err = scout.run(cmd).await.unwrap_err();
+        let err = scout
+            .run_cli(cmd.iter().copied().chain(option))
+            .await
+            .unwrap_err();
         assert_eq!(err.exit_code(), 65, "{err}");
         assert!(err.message().starts_with(expected), "{err}");
     }

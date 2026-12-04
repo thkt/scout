@@ -22,10 +22,7 @@ async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
         &["repo-read", "owner/repo", "README.md"],
         &["repo-overview", "owner/repo"],
     ] {
-        let err = scout
-            .run(cli_command(args.iter().copied()))
-            .await
-            .unwrap_err();
+        let err = scout.run_cli(args.iter().copied()).await.unwrap_err();
         assert!(err.message().contains("timed out"), "{err}");
         assert_eq!(err.exit_code(), 124, "{args:?}");
     }
@@ -49,8 +46,8 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     .await;
     let mut scout = scout_with_github(server.uri());
     scout.config.github_timeout = Duration::from_millis(250);
-    let cmd = cli_command(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
-    let err = timeout(Duration::from_secs(2), scout.run(cmd))
+    let read = scout.run_cli(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
+    let err = timeout(Duration::from_secs(2), read)
         .await
         .expect("the command deadline also bounds the optional lookup")
         .unwrap_err();
@@ -75,7 +72,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
 
     let s = scout_with_github(server.uri());
     let err = s
-        .run(cli_command(["repo-overview", "owner/nonexistent"]))
+        .run_cli(["repo-overview", "owner/nonexistent"])
         .await
         .unwrap_err();
     assert_eq!(err.exit_code(), 66);
@@ -126,7 +123,7 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         let scout = scout_with_github(server.uri.clone());
         let result = timeout(
             Duration::from_secs(5),
-            scout.run(cli_command(["repo-overview", "owner/repo"])),
+            scout.run_cli(["repo-overview", "owner/repo"]),
         )
         .await
         .expect("independent requests must progress together")

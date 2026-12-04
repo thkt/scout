@@ -9,7 +9,7 @@ use crate::github::types::{IssueInfo, PullInfo, ReleaseInfo};
 use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
 
 use super::errors::overview_items;
-use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
+use super::params::{FILE_PATH, RepoReadParams, RepoTreeParams, RepositoryArg};
 use super::{Scout, ScoutError, input, typo};
 
 impl Scout {
@@ -17,7 +17,7 @@ impl Scout {
         &self,
         params: RepoTreeParams,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository] = input::resolve([(params.repository, "repository", OWNER_REPO)]).await?;
+        let [repository] = input::resolve([params.repo.into_input()]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -55,11 +55,8 @@ impl Scout {
         params: RepoReadParams,
         missing: &mut Option<ScoutError>,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository, path] = input::resolve([
-            (params.repository, "repository", OWNER_REPO),
-            (params.path, "path", FILE_PATH),
-        ])
-        .await?;
+        let [repository, path] =
+            input::resolve([params.repo.into_input(), (params.path, "path", FILE_PATH)]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -119,9 +116,9 @@ impl Scout {
 
     pub(super) async fn repo_overview(
         &self,
-        params: RepoOverviewParams,
+        params: RepositoryArg,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository] = input::resolve([(params.repository, "repository", OWNER_REPO)]).await?;
+        let [repository] = input::resolve([params.into_input()]).await?;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -244,9 +241,7 @@ mod tests {
     use crate::test_support::{
         json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
     };
-    use crate::tools::test_helpers::{
-        cli_command, expect_repo_get, mount_overview, scout_with_github,
-    };
+    use crate::tools::test_helpers::{expect_repo_get, mount_overview, scout_with_github};
     use std::array;
     use wiremock::ResponseTemplate;
 
@@ -300,13 +295,7 @@ mod tests {
             )
             .await;
             let err = scout
-                .run(cli_command([
-                    "repo-read",
-                    "owner/repo",
-                    target,
-                    "--ref",
-                    ref_,
-                ]))
+                .run_cli(["repo-read", "owner/repo", target, "--ref", ref_])
                 .await
                 .unwrap_err();
             assert_eq!(err.exit_code(), 66, "{ref_}");
@@ -339,7 +328,7 @@ mod tests {
         let mut scout = scout_with_github(server.uri());
         scout.not_found_candidates = false;
         let err = scout
-            .run(cli_command(["repo-read", "owner/repo", "REDME.md"]))
+            .run_cli(["repo-read", "owner/repo", "REDME.md"])
             .await
             .unwrap_err();
         assert_eq!(err.exit_code(), 66);
@@ -356,7 +345,7 @@ mod tests {
         let expected_requests = 5 + usize::from(blob.is_some());
         mount_overview(&server, readme, blob, lists).await;
         let output = scout_with_github(server.uri())
-            .run(cli_command(["repo-overview", "owner/repo"]))
+            .run_cli(["repo-overview", "owner/repo"])
             .await
             .unwrap();
         assert_eq!(recorded_requests(&server).await.len(), expected_requests);

@@ -1,4 +1,4 @@
-use super::test_helpers::{cli_command, failed_lookup, mount_overview, scout_with_slack};
+use super::test_helpers::{failed_lookup, mount_overview, scout_with_slack};
 use super::*;
 use crate::classify::Classify;
 use crate::clock::Clock;
@@ -37,7 +37,7 @@ async fn public_fetch_reports_the_injected_resolvers_failure() {
         }
         .build();
         let error = scout
-            .run(cli_command(["fetch", "https://example.com/page"]))
+            .run_cli(["fetch", "https://example.com/page"])
             .await
             .unwrap_err();
         assert_eq!(error.error_kind(), kind);
@@ -67,7 +67,7 @@ async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_req
     .build();
 
     let err = scout
-        .run(cli_command(["repo-overview", "owner/repo"]))
+        .run_cli(["repo-overview", "owner/repo"])
         .await
         .unwrap_err();
     err.assert_kind(ErrorCode::TempFailure);
@@ -91,10 +91,10 @@ async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_tok
     let scout = scout_with_slack(server.uri());
 
     let result = scout
-        .run(cli_command([
+        .run_cli([
             "fetch",
             "https://team.slack.com/archives/C123/p1773819598273499",
-        ]))
+        ])
         .await;
     let output =
         result.expect("injected slack endpoint must serve fetch_slack without SLACK_TOKEN");
@@ -124,9 +124,7 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
     }
     .build();
 
-    let result = scout
-        .run(cli_command(["fetch", "http://example.com/page"]))
-        .await;
+    let result = scout.run_cli(["fetch", "http://example.com/page"]).await;
     let output = result.expect("proxied fetch of a public URL should succeed");
     assert!(
         output.markdown().contains("proxied body content"),
@@ -236,7 +234,7 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         (Credential::Slack, Some("xoxp-from-source")),
     ]);
     let err = scout
-        .run(cli_command(["search", "rust", "--provider", "brave"]))
+        .run_cli(["search", "rust", "--provider", "brave"])
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
@@ -284,7 +282,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     .build();
 
     let fetched = scout
-        .run(cli_command(["fetch", "http://example.com/page"]))
+        .run_cli(["fetch", "http://example.com/page"])
         .await
         .expect("a non-Slack fetch must succeed without a secret");
     assert!(
@@ -293,7 +291,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
         fetched.markdown()
     );
     let overview = scout
-        .run(cli_command(["repo-overview", "owner/repo"]))
+        .run_cli(["repo-overview", "owner/repo"])
         .await
         .expect("repo-overview must succeed without a secret");
     assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");

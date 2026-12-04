@@ -11,7 +11,7 @@ use super::ScoutError;
 const MAX_STDIN_BYTES: usize = 1_048_576;
 const STDIN_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-type Positional = (Option<String>, &'static str, &'static str);
+pub(super) type Positional = (Option<String>, &'static str, &'static str);
 
 pub(super) async fn resolve<const N: usize>(
     args: [Positional; N],

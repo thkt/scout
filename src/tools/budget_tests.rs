@@ -1,4 +1,3 @@
-use super::test_helpers::cli_command;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
@@ -38,7 +37,7 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
         } else {
             scout.config.slack_timeout = BUDGET;
         }
-        let err = timeout(HANG_GUARD, scout.run(cli_command(args.iter().copied())))
+        let err = timeout(HANG_GUARD, scout.run_cli(args.iter().copied()))
             .await
             .expect("command deadline must stop credential lookup")
             .unwrap_err();

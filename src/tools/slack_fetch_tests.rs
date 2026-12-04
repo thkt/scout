@@ -1,4 +1,4 @@
-use super::test_helpers::{cli_command, scout_with_slack};
+use super::test_helpers::scout_with_slack;
 use crate::test_support::{
     json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving,
     recorded_requests,
@@ -80,7 +80,7 @@ async fn fetch_with_response(
 ) -> CommandOutput {
     mount_get(server, endpoint, json_ok(body)).await;
     scout_with_slack(server.uri())
-        .run(cli_command(["fetch", url]))
+        .run_cli(["fetch", url])
         .await
         .expect("the permalink resolves through the Slack API")
 }
@@ -242,7 +242,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     scout.config.slack_timeout = Duration::from_secs(1);
 
     let err = scout
-        .run(cli_command(["fetch", SINGLE_URL]))
+        .run_cli(["fetch", SINGLE_URL])
         .await
         .expect_err("a Slack response slower than the timeout must fail");
 
@@ -279,10 +279,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
 #[tokio::test]
 async fn slack_fetch_failure_warning_starts_after_client_initialization() {
     let scout = ScoutBuilder::with_secrets(&[]).build();
-    let err = scout
-        .run(cli_command(["fetch", SINGLE_URL]))
-        .await
-        .unwrap_err();
+    let err = scout.run_cli(["fetch", SINGLE_URL]).await.unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
     assert!(!logs_contain("slack fetch failed"));
 
@@ -295,10 +292,7 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
     )
     .await;
     let scout = scout_with_slack(server.uri());
-    let err = scout
-        .run(cli_command(["fetch", SINGLE_URL]))
-        .await
-        .unwrap_err();
+    let err = scout.run_cli(["fetch", SINGLE_URL]).await.unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::NotFound);
     assert!(logs_contain("slack fetch failed"));
     assert!(!logs_contain("slack fetch timed out"));
@@ -313,7 +307,7 @@ async fn page_and_image_flags_on_a_slack_permalink_are_usage_errors() {
             .into_iter()
             .chain(flags.iter().copied());
         let err = scout
-            .run(cli_command(args))
+            .run_cli(args)
             .await
             .expect_err("a page or image flag has no meaning for a Slack permalink");
         assert_eq!(err.error_kind(), ErrorCode::UsageError, "{flag}");
@@ -356,10 +350,10 @@ async fn slack_reply_permalink_preserves_target_and_context() {
     .await;
     let scout = scout_with_slack(server.uri.clone());
     let result = scout
-        .run(cli_command([
+        .run_cli([
             "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
-        ]))
+        ])
         .await
         .unwrap();
     assert_eq!(

@@ -91,7 +91,7 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
     ] {
         server.reset().await;
         expect_search_results(&server, query, received).await;
-        let result = scout.run(cli_command(["search", query])).await.unwrap();
+        let result = scout.run_cli(["search", query]).await.unwrap();
         assert_eq!(result.markdown(), markdown);
         let expected = json!({"data":{"query":query,"sources":kept},"degraded":false,"notes":[]});
         assert_eq!(serde_json::to_value(&result).unwrap(), expected);
@@ -131,12 +131,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         }
         expect_auto_search(&server, query, response, attempts).await;
         let result = scout
-            .run(cli_command([
-                "research",
-                query,
-                "--depth",
-                &depth.to_string(),
-            ]))
+            .run_cli(["research", query, "--depth", &depth.to_string()])
             .await;
         server.verify().await;
         if status == 401 {
@@ -175,7 +170,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     }
     server.reset().await;
     expect_auto_search(&server, "foo", unavailable, 3).await;
-    let err = scout.run(cli_command(["search", "foo"])).await.unwrap_err();
+    let err = scout.run_cli(["search", "foo"]).await.unwrap_err();
     server.verify().await;
     err.assert_kind(ErrorCode::TempFailure);
 }
@@ -302,7 +297,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     let block = format!("{title}agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n\n");
     for raw in [false, true] {
         let args = ["fetch", initial].into_iter().chain(raw.then_some("--raw"));
-        let result = scout.run(cli_command(args)).await.unwrap();
+        let result = scout.run_cli(args).await.unwrap();
         let data = result.data();
         assert_eq!(data["url"], final_url);
         assert!(result.degraded_reasons().is_empty());
@@ -314,7 +309,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     }
 
     let report = scout
-        .run(cli_command(["research", "docs", "--depth", "1"]))
+        .run_cli(["research", "docs", "--depth", "1"])
         .await
         .unwrap();
     let page = &report.data()["fetched_pages"][0];
@@ -360,7 +355,7 @@ async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
     let scout = scout_reaching(addr);
 
     let url = format!("http://scout-test.example:{}/page", addr.port());
-    let output = scout.run(cli_command(["fetch", &url])).await.unwrap();
+    let output = scout.run_cli(["fetch", &url]).await.unwrap();
 
     assert!(
         output
@@ -395,7 +390,7 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
     let mut s = ScoutBuilder::with_brave_endpoint(server.uri()).build();
     s.config.search_timeout = Duration::from_millis(200);
     let err = s
-        .run(cli_command(["search", "rust"]))
+        .run_cli(["search", "rust"])
         .await
         .expect_err("a slow Brave must trip the outer search_timeout");
 
@@ -450,7 +445,7 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
     )
     .await;
     let result = scout_with_brave(&server.uri())
-        .run(cli_command(["search", query]))
+        .run_cli(["search", query])
         .await
         .unwrap();
     assert_eq!(
@@ -494,7 +489,7 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
             ..ScoutBuilder::with_brave_endpoint(server.uri())
         }
         .build()
-        .run(cli_command(["search", "evals"]))
+        .run_cli(["search", "evals"])
         .await
         .unwrap();
         let data = result.data();
@@ -590,7 +585,7 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
         if cmd == "research" {
             args.extend(["--depth", "2"]);
         }
-        let result = scout.run(cli_command(args)).await.unwrap();
+        let result = scout.run_cli(args).await.unwrap();
         let data = result.data();
         let urls: Vec<_> = data["sources"]
             .as_array()
@@ -646,7 +641,7 @@ async fn optional_canonical_check_at_command_deadline_keeps_search_results() {
         .await;
     let mut scout = scout_with_pages(&server, &["pages.example"]).await;
     scout.config.search_timeout = Duration::from_millis(300);
-    let result = scout.run(cli_command(["search", "aliases"])).await.unwrap();
+    let result = scout.run_cli(["search", "aliases"]).await.unwrap();
     assert_eq!(result.markdown(), urls.join("\n"));
     server.verify().await;
 }

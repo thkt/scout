@@ -1,4 +1,3 @@
-use super::test_helpers::cli_command;
 use super::test_helpers::scout_with_slack;
 use crate::test_support::{
     expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
@@ -40,10 +39,10 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
     let scout = scout_with_slack(server.uri.clone());
     let result = timeout(
         Duration::from_secs(5),
-        scout.run(cli_command([
+        scout.run_cli([
             "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222",
-        ])),
+        ]),
     )
     .await
     .expect("channel lookup must overlap both history and user lookups")
@@ -81,10 +80,10 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     let mut scout = scout_with_slack(server.uri());
     scout.config.slack_timeout = Duration::from_millis(200);
     let err = scout
-        .run(cli_command([
+        .run_cli([
             "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222",
-        ]))
+        ])
         .await
         .unwrap_err();
     err.assert_kind(ErrorCode::NotFound);
@@ -141,14 +140,14 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .with_page_client(https_fixture_client(&server, &["articles.example"]).await)
         .build();
     let result = scout
-        .run(cli_command([
+        .run_cli([
             "research",
             "Primary sources",
             "--depth",
             "4",
             "--lang",
             "en",
-        ]))
+        ])
         .await
         .unwrap();
     let data = result.data();
@@ -253,7 +252,7 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         ..ScoutBuilder::with_brave_endpoint(server.uri())
     }
     .build();
-    let research = scout.run(cli_command(["research", "capacity", "--depth", "6"]));
+    let research = scout.run_cli(["research", "capacity", "--depth", "6"]);
     let releases = async {
         let mut pending = Vec::new();
         for _ in 0..5 {

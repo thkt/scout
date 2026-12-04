@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use super::test_helpers::{cli_command, failed_lookup};
-use super::{Command, ScoutBuilder};
-use crate::envelope::ErrorCode;
+use super::test_helpers::failed_lookup;
+use super::{Scout, ScoutBuilder, ScoutError};
+use crate::envelope::{CommandOutput, ErrorCode};
 use crate::secret_source::Credential;
 
 const BRAVE: (&str, &str) = ("BRAVE_SEARCH_API_KEY", "brave-mock-key");
@@ -104,25 +104,32 @@ impl Providers {
         requests
     }
 
-    fn with_pages(&self, http: &reqwest::Client) -> super::Scout {
+    fn with_pages(&self, http: &reqwest::Client) -> Scout {
         self.builder(&[BRAVE, PARALLEL])
             .with_page_client(http.clone())
             .build()
     }
 }
 
-fn command(name: &str, selected: Option<&str>, language: Option<&str>) -> Command {
-    let mut args = vec![name, QUERY];
-    if name == "research" {
-        args.extend(["--depth", "1"]);
+impl Scout {
+    async fn run_query(
+        &self,
+        name: &str,
+        selected: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<CommandOutput, ScoutError> {
+        let mut args = vec![name, QUERY];
+        if name == "research" {
+            args.extend(["--depth", "1"]);
+        }
+        if let Some(provider) = selected {
+            args.extend(["--provider", provider]);
+        }
+        if let Some(lang) = language {
+            args.extend(["--lang", lang]);
+        }
+        self.run_cli(args).await
     }
-    if let Some(provider) = selected {
-        args.extend(["--provider", provider]);
-    }
-    if let Some(lang) = language {
-        args.extend(["--lang", lang]);
-    }
-    cli_command(args)
 }
 
 #[tokio::test]
@@ -151,7 +158,7 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                     scout.parallel_endpoint.as_deref(),
                     Some(format!("{}/v1/search", servers.parallel.uri()).as_str())
                 );
-                let result = scout.run(command(name, explicit, None)).await;
+                let result = scout.run_query(name, explicit, None).await;
                 let selected = explicit.or(default).unwrap_or("parallel");
                 let (key, header) = if selected == "brave" {
                     (BRAVE.0, "x-subscription-token")
@@ -211,7 +218,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 .await;
                 let scout = servers.with_pages(&client);
                 let output = scout
-                    .run(command(name, Some(provider), language))
+                    .run_query(name, Some(provider), language)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -317,10 +324,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .builder(&[PARALLEL])
         .with_page_client(fixture)
         .build();
-    let result = scout
-        .run(command("search", None, Some("ja")))
-        .await
-        .unwrap();
+    let result = scout.run_query("search", None, Some("ja")).await.unwrap();
     let expected: Vec<_> = iter::once(parallel_page("repo"))
         .chain(others)
         .chain([parallel_page("new")])
@@ -363,7 +367,7 @@ async fn a_full_initial_batch_stops_at_the_first_ten_distinct_sources() {
             )
             .await;
         }
-        let result = scout.run(command("search", None, None)).await.unwrap();
+        let result = scout.run_query("search", None, None).await.unwrap();
         let urls: Vec<_> = (0..10)
             .map(|n| format!("https://articles.example/page-{n}"))
             .collect();
@@ -394,7 +398,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
         parallel_batch(&servers.parallel, refill).await;
         let mut scout = servers.builder(&[PARALLEL]).build();
         scout.config.search_timeout = Duration::from_millis(300);
-        let result = scout.run(command("search", None, None)).await.unwrap();
+        let result = scout.run_query("search", None, None).await.unwrap();
         assert_eq!(result.markdown(), "https://articles.example/repo");
         assert!(result.degraded_reasons().is_empty());
         servers.requests("parallel", 2).await;
@@ -412,7 +416,7 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
             for status in [401, 503] {
                 servers.respond(status, false).await;
                 let scout = servers.builder(&[BRAVE, PARALLEL]).build();
-                let result = scout.run(command(name, explicit, None)).await;
+                let result = scout.run_query(name, explicit, None).await;
                 let attempts = if status == 503 { 3 } else { 1 };
                 servers.requests(selected, attempts).await;
                 if name == "research" && status == 503 {
@@ -473,7 +477,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
             let mut scout = servers.with_pages(&client);
             scout.config.search_timeout = budget;
             scout.config.research_timeout = budget;
-            let error = scout.run(command(name, selected, None)).await.unwrap_err();
+            let error = scout.run_query(name, selected, None).await.unwrap_err();
             assert_eq!(error.error_kind(), ErrorCode::Timeout);
             assert_eq!(
                 error.message(),
@@ -506,10 +510,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             pages.reset().await;
             expect_get(&pages, "/first", 1, page).await;
             let scout = servers.with_pages(&client);
-            let output = scout
-                .run(command("research", selected, None))
-                .await
-                .unwrap();
+            let output = scout.run_query("research", selected, None).await.unwrap();
             let note = format!("Search provider: {provider}");
             assert!(output.markdown().starts_with(&format!("> {note}\n\n")));
             let envelope = serde_json::to_value(output).unwrap();
@@ -538,7 +539,7 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
                 }
                 .build();
                 let error = scout
-                    .run(command(command_name, selected, None))
+                    .run_query(command_name, selected, None)
                     .await
                     .unwrap_err();
                 assert_ne!(error.error_kind(), ErrorCode::UsageError, "{error}");
@@ -595,7 +596,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
                 .mount(server)
                 .await;
             let scout = servers.builder(&[BRAVE, PARALLEL]).build();
-            let result = scout.run(command("search", Some(provider), None)).await;
+            let result = scout.run_query("search", Some(provider), None).await;
             if local {
                 assert_eq!(result.unwrap().data()["sources"], json!([]));
             } else {
@@ -616,7 +617,7 @@ async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
         "Rust Kani 形式検証 使い方",
         "AIエージェント 評価 eval ハーネス 設計",
     ] {
-        scout.run(cli_command(["research", query])).await.unwrap();
+        scout.run_cli(["research", query]).await.unwrap();
         let requests = recorded_requests(&servers.parallel).await;
         let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
         assert_eq!(body["search_queries"], json!([query]));
