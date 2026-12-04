@@ -7,6 +7,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::redacted::Redacted;
 use crate::secret_source::SecretLookupError;
@@ -34,6 +35,22 @@ impl Scout {
         let cli = Cli::try_parse_from(once("scout").chain(args)).expect("valid test command");
         self.run(cli.command)
     }
+}
+
+#[track_caller]
+pub(super) fn assert_missing_path(err: &ScoutError, target: &str, candidates: &[&str]) {
+    let message = format!("Not found: {target}");
+    let hint = "Check that the repository or path exists, and that you have access";
+    err.assert_kind(ErrorCode::NotFound);
+    assert_eq!(err.message(), message);
+    assert_eq!(err.candidates(), candidates);
+    assert_eq!(err.to_string(), format!("{message} — {hint}"));
+    let mut details = serde_json::json!({"code":"NOT_FOUND", "message":message, "next_step":hint, "retryable":false});
+    if !candidates.is_empty() {
+        details["candidates"] = serde_json::json!(candidates);
+    }
+    let actual: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
+    assert_eq!(actual, serde_json::json!({"error": details}));
 }
 
 pub(super) async fn expect_repo_get(

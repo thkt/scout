@@ -240,7 +240,9 @@ mod tests {
     use crate::test_support::{
         json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
     };
-    use crate::tools::test_helpers::{expect_repo_get, mount_overview, scout_with_github};
+    use crate::tools::test_helpers::{
+        assert_missing_path, expect_repo_get, mount_overview, scout_with_github,
+    };
     use serde_json::json;
     use std::array;
     use wiremock::ResponseTemplate;
@@ -275,12 +277,12 @@ mod tests {
                 "REDME.md",
                 small.clone(),
                 false,
-                Some(vec!["README.md", "REDAME.md", "REDME.mx"]),
+                &["README.md", "REDAME.md", "REDME.mx"][..],
             ),
-            ("long", long_path.as_str(), long, false, None),
-            ("full", "REDME.md", full, false, Some(vec!["README.md"])),
-            ("large", "REDME.md", large, false, None),
-            ("truncated", "REDME.md", small, true, None),
+            ("long", long_path.as_str(), long, false, &[]),
+            ("full", "REDME.md", full, false, &["README.md"]),
+            ("large", "REDME.md", large, false, &[]),
+            ("truncated", "REDME.md", small, true, &[]),
         ] {
             expect_repo_get(
                 &server,
@@ -298,26 +300,7 @@ mod tests {
                 .run_cli(["repo-read", "owner/repo", target, "--ref", ref_])
                 .await
                 .unwrap_err();
-            assert_eq!(err.exit_code(), 66, "{ref_}");
-            let mut expected = serde_json::json!({
-                "error": {
-                    "code": "NOT_FOUND",
-                    "message": format!("Not found: {target}"),
-                    "next_step": "Check that the repository or path exists, and that you have access",
-                    "retryable": false
-                }
-            });
-            if let Some(candidates) = candidates {
-                expected["error"]["candidates"] = serde_json::json!(candidates);
-            }
-            let actual: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
-            assert_eq!(actual, expected, "{ref_}");
-            assert_eq!(
-                err.to_string(),
-                format!(
-                    "Not found: {target} — Check that the repository or path exists, and that you have access"
-                )
-            );
+            assert_missing_path(&err, target, candidates);
         }
     }
 
@@ -331,8 +314,7 @@ mod tests {
             .run_cli(["repo-read", "owner/repo", "REDME.md"])
             .await
             .unwrap_err();
-        assert_eq!(err.exit_code(), 66);
-        assert!(err.candidates().is_empty(), "{:?}", err.candidates());
+        assert_missing_path(&err, "REDME.md", &[]);
         assert_eq!(recorded_requests(&server).await.len(), 1);
     }
 

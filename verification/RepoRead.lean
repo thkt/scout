@@ -120,6 +120,11 @@ theorem bounded_ranking_matches_full (k : Nat) (keys initial : List Nat) :
 theorem rank_orders_distance_then_position (d e i j : Nat) (hi : i < 4096) (hj : j < 4096) :
     d * 4096 + i < e * 4096 + j ↔ d < e ∨ (d = e ∧ i < j) := by omega
 
+-- partition_point compares only distances: every retained candidate arrived
+-- before the new one, including when the two paths have equal distance.
+theorem earlier_rank_precedes (d e i j : Nat) (earlier : i < j) (bounded : j < 4096) :
+    d * 4096 + i < e * 4096 + j ↔ d ≤ e := by omega
+
 theorem bounded_ranking_count (k : Nat) (keys initial : List Nat) :
     (keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k)).length ≤ k := by
   rw [bounded_ranking_matches_full]
@@ -169,5 +174,13 @@ theorem same_rows_after_any_rotation (steps : List (Row → Row → Row))
   | cons step rest ih =>
     simp only [slotRun, ih]
     cases older <;> rfl
+
+-- The first nonempty row has no transposition predecessor. Only the seeded
+-- row is observable when the allocation is reused from a previous candidate.
+theorem reused_slots_agree (first : Row → Row) (steps : List (Row → Row → Row))
+    (a b : Slot → Row) (seed : a .second = b .second) :
+    slotRun ((fun _ row => first row) :: steps) a .first =
+    slotRun ((fun _ row => first row) :: steps) b .first := by
+  simp only [same_rows_after_any_rotation, logical, next, logicalRun, seed]
 
 end Scout.RepoRead.DistanceRows

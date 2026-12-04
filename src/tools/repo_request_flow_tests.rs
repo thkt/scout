@@ -51,9 +51,7 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
         .await
         .expect("the command deadline also bounds the optional lookup")
         .unwrap_err();
-    assert_eq!(err.exit_code(), 66);
-    assert_eq!(err.message(), "Not found: REDME.md");
-    assert!(err.candidates().is_empty());
+    assert_missing_path(&err, "REDME.md", &[]);
     logs_assert(log_event(["command timed out", "repo-read"]));
     server.verify().await;
 }
