@@ -16,6 +16,35 @@ fn client_at(uri: &str) -> ParallelClient {
 }
 
 #[tokio::test]
+async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_newline() {
+    let server = mock_server_or_skip!("parallel::objective_bytes");
+    Mock::given(method("POST"))
+        .respond_with(json_ok(json!({"results":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let prefix = "Find additional distinct pages relevant to the original search. Prefer pages other than the following URLs:";
+    let mut fitting = "https://example.com/猫/".to_owned();
+    fitting.push_str(&"x".repeat(5000 - prefix.len() - 1 - fitting.len()));
+    let previous = [format!("{fitting}x"), fitting.clone()].map(|url| SearchResult {
+        url,
+        title: String::new(),
+        description: String::new(),
+    });
+    let refill = SearchRefill {
+        previous: &previous,
+        session_id: None,
+    };
+    client_at(&server.uri())
+        .search("docs", Lang::Auto, Some(refill))
+        .await
+        .unwrap();
+    let request = &server.received_requests().await.unwrap()[0];
+    let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(payload["objective"], format!("{prefix}\n{fitting}"));
+}
+
+#[tokio::test]
 async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
     let server = mock_server_or_skip!("parallel::rate_limit");
     Mock::given(method("POST"))

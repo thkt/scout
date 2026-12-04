@@ -105,76 +105,27 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
 
 #[test]
 fn message_fences_never_absorb_reply_labels_or_later_bodies() {
-    #[derive(Default)]
-    struct FenceCase {
-        text: &'static str,
-        code_contains: &'static [&'static str],
-        code_excludes: &'static [&'static str],
-        prose_contains: &'static [&'static str],
-        body_contains: &'static [&'static str],
-        source_kept_verbatim: bool,
-    }
-    const TABBED_CODE_EXCLUDES: &[&str] = &["```\t", "~~~~~\t"];
     let cases = [
-        FenceCase {
-            text: "```rust\nlet x = 1;",
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "~~~~\nlet x = 1;\n~~~",
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "`````rust\nlet x = 1;\n```",
-            source_kept_verbatim: true,
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "```rust\nlet x = 1;\n```",
-            source_kept_verbatim: true,
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "~~~rust\nlet x = 1;\n~~~",
-            source_kept_verbatim: true,
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "```rust\nlet x = 1;\n\tdata\t\n```\t",
-            code_contains: &["\tdata\t\n"],
-            code_excludes: TABBED_CODE_EXCLUDES,
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "```rust\nlet x = 1;\r```\t",
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "~~~rust\rlet x = 1;\r---\r...\r~~~\t\rafter close",
-            code_contains: &["***"],
-            code_excludes: &["---"],
-            prose_contains: &["after close"],
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "```rust\r\nlet x = 1;\r\n```\t\r\nafter close",
-            prose_contains: &["after close"],
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "````rust\nlet x = 1;\n```\t\n````\t\nafter close\t",
-            code_contains: &["```\t\n"],
-            prose_contains: &["after close"],
-            body_contains: &["after close\t"],
-            ..FenceCase::default()
-        },
-        FenceCase {
-            text: "~~~~rust\nlet x = 1;\n\tdata\t\n ~~~~~\t \t\nafter close",
-            code_contains: &["\tdata\t\n"],
-            code_excludes: TABBED_CODE_EXCLUDES,
-            prose_contains: &["after close"],
-            ..FenceCase::default()
-        },
+        ("```rust\nlet x = 1;", ""),
+        ("~~~~\nlet x = 1;\n~~~", "~~~\n"),
+        ("`````rust\nlet x = 1;\n```", "```\n"),
+        ("```rust\nlet x = 1;\n```", ""),
+        ("~~~rust\nlet x = 1;\n~~~", ""),
+        ("```rust\nlet x = 1;\n\tdata\t\n```\t", "\tdata\t\n"),
+        ("```rust\nlet x = 1;\r```\t", ""),
+        (
+            "~~~rust\rlet x = 1;\r---\r...\r~~~\t\rafter close",
+            "***\n***\n",
+        ),
+        ("```rust\r\nlet x = 1;\r\n```\t\r\nafter close", ""),
+        (
+            "````rust\nlet x = 1;\n```\t\n````\t\nafter close\t",
+            "```\t\n",
+        ),
+        (
+            "~~~~rust\nlet x = 1;\n\tdata\t\n ~~~~~\t \t\nafter close",
+            "\tdata\t\n",
+        ),
     ];
     let authors = [
         ("reply-author", "reply-author"),
@@ -184,8 +135,7 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
     ];
 
     let url = permalink();
-    for case in &cases {
-        let text = case.text;
+    for (text, code_tail) in cases {
         for (author, visible_author) in authors {
             let first = message("parent", text, "1111111111.222222");
             let replies = [
@@ -195,41 +145,29 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
             let output = format_slack_output(&url, "#general", &first, &replies);
             let body = output.split_once("---\n\n").unwrap().1;
             let (prose, code) = markdown_prose_and_code(body);
-            let check = |output: &str, required: bool, fragments: &[&str]| {
-                for fragment in fragments {
-                    assert_eq!(
-                        output.contains(fragment),
-                        required,
-                        "{fragment:?} in {output:?}: {text:?} {author:?}"
-                    );
-                }
-            };
-            check(
-                &prose,
-                true,
-                &[
-                    "reply body",
-                    "last-author (3.000001):",
-                    "last body",
-                    "(2.000001):",
-                    visible_author,
-                ],
-            );
-            check(&prose, true, case.prose_contains);
-            check(&code, true, &["let x = 1;"]);
-            check(&code, true, case.code_contains);
-            check(&code, false, &["reply body", "last-author"]);
-            check(&code, false, case.code_excludes);
-            check(body, true, case.body_contains);
-            assert!(
-                !body.lines().any(|line| line == "..."),
+            assert_eq!(
+                code,
+                format!("let x = 1;\n{code_tail}reply code\n"),
                 "{text:?} {author:?}"
             );
-            if case.source_kept_verbatim {
-                assert!(
-                    body.starts_with(text),
-                    "closed source must be preserved: {text:?} {author:?}"
-                );
+            let intro = if text.contains("after close") {
+                "after close"
+            } else {
+                ""
+            };
+            assert_eq!(
+                prose,
+                format!(
+                    "{intro}{visible_author} (2.000001):reply bodylast-author (3.000001):last body"
+                ),
+                "{text:?}"
+            );
+            assert!(!body.lines().any(|line| line == "..."), "{body:?}");
+            if text.ends_with("after close\t") {
+                assert!(body.contains("after close\t"), "{body:?}");
+            }
+            if !text.contains(['\t', '\r']) {
+                assert!(body.starts_with(text), "{body:?}");
             }
         }
     }

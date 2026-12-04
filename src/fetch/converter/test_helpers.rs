@@ -18,10 +18,15 @@ pub(super) fn convert(article: &ExtractedArticle) -> FetchResult {
 #[track_caller]
 pub(super) fn assert_bodies(cases: &[(&str, &str)]) {
     for &(html, body) in cases {
-        assert_eq!(
-            convert(&article(html)).markdown(),
-            format!("---\n---\n\n{body}"),
-            "{html:?}"
-        );
+        assert_body(html, body);
     }
+}
+
+#[track_caller]
+pub(super) fn assert_body(html: &str, body: &str) {
+    assert_eq!(
+        convert(&article(html)).markdown(),
+        format!("---\n---\n\n{body}"),
+        "{html:?}"
+    );
 }

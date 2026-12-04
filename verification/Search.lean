@@ -105,6 +105,22 @@ theorem shared_destination (prior : List Bool) (slugOnly direct : Bool) :
 theorem slug_match_nontransitive : let same := destinationMatches true
     same false true ∧ same true false ∧ ¬ same false false := by decide
 
+-- Each accepted URL costs its UTF-8 length and one newline in the refill objective.
+def appendUrlBytes (cap used url : Nat) :=
+  if used + url < cap then used + 1 + url else used
+
+theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used ≤ cap) :
+    used ≤ urls.foldl (appendUrlBytes cap) used ∧ urls.foldl (appendUrlBytes cap) used ≤ cap := by
+  induction urls generalizing used with
+  | nil => simp [fits]
+  | cons url rest ih =>
+    have step : used ≤ appendUrlBytes cap used url ∧ appendUrlBytes cap used url ≤ cap := by
+      unfold appendUrlBytes
+      split <;> omega
+    exact ⟨Nat.le_trans step.1 (ih _ step.2).1, (ih _ step.2).2⟩
+
+example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
+
 end Scout.Search
 
 namespace Scout.Search.PageNotes

@@ -1,6 +1,5 @@
 use crate::test_support::{
     expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    try_spawn_mock_server,
 };
 use std::iter;
 use std::sync::Arc;
@@ -26,14 +25,16 @@ struct Providers {
     parallel: MockServer,
 }
 
-impl Providers {
-    async fn start() -> Option<Self> {
-        Some(Self {
-            brave: try_spawn_mock_server("provider_tests::brave").await?,
-            parallel: try_spawn_mock_server("provider_tests::parallel").await?,
-        })
-    }
+macro_rules! providers_or_skip {
+    () => {
+        Providers {
+            brave: mock_server_or_skip!("provider_tests::brave"),
+            parallel: mock_server_or_skip!("provider_tests::parallel"),
+        }
+    };
+}
 
+impl Providers {
     fn builder(&self, secrets: &[(&'static str, &'static str)]) -> ScoutBuilder {
         ScoutBuilder {
             brave_endpoint: Some(format!("{}/res/v1/web/search", self.brave.uri())),
@@ -96,9 +97,7 @@ fn command(name: &str, selected: Option<&str>, language: Option<&str>) -> Comman
 
 #[tokio::test]
 async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provider() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     for name in ["search", "research"] {
         for (secrets, default) in [
             (&[][..], None),
@@ -138,9 +137,7 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
 
 #[tokio::test]
 async fn each_provider_preserves_source_data_fetches_and_language_preferences() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let pages = mock_server_or_skip!("provider_tests::pages");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     for name in ["search", "research"] {
@@ -242,9 +239,7 @@ async fn parallel_batch(server: &MockServer, response: ResponseTemplate) {
 
 #[tokio::test]
 async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batches() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let pages = mock_server_or_skip!("provider_tests::refill");
     let fixture = https_fixture_client(&pages, &["articles.example"]).await;
     let mut first = vec![
@@ -315,9 +310,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
 
 #[tokio::test]
 async fn ten_distinct_parallel_results_use_one_request() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let first: Vec<_> = (0..10)
         .map(|n| parallel_page(&format!("page-{n}")))
         .collect();
@@ -334,9 +327,7 @@ async fn ten_distinct_parallel_results_use_one_request() {
 
 #[tokio::test]
 async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let batch = json_ok(json!({"results": [parallel_page("repo")]}));
     for refill in [
         batch.clone(),
@@ -357,9 +348,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
 
 #[tokio::test]
 async fn failed_searches_name_the_actual_provider_without_contacting_the_other() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     for name in ["search", "research"] {
         for (explicit, selected, failure_reason) in [
             (None, "parallel", "PARALLEL_SEARCH_FAILED"),
@@ -415,9 +404,7 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
 
 #[tokio::test]
 async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let pages = mock_server_or_skip!("provider_tests::stalled_page");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     let budget = Duration::from_millis(300);
@@ -468,9 +455,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
 
 #[tokio::test]
 async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let pages = mock_server_or_skip!("provider_tests::degraded_page");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     for (selected, provider) in [(Some("brave"), "Brave"), (None, "Parallel")] {
@@ -511,9 +496,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
 
 #[tokio::test]
 async fn failed_search_credential_lookup_is_reported_before_any_provider_is_contacted() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     for command_name in ["search", "research"] {
         for (failed, key, name) in [
             (Credential::Parallel, PARALLEL.0, "parallel"),
@@ -540,9 +523,7 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
 
 #[tokio::test]
 async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different_origin() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     let other = mock_server_or_skip!("provider_tests::outside_origin");
     for (provider, server, verb, entry, empty) in [
         (
@@ -599,9 +580,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
 
 #[tokio::test]
 async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
-    let Some(servers) = Providers::start().await else {
-        return;
-    };
+    let servers = providers_or_skip!();
     servers.respond(200, false).await;
     let scout = servers.builder(&[PARALLEL]).build();
     for query in [

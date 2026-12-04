@@ -103,23 +103,26 @@ impl Scout {
                 .map(|sources| (sources, None))
                 .map_err(Into::into),
         };
-        let (report, session_id) = match lookup {
-            Ok((mut sources, session_id)) => {
-                normalize_sources(&mut sources);
-                let report = SearchResults {
-                    query: &query,
-                    sources,
-                }
-                .fetch_pages(
-                    &self.fetcher,
-                    depth.unwrap_or(0),
-                    FETCH_TIMEOUT,
-                    deadline,
-                    parallel_search.then_some(&mut identities),
-                )
-                .await;
-                (report, session_id)
+        let collect = async |mut sources: Vec<_>, cache: Option<&mut HashMap<_, _>>| {
+            normalize_sources(&mut sources);
+            SearchResults {
+                query: &query,
+                sources,
             }
+            .fetch_pages(
+                &self.fetcher,
+                depth.unwrap_or(0),
+                FETCH_TIMEOUT,
+                deadline,
+                cache,
+            )
+            .await
+        };
+        let (report, session_id) = match lookup {
+            Ok((sources, session_id)) => (
+                collect(sources, parallel_search.then_some(&mut identities)).await,
+                session_id,
+            ),
             Err(e) if depth.is_some() && e.retryable() => {
                 warn!(%provider, error = %e, "search failed; returning degraded report");
                 (
@@ -160,17 +163,7 @@ impl Scout {
                     extra.retain(|source| !identities.contains_key(&source.url));
                     if !extra.is_empty() {
                         results.sources.extend(extra);
-                        normalize_sources(&mut results.sources);
-                        results = results
-                            .fetch_pages(
-                                &self.fetcher,
-                                0,
-                                FETCH_TIMEOUT,
-                                deadline,
-                                Some(&mut identities),
-                            )
-                            .await
-                            .search;
+                        results = collect(results.sources, Some(&mut identities)).await.search;
                     }
                 }
             }

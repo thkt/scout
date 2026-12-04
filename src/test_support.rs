@@ -116,6 +116,38 @@ pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) ->
     words
 }
 
+pub(crate) fn markdown_sections(output: &str) -> Vec<&str> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    Parser::new(output)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H2,
+                ..
+            }) => Some(output[range].trim_end()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn long_fenced_blocks(
+    lines: usize,
+) -> impl Iterator<Item = (&'static str, String, &'static str)> {
+    let padding = "let x = 1;\n".repeat(lines);
+    [
+        ("```rust", "~~~", "```"),
+        ("~~~~rust", "~~~", "~~~~"),
+        ("`````rust", "````", "`````"),
+        ("   ```rust", "``` not a close", "```"),
+    ]
+    .into_iter()
+    .map(move |(opening, decoy, closing)| {
+        let body = format!("{opening}\n{decoy}\n---\n...\n{padding}\n{closing}\n");
+        (opening, body, closing)
+    })
+}
+
 pub(crate) fn markdown_prose_and_code(markdown: &str) -> (String, String) {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let (mut prose, mut code) = (String::new(), String::new());

@@ -1,6 +1,7 @@
 use super::*;
 use crate::envelope::DegradedReason;
 use crate::github::types::{LabelInfo, LicenseInfo, UserInfo};
+use crate::test_support::{long_fenced_blocks, markdown_sections};
 
 fn sample_repo() -> RepoInfo {
     RepoInfo {
@@ -384,20 +385,8 @@ const CONTAINER_FENCE_PREFIXES: [&str; 6] = [
 ];
 
 fn assert_overview_lists(output: &str, prefix: &str) {
-    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
-
-    let headings: Vec<_> = Parser::new(output)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::Heading {
-                level: HeadingLevel::H2,
-                ..
-            }) => Some(output[range].trim_end()),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        headings,
+        markdown_sections(output),
         [
             "## Recent Issues",
             "## Recent Pull Requests",
@@ -490,16 +479,7 @@ fn truncated_fences_keep_overview_sections_independent() {
     let output = report.markdown();
     assert!(output.contains("```\n***\n```"));
     assert!(output.ends_with("*** tail\n\n"));
-    for (opening, decoy, closing) in [
-        ("```rust", "~~~", "```"),
-        ("~~~~rust", "~~~", "~~~~"),
-        ("`````rust", "````", "`````"),
-        ("   ```rust", "``` not a close", "```"),
-    ] {
-        let readme = format!(
-            "{opening}\n{decoy}\n---\n...\n{}\n{closing}\n",
-            "let x = 1;\n".repeat(2500)
-        );
+    for (opening, readme, closing) in long_fenced_blocks(2500) {
         report.readme = Some(readme);
         let output = report.markdown();
         let shown = parse_shown_bytes(&output);

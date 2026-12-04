@@ -41,6 +41,28 @@ fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
     }))
 }
 
+async fn expect_two_reply_pages(
+    server: &MockServer,
+    parent_ts: &str,
+    first: Value,
+    second: ResponseTemplate,
+    second_attempts: u64,
+) {
+    let route = || get_route("/conversations.replies").and(query_param("ts", parent_ts));
+    route()
+        .and(query_param_is_missing("cursor"))
+        .respond_with(replies_page(&first, "PAGE2"))
+        .expect(1)
+        .mount(server)
+        .await;
+    route()
+        .and(query_param("cursor", "PAGE2"))
+        .respond_with(second)
+        .expect(second_attempts)
+        .mount(server)
+        .await;
+}
+
 async fn fetch_permalink(server: &MockServer, url: &str) -> Result<SlackFetchOutcome, SlackError> {
     client_at(server)
         .fetch_message(&parse_slack_url(url).unwrap())
@@ -293,29 +315,20 @@ async fn target_reply_on_the_second_replies_page_is_found() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
     let target_ts = "1000.000500";
-    get_route("/conversations.replies")
-        .and(query_param("ts", parent_ts))
-        .and(query_param_is_missing("cursor"))
-        .respond_with(replies_page(
-            &json!([
-                {"user": "U1", "text": "parent", "ts": parent_ts},
-                {"user": "U1", "text": "filler", "ts": "1000.000002"}
-            ]),
-            "PAGE2",
-        ))
-        .mount(&server)
-        .await;
-    get_route("/conversations.replies")
-        .and(query_param("ts", parent_ts))
-        .and(query_param("cursor", "PAGE2"))
-        .respond_with(replies_page(
-            &json!([
-                {"user": "U1", "text": "the target reply", "ts": target_ts}
-            ]),
+    expect_two_reply_pages(
+        &server,
+        parent_ts,
+        json!([
+            {"user": "U1", "text": "parent", "ts": parent_ts},
+            {"user": "U1", "text": "filler", "ts": "1000.000002"}
+        ]),
+        replies_page(
+            &json!([{"user": "U1", "text": "the target reply", "ts": target_ts}]),
             "",
-        ))
-        .mount(&server)
-        .await;
+        ),
+        1,
+    )
+    .await;
 
     let url = slack_url(target_ts, Some(parent_ts));
     let out = fetch_permalink(&server, &url)
@@ -384,20 +397,14 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         })),
     )
     .await;
-    get_route("/conversations.replies")
-        .and(query_param_is_missing("cursor"))
-        .respond_with(replies_page(
-            &json!([
-                {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
-                {"user": "U2", "text": "first reply to <@U1> and <@U1>", "ts": "1000.000002"}
-            ]),
-            "PAGE2",
-        ))
-        .mount(&server)
-        .await;
-    get_route("/conversations.replies")
-        .and(query_param("cursor", "PAGE2"))
-        .respond_with(json_ok(json!({
+    expect_two_reply_pages(
+        &server,
+        parent_ts,
+        json!([
+            {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
+            {"user": "U2", "text": "first reply to <@U1> and <@U1>", "ts": "1000.000002"}
+        ]),
+        json_ok(json!({
             "ok": true,
             "messages": [
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
@@ -405,10 +412,10 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
             ],
             "has_more": false,
             "response_metadata": {"next_cursor": "stale"}
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
+        })),
+        1,
+    )
+    .await;
     mount_users_info_resolving(&server).await;
 
     let url = slack_url(parent_ts, Some(parent_ts));
@@ -679,24 +686,14 @@ async fn slack_internal_error_is_retried_and_the_following_success_is_returned()
 async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_partial_thread() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
-    get_route("/conversations.replies")
-        .and(query_param_is_missing("cursor"))
-        .respond_with(replies_page(
-            &json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
-            "PAGE2",
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let expected_attempts = u64::from(DEFAULT_MAX_RETRIES) + 1;
-    get_route("/conversations.replies")
-        .and(query_param("cursor", "PAGE2"))
-        .respond_with(json_ok(
-            serde_json::json!({"ok": false, "error": "invalid_cursor"}),
-        ))
-        .expect(expected_attempts)
-        .mount(&server)
-        .await;
+    expect_two_reply_pages(
+        &server,
+        parent_ts,
+        json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
+        json_ok(json!({"ok": false, "error": "invalid_cursor"})),
+        u64::from(DEFAULT_MAX_RETRIES) + 1,
+    )
+    .await;
 
     let url = slack_url(parent_ts, Some(parent_ts));
     let result = fetch_permalink(&server, &url).await;
