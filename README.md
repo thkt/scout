@@ -17,6 +17,8 @@ Prebuilt macOS and Linux binaries are available from [Releases](https://github.c
 
 Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
 
+To read text from PDFs with `fetch` or `research`, install Poppler (`brew install poppler` on macOS or `apt install poppler-utils` on Debian/Ubuntu). Image-only PDFs require OCR.
+
 ## Commands
 
 | Command | Purpose | Example |
@@ -48,24 +50,25 @@ Slack permalinks require a user OAuth token in `SLACK_TOKEN`. For GitHub authent
 
 ## Scripting
 
-Queries and URLs can also come from stdin (up to 1 MiB). With `--json`, scout writes one line of JSON to stdout on success or stderr on error.
+Queries and URLs can also come from stdin (up to 1 MiB). With `--json`, every command writes its result to stdout as one line of JSON. Exit 0 means the result is complete. Exit 1 means the result is partial and `degraded_reasons` explains why. Command errors produce a JSON diagnostic on stderr.
 
 ```sh
 scout search 'Rust async runtime' --json | jq -r '.data.sources[].url'
 ```
 
-`research` can exit 0 with a partial report. Check `data.failed_urls` for individual pages that failed. A transient provider error that persists after retries yields an empty report with `degraded: true`. Check `degraded_reasons` to distinguish this from a successful search with no results.
+Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other stdout write errors yield 74. For `research`, check `data.failed_urls` for individual pages that failed. A transient provider error that persists after retries yields an empty report with `degraded: true`. Check `degraded_reasons` to distinguish this from a successful search with no results.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
+| 1 | Partial result (degraded) |
 | 64 | Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401 or permission-denied 403, browser not found) |
 | 65 | Data error (invalid repository name, ref or path, unrecognized file encoding or repository file that cannot be decoded, other 4xx) |
 | 66 | Not found (repo/file not found, 404) |
 | 70 | Internal (scout-side invariant violation, unexpected response schema) |
-| 74 | IO error (browser rendering failure, `--output` file not writable) |
+| 74 | IO error (pdftotext unavailable, browser rendering failure, `--output` file not writable) |
 | 75 | Temporary failure (rate limit (including GitHub rate-limit 403), HTTP 408/429 or 5xx) |
 | 104 | Unknown (unclassifiable failure; rising rate signals classification gap) |
 | 124 | Timeout (request/transport timeout, retryable — longer backoff advised) |

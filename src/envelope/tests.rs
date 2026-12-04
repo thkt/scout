@@ -99,7 +99,7 @@ fn error_codes_match_the_wire_and_both_readmes() {
         (InterruptedSigint, 130, "INTERRUPTED_SIGINT"),
         (InterruptedSigterm, 143, "INTERRUPTED_SIGTERM"),
     ];
-    let mut expected = vec![0];
+    let mut expected = vec![0, 1];
     for (code, number, tag) in cases {
         match code {
             UsageError | DataError | NotFound | Internal | IoError | TempFailure | Unknown

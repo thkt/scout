@@ -189,6 +189,7 @@ struct CheckedRequest {
 pub(super) struct Connection {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
+    https_only: bool,
     session: Option<String>,
     resolver: Arc<dyn DnsResolver>,
     interceptions: HashSet<u64>,
@@ -199,6 +200,7 @@ pub(super) struct Connection {
 impl Connection {
     pub(super) async fn from_announcement(
         reader: impl AsyncBufRead + Unpin,
+        https_only: bool,
         resolver: Arc<dyn DnsResolver>,
     ) -> Result<Self, BrowserError> {
         let url = timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader))
@@ -210,6 +212,7 @@ impl Connection {
         Ok(Self {
             socket,
             next_id: 0,
+            https_only,
             session: None,
             resolver,
             interceptions: HashSet::new(),
@@ -347,9 +350,12 @@ impl Connection {
                     self.complete_check(checked).await?;
                 }
                 let resolver = Arc::clone(&self.resolver);
+                let https_only = self.https_only;
                 self.checks.push(Box::pin(async move {
-                    let allowed =
-                        check_browser_request(&event.request.url, resolver.as_ref()).await;
+                    let allowed = !(https_only
+                        && (event.request.url.starts_with("http:")
+                            || event.request.url.starts_with("ws:")))
+                        && check_browser_request(&event.request.url, resolver.as_ref()).await;
                     CheckedRequest {
                         request_id: event.request_id,
                         blocked_url: (!allowed).then_some(event.request.url),

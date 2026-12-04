@@ -7,9 +7,10 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::fetch::EgressMode;
+use crate::fetch::StaticDnsResolver;
 use crate::search::Lang;
 use crate::test_support::http_fixture::HttpFixture;
+use crate::test_support::https_fixture_client;
 use crate::test_support::try_spawn_mock_server;
 
 #[tokio::test]
@@ -107,6 +108,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"web": {"results": [
                 {"url": "http://articles.example/first", "title": "First"},
+                {"url": "http://articles.example/first?sc_channel=el&trk=again", "title": "Same article"},
                 {"url": "http://articles.example/failed-first", "title": "Missing first"},
                 {"url": "http://articles.example/second", "title": "Second"},
                 {"url": "http://articles.example/failed-second", "title": "Missing second"},
@@ -134,7 +136,11 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
                 .insert_header("Content-Type", "text/plain")
                 .set_body_string("Second primary source"),
         ),
-        ("/failed-second", ResponseTemplate::new(404)),
+        (
+            "/failed-second",
+            ResponseTemplate::new(302)
+                .insert_header("Location", "http://articles.example/not-requested"),
+        ),
     ] {
         Mock::given(method("GET"))
             .and(path(endpoint))
@@ -152,7 +158,8 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     let scout = ScoutBuilder::for_test()
         .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&format!("{}/search", server.uri()))
-        .with_egress(EgressMode::Proxied(server.uri()))
+        .with_fetch_http(https_fixture_client(&server, &["articles.example"]).await)
+        .with_dns(Arc::new(StaticDnsResolver::public()))
         .build();
     let result = scout
         .run(Command::Research(ResearchParams {
@@ -167,6 +174,10 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .unwrap();
     let data = result.data();
     assert_eq!(data["query"], "Primary sources");
+    assert_eq!(
+        data["failed_urls"][1]["reason"],
+        "research requires HTTPS for source pages and redirects"
+    );
     for (field, paths) in [
         ("fetched_pages", &["first", "second"][..]),
         ("failed_urls", &["failed-first", "failed-second"]),
@@ -189,7 +200,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
             .collect();
         let expected: Vec<_> = paths
             .iter()
-            .map(|path| format!("http://articles.example/{path}"))
+            .map(|path| format!("https://articles.example/{path}"))
             .collect();
         assert_eq!(urls, expected, "{field}");
     }

@@ -12,6 +12,7 @@ use crate::charset::{decode_clean, detect};
 pub(super) enum PageFormat {
     Html,
     SourceText,
+    Pdf,
 }
 
 impl PageFormat {
@@ -19,6 +20,7 @@ impl PageFormat {
         let declared = essence(content_type);
         match declared.to_ascii_lowercase().as_str() {
             "" | "text/html" | "application/xhtml+xml" => Ok(Self::Html),
+            "application/pdf" => Ok(Self::Pdf),
             mime if mime.starts_with("text/")
                 || mime == "application/xml"
                 || (mime.starts_with("application/") && mime.ends_with("+xml")) =>
@@ -44,17 +46,26 @@ pub(super) struct FinalResponse {
 }
 
 impl Fetcher {
-    pub(super) async fn download(&self, url: &str) -> Result<FinalResponse, FetchError> {
+    pub(super) async fn download(
+        &self,
+        url: &str,
+        https_only: bool,
+    ) -> Result<FinalResponse, FetchError> {
         let url = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
-        self.follow_redirects(url, FETCH_MAX_REDIRECTS).await
+        self.follow_redirects(url, FETCH_MAX_REDIRECTS, https_only)
+            .await
     }
 
     async fn follow_redirects(
         &self,
         mut current_url: ValidatedUrl,
         max_redirects: usize,
+        https_only: bool,
     ) -> Result<FinalResponse, FetchError> {
         for _hop in 0..=max_redirects {
+            if https_only && current_url.as_url().scheme() != "https" {
+                return Err(FetchError::HttpsRequired);
+            }
             let response = self.client.get(current_url.as_url().clone()).send().await?;
 
             let status = response.status();
@@ -121,7 +132,12 @@ impl FinalResponse {
         let charset = extract_charset(header);
 
         let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
-        Ok((url, format, decode_body(body, charset.as_deref())))
+        let decoded = if format == PageFormat::Pdf {
+            pdf_text(&body).await?
+        } else {
+            decode_body(body, charset.as_deref())
+        };
+        Ok((url, format, decoded))
     }
 
     pub(super) async fn image(self, js: bool) -> Result<DownloadedImage, FetchError> {
@@ -206,6 +222,43 @@ fn extract_charset(content_type: &str) -> Option<String> {
 pub(super) struct DecodedBody {
     pub(super) text: String,
     pub(super) uncertain: bool,
+}
+
+async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::process::Command;
+
+    let mut child = Command::new("pdftotext")
+        .args(["-enc", "UTF-8", "-nopgbrk", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(FetchError::PdfTool)?;
+    let mut stdin = child.stdin.take().expect("piped PDF input");
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped PDF output")
+        .take(MAX_RESPONSE_BYTES as u64 + 1);
+    let mut text = String::new();
+    tokio::try_join!(
+        async move { stdin.write_all(bytes).await },
+        stdout.read_to_string(&mut text)
+    )
+    .map_err(FetchError::PdfTool)?;
+    if text.len() > MAX_RESPONSE_BYTES {
+        return Err(FetchError::TooLarge);
+    }
+    if !child.wait().await.map_err(FetchError::PdfTool)?.success() || text.trim().is_empty() {
+        return Err(FetchError::UnreadablePdf);
+    }
+    Ok(DecodedBody {
+        text,
+        uncertain: false,
+    })
 }
 
 fn decode_body(mut bytes: Vec<u8>, charset: Option<&str>) -> DecodedBody {

@@ -126,6 +126,7 @@ pub async fn run() -> ExitCode {
 }
 
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
+    let completed = ExitCode::from(u8::from(output.degraded));
     let rendered = output.render(json_mode);
     let result = match rendered.as_bytes() {
         [] => Ok(()),
@@ -134,12 +135,12 @@ fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W
             .write_all(bytes)
             .and_then(|()| writer.write_all(b"\n")),
     };
-    stdout_exit(result, json_mode)
+    stdout_exit(result, completed, json_mode)
 }
 
-fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
+fn stdout_exit(result: io::Result<()>, completed: ExitCode, json_mode: bool) -> ExitCode {
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => completed,
         Err(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => emit_error(&ScoutError::io_error(e.to_string()), json_mode),
     }

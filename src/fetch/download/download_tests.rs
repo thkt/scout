@@ -28,7 +28,11 @@ async fn download_default(
     path: &str,
 ) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
     fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .follow_redirects(
+            validated(&format!("{uri}{path}")),
+            FETCH_MAX_REDIRECTS,
+            false,
+        )
         .await?
         .page()
         .await
@@ -180,7 +184,7 @@ async fn body_over_the_response_cap_is_rejected_as_too_large() {
 
 #[tokio::test]
 async fn binary_content_types_are_rejected_with_the_unsupported_content_type_message() {
-    for content_type in ["application/pdf", "image/png"] {
+    for content_type in ["application/zip", "image/png"] {
         let Some(server) = try_spawn_mock_server("fetch::download").await else {
             return;
         };
@@ -199,7 +203,7 @@ async fn binary_content_types_are_rejected_with_the_unsupported_content_type_mes
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("unsupported content type: {content_type} (expected text/HTML)")
+            format!("unsupported content type: {content_type} (expected text, HTML or PDF)")
         );
     }
 }
@@ -244,6 +248,7 @@ async fn redirect_to_a_domain_resolving_to_a_private_ip_is_blocked() {
         .follow_redirects(
             validated(&format!("{}/redir", server.uri())),
             FETCH_MAX_REDIRECTS,
+            false,
         )
         .await;
     assert_matches!(
@@ -270,7 +275,11 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
 
     let max_redirects = 0;
     let result = fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .follow_redirects(
+            validated(&format!("{}/redir", server.uri())),
+            max_redirects,
+            false,
+        )
         .await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
@@ -283,7 +292,11 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
         ssrf::StaticDnsResolver(Vec::new()),
         ssrf::EgressMode::Direct,
     )
-    .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+    .follow_redirects(
+        validated(&format!("{}/redir", server.uri())),
+        max_redirects,
+        false,
+    )
     .await;
     assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))
         if detail == "DNS lookup for example.com returned no addresses");
@@ -296,7 +309,11 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
         .mount(&server)
         .await;
     let missing_location = fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .follow_redirects(
+            validated(&format!("{}/redir", server.uri())),
+            max_redirects,
+            false,
+        )
         .await;
     assert_matches!(missing_location, Err(FetchError::RedirectMissingLocation));
 }
@@ -369,6 +386,7 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
     .follow_redirects(
         validated(&format!("{}/redir", server.uri())),
         FETCH_MAX_REDIRECTS,
+        false,
     )
     .await;
     assert_matches!(
@@ -380,7 +398,11 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
 
 async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage, FetchError> {
     fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .follow_redirects(
+            validated(&format!("{uri}{path}")),
+            FETCH_MAX_REDIRECTS,
+            false,
+        )
         .await?
         .image(false)
         .await

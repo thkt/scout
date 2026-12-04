@@ -178,15 +178,17 @@ pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(in crate::fetch) async fn fetch_with_cdp(
     url: &ValidatedUrl,
+    https_only: bool,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
 ) -> Result<String, BrowserError> {
     let browser = binary::resolve_browser_binary()?;
-    fetch_with_cdp_with(url, &browser, resolver, cancel).await
+    fetch_with_cdp_with(url, https_only, &browser, resolver, cancel).await
 }
 
 async fn fetch_with_cdp_with(
     url: &ValidatedUrl,
+    https_only: bool,
     browser: &Path,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
@@ -200,7 +202,7 @@ async fn fetch_with_cdp_with(
 
     let (mut process, reader) = spawn_browser_pgroup(browser, proxy_port)?;
 
-    let connection = connection::Connection::from_announcement(reader, resolver).await;
+    let connection = connection::Connection::from_announcement(reader, https_only, resolver).await;
     let mut rx;
     let result = match connection {
         Err(error) => Err(error),

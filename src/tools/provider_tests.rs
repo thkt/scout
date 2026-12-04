@@ -10,15 +10,16 @@ use super::test_helpers::FailedLookup;
 use super::{Command, ScoutBuilder};
 use crate::cli::Cli;
 use crate::envelope::ErrorCode;
-use crate::fetch::EgressMode;
+use crate::fetch::StaticDnsResolver;
 use crate::secret_source::Credential;
+use crate::test_support::https_fixture_client;
 use crate::test_support::try_spawn_mock_server;
 
 const BRAVE: (&str, &str) = ("BRAVE_SEARCH_API_KEY", "brave-mock-key");
 const PARALLEL: (&str, &str) = ("PARALLEL_API_KEY", "parallel-mock-key");
 const QUERY: &str = "library release notes";
-const ARTICLE: &str = "http://articles.example/first";
-const OUTSIDE_DEPTH: &str = "http://articles.example/second";
+const ARTICLE: &str = "https://articles.example/first";
+const OUTSIDE_DEPTH: &str = "https://articles.example/second";
 
 struct Providers {
     brave: MockServer,
@@ -141,6 +142,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
     let Some(pages) = try_spawn_mock_server("provider_tests::pages").await else {
         return;
     };
+    let client = https_fixture_client(&pages, &["articles.example"]).await;
     for name in ["search", "research"] {
         for provider in ["brave", "parallel"] {
             let (snippet, second_title) = if provider == "brave" {
@@ -166,7 +168,8 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     .await;
                 let scout = servers
                     .builder(&[BRAVE, PARALLEL])
-                    .with_egress(EgressMode::Proxied(pages.uri()))
+                    .with_fetch_http(client.clone())
+                    .with_dns(Arc::new(StaticDnsResolver::public()))
                     .build();
                 let output = scout
                     .run(command(name, Some(provider), language))
@@ -288,6 +291,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
     let Some(pages) = try_spawn_mock_server("provider_tests::stalled_page").await else {
         return;
     };
+    let client = https_fixture_client(&pages, &["articles.example"]).await;
     let budget = Duration::from_millis(300);
     let stalled = ResponseTemplate::new(200).set_delay(Duration::from_secs(30));
     for (selected, provider) in [(Some("brave"), "Brave"), (None, "Parallel")] {
@@ -315,7 +319,8 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
             }
             let scout = servers
                 .builder(&[BRAVE, PARALLEL])
-                .with_egress(EgressMode::Proxied(pages.uri()))
+                .with_fetch_http(client.clone())
+                .with_dns(Arc::new(StaticDnsResolver::public()))
                 .with_search_timeout(budget)
                 .with_research_timeout(budget)
                 .build();
@@ -342,6 +347,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
     let Some(pages) = try_spawn_mock_server("provider_tests::degraded_page").await else {
         return;
     };
+    let client = https_fixture_client(&pages, &["articles.example"]).await;
     for (selected, provider) in [(Some("brave"), "Brave"), (None, "Parallel")] {
         for (reason, page) in [
             ("URL_FETCH_FAILED", ResponseTemplate::new(404)),
@@ -364,7 +370,8 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                 .await;
             let scout = servers
                 .builder(&[BRAVE, PARALLEL])
-                .with_egress(EgressMode::Proxied(pages.uri()))
+                .with_fetch_http(client.clone())
+                .with_dns(Arc::new(StaticDnsResolver::public()))
                 .build();
             let output = scout
                 .run(command("research", selected, None))
@@ -464,5 +471,28 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
             server.verify().await;
             assert!(other.received_requests().await.unwrap().is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
+    let Some(servers) = Providers::start().await else {
+        return;
+    };
+    servers.respond(200, false).await;
+    let scout = servers.builder(&[PARALLEL]).build();
+    for query in [
+        "Rust Kani 形式検証 使い方",
+        "AIエージェント 評価 eval ハーネス 設計",
+    ] {
+        let command = Cli::try_parse_from(["scout", "research", query])
+            .unwrap()
+            .command;
+        scout.run(command).await.unwrap();
+        let requests = servers.parallel.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(body["search_queries"], json!([query]));
+        assert_eq!(body["mode"], "fast");
+        assert!(body.get("objective").is_none());
     }
 }

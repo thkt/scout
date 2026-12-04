@@ -48,6 +48,83 @@ fn assert_proxy_was_dialed_for_exit_code(connection_count: &AtomicUsize, context
 }
 
 #[test]
+fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
+    let mislabeled = b"Primary source: It\x92s a fine day, isn\x92t it? \x93Quoted\x94 text.";
+    for (body, expected_exit) in [
+        (b"Primary source: clean text".as_slice(), 0),
+        (mislabeled.as_slice(), 1),
+    ] {
+        for json in [false, true] {
+            let Some((proxy, _, server)) =
+                common::spawn_content_proxy(Some(b"text/plain; charset=utf-8"), body)
+            else {
+                return;
+            };
+            let mut command = common::scout_with_clean_env();
+            command
+                .env("HTTP_PROXY", proxy)
+                .env("RUST_LOG", "off")
+                .args(["fetch", "http://example.com/"]);
+            if json {
+                command.arg("--json");
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
+            server.join().unwrap();
+            assert!(output.stderr.is_empty(), "{output:?}");
+            if json {
+                let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(envelope["degraded"], expected_exit == 1);
+                assert!(
+                    envelope["data"]["markdown"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Primary source:")
+                );
+                if expected_exit == 1 {
+                    assert_eq!(
+                        envelope["degraded_reasons"],
+                        serde_json::json!(["DECODE_UNCERTAIN"])
+                    );
+                }
+            } else {
+                let markdown = String::from_utf8(output.stdout).unwrap();
+                assert!(markdown.contains("Primary source:"));
+                assert_eq!(
+                    markdown.contains("> Note: Character encoding"),
+                    expected_exit == 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
+    let pdf = include_bytes!("fixtures/japanese.pdf");
+    let Some((proxy, _, server)) = common::spawn_content_proxy(Some(b"application/pdf"), pdf)
+    else {
+        return;
+    };
+    let empty_path = tempfile::tempdir().unwrap();
+    let output = common::scout_with_clean_env()
+        .env("PATH", empty_path.path())
+        .env("HTTP_PROXY", proxy)
+        .args(["--json", "fetch", "http://example.com/guide.pdf"])
+        .output()
+        .unwrap();
+    let envelope = assert_exits_with(&output, 74, "IO_ERROR", "missing pdftotext");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pdftotext")
+    );
+    assert!(output.stdout.is_empty());
+    server.join().unwrap();
+}
+
+#[test]
 fn proxied_status_selects_exit_and_json_code() {
     for (status, exit, code) in [
         (404, 66, "NOT_FOUND"),
