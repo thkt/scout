@@ -2,6 +2,18 @@ import Std
 
 namespace Scout.Markdown
 
+-- The two writes in escape_text could only be enabled by disjoint characters.
+-- Context (indentation, following text, or list position) can disable either.
+theorem single_escape (c : Char) (leading syntaxEscape : Bool)
+    (blockChar : leading = true → c ∈ ['=', '~', '>', '-', '+', '#'])
+    (inlineChar : syntaxEscape = true → c ∈ ['&', '\\', '*', '_', '`', '[', ']', '<', '.']) :
+    leading.toNat + syntaxEscape.toNat = (leading || syntaxEscape).toNat := by
+  cases leading <;> cases syntaxEscape <;> try rfl
+  have block := blockChar rfl
+  have other := inlineChar rfl
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at block
+  rcases block with h | h | h | h | h | h <;> subst c <;> simp at other
+
 -- Scan backwards from the UTF-8 floor at the byte budget. Distances are byte
 -- offsets from that floor; none selects the full available UTF-8 prefix.
 def nearestDelimiter : List UInt8 → Option Nat

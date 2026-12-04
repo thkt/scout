@@ -195,6 +195,28 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
             "one\n\ntwo",
         );
     }
+    for (before, after) in [("before", "after"), ("x", "y")] {
+        for (source, code) in [
+            ("hello", "hello"),
+            (" hello ", "  hello  "),
+            ("a <em>b</em> c", "a *b* c"),
+            (" a ", "  a  "),
+            ("a\nb", "a b"),
+            ("a<br>b", "a   b"),
+        ] {
+            check(
+                &format!("<p>{before} <code>{source}</code> {after}</p>"),
+                &format!("{before} `{code}` {after}"),
+            );
+        }
+    }
+    for level in 1..=6 {
+        let marker = "#".repeat(level);
+        check(
+            &format!("<h{level}>one</h{level}><h{level}>two</h{level}>"),
+            &format!("{marker} one\n\n{marker} two"),
+        );
+    }
     let cases: Vec<(String, String)> =
         serde_json::from_str(include_str!("compatibility.json")).expect("compatibility fixtures");
     for (html, expected) in cases {
@@ -280,40 +302,30 @@ fn math_span_with_markdown_structure_is_escaped() {
 
 #[test]
 fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
-    for (html, expected) in [
+    let check = |html: &str, expected: Option<&str>| {
+        assert_eq!(document_title(&parse(html)).as_deref(), expected, "{html}");
+    };
+    check("<svg><title>Diagram only</title></svg>", None);
+    for (head, expected) in [
+        ("<title>My Page</title>", Some("My Page")),
+        ("<title></title>", None),
+        ("", None),
+        ("<title data-x='>'>Published</title>", Some("Published")),
+        ("<title>First</title><title>Second</title>", Some("First")),
         (
-            "<html><head><title>My Page</title></head><body></body></html>",
-            Some("My Page"),
-        ),
-        (
-            "<html><head><title></title></head><body></body></html>",
-            None,
-        ),
-        ("<html><head></head><body></body></html>", None),
-        ("<svg><title>Diagram only</title></svg>", None),
-        (
-            "<head><title data-x='>'>Published</title></head>",
-            Some("Published"),
-        ),
-        (
-            "<head><title>First</title><title>Second</title></head>",
-            Some("First"),
-        ),
-        (
-            r#"<html><head><title lang="en">Attributed Title</title></head></html>"#,
+            r#"<title lang="en">Attributed Title</title>"#,
             Some("Attributed Title"),
         ),
-        (
-            "<html><head><title>日本語タイトル</title></head><body></body></html>",
-            Some("日本語タイトル"),
-        ),
-        (
-            "<html><head><TITLE>My Title</TITLE></head><body>İİİ</body></html>",
-            Some("My Title"),
-        ),
-        ("<html><head><title>&nbsp;</title></head></html>", None),
+        ("<title>日本語タイトル</title>", Some("日本語タイトル")),
+        ("<TITLE>My Title</TITLE>", Some("My Title")),
+        ("<title>&nbsp;</title>", None),
     ] {
-        assert_eq!(document_title(&parse(html)).as_deref(), expected, "{html}");
+        let head = format!("<head>{head}</head>");
+        check(&head, expected);
+        check(&format!("<html>{head}</html>"), expected);
+        for body in ["", "İİİ"] {
+            check(&format!("<html>{head}<body>{body}</body></html>"), expected);
+        }
     }
 }
 

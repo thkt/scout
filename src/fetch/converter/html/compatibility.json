@@ -1,25 +1,5 @@
 [
   [
-    "<p>before <code>hello</code> after</p>",
-    "before `hello` after"
-  ],
-  [
-    "<p>before <code> hello </code> after</p>",
-    "before `  hello  ` after"
-  ],
-  [
-    "<p>before <code>a <em>b</em> c</code> after</p>",
-    "before `a *b* c` after"
-  ],
-  [
-    "<h1>one</h1><h1>two</h1>",
-    "# one\n\n# two"
-  ],
-  [
-    "<h3>one</h3><h3>two</h3>",
-    "### one\n\n### two"
-  ],
-  [
     "<blockquote>one</blockquote><blockquote>two</blockquote>",
     "> one\n\n> two"
   ],
@@ -38,18 +18,6 @@
   [
     "<ul><li>one<ul><li>two</li></ul>three</li></ul>",
     "*   one\n    *   two\n    three"
-  ],
-  [
-    "<p>x <code> a </code> y</p>",
-    "x `  a  ` y"
-  ],
-  [
-    "<p>x <code>a\nb</code> y</p>",
-    "x `a b` y"
-  ],
-  [
-    "<p>x <code>a<br>b</code> y</p>",
-    "x `a   b` y"
   ],
   [
     "<pre><code class=\"language-rust\">a\n</code></pre>",

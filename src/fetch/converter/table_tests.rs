@@ -12,30 +12,25 @@ fn render_table(html: &str) -> String {
 
 #[test]
 fn table_rows_headers_and_captions() {
-    assert_body(
-        "<table><thead><tr><th>Name</th><th>Age</th></tr></thead>\
-         <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
-        COLUMNS,
-    );
+    for (kind, column, left, right) in [
+        ("th", "Age", "Alice", "30"),
+        ("th", "City", "Al", "Springfield"),
+        ("th", "Value", "A\u{00A0}B", "x"),
+        ("td", "Alice", "Bob", "30"),
+    ] {
+        let html = format!(
+            "<table><thead><tr><th>Name</th><{kind}>{column}</{kind}></tr></thead>\
+             <tbody><tr><td>{left}</td><td>{right}</td></tr></tbody></table>"
+        );
+        assert_body(
+            &html,
+            &format!("| Name | {column} |\n| --- | --- |\n| {left} | {right} |"),
+        );
+    }
     assert_body(
         "<table><tbody><tr><th>Name</th><td>Alice</td></tr>\
          <tr><th>Age</th><td>30</td></tr></tbody></table>",
         "|  |  |\n| --- | --- |\n| Name | Alice |\n| Age | 30 |",
-    );
-    assert_body(
-        "<table><thead><tr><th>Name</th><th>City</th></tr></thead>\
-         <tbody><tr><td>Al</td><td>Springfield</td></tr></tbody></table>",
-        "| Name | City |\n| --- | --- |\n| Al | Springfield |",
-    );
-    assert_body(
-        "<table><thead><tr><th>Name</th><th>Value</th></tr></thead>\
-         <tbody><tr><td>A\u{00A0}B</td><td>x</td></tr></tbody></table>",
-        "| Name | Value |\n| --- | --- |\n| A\u{00A0}B | x |",
-    );
-    assert_body(
-        "<table><thead><tr><th>Name</th><td>Alice</td></tr></thead>\
-         <tbody><tr><td>Bob</td><td>30</td></tr></tbody></table>",
-        "| Name | Alice |\n| --- | --- |\n| Bob | 30 |",
     );
     assert_body(
         "<table><tbody><tr><td>Alice</td><td>30</td></tr>\
@@ -140,21 +135,16 @@ fn preformatted_table_cells() {
         (r"<code>a\</code>", r"`a\`", "second"),
     ] {
         let cell = format!("<td><pre>{pre}</pre></td>");
-        for (head, row, expected) in [
-            (
-                "<thead><tr><th>H</th></tr></thead>",
-                cell.clone(),
-                format!("| H |\n| --- |\n| {code} |"),
+        assert_body(
+            &format!(
+                "<table><thead><tr><th>H</th></tr></thead><tbody><tr>{cell}</tr></tbody></table>"
             ),
-            (
-                "",
-                format!("{cell}<td>{neighbor}</td>"),
-                format!("|  |  |\n| --- | --- |\n| {code} | {neighbor} |"),
-            ),
-        ] {
-            let html = format!("<table>{head}<tbody><tr>{row}</tr></tbody></table>");
-            assert_body(&html, &expected);
-        }
+            &format!("| H |\n| --- |\n| {code} |"),
+        );
+        assert_body(
+            &format!("<table><tbody><tr>{cell}<td>{neighbor}</td></tr></tbody></table>"),
+            &format!("|  |  |\n| --- | --- |\n| {code} | {neighbor} |"),
+        );
     }
 }
 

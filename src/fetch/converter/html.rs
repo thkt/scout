@@ -360,16 +360,11 @@ fn escape_text(text: &str) -> String {
     let mut out = String::new();
     let body = text.trim_ascii_start();
     let indent = text.len() - body.len();
-    let starts_with_space = |suffix: &str| {
-        suffix
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_whitespace)
-    };
+    let space = |c: char| c.is_ascii_whitespace();
     let leading = match body.chars().next() {
         Some('=' | '~' | '>') => true,
-        Some('-' | '+') => starts_with_space(&body[1..]),
-        Some('#') => starts_with_space(body.trim_start_matches('#')),
+        Some('-' | '+') => body[1..].starts_with(space),
+        Some('#') => body.trim_start_matches('#').starts_with(space),
         _ => false,
     };
     let ordered = indent + body.bytes().take_while(u8::is_ascii_digit).count();
@@ -380,21 +375,15 @@ fn escape_text(text: &str) -> String {
             }
             continue;
         }
-        if leading && offset == indent {
-            out.push('\\');
-        }
+        let suffix = &text[offset + ch.len_utf8()..];
         let html = ch == '<'
-            && text[offset + 1..]
-                .chars()
-                .next()
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-        if (ch == '&' && starts_character_reference(&text[offset + 1..]))
+            && suffix
+                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        if (leading && offset == indent)
+            || (ch == '&' && starts_character_reference(suffix))
             || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']')
             || html
-            || (ordered > indent
-                && offset == ordered
-                && ch == '.'
-                && starts_with_space(&text[offset + 1..]))
+            || (ordered > indent && offset == ordered && ch == '.' && suffix.starts_with(space))
         {
             out.push('\\');
         }
