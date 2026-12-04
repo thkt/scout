@@ -81,6 +81,23 @@ async fn fetch_permalink(server: &MockServer, url: &str) -> Result<SlackFetchOut
         .await
 }
 
+fn looked_up_users(requests: &[wiremock::Request]) -> Vec<String> {
+    let mut ids: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/users.info")
+        .map(|r| {
+            r.url
+                .query_pairs()
+                .find(|(key, _)| key == "user")
+                .expect("user lookup specifies a user ID")
+                .1
+                .into_owned()
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 async fn render_complete_thread(server: &MockServer, url: String, messages: &Value) -> String {
     expect_get(
         server,
@@ -233,83 +250,54 @@ async fn missing_names_warn_and_fall_back_to_the_requested_id() {
     }
 }
 
-async fn assert_name_responses(
-    server: &MockServer,
-    client: &SlackClient,
-    body: &Value,
-    channel: (&str, bool),
-    user: (&str, bool),
-) {
-    server.reset().await;
-    for (lookup, endpoint, (name, failed)) in [
-        (NameLookup::Channel, "/conversations.info", channel),
-        (NameLookup::User, "/users.info", user),
-    ] {
-        expect_get(server, endpoint, 1, json_ok(body)).await;
-        assert_eq!(
-            client.resolve_name(lookup, "id").await,
-            (name.to_owned(), failed)
-        );
-    }
-    server.verify().await;
-}
-
 #[tokio::test]
-async fn present_empty_names_keep_their_endpoint_specific_meaning() {
-    let server = mock_server_or_skip!("slack::empty_names");
-    let client = client_at(&server);
-    for (mut body, channel, user) in [
-        (json!({"channel":{"name":""}}), "#", "id"),
-        (
-            json!({"user":{"profile":{"display_name":""},"real_name":"Full"}}),
-            "id",
-            "Full",
-        ),
-        (json!({"user":{"real_name":""}}), "id", ""),
-        (
-            json!({"user":{"profile":{"display_name":"Nick"},"real_name":"Full"}}),
-            "id",
-            "Nick",
-        ),
-    ] {
-        body["ok"] = true.into();
-        assert_name_responses(&server, &client, &body, (channel, false), (user, false)).await;
-    }
-}
-
-#[tokio::test]
-async fn only_the_requested_name_object_is_type_checked() {
+async fn name_lookups_decode_only_the_requested_object_and_keep_valid_empty_names() {
     let server = mock_server_or_skip!("slack::name_schema");
     let client = client_at(&server);
-    let cases = [
+    let id = Some("id");
+    for (mut body, channel, user) in [
+        (json!({"channel":{"name":""}}), Some("#"), id),
         (
-            json!({"ok":true,"channel":{"name":"general"},"user":42}),
-            ("#general", false),
-            ("id", true),
+            json!({"user":{"profile":{"display_name":""},"real_name":"Full"}}),
+            id,
+            Some("Full"),
+        ),
+        (json!({"user":{"real_name":""}}), id, Some("")),
+        (
+            json!({"user":{"profile":{"display_name":"Nick"},"real_name":"Full"}}),
+            id,
+            Some("Nick"),
         ),
         (
-            json!({"ok":true,"channel":false,"user":{"real_name":"Ada"}}),
-            ("id", true),
-            ("Ada", false),
+            json!({"channel":{"name":"general"},"user":42}),
+            Some("#general"),
+            None,
         ),
         (
-            json!({"ok":true,"channel":null,"user":null}),
-            ("id", false),
-            ("id", false),
+            json!({"channel":false,"user":{"real_name":"Ada"}}),
+            None,
+            Some("Ada"),
         ),
+        (json!({"channel":null,"user":null}), id, id),
         (
-            json!({"ok":true,"channel":["general"],"user":["Ada"]}),
-            ("#general", false),
-            ("id", true),
+            json!({"channel":["general"],"user":["Ada"]}),
+            Some("#general"),
+            None,
         ),
-        (
-            json!({"ok":true,"channel":[],"user":["Ada",null]}),
-            ("id", true),
-            ("Ada", false),
-        ),
-    ];
-    for (body, channel, user) in cases {
-        assert_name_responses(&server, &client, &body, channel, user).await;
+        (json!({"channel":[],"user":["Ada",null]}), None, Some("Ada")),
+    ] {
+        body["ok"] = true.into();
+        server.reset().await;
+        for (lookup, endpoint, expected) in [
+            (NameLookup::Channel, "/conversations.info", channel),
+            (NameLookup::User, "/users.info", user),
+        ] {
+            expect_get(&server, endpoint, 1, json_ok(&body)).await;
+            let (name, failed) = client.resolve_name(lookup, "id").await;
+            assert_eq!(name, expected.unwrap_or("id"), "{endpoint} {body}");
+            assert_eq!(failed, expected.is_none(), "{endpoint} {body}");
+        }
+        server.verify().await;
     }
 }
 
@@ -341,27 +329,6 @@ async fn target_reply_on_the_second_replies_page_is_found() {
     assert!(
         out.contains("the target reply"),
         "expected the page-2 target in output, got: {out}"
-    );
-}
-
-#[tokio::test]
-async fn authors_resolve_ahead_of_mentions_when_ids_exceed_the_lookup_cap() {
-    let server = mock_server_or_skip!("slack::http");
-    let parent_ts = "1000.000001";
-    let mentions_far_beyond_the_cap = Vec::from_fn(3000, |i| format!("<@U{i}>")).join(" ");
-    let out = render_complete_thread(
-        &server,
-        slack_url(parent_ts, Some(parent_ts)),
-        &json!([
-            {"user": "UAUTHOR0", "text": "parent", "ts": parent_ts},
-            {"user": "UAUTHOR1", "text": mentions_far_beyond_the_cap, "ts": "1000.000002"},
-            {"user": "UAUTHOR2", "text": "carol reply", "ts": "1000.000003"}
-        ]),
-    )
-    .await;
-    assert!(
-        !out.contains("UAUTHOR"),
-        "every author should resolve to a name, but a raw author ID leaked: {out}"
     );
 }
 
@@ -422,19 +389,7 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
             .iter()
             .all(|r| r.url.path() != "/conversations.history")
     );
-    let mut looked_up: Vec<_> = requests
-        .iter()
-        .filter(|r| r.url.path() == "/users.info")
-        .map(|r| {
-            r.url
-                .query_pairs()
-                .find(|(key, _)| key == "user")
-                .expect("user lookup specifies a user ID")
-                .1
-        })
-        .collect();
-    looked_up.sort_unstable();
-    assert_eq!(looked_up, ["U1", "U2", "U3"]);
+    assert_eq!(looked_up_users(&requests), ["U1", "U2", "U3"]);
     let (_, reasons) = outcome.degradation.into_parts();
     assert!(
         !reasons.contains(&DegradedReason::SlackThreadTruncated),
@@ -454,20 +409,20 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
 
 #[tokio::test]
 async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
-    for (more, cursor, reason) in [
-        (false, "stale", MessageSource::Replies),
-        (
-            true,
-            "",
-            MessageSource::TruncatedReplies(Truncation::MissingCursor),
-        ),
-        (
-            true,
-            "another",
-            MessageSource::TruncatedReplies(Truncation::PageCap),
-        ),
+    for (more, cursor, expected) in [
+        (false, "stale", Ok(None)),
+        (true, "", Ok(Some(Truncation::MissingCursor))),
+        (true, "another", Ok(Some(Truncation::PageCap))),
+        (true, "another", Err("channel_not_found")),
     ] {
         let server = mock_server_or_skip!("slack::last_replies_page");
+        let last = match expected {
+            Ok(_) => json!({
+                "ok": true, "messages": [{"text": "last"}], "has_more": more,
+                "response_metadata": {"next_cursor": cursor}
+            }),
+            Err(code) => json!({"ok": false, "error": code}),
+        };
         expect_get(
             &server,
             "/conversations.replies",
@@ -479,19 +434,24 @@ async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
                     .find(|(key, _)| key == "cursor")
                     .map_or(1, |(_, value)| value.parse::<usize>().unwrap());
                 if page == SLACK_MAX_REPLY_PAGES {
-                    return json_ok(json!({
-                        "ok": true, "messages": [{"text": "last"}], "has_more": more,
-                        "response_metadata": {"next_cursor": cursor}
-                    }));
+                    return json_ok(&last);
                 }
                 replies_page(&json!([{"text": "earlier"}]), &(page + 1).to_string())
             },
         )
         .await;
-        let (messages, source) = client_at(&server).fetch_replies("C1", "1").await.unwrap();
-        assert_eq!(messages.len(), SLACK_MAX_REPLY_PAGES);
-        assert_eq!(messages.last().unwrap().text, "last");
-        assert_eq!(source, reason);
+        let result = client_at(&server).fetch_replies("C1", "1").await;
+        match expected {
+            Ok(reason) => {
+                let (messages, stop) = result.unwrap();
+                assert_eq!(messages.len(), SLACK_MAX_REPLY_PAGES);
+                assert_eq!(messages.last().unwrap().text, "last");
+                assert_eq!(stop, reason);
+            }
+            Err(code) => {
+                assert_matches!(result.err(), Some(SlackError::Api { error }) if error == code)
+            }
+        }
     }
 }
 
@@ -619,69 +579,45 @@ async fn message_permalink_to_a_thread_root_with_replies_renders_the_replies() {
 }
 
 #[tokio::test]
-async fn authors_beyond_the_lookup_cap_keep_the_first_in_message_order() {
-    let server = mock_server_or_skip!("slack::http");
-    let parent_ts = "1000.000000";
-    let total = SLACK_MAX_USER_LOOKUPS + 10;
-    let messages = Vec::from_fn(total, |i| {
-        serde_json::json!({
-            "user": format!("U{i:03}"),
-            "text": "reply",
-            "ts": format!("1000.{i:06}"),
-        })
-    });
-    let out = render_complete_thread(
-        &server,
-        slack_url(parent_ts, Some(parent_ts)),
-        &Value::Array(messages),
-    )
-    .await;
-    for i in 0..total {
-        let id = format!("U{i:03}");
-        assert_eq!(
-            out.contains(&id),
-            i >= SLACK_MAX_USER_LOOKUPS,
-            "{id}: {out}"
+async fn user_lookups_keep_authors_in_message_order_before_mentions() {
+    let server = mock_server_or_skip!("slack::user_lookup_order");
+    let crowded = Vec::from_fn(3000, |i| format!("U{i}"));
+    let authors = Vec::from_fn(SLACK_MAX_USER_LOOKUPS + 10, |i| format!("U{i:03}"));
+    let mut dual = Vec::from_fn(SLACK_MAX_USER_LOOKUPS - 1, |i| format!("UA{i:02}"));
+    dual.push("UDUAL".into());
+    for (authors, mention_row, mentions) in [
+        (Vec::from_fn(3, |i| format!("UAUTHOR{i}")), 1, crowded),
+        (authors, 0, Vec::new()),
+        (dual, 0, vec!["UMENT01".into(), "UDUAL".into()]),
+    ] {
+        server.reset().await;
+        let mut messages = Vec::from_fn(authors.len(), |i| {
+            json!({
+                "ts": format!("1000.{i:06}"), "user": authors[i], "text": "reply"
+            })
+        });
+        messages[mention_row]["text"] = json!(
+            mentions
+                .iter()
+                .map(|id| format!("<@{id}>"))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
+        let ts = "1000.000000";
+        let out =
+            render_complete_thread(&server, slack_url(ts, Some(ts)), &Value::Array(messages)).await;
+        let mut expected: Vec<_> = authors.iter().chain(&mentions).take(50).cloned().collect();
+        expected.sort_unstable();
+        assert_eq!(looked_up_users(&recorded_requests(&server).await), expected);
+        assert!(!out.contains("UAUTHOR"));
+        for id in &authors {
+            assert_eq!(out.contains(id), !expected.contains(id), "{id}");
+        }
+        let words: HashSet<_> = out.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        for id in authors.iter().chain(&mentions) {
+            assert_eq!(words.contains(id.as_str()), !expected.contains(id), "{id}");
+        }
     }
-}
-
-#[tokio::test]
-async fn id_mentioned_early_and_authoring_later_is_kept_as_an_author() {
-    let server = mock_server_or_skip!("slack::http");
-    let parent_ts = "1000.000000";
-    let mut messages = vec![serde_json::json!({
-        "user": "UA00",
-        "text": "<@UMENT01> <@UDUAL>",
-        "ts": parent_ts,
-    })];
-    let pure_author_count_leaving_one_slot_for_the_dual_role_id = SLACK_MAX_USER_LOOKUPS - 1;
-    for i in 1..pure_author_count_leaving_one_slot_for_the_dual_role_id {
-        messages.push(serde_json::json!({
-            "user": format!("UA{i:02}"),
-            "text": "reply",
-            "ts": format!("1000.{i:06}"),
-        }));
-    }
-    messages.push(serde_json::json!({
-        "user": "UDUAL",
-        "text": "dual-role author",
-        "ts": "1000.000049",
-    }));
-    let out = render_complete_thread(
-        &server,
-        slack_url(parent_ts, Some(parent_ts)),
-        &Value::Array(messages),
-    )
-    .await;
-    assert!(
-        !out.contains("UDUAL"),
-        "the dual-role ID must stay kept as an author, but its raw ID leaked: {out}"
-    );
-    assert!(
-        out.contains("UMENT01"),
-        "the pure mention must be evicted past the full cap and render raw: {out}"
-    );
 }
 
 #[tokio::test(start_paused = true)]

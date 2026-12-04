@@ -168,6 +168,18 @@ theorem exhausted_iff (fuel page : Nat) (observe : Nat → Option Stop) :
   rw [(budget_and_first_stop fuel page observe).2]
   simp
 
+theorem stop_on_last_page (prior page : Nat) (stop : Stop) :
+    readPages (prior + 1) page (fun i => if i = page + prior then some stop else none) =
+      (prior + 1, some stop) := by
+  induction prior generalizing page with
+  | zero => simp [readPages]
+  | succ n ih =>
+    have different : page ≠ page + (n + 1) := by omega
+    have last : page + (n + 1) = page + 1 + n := by omega
+    rw [readPages]
+    simp only [different, ↓reduceIte]
+    simp only [last, ih]
+
 -- Reaching the page count alone cannot identify truncation.
 example : readPages 50 0 (fun i => if i = 49 then some .missingCursor else none) =
     (50, some .missingCursor) := rfl

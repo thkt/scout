@@ -98,35 +98,62 @@ async fn fetch_history(server: &MockServer, message: Value) -> CommandOutput {
     .await
 }
 
-async fn fetch_capped_thread(server: &MockServer, messages: Value) -> CommandOutput {
-    mount_users_info_resolving(server).await;
-    fetch_with_response(
-        server,
-        THREAD_URL,
-        "/conversations.replies",
-        json!({
-            "ok": true, "messages": messages, "has_more": true,
-            "response_metadata": {"next_cursor": "MORE"}
-        }),
-    )
-    .await
-}
-
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn thread_reaching_the_page_cap_is_flagged_truncated_with_a_note_before_the_body() {
+async fn capped_thread_reports_each_omission_in_order_and_keeps_notes_outside_code() {
     let server = mock_server_or_skip!("tools::slack_thread_cap");
-    let output = fetch_capped_thread(
-        &server,
-        json!([{"user": "U1", "text": "parent body", "ts": TS}]),
-    )
-    .await;
-    assert_degradation(&output, &[THREAD, LOOKUP]);
-    assert!(output.markdown().contains("parent body"));
-    assert_eq!(request_count(&server, "/conversations.replies").await, 50);
+    let code = format!("```rust\n{}```", "let x = 1;\n".repeat(15_000));
+    let many_mentions = mentions(100..160);
+    for reasons in [
+        &[THREAD][..],
+        &[THREAD, LOOKUP],
+        &[THREAD, USERS],
+        &[THREAD, OUTPUT],
+        &[THREAD, USERS, LOOKUP],
+        &[THREAD, USERS, OUTPUT],
+        &[THREAD, LOOKUP, OUTPUT],
+        &[THREAD, USERS, LOOKUP, OUTPUT],
+    ] {
+        server.reset().await;
+        let failed_channel = reasons.contains(&LOOKUP);
+        if !failed_channel {
+            mount_channel_info(&server).await;
+        }
+        mount_users_info_resolving(&server).await;
+        let users_capped = reasons.contains(&USERS);
+        let output_cut = reasons.contains(&OUTPUT);
+        let text = match (users_capped, output_cut) {
+            (true, true) => &format!("{many_mentions}\n{code}"),
+            (true, false) => &many_mentions,
+            (false, true) => &code,
+            (false, false) => "parent body",
+        };
+        let mut messages = vec![json!({"user":"U1","text":text,"ts":TS})];
+        if users_capped {
+            messages.push(json!({"user":"U2","text":"a surviving reply","ts":"1000.000002"}));
+        }
+        let body = json!({"ok":true,"messages":messages,"has_more":true,"response_metadata":{"next_cursor":"MORE"}});
+        let output = fetch_with_response(&server, THREAD_URL, "/conversations.replies", body).await;
+        assert_degradation(&output, reasons);
+        assert_eq!(request_count(&server, "/conversations.replies").await, 50);
+        let md = output.markdown();
+        let channel = if failed_channel { "C1" } else { "#general" };
+        assert!(md.contains(&format!("channel: \"{channel}\"\n")));
+        assert!(md.contains("author: \"Someone\"\n"));
+        if output_cut {
+            assert!(md.contains("let x = 1;"));
+            let (prose, blocks) = markdown_prose_and_blocks(md);
+            let code = blocks.concat();
+            for note in ["Thread truncated", "(truncated:"] {
+                assert!(prose.contains(note) && !code.contains(note), "{note}");
+            }
+        } else if users_capped {
+            assert!(md.find("> Note:").unwrap() < md.find("\n\n---\n\n").unwrap());
+        } else {
+            assert!(md.contains("parent body"));
+        }
+    }
     logs_assert(log_event(["WARN", "hit the page cap"]));
-    assert!(output.markdown().contains("channel: \"C1\"\n"));
-    assert!(output.markdown().contains("author: \"Someone\"\n"));
 }
 
 fn mentions(ids: Range<u32>) -> String {
@@ -186,23 +213,6 @@ async fn slack_message_over_the_output_cap_is_flagged_truncated() {
 }
 
 #[tokio::test]
-async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fence() {
-    let server = mock_server_or_skip!("tools::slack_combo_cap");
-    let huge = format!("```rust\n{}\n```", "let x = 1;\n".repeat(15_000));
-    mount_channel_info(&server).await;
-    let output =
-        fetch_capped_thread(&server, json!([{"user": "U1", "text": huge, "ts": TS}])).await;
-    assert_degradation(&output, &[THREAD, OUTPUT]);
-    assert!(output.markdown().contains("let x = 1;"));
-    let (prose, blocks) = markdown_prose_and_blocks(output.markdown());
-    let code = blocks.concat();
-    for note in ["Thread truncated", "(truncated:"] {
-        assert!(prose.contains(note), "{note}");
-        assert!(!code.contains(note), "{note}");
-    }
-}
-
-#[tokio::test]
 async fn fetch_slack_without_caps_stays_undegraded() {
     let server = mock_server_or_skip!("tools::slack_no_cap");
     let output = fetch_history(
@@ -211,25 +221,6 @@ async fn fetch_slack_without_caps_stays_undegraded() {
     )
     .await;
     assert_degradation(&output, &[]);
-}
-
-#[tokio::test]
-async fn thread_and_user_cap_notes_sit_between_frontmatter_and_the_first_reply() {
-    let server = mock_server_or_skip!("tools::slack_thread_users_cap");
-    mount_channel_info(&server).await;
-    let output = fetch_capped_thread(
-        &server,
-        json!([
-            {"user": "U1", "text": mentions(100..160), "ts": TS},
-            {"user": "U2", "text": "a surviving reply", "ts": "1000.000002"}
-        ]),
-    )
-    .await;
-    assert_degradation(&output, &[THREAD, USERS]);
-    let md = output.markdown();
-    let note = md.find("> Note:").unwrap();
-    let separator = md.find("\n\n---\n\n").expect("surviving reply separator");
-    assert!(note < separator);
 }
 
 #[tracing_test::traced_test]
