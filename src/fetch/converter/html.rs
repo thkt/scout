@@ -229,12 +229,13 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
     let Some(href) = node.attr("href") else {
         return content;
     };
-    let label = trim(&content);
+    let without_trailing = content.trim_end_matches(WHITESPACE);
+    let label = without_trailing.trim_start_matches(WHITESPACE);
     let empty = label.is_empty();
     if empty && (href.is_empty() || href.starts_with('#')) {
         return String::new();
     }
-    let trailing = &content[content.trim_end_matches([' ', '\n', '\t', '\r']).len()..];
+    let trailing = &content[without_trailing.len()..];
     if let Some(href) = non_http_scheme_href(&href) {
         return if empty {
             String::new()
@@ -337,8 +338,10 @@ fn render_list(node: NodeRef<'_>) -> String {
     }
 }
 
+const WHITESPACE: [char; 4] = [' ', '\n', '\r', '\t'];
+
 fn trim(value: &str) -> &str {
-    value.trim_matches([' ', '\n', '\r', '\t'])
+    value.trim_matches(WHITESPACE)
 }
 fn block(value: &str) -> String {
     block_parts([value].into_iter(), "")

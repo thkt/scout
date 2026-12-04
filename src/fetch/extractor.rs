@@ -105,29 +105,16 @@ mod tests {
     }
 
     #[test]
-    fn raw_mode_returns_full_html() {
-        let result = extract_article(BLOG_HTML, "https://example.com", true);
-
-        assert_eq!(result.extraction, Extraction::RawRequested);
-        assert_eq!(result.content_html, BLOG_HTML);
-    }
-
-    #[test]
-    fn uses_parsed_result_for_minimal_html() {
-        let minimal = "<html><body><p>hi</p></body></html>";
-        let result = extract_article(minimal, "https://example.com", false);
-
-        assert_eq!(result.extraction, Extraction::Readability);
-        assert!(result.content_html.contains("hi"));
-    }
-
-    #[test]
-    fn extracts_title_from_minimal_html() {
-        let html = "<html><head><title>Minimal Page</title></head><body><p>hi</p></body></html>";
-        let result = extract_article(html, "https://example.com", false);
-
-        assert_eq!(result.extraction, Extraction::Readability);
-        assert_eq!(result.title, Some("Minimal Page".to_owned()));
+    fn readability_extracts_minimal_documents_with_and_without_titles() {
+        for head in ["", "<head><title>Minimal Page</title></head>"] {
+            let html = format!("<html>{head}<body><p>hi</p></body></html>");
+            let result = extract_article(&html, "https://example.com", false);
+            assert_eq!(result.extraction, Extraction::Readability);
+            assert!(result.content_html.contains("hi"));
+            if !head.is_empty() {
+                assert_eq!(result.title.as_deref(), Some("Minimal Page"));
+            }
+        }
     }
 
     #[tracing_test::traced_test]
@@ -149,33 +136,28 @@ mod tests {
     }
 
     #[test]
-    fn parse_failure_on_non_empty_html_falls_back_with_the_content_intact() {
-        let html = "<script>SCRIPTMARKER</script>";
-
-        let result = extract_article(html, "https://example.com", false);
-
-        assert_eq!(
-            result.extraction,
-            Extraction::RawFallback,
-            "a document with nothing to grab must take the fallback"
-        );
-        assert_eq!(
-            result.content_html, html,
-            "the fallback must carry the input through unchanged"
-        );
-    }
-
-    #[test]
-    fn relative_document_url_falls_back_at_init() {
-        let html = "<article><p>body</p></article>";
-
-        let result = extract_article(html, "/relative", false);
-
-        assert_eq!(
-            result.extraction,
-            Extraction::RawFallback,
-            "a relative document URL must take the fallback"
-        );
-        assert_eq!(result.content_html, html);
+    fn raw_requests_and_readability_failures_preserve_the_original_html() {
+        for (html, url, raw) in [
+            (BLOG_HTML, "https://example.com", true),
+            (
+                "<script>SCRIPTMARKER</script>",
+                "https://example.com",
+                false,
+            ),
+            ("<article><p>body</p></article>", "/relative", false),
+        ] {
+            let result = extract_article(html, url, raw);
+            let expected = if raw {
+                Extraction::RawRequested
+            } else {
+                Extraction::RawFallback
+            };
+            assert_eq!(result.extraction, expected, "{url}");
+            assert_eq!(result.content_html, html);
+            assert_eq!(
+                (result.title, result.byline, result.published_time),
+                (None, None, None)
+            );
+        }
     }
 }

@@ -94,6 +94,18 @@ theorem xhtml_cursor_progress (pos skipped next size : Nat)
 theorem xhtml_after_closing_slash (tail : List UInt8) :
     firstLt (47 :: tail) = (firstLt tail).map (· + 1) := rfl
 
+-- A delimited tag name identifies at most one member of the raw-text vocabulary.
+-- Once the opener is known, testing that name agrees with searching all names.
+theorem xhtml_known_closer (names : List α) (accepts : α → Bool) (tag : α)
+    (known : tag ∈ names)
+    (unique : ∀ a ∈ names, ∀ b ∈ names, accepts a → accepts b → a = b) :
+    names.find? accepts = some tag ↔ accepts tag := by
+  refine ⟨List.find?_some, fun hit => ?_⟩
+  cases result : names.find? accepts with
+  | none => exact absurd hit (List.find?_eq_none.mp result tag known)
+  | some found =>
+    rw [unique found (List.mem_of_find?_eq_some result) tag known (List.find?_some result) hit]
+
 -- Classification::from_reqwest follows a finite Error::source chain. Each
 -- element records whether the cause downcasts to std::io::Error.
 def ioCause (causes : List Bool) := causes.any id

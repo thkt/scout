@@ -15,6 +15,15 @@ pub(super) fn convert(article: &ExtractedArticle) -> FetchResult {
     to_fetch_result(article, None, "https://example.com".into(), false)
 }
 
+impl FetchResult {
+    #[track_caller]
+    pub(super) fn body(&self) -> &str {
+        self.markdown()
+            .strip_prefix("---\n---\n\n")
+            .expect("expected empty frontmatter")
+    }
+}
+
 #[track_caller]
 pub(super) fn assert_bodies(cases: &[(&str, &str)]) {
     for &(html, body) in cases {
@@ -24,9 +33,5 @@ pub(super) fn assert_bodies(cases: &[(&str, &str)]) {
 
 #[track_caller]
 pub(super) fn assert_body(html: &str, body: &str) {
-    assert_eq!(
-        convert(&article(html)).markdown(),
-        format!("---\n---\n\n{body}"),
-        "{html:?}"
-    );
+    assert_eq!(convert(&article(html)).body(), body, "{html:?}");
 }

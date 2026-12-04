@@ -138,60 +138,40 @@ pub(super) async fn fetch_via_proxy(
 }
 
 #[tokio::test]
-async fn raw_and_extracted_pages_keep_the_rust_fence() {
-    let html = article_page(
-        "Understanding Rust Ownership",
-        "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
-    );
-    for raw in [false, true] {
-        let opts = PageOptions {
-            raw,
-            ..Default::default()
-        };
-        let Some(result) =
-            fetch_via_proxy(&html, "http://example.com/article", real_resolver(), opts).await
-        else {
-            continue;
-        };
-        let page = result.expect("a rich article must fetch successfully");
-        assert!(
-            page.markdown().contains("```rust\nfn main() {}\n```"),
-            "{page:?}"
-        );
-        if !raw {
-            assert!(!page.used_raw_fallback());
-            assert!(!page.markdown().contains("Site navigation"), "{page:?}");
+async fn raw_and_extracted_articles_keep_fences_and_tables() {
+    for (title, payload, expected) in [
+        (
+            "Understanding Rust Ownership",
+            r#"<pre><code class="language-rust">fn main() {}</code></pre>"#,
+            "```rust\nfn main() {}\n```",
+        ),
+        (
+            "City Population Overview",
+            "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
+             <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
+            "| City | Population |\n| --- | --- |\n| Springfield | 150000 |",
+        ),
+    ] {
+        let html = article_page(title, payload);
+        for raw in [false, true] {
+            let opts = PageOptions {
+                raw,
+                ..Default::default()
+            };
+            let Some(result) =
+                fetch_via_proxy(&html, "http://example.com/article", real_resolver(), opts).await
+            else {
+                continue;
+            };
+            let page = result.expect("rich article fetch");
+            let body = page.markdown();
+            assert!(body.contains(&format!("\n{expected}\n")), "{body}");
+            if !raw {
+                assert!(!page.used_raw_fallback());
+                assert!(!body.contains("Site navigation"), "{body}");
+            }
         }
     }
-}
-
-#[tokio::test]
-async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
-    let html = article_page(
-        "City Population Overview",
-        "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
-        <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
-    );
-    let result = crate::loopback_or_return!(
-        fetch_via_proxy(
-            &html,
-            "http://example.com/article",
-            real_resolver(),
-            PageOptions::default(),
-        )
-        .await
-    );
-
-    let page = result.expect("a rich article page with a table must fetch successfully");
-    assert!(
-        !page.used_raw_fallback(),
-        "a rich article with plenty of paragraph text must not fall back to raw HTML: {:?}",
-        page.markdown()
-    );
-    let markdown = page.markdown();
-    let table = "| City | Population |\n| --- | --- |\n| Springfield | 150000 |";
-    assert!(markdown.lines().any(|line| line == "| City | Population |"));
-    assert!(markdown.contains(table), "{markdown}");
 }
 
 // why-not: with js-rendering this test launches Lightpanda, whose profile directory interferes with the concurrent CDP cleanup test

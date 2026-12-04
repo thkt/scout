@@ -38,11 +38,6 @@ impl FetchResult {
             .any(|record| record.reason == DegradedReason::ReadabilityFallback)
     }
 
-    #[cfg(test)]
-    pub(crate) fn decode_uncertain(&self) -> bool {
-        self.decode_uncertain
-    }
-
     pub(crate) fn degradations(&self) -> impl Iterator<Item = &'static PageDegradation> {
         PAGE_DEGRADATIONS.iter().filter(|d| (d.applies_to)(self))
     }

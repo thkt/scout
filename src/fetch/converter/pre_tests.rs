@@ -76,7 +76,7 @@ fn fence_width_alone_does_not_validate_an_html_language_class() {
     for (language, opens_block) in [("rs", true), ("r`s", false)] {
         let input = format!(r#"<pre><code class="language-{language}">x</code></pre>"#);
         let converted = convert(&article(&input));
-        let body = converted.markdown().strip_prefix("---\n---\n\n").unwrap();
+        let body = converted.body();
         assert_eq!(body, format!("```{language}\nx\n```"));
         assert_eq!(
             matches!(
