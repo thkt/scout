@@ -151,8 +151,8 @@ async fn non_success_status_returns_a_status_error() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/500"))
-        .respond_with(ResponseTemplate::new(500))
+        .and(path("/503"))
+        .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
 
@@ -161,9 +161,71 @@ async fn non_success_status_returns_a_status_error() {
         Err(FetchError::Status(404))
     );
     assert_matches!(
-        download_default(&server.uri(), "/500").await,
-        Err(FetchError::Status(500))
+        download_default(&server.uri(), "/503").await,
+        Err(FetchError::Status(503))
     );
+}
+
+#[tokio::test]
+async fn initial_http_500_retries_the_same_resource_once_over_https() {
+    use crate::test_support::https_fixture_client_builder;
+    use wiremock::matchers::query_param;
+
+    let Some(http) = try_spawn_mock_server("fetch::http_upgrade").await else {
+        return;
+    };
+    let Some(https) = try_spawn_mock_server("fetch::https_retry").await else {
+        return;
+    };
+    let client = https_fixture_client_builder(&https, &["article.example"])
+        .await
+        .proxy(reqwest::Proxy::http(http.uri()).unwrap())
+        .build()
+        .unwrap();
+    let fetcher = Fetcher::new(
+        client,
+        Arc::new(public_resolver()),
+        ssrf::EgressMode::Direct,
+    );
+    for (route, response) in [
+        (
+            "/article",
+            ResponseTemplate::new(200).set_body_string("HTTPS body"),
+        ),
+        ("/unavailable", ResponseTemplate::new(500)),
+        (
+            "/redirect",
+            ResponseTemplate::new(302)
+                .insert_header("location", "http://article.example/elsewhere"),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(query_param("id", "12"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&http)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(query_param("id", "12"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&https)
+            .await;
+        let result = fetcher
+            .download(&format!("http://article.example{route}?id=12"), false)
+            .await;
+        match route {
+            "/article" => {
+                let (url, _, body) = result.unwrap().page().await.unwrap();
+                assert_eq!(url.as_str(), "https://article.example/article?id=12");
+                assert_eq!(body.text, "HTTPS body");
+            }
+            "/unavailable" => assert_matches!(result, Err(FetchError::Status(500))),
+            _ => assert_matches!(result, Err(FetchError::HttpsRequired)),
+        }
+    }
 }
 
 #[tokio::test]

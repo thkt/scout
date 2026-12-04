@@ -1,3 +1,4 @@
+use std::process::ExitCode;
 use std::time::Duration;
 
 use serde_json::json;
@@ -176,7 +177,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert_eq!(data["query"], "Primary sources");
     assert_eq!(
         data["failed_urls"][1]["reason"],
-        "research requires HTTPS for source pages and redirects"
+        "HTTPS is required for this request and its redirects"
     );
     for (field, paths) in [
         ("fetched_pages", &["first", "second"][..]),
@@ -212,6 +213,23 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert!(!result.markdown().contains("Brave search failed"));
     assert!(result.markdown().contains("First primary source"));
     assert!(result.markdown().contains("Second primary source"));
+    assert!(
+        result
+            .markdown()
+            .contains("Fetched 2 of 4 pages. Retry the URLs below with `scout fetch`.")
+    );
+    for json_mode in [false, true] {
+        let mut stdout = Vec::new();
+        assert_eq!(
+            crate::emit_success(result.clone(), json_mode, &mut stdout),
+            ExitCode::from(1)
+        );
+        if json_mode {
+            let envelope: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(envelope["degraded"], true);
+            assert_eq!(envelope["data"]["failed_urls"].as_array().unwrap().len(), 2);
+        }
+    }
     assert_eq!(
         serde_json::to_value(result).unwrap()["degraded_reasons"],
         json!(["URL_FETCH_FAILED", "URL_FETCH_FAILED"])

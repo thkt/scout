@@ -44,7 +44,7 @@ fn report_lists_failed_urls_before_sources() {
         .push(make_source("https://a.com", "A"));
     assert_eq!(
         report.render(Provider::Brave).0,
-        "> Search provider: Brave\n\n# Research: test query\n\n## Failed URLs\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
+        "> Search provider: Brave\n\n# Research: test query\n\n## Failed URLs\n\nFetched 0 of 1 pages. Retry the URLs below with `scout fetch`.\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
     );
 }
 
@@ -333,7 +333,7 @@ fn truncated_fences_keep_research_sections_independent() {
         let output = report.render(Provider::Brave).0;
         assert!(output.contains("(truncated: showing"));
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
-        assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
+        assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\nFetched 2 of 3 pages. Retry the URLs below with `scout fetch`.\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
     }
 }
 

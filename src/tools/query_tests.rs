@@ -562,3 +562,59 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
         "https://example.org/article?id=1\nhttps://example.org:8080/article?id=2"
     );
 }
+
+#[tokio::test]
+async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
+    let Some(server) = try_spawn_mock_server("tools::localized_search").await else {
+        return;
+    };
+    let english = json!({"url":"https://docs.cloud.google.com/doc?id=1&hl=en","title":"English","description":"English snippet"});
+    let japanese = json!({"url":"https://docs.cloud.google.com/doc?hl=ja&id=1","title":"日本語","description":"日本語の説明"});
+    let extra = [
+        "https://cloud.google.com/other?hl=ja",
+        "https://docs.cloud.google.com/doc?hl=ja&id=2",
+        "https://docs.cloud.google.com/doc?id=1&hl=fr",
+        "https://docs.cloud.google.com/doc?id=1",
+        "https://other.example/doc?hl=ja&spm=1",
+        "https://other.example/doc?hl=en&spm=1",
+    ];
+    for (first, later, section) in [
+        (&japanese, &english, "engineering"),
+        (&english, &japanese, "research"),
+    ] {
+        let article =
+            format!("https://www.anthropic.com/{section}/demystifying-evals-for-ai-agents");
+        let tracked = format!("{article}?spm=a2c6h.13046898.publish-article.12.4fe66ffaDTZza4");
+        server.reset().await;
+        let mut sources = vec![
+            first.clone(),
+            json!({"url":tracked,"title":"Article"}),
+            later.clone(),
+            json!({"url": article, "title":"duplicate"}),
+        ];
+        sources.extend(extra.iter().map(|url| json!({"url":url,"title":"Other"})));
+        expect_auto_search(
+            &server,
+            "evals",
+            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})),
+            1,
+        )
+        .await;
+        let result = scout_with_brave(&server.uri())
+            .run(Command::Search(SearchParams {
+                provider: None,
+                query: Some("evals".into()),
+                lang: Lang::Auto,
+            }))
+            .await
+            .unwrap();
+        let data = result.data();
+        assert_eq!(data["sources"][0], english);
+        assert_eq!(data["sources"][1]["title"], "Article");
+        let expected: Vec<_> = [english["url"].as_str().unwrap(), &article]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        assert_eq!(result.markdown(), expected.join("\n"));
+    }
+}
