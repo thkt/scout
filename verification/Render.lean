@@ -262,3 +262,20 @@ theorem trim_commutes (xs : List Token) :
   simpa only [List.reverse_reverse] using congrArg (fun ys : List Token => ys.reverse.dropWhile padding) front
 
 end Scout.TableCell
+
+namespace Scout.TableRows
+
+-- The DOM walker supplies only nonempty rows. After each prefix the saved header
+-- is its first thead row and the body contains every other row in source order.
+theorem collect_header_step (inHead : α → Bool) (rows : List α) (row : α) :
+    let header := rows.find? inHead
+    let body := rows.eraseP inHead
+    (if inHead row && header.isNone then (some row, body) else (header, body ++ [row])) =
+      ((rows ++ [row]).find? inHead, (rows ++ [row]).eraseP inHead) := by
+  induction rows with
+  | nil => cases h : inHead row <;> simp [h]
+  | cons first rest ih =>
+    cases h : inHead first <;> cases k : inHead row <;> simp [h, k] at ih ⊢
+    all_goals grind
+
+end Scout.TableRows

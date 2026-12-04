@@ -12,10 +12,15 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
     let mut output = String::new();
     let mut rows = Vec::new();
     let mut width = 0;
-    let mut add_row = |row| {
+    let mut header = None;
+    let mut add_row = |row, in_head| {
         let count = cells(row).count();
         if count > 0 {
-            rows.push(row);
+            if in_head && header.is_none() {
+                header = Some(row);
+            } else {
+                rows.push(row);
+            }
             width = width.max(count);
         }
     };
@@ -28,24 +33,20 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
                 output.push_str(trim(&children(group, false)));
                 output.push('\n');
             }
-            "thead" | "tbody" | "tfoot" => {
-                group
-                    .children_it(false)
-                    .filter(|node| node.has_name("tr"))
-                    .for_each(&mut add_row);
+            kind @ ("thead" | "tbody" | "tfoot") => {
+                for row in group.children_it(false).filter(|node| node.has_name("tr")) {
+                    add_row(row, kind == "thead");
+                }
             }
-            "tr" => add_row(group),
+            "tr" => add_row(group, false),
             _ => {}
         }
     }
-    let Some(&first) = rows.first() else {
+    if width == 0 {
         return block(trim(&children(table, false)));
-    };
-    let header = rows
-        .iter()
-        .position(|row| row.parent().is_some_and(|p| p.has_name("thead")))
-        .or_else(|| cells(first).all(|cell| cell.has_name("th")).then_some(0))
-        .map(|i| rows.remove(i));
+    }
+    let mut rows = rows.into_iter().peekable();
+    let header = header.or_else(|| rows.next_if(|row| cells(*row).all(|cell| cell.has_name("th"))));
     let values = |row| cells(row).map(|cell| children(cell, false));
     write_row(&mut output, header.into_iter().flat_map(values), width);
     write_row(&mut output, repeat("---"), width);

@@ -127,6 +127,8 @@ The renderer can defer the whole-document decision until the scan ends. The fina
 
 Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research or composing Slack messages, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks. A backtick in an HTML language class can prevent a Markdown fence from opening even when it is wider than every body run. [Converter counterexample](../src/fetch/converter/pre_tests.rs)
 
+For HTML tables, a row is eligible when it has at least one direct cell. The first eligible row in a `thead` becomes the header. All other eligible rows keep their order. Without an explicit header, only an all-`th` first row can supply one. Lean proves the explicit-header rule after every row, and Rust tests exercise the DOM selection, fallback and padding. [Proof](Render.lean) and [renderer tests](../src/fetch/converter/table_tests.rs).
+
 ## YAML field encoding
 
 Bounded metadata keeps a prefix of up to 450 UTF-8 source bytes and 900 escaped bytes. The writer stops before the first scalar that would exceed either budget and appends one ellipsis when input remains. The three page metadata values together occupy at most 2,709 bytes including the ellipses. The whole-field writer emits every escaped scalar in a saved image path.

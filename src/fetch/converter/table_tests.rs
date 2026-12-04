@@ -7,7 +7,7 @@ const PIPE_IN_CODE: &str =
     "<table><tbody><tr><td><pre><code>a | b</code></pre></td><td>x</td></tr></tbody></table>";
 
 fn render_table(html: &str) -> String {
-    convert(&article(html)).markdown().to_owned()
+    convert(&article(html)).markdown
 }
 
 #[test]
@@ -62,58 +62,50 @@ fn table_rows_headers_and_captions() {
 }
 
 #[test]
-fn table_row_groups_preserve_headers_body_order_and_column_count() {
-    assert_body(
-        "<table><tr><td>D</td></tr>\
-         <thead><tr><th>A</th><td>B</td></tr><tr><th>second</th></tr></thead>\
-         <tfoot><tr><th>F</th></tr></tfoot></table>",
-        "| A | B |\n| --- | --- |\n| D |  |\n| second |  |\n| F |  |",
-    );
-    assert_body(
-        "<table><thead></thead><tbody><tr><th>C</th></tr></tbody>\
-         <tr><td>D</td></tr></table>",
-        "| C |\n| --- |\n| D |",
-    );
-    assert_body(
-        "<table><thead><tr><td>explicit</td></tr></thead>\
-         <tbody><tr><td>a</td><td>b</td><td>c</td></tr></tbody>\
-         <tr><td>D</td></tr></table>",
-        "| explicit |  |  |\n| --- | --- | --- |\n| a | b | c |\n| D |  |  |",
-    );
-    assert_body(
-        "<table><thead><tr><th></th></tr><tr><th>Name</th></tr></thead></table>",
-        "|  |\n| --- |\n| Name |",
-    );
-}
-
-#[test]
-fn thead_after_an_all_th_row_becomes_the_header_and_keeps_the_earlier_row() {
-    assert_body(
-        "<table><tr><th>Early</th><th>Row</th></tr>\
-         <thead><tr><th>Name</th><th>Age</th></tr></thead>\
-         <tbody><tr><td>Alice</td><td>30</td></tr></tbody></table>",
-        "| Name | Age |\n| --- | --- |\n| Early | Row |\n| Alice | 30 |",
-    );
-}
-
-#[test]
-fn second_thead_row_stays_a_data_row_under_the_first_thead_header() {
-    assert_body(
-        "<table><thead><tr><th>First</th></tr></thead>\
-         <tbody><tr><td>a</td></tr></tbody>\
-         <thead><tr><th>Second</th></tr></thead>\
-         <tbody><tr><td>b</td></tr></tbody></table>",
-        "| First |\n| --- |\n| a |\n| Second |\n| b |",
-    );
-}
-
-#[test]
-fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
-    assert_body(
-        "<table><thead><tr></tr><tr><th>Name</th><th>Age</th></tr></thead>\
-         <tbody><tr><th>Bob</th><th>40</th></tr></tbody></table>",
-        "| Name | Age |\n| --- | --- |\n| Bob | 40 |",
-    );
+fn first_nonempty_thead_row_precedes_body_rows_and_sets_the_header() {
+    for (rows, expected) in [
+        (
+            "<tr><td>D</td></tr>\
+             <thead><tr><th>A</th><td>B</td></tr><tr><th>second</th></tr></thead>\
+             <tfoot><tr><th>F</th></tr></tfoot>",
+            "| A | B |\n| --- | --- |\n| D |  |\n| second |  |\n| F |  |",
+        ),
+        (
+            "<thead></thead><tbody><tr><th>C</th></tr></tbody>\
+             <tr><td>D</td></tr>",
+            "| C |\n| --- |\n| D |",
+        ),
+        (
+            "<thead><tr><td>explicit</td></tr></thead>\
+             <tbody><tr><td>a</td><td>b</td><td>c</td></tr></tbody>\
+             <tr><td>D</td></tr>",
+            "| explicit |  |  |\n| --- | --- | --- |\n| a | b | c |\n| D |  |  |",
+        ),
+        (
+            "<thead><tr><th></th></tr><tr><th>Name</th></tr></thead>",
+            "|  |\n| --- |\n| Name |",
+        ),
+        (
+            "<tr><th>Early</th><th>Row</th></tr>\
+             <thead><tr><th>Name</th><th>Age</th></tr></thead>\
+             <tbody><tr><td>Alice</td><td>30</td></tr></tbody>",
+            "| Name | Age |\n| --- | --- |\n| Early | Row |\n| Alice | 30 |",
+        ),
+        (
+            "<thead><tr><th>First</th></tr></thead>\
+             <tbody><tr><td>a</td></tr></tbody>\
+             <thead><tr><th>Second</th></tr></thead>\
+             <tbody><tr><td>b</td></tr></tbody>",
+            "| First |\n| --- |\n| a |\n| Second |\n| b |",
+        ),
+        (
+            "<thead><tr></tr><tr><th>Name</th><th>Age</th></tr></thead>\
+             <tbody><tr><th>Bob</th><th>40</th></tr></tbody>",
+            "| Name | Age |\n| --- | --- |\n| Bob | 40 |",
+        ),
+    ] {
+        assert_body(&format!("<table>{rows}</table>"), expected);
+    }
 }
 
 #[test]

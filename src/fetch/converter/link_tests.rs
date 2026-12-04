@@ -45,11 +45,11 @@ fn anchor_output_depends_on_label_and_destination() {
     ]);
 }
 
-fn body_events(markdown: &str) -> Vec<Event<'_>> {
+fn body_events(markdown: &str) -> Parser<'_> {
     let body = markdown
         .strip_prefix("---\n---\n\n")
         .expect("an article without metadata must start with an empty frontmatter");
-    Parser::new(body).collect()
+    Parser::new(body)
 }
 
 #[test]
@@ -60,7 +60,6 @@ fn visible_text_preserves_literal_character_references() {
     ] {
         let page = convert(&article(html));
         let text: String = body_events(page.markdown())
-            .into_iter()
             .filter_map(|event| match event {
                 Event::Text(text) => Some(text.into_string()),
                 _ => None,
@@ -80,32 +79,24 @@ fn lone_paragraph(element: Tag<'_>) -> Vec<Event<'_>> {
     ]
 }
 
-const LINE_BREAK_TITLES_AS_CHARACTER_REFERENCES: [(&str, &str); 10] = [
-    ("a&#10;# Heading", "a # Heading"),
-    ("a&#10;```rust", "a ```rust"),
-    ("a&#10;~~~", "a ~~~"),
-    ("a&#10;> quote", "a > quote"),
-    ("a&#10;- item", "a - item"),
-    ("a&#10;---&#10;b", "a --- b"),
-    ("a&#10;...&#10;b", "a ... b"),
-    ("a&#13;# Heading", "a # Heading"),
-    ("a&#13;&#10;# Heading", "a # Heading"),
-    ("&#10;# Heading&#10;", "# Heading"),
-];
-
-const BACKSLASH_TITLES: [(&str, &str); 3] = [
-    (r"a\", r"a\"),
-    (r"a\&quot;b", r#"a\"b"#),
-    (r"a\*b", r"a\*b"),
-];
-
 #[test]
 fn image_and_empty_anchor_titles_round_trip() {
-    for (attribute, title) in LINE_BREAK_TITLES_AS_CHARACTER_REFERENCES
-        .into_iter()
-        .chain(BACKSLASH_TITLES)
-        .chain([("literal &amp;copy; &amp;#38;", "literal &copy; &#38;")])
-    {
+    for (attribute, title) in [
+        ("a&#10;# Heading", "a # Heading"),
+        ("a&#10;```rust", "a ```rust"),
+        ("a&#10;~~~", "a ~~~"),
+        ("a&#10;> quote", "a > quote"),
+        ("a&#10;- item", "a - item"),
+        ("a&#10;---&#10;b", "a --- b"),
+        ("a&#10;...&#10;b", "a ... b"),
+        ("a&#13;# Heading", "a # Heading"),
+        ("a&#13;&#10;# Heading", "a # Heading"),
+        ("&#10;# Heading&#10;", "# Heading"),
+        (r"a\", r"a\"),
+        (r"a\&quot;b", r#"a\"b"#),
+        (r"a\*b", r"a\*b"),
+        ("literal &amp;copy; &amp;#38;", "literal &copy; &#38;"),
+    ] {
         let url_attribute = "../symbols?name=&amp;copy;&amp;number=&amp;#38;&amp;x=2";
         let url = "../symbols?name=&copy;&number=&#38;&x=2";
         for (html, expected) in [
@@ -132,7 +123,7 @@ fn image_and_empty_anchor_titles_round_trip() {
             let markdown = result.markdown();
 
             assert_eq!(
-                body_events(markdown),
+                body_events(markdown).collect::<Vec<_>>(),
                 lone_paragraph(expected),
                 "title attribute {attribute:?} must close and read back unchanged:\n{markdown}"
             );
