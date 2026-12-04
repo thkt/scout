@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tracing::{info, warn};
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
+use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 #[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::{Degradation, DegradedReason};
@@ -156,16 +156,20 @@ impl SlackClient {
             return Err(SlackError::Server(status));
         }
 
-        let bytes = read_body_capped(resp, MAX_API_RESPONSE_BYTES, || {
-            SlackError::Decode(format!(
-                "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
-            ))
-        })
+        let invalid = |e: serde_json::Error| SlackError::Decode(e.to_string());
+        let mut body: Value = read_json_capped(
+            resp,
+            MAX_API_RESPONSE_BYTES,
+            || {
+                SlackError::Decode(format!(
+                    "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
+                ))
+            },
+            invalid,
+        )
         .await?;
-        let mut body: Value =
-            serde_json::from_slice(&bytes).map_err(|e| SlackError::Decode(e.to_string()))?;
         if body.get("ok").and_then(Value::as_bool) == Some(true) {
-            return serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()));
+            return serde_json::from_value(body).map_err(invalid);
         }
         match body.get_mut("error").map(Value::take) {
             Some(Value::String(error)) if error == "ratelimited" => Err(rate_limited()),

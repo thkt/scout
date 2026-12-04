@@ -1,8 +1,8 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, expect_retry, get_route, join_server_thread, json_ok, log_event,
-    mock_server_or_skip, mount_get, mount_users_info_resolving, recorded_requests,
-    spawn_mid_stream_drop_server, test_client, test_client_builder,
+    expect_get, expect_retry, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
+    mount_users_info_resolving, recorded_requests, test_client, test_client_builder,
+    with_dropped_body,
 };
 use std::assert_matches;
 use std::time::Duration;
@@ -20,6 +20,24 @@ use wiremock::{MockServer, ResponseTemplate};
 
 fn client_at(server: &MockServer) -> SlackClient {
     SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
+}
+
+impl SlackClient {
+    async fn test_method(&self) -> Result<Value, SlackError> {
+        self.api_get("test.method", &[]).await
+    }
+
+    async fn test_method_once(&self) -> Result<Value, SlackError> {
+        self.api_get_once("test.method", &[]).await
+    }
+}
+
+fn assert_network_error(error: SlackError, kind: ErrorCode) -> reqwest::Error {
+    assert_eq!(error.classify().kind, kind, "{error:?}");
+    let SlackError::Network(cause) = error else {
+        panic!("expected network failure, got {error:?}");
+    };
+    cause
 }
 
 fn replies_page(messages: &Value, more: bool, cursor: Option<&str>) -> ResponseTemplate {
@@ -139,10 +157,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
             response = response.insert_header("Retry-After", value);
         }
         mount_get(&server, "/test.method", response).await;
-        let err = client
-            .api_get::<Value>("test.method", &[])
-            .await
-            .unwrap_err();
+        let err = client.test_method().await.unwrap_err();
         assert_matches!(
             err,
             SlackError::RateLimited { retry_after } if retry_after == expected_delay
@@ -182,10 +197,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
             ResponseTemplate::new(status).set_body_raw(body, mime),
         )
         .await;
-        let err = client
-            .api_get::<Value>("test.method", &[])
-            .await
-            .unwrap_err();
+        let err = client.test_method().await.unwrap_err();
         assert_eq!(err.classify().kind, expected_kind, "{err:?}");
         match err {
             SlackError::Server(code) => assert_eq!(code, status),
@@ -212,15 +224,8 @@ async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
     )
     .await;
 
-    let client = client_at(&server);
-    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
-    match result {
-        Err(SlackError::Decode(msg)) => assert!(
-            msg.contains("too large"),
-            "expected size-cap message, got: {msg}"
-        ),
-        other => panic!("expected SlackError::Decode for oversized body, got: {other:?}"),
-    }
+    let err = client_at(&server).test_method_once().await.unwrap_err();
+    assert_matches!(err, SlackError::Decode(msg) if msg.contains("too large"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -648,7 +653,7 @@ async fn slack_internal_error_is_retried_and_the_following_success_is_returned()
     )
     .await;
     let client = client_at(&server);
-    let reply: Value = client.api_get("test.method", &[]).await.unwrap();
+    let reply = client.test_method().await.unwrap();
     assert_eq!(reply, json!({"ok":true}));
 }
 
@@ -685,18 +690,8 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
         .build()
         .expect("client builds");
     let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), Clock::System);
-    let result: Result<Value, _> = client.api_get("test.method", &[]).await;
-    let err = result.expect_err("a redirect loop must not resolve to a body");
-    assert_matches!(
-        err,
-        SlackError::Network(ref e) if e.is_redirect(),
-        "expected a redirect-loop Network error, got: {err:?}"
-    );
-    assert_eq!(
-        err.classify().kind,
-        ErrorCode::Unknown,
-        "a redirect loop is neither timeout nor transient"
-    );
+    let err = client.test_method().await.unwrap_err();
+    assert!(assert_network_error(err, ErrorCode::Unknown).is_redirect());
     let requests = recorded_requests(&server).await;
     assert_eq!(
         requests.len(),
@@ -707,21 +702,12 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
 
 #[tokio::test]
 async fn mid_stream_body_drop_classifies_as_temp_failure() {
-    let (url, _counter, handle) = crate::loopback_or_return!(spawn_mid_stream_drop_server(1));
-    let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
-    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
-    let err = result.expect_err("a mid-stream drop must not resolve to a body");
-    assert_matches!(
-        err,
-        SlackError::Network(_),
-        "expected SlackError::Network for mid-stream drop, got: {err:?}"
-    );
-    assert_eq!(
-        err.classify().kind,
-        ErrorCode::TempFailure,
-        "a transport-IO drop is retriable, not a scout-side schema bug"
-    );
-    join_server_thread(handle);
+    with_dropped_body(1, async |url| {
+        let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
+        let err = client.test_method_once().await.unwrap_err();
+        assert_network_error(err, ErrorCode::TempFailure);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -747,24 +733,10 @@ async fn slack_request_timeout_maps_to_exit_code_124() {
         ErrorCode::Timeout
     );
     let client = SlackClient::with_base_url(http, &server.uri(), Clock::System);
-    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
-    let err = result.expect_err("a response slower than the client timeout must fail");
-    assert_matches!(
-        err,
-        SlackError::Network(ref e) if e.is_timeout(),
-        "expected a timeout Network error, got: {err:?}"
-    );
-
-    let scout_err = ScoutError::from(err);
-    assert_eq!(
-        scout_err.exit_code(),
-        124,
-        "expected 124 (GNU timeout): {scout_err}"
-    );
-    assert!(
-        scout_err.retryable(),
-        "Timeout must be retryable: {scout_err}"
-    );
+    let err = client.test_method_once().await.unwrap_err();
+    let cause = assert_network_error(err, ErrorCode::Timeout);
+    assert!(cause.is_timeout(), "{cause}");
+    ScoutError::from(SlackError::Network(cause)).assert_kind(ErrorCode::Timeout);
 }
 
 #[test]

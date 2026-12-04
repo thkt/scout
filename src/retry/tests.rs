@@ -7,7 +7,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::test_support::{join_server_thread, spawn_mid_stream_drop_server, test_client};
+use crate::test_support::{test_client, with_dropped_body};
 
 #[tokio::test(start_paused = true)]
 async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_at_once() {
@@ -109,23 +109,20 @@ fn backoff_from_attempt_10_on_equals_the_retry_after_cap() {
 )]
 #[tokio::test]
 async fn body_dropped_mid_stream_is_a_transient_network_failure() {
-    let (url, _counter, handle) = crate::loopback_or_return!(spawn_mid_stream_drop_server(1));
-    let client = test_client();
-    let resp = client.get(&url).send().await.expect("send");
-    let result: Result<serde_json::Value, _> = resp.json().await;
-    let err = result.expect_err("mid-stream drop must fail body decode");
-
-    assert_eq!(
-        Classification::from_reqwest(&err).kind,
-        ErrorCode::TempFailure,
-        "mid-stream drop must classify as transient (is_body={}, is_decode={}, is_connect={}, is_timeout={}): {err}",
-        err.is_body(),
-        err.is_decode(),
-        err.is_connect(),
-        err.is_timeout()
-    );
-
-    join_server_thread(handle);
+    with_dropped_body(1, async |url| {
+        let response = test_client().get(url).send().await.expect("send");
+        let err = response.json::<serde_json::Value>().await.unwrap_err();
+        assert_eq!(
+            Classification::from_reqwest(&err).kind,
+            ErrorCode::TempFailure,
+            "body={}, decode={}, connect={}, timeout={}: {err}",
+            err.is_body(),
+            err.is_decode(),
+            err.is_connect(),
+            err.is_timeout()
+        );
+    })
+    .await;
 }
 
 #[test]

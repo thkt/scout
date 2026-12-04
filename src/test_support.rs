@@ -313,12 +313,15 @@ pub(crate) fn spawn_raw_response(
     })
 }
 
-pub(crate) fn spawn_mid_stream_drop_server(accept_count: usize) -> Option<loopback::CountedServer> {
-    spawn_raw_response(
-        "spawn_mid_stream_drop_server",
-        accept_count,
+pub(crate) async fn with_dropped_body(attempts: usize, check: impl AsyncFnOnce(String)) {
+    let (url, counter, handle) = crate::loopback_or_return!(spawn_raw_response(
+        "mid-stream body drop",
+        attempts,
         b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello",
-    )
+    ));
+    check(url).await;
+    assert_eq!(counter.load(Ordering::SeqCst), attempts);
+    join_server_thread(handle);
 }
 
 pub(crate) fn spawn_forward_proxy(body: &str) -> Option<loopback::CountedServer> {

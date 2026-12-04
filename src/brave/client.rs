@@ -4,7 +4,7 @@ use std::time::Instant;
 use reqwest::{Client, Url};
 use tracing::{info, warn};
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped, read_error_text};
+use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_error_text, read_json_capped};
 use crate::classify::{Classification, Classify};
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
@@ -139,13 +139,16 @@ impl BraveClient {
             .await?;
 
         let response = classify_response(response, self.retry.clock).await?;
-        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
-            BraveError::ResponseTooLarge
-        })
+        let parsed: WebSearchResponse = read_json_capped(
+            response,
+            MAX_API_RESPONSE_BYTES,
+            || BraveError::ResponseTooLarge,
+            |e| {
+                warn!(query_len, error = %e, "Brave search response parse failed");
+                BraveError::ParseJson(e)
+            },
+        )
         .await?;
-        let parsed: WebSearchResponse = serde_json::from_slice(&bytes).inspect_err(|e| {
-            warn!(query_len, error = %e, "Brave search response parse failed");
-        })?;
 
         info!(
             query_len,

@@ -11,7 +11,7 @@ use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
-use crate::body_limit::{read_body_capped, read_error_text};
+use crate::body_limit::{read_error_text, read_json_capped};
 #[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::DegradedReason;
@@ -96,11 +96,13 @@ impl GitHubClient {
         debug!(path, status = %status, "github API response");
 
         if status.is_success() {
-            let bytes = read_body_capped(response, MAX_GITHUB_RESPONSE_BYTES, || {
-                GitHubError::ResponseTooLarge
-            })
-            .await?;
-            return serde_json::from_slice(&bytes).map_err(|e| GitHubError::Decode(e.to_string()));
+            return read_json_capped(
+                response,
+                MAX_GITHUB_RESPONSE_BYTES,
+                || GitHubError::ResponseTooLarge,
+                |e| GitHubError::Decode(e.to_string()),
+            )
+            .await;
         }
         if status == 404 {
             return Err(GitHubError::NotFound(path.to_owned()));

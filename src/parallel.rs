@@ -3,7 +3,7 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
+use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::classify::{Classification, Classify};
 #[cfg(test)]
 use crate::clock::Clock;
@@ -167,11 +167,13 @@ impl ParallelClient {
             }
             status => return Err(ParallelError::Http(status)),
         }
-        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
-            ParallelError::ResponseTooLarge
-        })
-        .await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json_capped(
+            response,
+            MAX_API_RESPONSE_BYTES,
+            || ParallelError::ResponseTooLarge,
+            ParallelError::ParseJson,
+        )
+        .await
     }
 }
 

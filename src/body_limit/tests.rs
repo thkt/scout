@@ -32,23 +32,25 @@ fn declared_without_body(size: usize) -> String {
 }
 
 #[tokio::test]
-async fn declared_and_streamed_sizes_enforce_the_same_cap() {
+async fn declared_streamed_and_already_read_bytes_enforce_the_same_cap() {
     const CAP: usize = 16;
-    for (declared, raw) in [
-        (None, close_delimited(CAP + 1)),
-        (Some(17), declared_without_body(CAP + 1)),
+    for (declared, raw, head) in [
+        (None, close_delimited(CAP + 1), None),
+        (Some(17), declared_without_body(CAP + 1), None),
+        (Some(1), declared_without_body(1), Some(vec![b'x'; 5])),
     ] {
         let (url, _, handle) =
             crate::loopback_or_return!(spawn_raw_response("body_limit::over_cap", 1, raw));
         let response = get(&url).await;
         assert_eq!(response.content_length(), declared);
-        let result = read_body_capped(response, CAP, || BodyError::TooLarge).await;
+        let too_large = || BodyError::TooLarge;
+        let result = match head {
+            Some(bytes) => read_rest_capped(response, bytes, None, 4, too_large).await,
+            None => read_body_capped(response, CAP, too_large).await,
+        };
         join_server_thread(handle);
-        assert_eq!(
-            result,
-            Err(BodyError::TooLarge),
-            "{declared:?}: the declared-length server sends no body, so reading it would fail as network"
-        );
+        // The declared-length fixtures send no body. Reading more would yield a network error.
+        assert_eq!(result, Err(BodyError::TooLarge), "{declared:?}");
     }
 }
 
@@ -111,27 +113,10 @@ async fn diagnostic_snippet_returns_exact_prefix_at_each_limit() {
 }
 
 #[tokio::test]
-async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
-    const CAP: usize = 4;
-    let (url, _, handle) = crate::loopback_or_return!(spawn_raw_response(
-        "body_limit::oversized_head",
-        1,
-        declared_without_body(1)
-    ));
-    let resp = get(&url).await;
-
-    let result: Result<Vec<u8>, BodyError> =
-        read_rest_capped(resp, vec![b'x'; CAP + 1], None, CAP, || BodyError::TooLarge).await;
-
-    assert_eq!(result, Err(BodyError::TooLarge));
-    join_server_thread(handle);
-}
-
-#[tokio::test]
 async fn diagnostic_prefix_finishes_before_a_missing_chunk_terminator() {
     let (url, _, server) = crate::loopback_or_return!(spawn_raw_response(
         "incomplete chunk",
-        5,
+        6,
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
     ));
     let client = no_redirect_client();
@@ -145,10 +130,19 @@ async fn diagnostic_prefix_finishes_before_a_missing_chunk_terminator() {
         let result = read_body_snippet(diagnostic, limit).await;
         assert_eq!(result.as_deref().ok(), expected, "limit {limit}");
     }
-    let success = client.get(url).send().await.unwrap();
+    let success = client.get(&url).send().await.unwrap();
     assert_eq!(
         read_body_capped(success, 5, || BodyError::TooLarge).await,
         Err(BodyError::Network)
     );
+    let invalid_json = get(&url).await;
+    let result = read_json_capped::<serde_json::Value, _>(
+        invalid_json,
+        5,
+        || BodyError::TooLarge,
+        |_| panic!("JSON decoding must wait for the whole body"),
+    )
+    .await;
+    assert_eq!(result, Err(BodyError::Network));
     join_server_thread(server);
 }

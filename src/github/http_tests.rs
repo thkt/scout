@@ -1,10 +1,9 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests, spawn_mid_stream_drop_server, test_client,
+    expect_retry, get_route, json_ok, mock_server_or_skip, mount_get, recorded_requests,
+    test_client, with_dropped_body,
 };
 use std::assert_matches;
-use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::clock::Clock;
@@ -177,24 +176,12 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
 async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent() {
     let expected_attempts =
         usize::try_from(DEFAULT_MAX_RETRIES + 1).expect("DEFAULT_MAX_RETRIES + 1 fits usize");
-    let (url, counter, handle) =
-        crate::loopback_or_return!(spawn_mid_stream_drop_server(expected_attempts));
-
-    let client = GitHubClient::with_base_url(test_client(), &url, Clock::System);
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-
-    assert_matches!(
-        result,
-        Err(GitHubError::Network(_)),
-        "expected GitHubError::Network for exhausted mid-stream drop, got: {result:?}"
-    );
-    assert_eq!(
-        counter.load(Ordering::SeqCst),
-        expected_attempts,
-        "retry loop must consume the full max_retries budget"
-    );
-
-    join_server_thread(handle);
+    with_dropped_body(expected_attempts, async |url| {
+        let client = GitHubClient::with_base_url(test_client(), &url, Clock::System);
+        let result = client.get_json::<RepoInfo>("/repos/owner/repo").await;
+        assert_matches!(result, Err(GitHubError::Network(_)));
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

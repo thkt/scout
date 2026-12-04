@@ -409,6 +409,13 @@ theorem complete_body_or_reject (cap : Nat) (head : List UInt8) (chunks : List (
       rw [ih (head ++ chunk) (by simp; omega)]
       simp [List.append_assoc]
 
+-- Given clean EOF, changing chunk boundaries preserves size rejection and the
+-- parser's complete result (including its own error on malformed JSON).
+theorem capped_json_chunking (cap : Nat) (a b : List (List UInt8))
+    (sameBytes : a.flatten = b.flatten) (parse : List UInt8 → Except ε α) :
+    (readChunks cap [] a).map parse = (readChunks cap [] b).map parse := by
+  simp only [complete_body_or_reject cap [] _ (Nat.zero_le _), List.nil_append, sameBytes]
+
 -- read_body_snippet applies this step before lossy UTF-8 decoding. Termination
 -- additionally needs EOF, a read error, or enough bytes to reach the cap.
 theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length ≤ cap) :
