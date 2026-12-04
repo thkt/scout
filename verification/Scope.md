@@ -215,5 +215,3 @@ original structured values from the corresponding Markdown output alone.
 | Writing a diagnostic or the version hint to stderr fails | Keep the primary exit status | The diagnostic or hint may be missing |
 
 When a signal and command are both ready, the scheduler supplies the winner. The browser cleanup fixture exercises cancellation, the shutdown deadline, and the resulting process exit status. [Cli.lean](Cli.lean) proves that only an exact `--json` before the first `--` affects usage-error formatting. The executable regression in `tests/cli_integration/display.rs` covers both an option following a parse error and a positional spelling after the delimiter.
-
-For baseline counts, rejected alternatives and the archived trial record, see the [production reduction trials](../docs/research/production-reduction.md).
