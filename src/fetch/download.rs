@@ -2,6 +2,7 @@ use reqwest::Response;
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::{debug, warn};
 
+use super::PageIdentity;
 use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 use super::ssrf::{RedactedLogUrl, ValidatedUrl, ssrf_check};
 use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES};
@@ -54,6 +55,24 @@ impl Fetcher {
         let url = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
         self.follow_redirects(url, FETCH_MAX_REDIRECTS, https_only)
             .await
+    }
+
+    pub(crate) async fn page_identity(&self, url: &str) -> Result<PageIdentity, FetchError> {
+        let download = self.download(url, true).await?;
+        let mime = download
+            .response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if PageFormat::from_content_type(mime) != Ok(PageFormat::Html) {
+            return Ok(PageIdentity::new(download.url.as_url(), None));
+        }
+        let (url, _, body) = download.page().await?;
+        Ok(PageIdentity::new(
+            url.as_url(),
+            (!body.uncertain).then_some(body.text.as_str()),
+        ))
     }
 
     async fn follow_redirects(

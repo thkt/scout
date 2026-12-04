@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use reqwest::Client;
 use tokio::sync::{OnceCell, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
 
 use crate::brave::client::{BraveClient, BraveError};
@@ -126,7 +126,8 @@ impl Scout {
             Command::Search(params) => {
                 let budget = self.config.search_timeout;
                 let mut selected = None;
-                timeout(budget, self.search(params, &mut selected))
+                let deadline = Instant::now() + budget;
+                timeout_at(deadline, self.search(params, &mut selected, deadline))
                     .await
                     .map_err(|_| ScoutError::timeout("search", budget, selected))?
             }
@@ -135,7 +136,8 @@ impl Scout {
                 let depth = params.depth;
                 let budget = self.config.research_timeout;
                 let mut selected = None;
-                timeout(budget, self.research(params, &mut selected))
+                let deadline = Instant::now() + budget;
+                timeout_at(deadline, self.research(params, &mut selected, deadline))
                     .await
                     .unwrap_or_else(|_| {
                         warn!(depth, timeout_secs = budget.as_secs(), "research timed out");

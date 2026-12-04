@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::mem;
 use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
+use url::Url;
 
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
@@ -15,6 +18,7 @@ use crate::yaml::{ReportBody, finish_report_body};
 
 pub(crate) const MAX_PAGE_BYTES: usize = 4_500;
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const COMPARISON_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONCURRENT_PAGE_FETCHES: usize = 5;
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -39,53 +43,130 @@ pub(crate) struct FailedUrl {
     pub(crate) reason: String,
 }
 
+// A shared title or path identifies candidates only. The GET response supplies
+// the evidence that determines whether a later rank is actually removed.
+fn comparison_candidates(sources: &[SearchResult]) -> Vec<bool> {
+    let mut titles = HashMap::<_, Vec<usize>>::new();
+    let mut paths = HashMap::<_, (bool, Vec<usize>)>::new();
+    for (rank, source) in sources.iter().enumerate() {
+        let Ok(url) = Url::parse(&source.url) else {
+            continue;
+        };
+        let title = source.title.trim();
+        if !title.is_empty() {
+            titles.entry((url.origin(), title)).or_default().push(rank);
+        }
+        let (has_query, ranks) = paths
+            .entry((url.origin(), url.path().to_owned()))
+            .or_default();
+        *has_query |= url.query().is_some();
+        ranks.push(rank);
+    }
+    let mut candidates = vec![false; sources.len()];
+    for ranks in titles.into_values().chain(
+        paths
+            .into_values()
+            .filter_map(|(has_query, ranks)| has_query.then_some(ranks)),
+    ) {
+        if ranks.len() > 1 {
+            for rank in ranks {
+                candidates[rank] = true;
+            }
+        }
+    }
+    candidates
+}
+
 impl<'q> SearchResults<'q> {
     pub(crate) async fn fetch_pages(
         self,
         fetcher: &Fetcher,
         depth: u8,
         source_timeout: Duration,
+        command_deadline: Instant,
     ) -> ResearchReport<'q> {
         let mut report = ResearchReport {
             search: self,
             ..Default::default()
         };
-        let mut slots: Vec<_> = report
-            .search
-            .sources
-            .iter()
-            .take(usize::from(depth))
-            .map(|source| (source.url.as_str(), None))
-            .collect();
-        stream::iter(&mut slots)
-            .for_each_concurrent(MAX_CONCURRENT_PAGE_FETCHES, |(url, slot)| async move {
-                *slot = Some(
-                    timeout(
-                        source_timeout,
-                        fetcher.page(
-                            url,
-                            PageOptions {
-                                https_only: true,
-                                ..PageOptions::default()
-                            },
-                        ),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err(FetchError::no_response_within(source_timeout))),
-                );
-            })
-            .await;
-
-        for (url, slot) in slots {
-            match slot.expect("each selected fetch completed") {
-                Ok(page) => report.fetched_pages.push(page),
-                Err(e) => {
-                    warn!(url = %url, error = %e, "page fetch failed");
-                    report.failed_urls.push(FailedUrl {
-                        url: url.to_owned(),
-                        reason: e.to_string(),
-                    });
+        let candidates = comparison_candidates(&report.search.sources);
+        let mut sources = mem::take(&mut report.search.sources)
+            .into_iter()
+            .zip(candidates);
+        let mut remaining = usize::from(depth);
+        let mut final_urls = HashSet::new();
+        let mut canonicals = HashSet::new();
+        while sources.len() > 0 {
+            // Fill depth in rank order. When a duplicate frees a slot, fetch the
+            // next source. After depth is full only comparison candidates need I/O.
+            let fetch_body = remaining > 0;
+            let count = if fetch_body { remaining } else { sources.len() };
+            let deadline = command_deadline.min(Instant::now() + COMPARISON_TIMEOUT);
+            let mut slots: Vec<_> = sources
+                .by_ref()
+                .take(count)
+                .map(|(source, compare)| (source, compare, None, None))
+                .collect();
+            stream::iter(&mut slots)
+                .for_each_concurrent(
+                    MAX_CONCURRENT_PAGE_FETCHES,
+                    |(source, compare, identity, page)| async move {
+                        if fetch_body {
+                            let result = timeout(
+                                source_timeout,
+                                fetcher.page_with_identity(
+                                    &source.url,
+                                    PageOptions {
+                                        https_only: true,
+                                        ..PageOptions::default()
+                                    },
+                                    *compare,
+                                ),
+                            )
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(FetchError::no_response_within(source_timeout))
+                            });
+                            *page = Some(result.map(|(body, evidence)| {
+                                *identity = evidence;
+                                body
+                            }));
+                        } else if *compare && Instant::now() < deadline {
+                            *identity = timeout_at(deadline, fetcher.page_identity(&source.url))
+                                .await
+                                .ok()
+                                .and_then(Result::ok);
+                        }
+                    },
+                )
+                .await;
+            for (source, _, identity, page) in slots {
+                if let Some(identity) = identity {
+                    let origin = Url::parse(&source.url)
+                        .expect("validated search URL")
+                        .origin();
+                    let same_final = !final_urls.insert((origin.clone(), identity.final_url));
+                    let same_canonical = identity
+                        .canonical
+                        .is_some_and(|url| !canonicals.insert((origin, url)));
+                    if same_final || same_canonical {
+                        continue;
+                    }
                 }
+                if let Some(page) = page {
+                    remaining -= 1;
+                    match page {
+                        Ok(page) => report.fetched_pages.push(page),
+                        Err(e) => {
+                            warn!(url = %source.url, error = %e, "page fetch failed");
+                            report.failed_urls.push(FailedUrl {
+                                url: source.url.clone(),
+                                reason: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                report.search.sources.push(source);
             }
         }
         if report.fetched_pages.is_empty() && !report.failed_urls.is_empty() {

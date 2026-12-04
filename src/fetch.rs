@@ -236,6 +236,17 @@ impl Fetcher {
         url: &str,
         opts: PageOptions,
     ) -> Result<FetchResult, FetchError> {
+        self.page_with_identity(url, opts, false)
+            .await
+            .map(|(page, _)| page)
+    }
+
+    pub(crate) async fn page_with_identity(
+        &self,
+        url: &str,
+        opts: PageOptions,
+        compare: bool,
+    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
         #[cfg(not(feature = "js-rendering"))]
         if opts.js {
             return Err(FetchError::BrowserNotFound(
@@ -248,11 +259,16 @@ impl Fetcher {
             text: html,
             uncertain: decode_uncertain,
         } = body;
+        let identity = compare.then(|| {
+            PageIdentity::new(
+                final_url.as_url(),
+                (format == PageFormat::Html && !decode_uncertain).then_some(html.as_str()),
+            )
+        });
         if format == PageFormat::Pdf || (format == PageFormat::SourceText && !opts.js) {
-            return Ok(plain_text_result(
-                &html,
-                final_url.into_string(),
-                decode_uncertain,
+            return Ok((
+                plain_text_result(&html, final_url.into_string(), decode_uncertain),
+                identity,
             ));
         }
         let html = x_page_content(final_url.as_url(), html)?;
@@ -326,12 +342,59 @@ impl Fetcher {
         } else {
             None
         };
-        Ok(to_fetch_result(
-            &article,
-            endpoint.as_deref(),
-            final_url.into_string(),
-            decode_uncertain,
+        Ok((
+            to_fetch_result(
+                &article,
+                endpoint.as_deref(),
+                final_url.into_string(),
+                decode_uncertain,
+            ),
+            identity,
         ))
+    }
+}
+
+pub(crate) struct PageIdentity {
+    pub(crate) final_url: url::Url,
+    pub(crate) canonical: Option<url::Url>,
+}
+
+impl PageIdentity {
+    fn new(final_url: &url::Url, html: Option<&str>) -> Self {
+        let canonical = html.and_then(|html| {
+            let doc = dom_query::Document::from(html);
+            let base = doc
+                .select("head base[href]")
+                .attr("href")
+                .and_then(|href| final_url.join(&href).ok());
+            let links = doc.select("head link[rel][href]");
+            let mut canonical = None;
+            for link in links.nodes() {
+                if !link
+                    .attr("rel")?
+                    .split_ascii_whitespace()
+                    .any(|rel| rel.eq_ignore_ascii_case("canonical"))
+                {
+                    continue;
+                }
+                let href = link.attr("href")?;
+                if href.trim().is_empty() {
+                    return None;
+                }
+                let url = base.as_ref().unwrap_or(final_url).join(href.trim()).ok()?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || canonical.as_ref().is_some_and(|prev| prev != &url)
+                {
+                    return None;
+                }
+                canonical = Some(url);
+            }
+            canonical
+        });
+        Self {
+            final_url: final_url.clone(),
+            canonical,
+        }
     }
 }
 
@@ -395,3 +458,24 @@ mod classify_tests;
 mod fetch_page_tests;
 #[cfg(all(test, feature = "js-rendering"))]
 mod js_fallback_tests;
+
+#[cfg(test)]
+mod page_identity_tests {
+    use super::PageIdentity;
+    use url::Url;
+
+    #[test]
+    fn ambiguous_or_unusable_canonical_links_supply_no_identity_beyond_the_final_url() {
+        let final_url = Url::parse("https://pages.example/article").unwrap();
+        for head in [
+            "<link rel='canonical' href='/one'><link rel='canonical' href='/two'>",
+            "<link rel='canonical' href=' '>",
+            "<link rel='canonical' href='mailto:editor@example.com'>",
+            "<link rel='alternate' href='/one'>",
+        ] {
+            let identity = PageIdentity::new(&final_url, Some(head));
+            assert_eq!(identity.final_url, final_url);
+            assert_eq!(identity.canonical, None);
+        }
+    }
+}

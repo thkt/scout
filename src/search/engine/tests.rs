@@ -172,7 +172,12 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         query: "q",
         sources,
     }
-    .fetch_pages(&fetcher, 1, Duration::from_secs(1))
+    .fetch_pages(
+        &fetcher,
+        1,
+        Duration::from_secs(1),
+        Instant::now() + Duration::from_secs(5),
+    )
     .await;
 
     assert!(report.fetched_pages.is_empty());
