@@ -10,7 +10,7 @@ use crate::tools::ScoutError;
 
 #[test]
 fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
-    let cases: &[(&[&str], ErrorCode, u8, Option<&str>)] = &[
+    let cases: &[(&[&str], ErrorCode, Option<&str>)] = &[
         (
             &[
                 "channel_not_found",
@@ -20,7 +20,6 @@ fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
                 "message 1700000000.123456 not found in thread",
             ],
             ErrorCode::NotFound,
-            66,
             None,
         ),
         (
@@ -31,19 +30,16 @@ fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
                 "team_added_to_org",
             ],
             ErrorCode::TempFailure,
-            75,
             Some("Retry after a short delay"),
         ),
         (
             &["org_login_required"],
             ErrorCode::TempFailure,
-            75,
             Some("Retry after the workspace's Enterprise migration completes"),
         ),
         (
             &["invalid_cursor"],
             ErrorCode::TempFailure,
-            75,
             Some("Re-run to restart thread paging from the first page"),
         ),
         (
@@ -64,10 +60,9 @@ fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
                 "two_factor_setup_required",
             ],
             ErrorCode::UsageError,
-            64,
             None,
         ),
-        (&["invalid_arguments"], ErrorCode::DataError, 65, None),
+        (&["invalid_arguments"], ErrorCode::DataError, None),
         (
             &[
                 "invalid_arg_name",
@@ -75,24 +70,15 @@ fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
                 "method_deprecated",
             ],
             ErrorCode::Internal,
-            70,
             None,
         ),
-        (
-            &["some_future_slack_error_code"],
-            ErrorCode::Unknown,
-            104,
-            None,
-        ),
+        (&["some_future_slack_error_code"], ErrorCode::Unknown, None),
     ];
-    for &(names, kind, exit, hint) in cases {
+    for &(names, kind, hint) in cases {
         for &name in names {
             let err = ScoutError::from(SlackError::Api { error: name.into() });
-            assert_eq!(
-                (err.error_kind(), err.exit_code(), err.next_step()),
-                (kind, exit, hint),
-                "{name}"
-            );
+            err.assert_kind(kind);
+            assert_eq!(err.next_step(), hint, "{name}");
         }
     }
 }

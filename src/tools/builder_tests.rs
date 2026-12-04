@@ -70,8 +70,7 @@ async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_req
         .run(cli_command(["repo-overview", "owner/repo"]))
         .await
         .unwrap_err();
-    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert_eq!(err.exit_code(), 75);
+    err.assert_kind(ErrorCode::TempFailure);
 }
 
 #[tokio::test]

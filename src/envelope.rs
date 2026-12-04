@@ -105,7 +105,7 @@ impl CommandOutput {
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[cfg_attr(test, derive(PartialEq, Eq, clap::ValueEnum))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[repr(u8)]
 pub(crate) enum ErrorCode {

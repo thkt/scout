@@ -56,28 +56,31 @@ fn degraded_reason_serializes_screaming_snake_case() {
     }
 }
 
+impl ErrorCode {
+    pub(crate) fn expected_wire(self) -> (u8, &'static str, bool) {
+        match self {
+            Self::UsageError => (64, "USAGE_ERROR", false),
+            Self::DataError => (65, "DATA_ERROR", false),
+            Self::NotFound => (66, "NOT_FOUND", false),
+            Self::Internal => (70, "INTERNAL", false),
+            Self::IoError => (74, "IO_ERROR", false),
+            Self::TempFailure => (75, "TEMP_FAILURE", true),
+            Self::Unknown => (104, "UNKNOWN", false),
+            Self::Timeout => (124, "TIMEOUT", true),
+            Self::InterruptedSigint => (130, "INTERRUPTED_SIGINT", false),
+            Self::InterruptedSigterm => (143, "INTERRUPTED_SIGTERM", false),
+        }
+    }
+}
+
 #[test]
 fn error_codes_match_the_wire_and_both_readmes() {
-    use ErrorCode::*;
-    let cases = [
-        (UsageError, 64, "USAGE_ERROR"),
-        (DataError, 65, "DATA_ERROR"),
-        (NotFound, 66, "NOT_FOUND"),
-        (Internal, 70, "INTERNAL"),
-        (IoError, 74, "IO_ERROR"),
-        (TempFailure, 75, "TEMP_FAILURE"),
-        (Unknown, 104, "UNKNOWN"),
-        (Timeout, 124, "TIMEOUT"),
-        (InterruptedSigint, 130, "INTERRUPTED_SIGINT"),
-        (InterruptedSigterm, 143, "INTERRUPTED_SIGTERM"),
-    ];
+    use clap::ValueEnum;
     let mut expected = vec![0, 1];
-    for (code, number, tag) in cases {
-        match code {
-            UsageError | DataError | NotFound | Internal | IoError | TempFailure | Unknown
-            | Timeout | InterruptedSigint | InterruptedSigterm => {}
-        }
+    for &code in ErrorCode::value_variants() {
+        let (number, tag, retryable) = code.expected_wire();
         assert_eq!(code.exit_code(), number, "{code:?}");
+        assert_eq!(code.is_retryable(), retryable, "{code:?}");
         assert_eq!(serde_json::to_value(code).unwrap(), tag, "{code:?}");
         expected.push(number);
     }

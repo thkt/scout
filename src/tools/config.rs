@@ -199,8 +199,7 @@ mod tests {
             ("SCOUT_GITHUB_TIMEOUT_SECS", "0", "between"),
         ] {
             let err = RuntimeConfig::from_env_with(single_env(key, value)).unwrap_err();
-            assert_eq!(err.error_kind(), ErrorCode::UsageError, "{key}={value}");
-            assert_eq!(err.exit_code(), 64, "{key}={value}");
+            err.assert_kind(ErrorCode::UsageError);
             assert!(err.message().contains(key), "{}", err.message());
             assert!(err.message().contains(reason), "{}", err.message());
         }

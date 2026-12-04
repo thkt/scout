@@ -87,8 +87,7 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
         ]))
         .await
         .unwrap_err();
-    assert_eq!(err.error_kind(), ErrorCode::NotFound);
-    assert_eq!(err.exit_code(), 66);
+    err.assert_kind(ErrorCode::NotFound);
     assert!(err.message().contains("1111111111.222222"));
 }
 

@@ -159,16 +159,25 @@ pub(super) fn overview_items<T: github::OverviewItem>(
 }
 
 #[cfg(test)]
-fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError]) {
-    for err in errors {
+impl ScoutError {
+    #[track_caller]
+    pub(crate) fn assert_kind(&self, kind: ErrorCode) {
+        let (exit, _, retryable) = kind.expected_wire();
         assert_eq!(
-            (err.error_kind(), err.exit_code(), err.retryable()),
+            (self.code, self.exit_code(), self.retryable()),
             (kind, exit, retryable),
-            "{err}"
+            "{self}"
         );
+    }
+}
+
+#[cfg(test)]
+fn check_errors(kind: ErrorCode, errors: &[ScoutError]) {
+    for err in errors {
+        err.assert_kind(kind);
         assert_eq!(
             err.to_string().contains("retry may succeed"),
-            retryable,
+            err.retryable(),
             "{err}"
         );
     }

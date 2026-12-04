@@ -10,8 +10,6 @@ use crate::github::GitHubError;
 fn configuration_failures_are_usage_errors_with_exit_64() {
     check_errors(
         ErrorCode::UsageError,
-        64,
-        false,
         &[
             GitHubError::Forbidden("denied".into()).into(),
             FetchError::BrowserNotFound("not installed".into()).into(),
@@ -27,8 +25,6 @@ fn configuration_failures_are_usage_errors_with_exit_64() {
 fn invalid_inputs_are_data_errors_with_exit_65() {
     check_errors(
         ErrorCode::DataError,
-        65,
-        false,
         &[
             GitHubError::InvalidRepo("bad".into()).into(),
             GitHubError::InvalidRef("bad".into()).into(),
@@ -54,21 +50,15 @@ fn invalid_inputs_are_data_errors_with_exit_65() {
 fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
     check_errors(
         ErrorCode::NotFound,
-        66,
-        false,
         &[GitHubError::NotFound("/test".into()).into()],
     );
     check_errors(
         ErrorCode::IoError,
-        74,
-        false,
         &[FetchError::BrowserFailed("CDP error".into()).into()],
     );
     let parse = serde_json::from_str::<serde_json::Value>("not json").unwrap_err();
     check_errors(
         ErrorCode::Internal,
-        70,
-        false,
         &[
             GitHubError::Decode("schema".into()).into(),
             GitHubError::ResponseTooLarge.into(),
@@ -83,8 +73,6 @@ fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
 fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
     check_errors(
         ErrorCode::TempFailure,
-        75,
-        true,
         &[
             FetchError::DnsResolution("failed".into()).into(),
             GitHubError::RateLimited { retry_after: None }.into(),
@@ -95,8 +83,6 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
     );
     check_errors(
         ErrorCode::Timeout,
-        124,
-        true,
         &[
             FetchError::Timeout("timed out".into()).into(),
             SlackError::Timeout("timed out".into()).into(),
@@ -134,7 +120,7 @@ async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() 
                 .is_some_and(|hint| hint.contains("network")),
             "{service}: {error}"
         );
-        check_errors(ErrorCode::TempFailure, 75, true, &[error]);
+        check_errors(ErrorCode::TempFailure, &[error]);
     }
     check::<BraveError>("brave").await;
     check::<GitHubError>("github").await;
@@ -158,8 +144,6 @@ async fn refused_connection_is_a_retryable_fetch_error() {
 
     check_errors(
         ErrorCode::TempFailure,
-        75,
-        true,
         &[FetchError::Http(reqwest_err).into()],
     );
 }
@@ -194,8 +178,6 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
     };
     check_errors(
         ErrorCode::Unknown,
-        104,
-        false,
         &[
             FetchError::Http(fresh_malformed_json_error().await).into(),
             GitHubError::Network(fresh_malformed_json_error().await).into(),
@@ -235,5 +217,5 @@ async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint
     );
     let error = ScoutError::from(err);
     assert!(error.next_step().unwrap().contains("Retry"), "{error}");
-    check_errors(ErrorCode::TempFailure, 75, true, &[error]);
+    check_errors(ErrorCode::TempFailure, &[error]);
 }

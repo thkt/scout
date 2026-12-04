@@ -47,7 +47,6 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
             .expect("command deadline must stop credential lookup")
             .unwrap_err();
         assert_eq!(err.message(), message);
-        assert_eq!(err.error_kind(), ErrorCode::Timeout);
-        assert_eq!(err.exit_code(), 124);
+        err.assert_kind(ErrorCode::Timeout);
     }
 }

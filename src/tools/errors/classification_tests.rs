@@ -64,12 +64,12 @@ fn http_status_table_is_answered_identically_across_backends() {
     use crate::parallel::ParallelError;
 
     for status in u16::MIN..=u16::MAX {
-        let (kind, exit, retryable) = match status {
-            401 | 403 => (ErrorCode::UsageError, 64, false),
-            404 => (ErrorCode::NotFound, 66, false),
-            408 | 429 | 500..=599 => (ErrorCode::TempFailure, 75, true),
-            400..=499 => (ErrorCode::DataError, 65, false),
-            _ => (ErrorCode::Unknown, 104, false),
+        let kind = match status {
+            401 | 403 => ErrorCode::UsageError,
+            404 => ErrorCode::NotFound,
+            408 | 429 | 500..=599 => ErrorCode::TempFailure,
+            400..=499 => ErrorCode::DataError,
+            _ => ErrorCode::Unknown,
         };
         assert_eq!(
             Classification::from_http_status(status).kind,
@@ -78,8 +78,6 @@ fn http_status_table_is_answered_identically_across_backends() {
         );
         check_errors(
             kind,
-            exit,
-            retryable,
             &[
                 github::GitHubError::Api {
                     code: status,

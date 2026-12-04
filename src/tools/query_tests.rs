@@ -154,8 +154,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         server.verify().await;
         if status == 401 {
             let err = result.unwrap_err();
-            assert_eq!(err.exit_code(), 64);
-            assert_eq!(err.error_kind(), ErrorCode::UsageError);
+            err.assert_kind(ErrorCode::UsageError);
             let error: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
             assert_eq!(error["error"]["code"], "USAGE_ERROR");
             assert_eq!(error["error"]["retryable"], false);
@@ -191,8 +190,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     expect_auto_search(&server, "foo", unavailable, 3).await;
     let err = scout.run(cli_command(["search", "foo"])).await.unwrap_err();
     server.verify().await;
-    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert_eq!(err.exit_code(), 75);
+    err.assert_kind(ErrorCode::TempFailure);
 }
 
 #[test]
@@ -293,8 +291,7 @@ impl serde::Serialize for FailingSerialize {
 #[test]
 fn serialization_failure_is_an_internal_error_with_exit_70() {
     let err = to_data_value(&FailingSerialize, "fetch result").unwrap_err();
-    assert_eq!(err.error_kind(), ErrorCode::Internal);
-    assert_eq!(err.exit_code(), 70, "expected EX_SOFTWARE (70)");
+    err.assert_kind(ErrorCode::Internal);
     assert!(
         err.message().contains("failed to serialize fetch result"),
         "message should name the value, got: {}",
