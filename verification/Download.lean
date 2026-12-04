@@ -23,11 +23,8 @@ def follow (remaining : Nat) (respond : Nat → Hop) : Nat × Stop :=
 
 theorem request_bound (remaining : Nat) (respond : Nat → Hop) :
     1 ≤ (follow remaining respond).1 ∧ (follow remaining respond).1 ≤ remaining + 1 := by
-  induction remaining generalizing respond with
-  | zero => cases h : respond 0 <;> simp [follow, h]
-  | succ n ih =>
-    have bound := ih (fun i => respond (i + 1))
-    cases h : respond 0 <;> simp [follow, h] <;> omega
+  induction remaining, respond using follow.induct <;>
+    rw [follow.eq_def] <;> simp_all <;> omega
 
 -- At the cap a malformed Location still fails before another GET can be sent.
 example : follow 0 (fun _ => .invalidLocation) = (1, .invalidLocation) := rfl

@@ -67,20 +67,10 @@ def firstLt : List UInt8 → Option Nat
 
 theorem first_lt_after_prefix (pre tail : List UInt8) (clear : 60 ∉ pre) :
     firstLt (pre ++ 60 :: tail) = some pre.length := by
-  induction pre with
-  | nil => simp [firstLt]
-  | cons b bs ih =>
-    have hb : b ≠ 60 := fun h => clear (by simp [h])
-    have hbs : 60 ∉ bs := fun h => clear (List.mem_cons_of_mem _ h)
-    simp [firstLt, hb, ih hbs]
+  induction pre <;> simp_all [firstLt, ne_comm]
 
 theorem first_lt_absent (bytes : List UInt8) : firstLt bytes = none ↔ 60 ∉ bytes := by
-  induction bytes with
-  | nil => simp [firstLt]
-  | cons b rest ih =>
-    by_cases h : b = 60
-    · simp [h, firstLt]
-    · simp [firstLt, h, Ne.symm h, ih]
+  induction bytes using firstLt.induct <;> simp_all [firstLt, ne_comm]
 
 -- pos + skipped identifies an ASCII '<'. For an ordinary recognized tag, the
 -- closing-tag search resumes at or beyond the byte following the start tag.
@@ -916,26 +906,16 @@ def rememberTimestamp (seen : List Nat) (row : Option Nat × α) : List Nat :=
 theorem slack_page_boundary (page rest : List (Option Nat × α)) (seen : List Nat) :
     slackKeep seen (page ++ rest) =
       slackKeep seen page ++ slackKeep (page.foldl rememberTimestamp seen) rest := by
-  induction page generalizing seen with
-  | nil => simp [slackKeep]
-  | cons row page ih =>
-    obtain ⟨key, v⟩ := row
-    cases key with
-    | none => simp [slackKeep, rememberTimestamp, ih]
-    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, rememberTimestamp, h, ih]
+  induction seen, page using slackKeep.induct <;>
+    simp_all [slackKeep, rememberTimestamp]
 
 theorem slack_first_payload (xs : List (Option Nat × α)) (t : Nat) (seen : List Nat) :
     (slackKeep seen xs).filter (fun x => x.1 == some t) =
       (if t ∈ seen then [] else (xs.filter (fun x => x.1 == some t)).take 1) := by
-  induction xs generalizing seen with
-  | nil => simp [slackKeep]
-  | cons x xs ih =>
-    obtain ⟨key, v⟩ := x
-    cases key with
-    | none => simp [slackKeep, ih]
-    | some k =>
-      by_cases same : k = t <;> by_cases known : k ∈ seen <;>
-        simp_all [slackKeep, Ne.symm]
+  induction seen, xs using slackKeep.induct with
+  | case3 seen k v xs known ih | case4 seen k v xs known ih =>
+    by_cases same : k = t <;> simp_all [slackKeep, Ne.symm] <;> assumption
+  | _ => simp_all [slackKeep]
 
 -- The authors-then-mentions scan uses the same seen.insert step, with
 -- every ID present. Truncating its result cannot schedule a second lookup.
@@ -949,13 +929,7 @@ theorem slack_lookup_once (ids : List Nat) (id cap : Nat) :
 
 theorem slack_untimed (xs : List (Option Nat × α)) (seen : List Nat) :
     (slackKeep seen xs).filter (fun x => x.1.isNone) = xs.filter (fun x => x.1.isNone) := by
-  induction xs generalizing seen with
-  | nil => rfl
-  | cons x xs ih =>
-    obtain ⟨key, v⟩ := x
-    cases key with
-    | none => simp [slackKeep, ih]
-    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, h, ih]
+  induction seen, xs using slackKeep.induct <;> simp_all [slackKeep]
 
 -- repo-overview asks for one mixed issues page, then drops pull requests.
 -- True denotes an ordinary issue. Even five available issues need not appear.
@@ -1014,19 +988,15 @@ def sniffHead (head : List UInt8) (chunks : List (List UInt8)) :
 
 theorem sniff_conserves_bytes (head : List UInt8) (chunks : List (List UInt8)) :
     (sniffHead head chunks).1 ++ (sniffHead head chunks).2.flatten = head ++ chunks.flatten := by
-  induction chunks generalizing head with
-  | nil => simp [sniffHead]
-  | cons x xs ih =>
-    by_cases h : head.length < 12 <;> simp [sniffHead, h, ih]
+  induction head, chunks using sniffHead.induct <;>
+    simp [sniffHead, *, List.append_assoc]
 
 theorem sniff_signature_prefix (head : List UInt8) (chunks : List (List UInt8)) :
     (sniffHead head chunks).1.take 12 = (head ++ chunks.flatten).take 12 := by
-  induction chunks generalizing head with
-  | nil => simp [sniffHead]
-  | cons chunk rest ih =>
-    by_cases h : head.length < 12
-    · simpa [sniffHead, h] using ih (head ++ chunk)
-    · simp [sniffHead, h, List.take_append, Nat.sub_eq_zero_of_le (Nat.le_of_not_gt h)]
+  induction head, chunks using sniffHead.induct with
+  | case3 head chunk rest full =>
+    simp [sniffHead, full, List.take_append, Nat.sub_eq_zero_of_le (Nat.le_of_not_gt full)]
+  | _ => simp_all [sniffHead]
 
 theorem sniff_overshoot (extra : Nat) :
     (sniffHead [] [List.replicate (12 + extra) 0]).1.length = 12 + extra := by

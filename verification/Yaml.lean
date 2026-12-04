@@ -28,14 +28,7 @@ def fit (cost : α → Nat) : Nat → List α → List α
 
 theorem fit_cost (cost : α → Nat) (xs : List α) (room : Nat) :
     ((fit cost room xs).map cost).sum ≤ room := by
-  induction xs generalizing room with
-  | nil => simp [fit]
-  | cons x xs ih =>
-    by_cases h : cost x ≤ room
-    · simp only [fit, ite_eq_left h, List.map_cons, List.sum_cons]
-      have := ih (room - cost x)
-      omega
-    · simp [fit, h]
+  induction room, xs using fit.induct cost <;> simp [fit, *] <;> omega
 
 theorem fit_preserves_fitting (cost : α → Nat) (xs : List α) (room : Nat)
     (fits : (xs.map cost).sum ≤ room) : fit cost room xs = xs := by
