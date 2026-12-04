@@ -191,32 +191,44 @@ fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
     }
 }
 
-fn stderr_of_invalid_fetch(extra_env: &[(&str, &str)]) -> String {
-    let mut cmd = scout();
-    cmd.env_clear();
-    common::forward_coverage_profile(&mut cmd);
-    for (key, value) in extra_env {
-        cmd.env(key, value);
-    }
-    let output = cmd
-        .args(["fetch", "not-a-valid-url"])
-        .output()
-        .expect("scout fetch failed to run");
-    String::from_utf8_lossy_owned(output.stderr)
-}
-
 #[test]
-fn piped_stderr_log_lines_carry_no_ansi_escapes() {
-    let stderr = stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3")]);
-    assert!(
-        stderr.contains("SCOUT_MAX_RETRIES override applied"),
-        "fixture premise: the override must be logged, got:\n{stderr}"
-    );
-    assert!(!stderr.contains('\u{1b}'), "got:\n{stderr:?}");
-}
-
-#[test]
-fn scout_info_logs_are_hidden_only_by_a_matching_crate_or_global_directive() {
+fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
+    let check = |directive: Option<&str>, change_retries: bool, visible: bool| {
+        let mut cmd = scout();
+        cmd.env_clear();
+        common::forward_coverage_profile(&mut cmd);
+        if change_retries {
+            cmd.env("SCOUT_MAX_RETRIES", "3");
+        }
+        if let Some(filter) = directive {
+            cmd.env("RUST_LOG", filter);
+        }
+        let output = cmd.args(["fetch", "not-a-valid-url"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(65), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !stderr.contains('\u{1b}') && !stderr.contains("Brave"),
+            "{stderr}"
+        );
+        let overrides: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("override applied"))
+            .collect();
+        assert_eq!(
+            overrides.len(),
+            usize::from(visible),
+            "{directive:?}: {stderr}"
+        );
+        if let Some(event) = overrides.first() {
+            assert!(
+                event.ends_with("SCOUT_MAX_RETRIES override applied max_retries=3"),
+                "{event}"
+            );
+        }
+    };
+    check(None, false, false);
+    check(None, true, true);
     for (directive, visible) in [
         ("scout=error", false),
         ("off", false),
@@ -231,20 +243,8 @@ fn scout_info_logs_are_hidden_only_by_a_matching_crate_or_global_directive() {
         ("scoutx=debug", true),
         ("scout=garbage", true),
     ] {
-        let stderr =
-            stderr_of_invalid_fetch(&[("SCOUT_MAX_RETRIES", "3"), ("RUST_LOG", directive)]);
-        assert_eq!(
-            stderr.contains("override applied"),
-            visible,
-            "{directive}: {stderr}"
-        );
+        check(Some(directive), true, visible);
     }
-}
-
-#[test]
-fn fetch_without_brave_key_logs_nothing_about_brave() {
-    let stderr = stderr_of_invalid_fetch(&[]);
-    assert!(!stderr.contains("Brave"), "got:\n{stderr}");
 }
 
 #[tokio::test]

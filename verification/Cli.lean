@@ -50,6 +50,29 @@ theorem read_iff (terminal : Bool) (args : List Positional) :
 -- resolver state a read failure is observable before the omission diagnostic.
 example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
 
+-- A validated setting supplies an optional INFO event. from_env_with reads in
+-- declaration order and publishes these events only after the last success.
+def configStartup (settings : List (Except ε (Option α))) :
+    Except ε (List (Option α)) × List α :=
+  let result := settings.mapM id
+  (result, match result with
+    | .ok values => values.filterMap id
+    | .error _ => [])
+
+private theorem read_valid_settings (settings : List (Option α)) :
+    (settings.map (Except.ok (ε := ε))).mapM id = Except.ok settings := by
+  induction settings <;> simp_all <;> rfl
+
+theorem valid_overrides_in_order (settings : List (Option α)) :
+    configStartup (ε := ε) (settings.map Except.ok) = (.ok settings, settings.filterMap id) := by
+  rw [configStartup, read_valid_settings]
+
+theorem first_invalid_discards_overrides (before : List (Option α)) (err : ε)
+    (rest : List (Except ε (Option α))) :
+    configStartup (before.map Except.ok ++ .error err :: rest) = (.error err, []) := by
+  rw [configStartup, List.mapM_append, read_valid_settings, List.mapM_cons]
+  rfl
+
 inductive WriteOutcome | written | brokenPipe | failed
   deriving DecidableEq
 
