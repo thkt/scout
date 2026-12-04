@@ -1,5 +1,5 @@
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use reqwest::{Client, Url};
 use tracing::{info, warn};
@@ -12,15 +12,13 @@ use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::retry::{RetryPolicy, parse_retry_after};
-use crate::search::Lang;
+use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult};
 use crate::secret_source::SecretLookupError;
 
 use super::types::WebSearchResponse;
-use crate::search::SearchResult;
 
 const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
 pub(crate) const API_KEY_VAR: &str = "BRAVE_SEARCH_API_KEY";
-pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const BODY_SNIPPET_BYTES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
@@ -116,7 +114,15 @@ impl BraveClient {
         self
     }
 
-    async fn send_request(&self, query: &str, lang: Lang) -> Result<WebSearchResponse, BraveError> {
+    pub(crate) async fn search(
+        &self,
+        query: &str,
+        lang: Lang,
+    ) -> Result<Vec<SearchResult>, BraveError> {
+        self.retry.run(|| self.send_request(query, lang)).await
+    }
+
+    async fn send_request(&self, query: &str, lang: Lang) -> Result<Vec<SearchResult>, BraveError> {
         let url = build_url(&self.base_url, query, lang);
         let query_len = query.len();
 
@@ -147,7 +153,7 @@ impl BraveClient {
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "Brave search complete"
         );
-        Ok(parsed)
+        Ok(parsed.into_results())
     }
 }
 
@@ -196,20 +202,5 @@ async fn classify_response(
     Err(error)
 }
 
-impl BraveClient {
-    pub(crate) async fn search(
-        &self,
-        query: &str,
-        lang: Lang,
-    ) -> Result<Vec<SearchResult>, BraveError> {
-        let response = self.retry.run(|| self.send_request(query, lang)).await?;
-        Ok(response.into_results())
-    }
-}
-
-#[cfg(test)]
-mod classify_tests;
-#[cfg(test)]
-mod constructor_tests;
 #[cfg(test)]
 mod http_tests;

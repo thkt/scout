@@ -1,8 +1,11 @@
+use std::time::Duration;
 use std::{fmt, mem};
 
 use url::Url;
 
 pub(crate) mod engine;
+
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(clap::ValueEnum, Clone, Copy)]
 #[cfg_attr(test, derive(Debug))]

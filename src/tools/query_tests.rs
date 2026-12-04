@@ -1,6 +1,6 @@
 use crate::test_support::{
     expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests, try_spawn_mock_server,
+    recorded_requests,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -43,40 +43,6 @@ async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
         .build()
 }
 
-#[tokio::test]
-async fn search_returns_plain_url_list_and_exact_source_data() {
-    for (query, sources, markdown) in [
-        (
-            "What is Rust?",
-            json!([
-                {"url":"https://rust-lang.org","title":"Rust","description":"snippet"},
-                {"url":"https://doc.rust-lang.org","title":"Docs","description":"more"}
-            ]),
-            "https://rust-lang.org\nhttps://doc.rust-lang.org",
-        ),
-        (
-            "foo",
-            json!([{"url":"https://a.com","title":"A","description":"d"}]),
-            "https://a.com",
-        ),
-        ("foo", json!([]), ""),
-    ] {
-        let Some(server) = try_spawn_mock_server("tools::search_results").await else {
-            continue;
-        };
-        expect_search_results(&server, query, &sources).await;
-        let result = scout_with_brave(&server.uri())
-            .run(cli_command(["search", query]))
-            .await
-            .unwrap();
-        assert_eq!(result.markdown(), markdown);
-        assert_eq!(
-            serde_json::to_value(result).unwrap(),
-            json!({"data":{"query":query,"sources":sources},"degraded":false,"notes":[]})
-        );
-    }
-}
-
 fn emitted(result: CommandOutput, json_mode: bool, expected: ExitCode) -> String {
     let mut stdout = Vec::new();
     assert_eq!(
@@ -87,7 +53,7 @@ fn emitted(result: CommandOutput, json_mode: bool, expected: ExitCode) -> String
 }
 
 #[tokio::test]
-async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
+async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
     let server = mock_server_or_skip!("tools::multiline_search_urls");
     let first = json!({"url":"https://a.example/%0A", "title":"A\nB", "description":"first"});
     let second = json!({"url":"https://b.example/", "title":"B", "description":"last"});
@@ -95,31 +61,52 @@ async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
     let lf = json!({"url":"https://one.example/\nhttps://two.example/", "title":"one result"});
     let cr = json!({"url":"https://three.example/\rfour", "title":"CR"});
     let crlf = json!({"url":"https://five.example/\r\nsix", "title":"CRLF"});
-    for (received, expected_sources, expected_stdout) in [
+    let rust = json!({"url":"https://rust-lang.org","title":"Rust","description":"snippet"});
+    let docs = json!({"url":"https://doc.rust-lang.org","title":"Docs","description":"more"});
+    let simple = json!({"url":"https://a.com","title":"A","description":"d"});
+    let scout = scout_with_brave(&server.uri());
+    for (query, received, kept, markdown) in [
         (
+            "What is Rust?",
+            json!([rust, docs]),
+            json!([rust, docs]),
+            "https://rust-lang.org\nhttps://doc.rust-lang.org",
+        ),
+        ("foo", json!([simple]), json!([simple]), "https://a.com"),
+        ("foo", json!([]), json!([]), ""),
+        (
+            "query",
             json!([first, lf, cr, crlf, second]),
             json!([first, second]),
-            "https://a.example/%0A\nhttps://b.example/\n",
+            "https://a.example/%0A\nhttps://b.example/",
         ),
-        (json!([lf]), json!([]), ""),
-        (json!([empty]), json!([]), ""),
+        ("query", json!([lf]), json!([]), ""),
+        ("query", json!([empty]), json!([]), ""),
         (
+            "query",
             json!([empty, second, empty]),
             json!([second]),
-            "https://b.example/\n",
+            "https://b.example/",
         ),
     ] {
         server.reset().await;
-        expect_search_results(&server, "query", &received).await;
-        let result = scout_with_brave(&server.uri())
-            .run(cli_command(["search", "query"]))
-            .await
-            .unwrap();
+        expect_search_results(&server, query, received).await;
+        let result = scout.run(cli_command(["search", query])).await.unwrap();
+        assert_eq!(result.markdown(), markdown);
+        let expected = json!({"data":{"query":query,"sources":kept},"degraded":false,"notes":[]});
+        assert_eq!(serde_json::to_value(&result).unwrap(), expected);
         let envelope: serde_json::Value =
             serde_json::from_str(&emitted(result.clone(), true, ExitCode::SUCCESS)).unwrap();
+        assert_eq!(envelope, expected);
         let stdout = emitted(result, false, ExitCode::SUCCESS);
-        assert_eq!(envelope["data"]["sources"], expected_sources);
-        assert_eq!(stdout, expected_stdout);
+        assert_eq!(
+            stdout,
+            if markdown.is_empty() {
+                String::new()
+            } else {
+                format!("{markdown}\n")
+            }
+        );
         server.verify().await;
     }
 }

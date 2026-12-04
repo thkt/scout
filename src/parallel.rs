@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use bytes::Bytes;
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -12,8 +10,7 @@ use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 use crate::retry::{RetryPolicy, parse_retry_after};
-use crate::search::Lang;
-use crate::search::{SearchResult, is_search_url_line};
+use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult, is_search_url_line};
 use crate::secret_source::SecretLookupError;
 
 const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
@@ -111,7 +108,9 @@ impl ParallelClient {
             Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
             Lang::Auto => {}
         }
-        if let Some(ref refill) = refill {
+        let mut retry = self.retry;
+        if let Some(refill) = refill {
+            retry.max_retries = 0;
             if let Some(session_id) = refill.session_id {
                 payload["session_id"] = session_id.into();
             }
@@ -134,11 +133,7 @@ impl ParallelClient {
             payload["objective"] = objective.into();
         }
         let body = Bytes::from(payload.to_string());
-        let response = if refill.is_some() {
-            self.send_request(body).await?
-        } else {
-            self.retry.run(|| self.send_request(body.clone())).await?
-        };
+        let response = retry.run(|| self.send_request(body.clone())).await?;
         let sources = response
             .results
             .into_iter()
@@ -159,7 +154,7 @@ impl ParallelClient {
             .header("x-api-key", self.api_key.expose())
             .header("Content-Type", "application/json")
             .body(body)
-            .timeout(Duration::from_secs(20))
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         match response.status().as_u16() {

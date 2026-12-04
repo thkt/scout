@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::test_helpers::{cli_command, failed_lookup};
 use super::{Command, ScoutBuilder};
@@ -72,11 +72,42 @@ impl Providers {
             .await;
     }
 
-    async fn counts(&self) -> (usize, usize) {
-        (
-            recorded_requests(&self.brave).await.len(),
-            recorded_requests(&self.parallel).await.len(),
-        )
+    async fn requests(&self, provider: &str, count: usize) -> Vec<Request> {
+        let (active, idle, verb, endpoint, other_key) = match provider {
+            "brave" => (
+                &self.brave,
+                &self.parallel,
+                "GET",
+                "/res/v1/web/search",
+                "x-api-key",
+            ),
+            "parallel" => (
+                &self.parallel,
+                &self.brave,
+                "POST",
+                "/v1/search",
+                "x-subscription-token",
+            ),
+            _ => panic!("unknown test provider {provider}"),
+        };
+        assert!(
+            recorded_requests(idle).await.is_empty(),
+            "{provider} contacted the other API"
+        );
+        let requests = recorded_requests(active).await;
+        assert_eq!(requests.len(), count, "{provider}");
+        for r in &requests {
+            assert_eq!(r.method.as_str(), verb);
+            assert_eq!(r.url.path(), endpoint);
+            assert!(!r.headers.contains_key(other_key));
+        }
+        requests
+    }
+
+    fn with_pages(&self, http: &reqwest::Client) -> super::Scout {
+        self.builder(&[BRAVE, PARALLEL])
+            .with_page_client(http.clone())
+            .build()
     }
 }
 
@@ -121,29 +152,21 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                     Some(format!("{}/v1/search", servers.parallel.uri()).as_str())
                 );
                 let result = scout.run(command(name, explicit, None)).await;
-                let selected = explicit.or(default);
-                let probes = [
-                    ("brave", BRAVE.0, "x-subscription-token", &servers.brave),
-                    ("parallel", PARALLEL.0, "x-api-key", &servers.parallel),
-                ];
-                let mut sent = false;
-                for (provider, key, header, server) in probes {
-                    let secret = secrets.iter().find(|(name, _)| *name == key);
-                    let requests = recorded_requests(server).await;
-                    if let Some((_, value)) = secret.filter(|_| selected == Some(provider)) {
-                        let calls = if provider == "parallel" && name == "search" {
-                            2
-                        } else {
-                            1
-                        };
-                        assert_eq!(requests.len(), calls, "{name} {explicit:?} {provider}");
-                        assert!(requests.iter().all(|r| r.headers[header] == *value));
-                        sent = true;
-                    } else {
-                        assert!(requests.is_empty(), "{name} {explicit:?} {provider}");
-                    }
-                }
-                if !sent {
+                let selected = explicit.or(default).unwrap_or("parallel");
+                let (key, header) = if selected == "brave" {
+                    (BRAVE.0, "x-subscription-token")
+                } else {
+                    (PARALLEL.0, "x-api-key")
+                };
+                if let Some((_, value)) = secrets.iter().find(|(name, _)| *name == key) {
+                    let calls = 1 + usize::from(selected == "parallel" && name == "search");
+                    let requests = servers.requests(selected, calls).await;
+                    assert!(requests.iter().all(|r| r.headers[header] == *value));
+                    let output = result.unwrap();
+                    assert_eq!(output.data()["sources"], json!([]));
+                    assert!(output.degraded_reasons().is_empty());
+                } else {
+                    servers.requests(selected, 0).await;
                     let error = result.unwrap_err();
                     error.assert_kind(ErrorCode::UsageError);
                     for (provider, key) in [("parallel", PARALLEL.0), ("brave", BRAVE.0)] {
@@ -153,10 +176,6 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                             "{error}"
                         );
                     }
-                } else {
-                    let output = result.unwrap();
-                    assert_eq!(output.data()["sources"], json!([]));
-                    assert!(output.degraded_reasons().is_empty());
                 }
             }
         }
@@ -190,10 +209,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                         .set_body_string("Primary source body"),
                 )
                 .await;
-                let scout = servers
-                    .builder(&[BRAVE, PARALLEL])
-                    .with_page_client(client.clone())
-                    .build();
+                let scout = servers.with_pages(&client);
                 let output = scout
                     .run(command(name, Some(provider), language))
                     .await
@@ -217,9 +233,9 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     assert_eq!(recorded_requests(&pages).await.len(), 1);
                 }
 
+                let calls = 1 + usize::from(provider == "parallel" && name == "search");
+                let req = &servers.requests(provider, calls).await[0];
                 if provider == "brave" {
-                    assert_eq!(servers.counts().await, (1, 0));
-                    let req = &recorded_requests(&servers.brave).await[0];
                     assert_eq!(req.headers["x-subscription-token"], BRAVE.1);
                     let mut pairs = req.url.query_pairs();
                     assert!(
@@ -235,11 +251,6 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                         language
                     );
                 } else {
-                    assert_eq!(
-                        servers.counts().await,
-                        (0, if name == "search" { 2 } else { 1 })
-                    );
-                    let req = &recorded_requests(&servers.parallel).await[0];
                     assert_eq!(req.headers["x-api-key"], PARALLEL.1);
                     let body: Value = serde_json::from_slice(&req.body).unwrap();
                     assert_eq!(body["mode"], "fast");
@@ -323,8 +334,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|source| source["url"].as_str().unwrap())
         .collect();
     assert_eq!(urls, expected);
-    let requests = recorded_requests(&servers.parallel).await;
-    assert_eq!(requests.len(), 2);
+    let requests = servers.requests("parallel", 2).await;
     let refill: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(refill["mode"], "fast");
     assert_eq!(refill["session_id"], "session_first");
@@ -337,20 +347,36 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
 }
 
 #[tokio::test]
-async fn ten_distinct_parallel_results_use_one_request() {
+async fn a_full_initial_batch_stops_at_the_first_ten_distinct_sources() {
     let servers = providers_or_skip!();
-    let first: Vec<_> = (0..10)
-        .map(|n| parallel_page(&format!("page-{n}")))
-        .collect();
-    parallel_batch(&servers.parallel, json_ok(json!({"results": first}))).await;
-    let result = servers
-        .builder(&[PARALLEL])
-        .build()
-        .run(command("search", None, None))
-        .await
-        .unwrap();
-    assert_eq!(result.data()["sources"].as_array().unwrap().len(), 10);
-    assert_eq!(servers.counts().await, (0, 1));
+    let scout = servers.builder(&[PARALLEL]).build();
+    for size in [9, 10, 11] {
+        servers.parallel.reset().await;
+        let first: Vec<_> = (0..size)
+            .map(|n| parallel_page(&format!("page-{n}")))
+            .collect();
+        parallel_batch(&servers.parallel, json_ok(json!({"results": first}))).await;
+        if size == 9 {
+            parallel_batch(
+                &servers.parallel,
+                json_ok(json!({"results":[parallel_page("page-9")]})),
+            )
+            .await;
+        }
+        let result = scout.run(command("search", None, None)).await.unwrap();
+        let urls: Vec<_> = (0..10)
+            .map(|n| format!("https://articles.example/page-{n}"))
+            .collect();
+        assert_eq!(result.markdown(), urls.join("\n"));
+        let rows = result.data()["sources"].as_array().unwrap();
+        assert_eq!(rows.len(), urls.len());
+        for (row, expected) in rows.iter().zip(urls) {
+            assert_eq!(row["url"], expected);
+        }
+        servers
+            .requests("parallel", 1 + usize::from(size == 9))
+            .await;
+    }
 }
 
 #[tokio::test]
@@ -360,6 +386,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
     for refill in [
         batch.clone(),
         ResponseTemplate::new(503),
+        ResponseTemplate::new(429).insert_header("Retry-After", "0"),
         batch.clone().set_delay(Duration::from_secs(10)),
     ] {
         servers.parallel.reset().await;
@@ -370,7 +397,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
         let result = scout.run(command("search", None, None)).await.unwrap();
         assert_eq!(result.markdown(), "https://articles.example/repo");
         assert!(result.degraded_reasons().is_empty());
-        assert_eq!(servers.counts().await, (0, 2));
+        servers.requests("parallel", 2).await;
     }
 }
 
@@ -387,12 +414,7 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
                 let scout = servers.builder(&[BRAVE, PARALLEL]).build();
                 let result = scout.run(command(name, explicit, None)).await;
                 let attempts = if status == 503 { 3 } else { 1 };
-                let expected = if selected == "brave" {
-                    (attempts, 0)
-                } else {
-                    (0, attempts)
-                };
-                assert_eq!(servers.counts().await, expected);
+                servers.requests(selected, attempts).await;
                 if name == "research" && status == 503 {
                     let output = result.unwrap();
                     assert!(output.markdown().to_lowercase().contains(selected));
@@ -448,10 +470,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
                 .expect(1)
                 .mount(server)
                 .await;
-            let mut scout = servers
-                .builder(&[BRAVE, PARALLEL])
-                .with_page_client(client.clone())
-                .build();
+            let mut scout = servers.with_pages(&client);
             scout.config.search_timeout = budget;
             scout.config.research_timeout = budget;
             let error = scout.run(command(name, selected, None)).await.unwrap_err();
@@ -460,10 +479,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
                 error.message(),
                 format!("{provider} {name} timed out after 0s")
             );
-            assert_eq!(
-                servers.counts().await,
-                if provider == "Brave" { (1, 0) } else { (0, 1) }
-            );
+            servers.requests(selected.unwrap_or("parallel"), 1).await;
             pages.verify().await;
         }
     }
@@ -489,10 +505,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             servers.respond(200, true).await;
             pages.reset().await;
             expect_get(&pages, "/first", 1, page).await;
-            let scout = servers
-                .builder(&[BRAVE, PARALLEL])
-                .with_page_client(client.clone())
-                .build();
+            let scout = servers.with_pages(&client);
             let output = scout
                 .run(command("research", selected, None))
                 .await
@@ -531,7 +544,7 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
                 assert_ne!(error.error_kind(), ErrorCode::UsageError, "{error}");
                 assert!(error.message().contains(key), "{error}");
                 assert!(error.message().contains("test lookup denied"), "{error}");
-                assert_eq!(servers.counts().await, (0, 0));
+                servers.requests(name, 0).await;
             }
         }
     }

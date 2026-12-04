@@ -255,9 +255,9 @@ mod tests {
 
     #[test]
     fn default_budgets_cover_inner_requests() {
-        use crate::brave::client::REQUEST_TIMEOUT;
         #[cfg(feature = "js-rendering")]
         use crate::fetch::CDP_TIMEOUT;
+        use crate::search::REQUEST_TIMEOUT;
         use crate::search::engine::FETCH_TIMEOUT;
         use crate::tools::builder::HTTP_TIMEOUT;
         use crate::tools::repo::CANDIDATE_FETCH_TIMEOUT;

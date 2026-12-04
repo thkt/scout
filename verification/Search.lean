@@ -129,6 +129,31 @@ theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used
 
 example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
 
+-- Success decoding in BraveClient can move inside the retry loop. Observe
+-- both the last request index and its result, for any provider response stream.
+def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
+    (i : Nat) : Nat → Nat × Except ε α
+  | 0 => (i, response i)
+  | n + 1 => match response i with
+    | .ok a => (i, .ok a)
+    | .error e => if again e then runAttempts again response (i + 1) n else (i, .error e)
+
+theorem map_attempt_success (again : ε → Bool) (response : Nat → Except ε α)
+    (f : α → β) (i n : Nat) :
+    runAttempts again (fun j => (response j).map f) i n =
+      ((runAttempts again response i n).1, (runAttempts again response i n).2.map f) := by
+  induction n generalizing i with
+  | zero => rfl
+  | succ n ih =>
+    cases h : response i with
+    | ok a => simp [runAttempts, h, Except.map]
+    | error e =>
+      cases decision : again e <;> simp [runAttempts, h, decision, Except.map]
+      exact ih (i + 1)
+
+theorem single_refill (again : ε → Bool) (response : Nat → Except ε α) :
+    runAttempts again response 0 0 = (0, response 0) := rfl
+
 end Scout.Search
 
 namespace Scout.Search.PageNotes

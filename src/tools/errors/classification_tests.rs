@@ -63,7 +63,10 @@ fn github_rate_limited_without_retry_after_suggests_token() {
 fn http_status_table_is_answered_identically_across_backends() {
     use crate::parallel::ParallelError;
 
-    for status in u16::MIN..=u16::MAX {
+    let statuses = (u16::MIN..=u16::MAX).map(|status| (status, "fixture"));
+    for (status, message) in
+        statuses.chain([(502, "bad gateway"), (400, "bad"), (304, "not modified")])
+    {
         let kind = match status {
             401 | 403 => ErrorCode::UsageError,
             404 => ErrorCode::NotFound,
@@ -76,6 +79,11 @@ fn http_status_table_is_answered_identically_across_backends() {
             kind,
             "{status}"
         );
+        let brave = BraveError::Api {
+            code: status,
+            message: message.into(),
+        };
+        assert_eq!(brave.classify().kind, kind);
         check_errors(
             kind,
             &[
@@ -84,11 +92,8 @@ fn http_status_table_is_answered_identically_across_backends() {
                     message: "fixture".into(),
                 }
                 .into(),
-                BraveError::Api {
-                    code: status,
-                    message: "fixture".into(),
-                }
-                .into(),
+                brave.into(),
+                BraveError::Server(status).into(),
                 ParallelError::Http(status).into(),
                 FetchError::Status(status).into(),
             ],

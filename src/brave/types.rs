@@ -65,27 +65,24 @@ mod tests {
 
     #[tracing_test::traced_test]
     #[test]
-    fn missing_web_object_warns() {
-        let parsed: WebSearchResponse = serde_json::from_str("{}").unwrap();
-
-        assert!(parsed.into_results().is_empty());
-        assert!(
-            logs_contain("no `web` object"),
-            "a missing web object must be visible to the operator"
-        );
-    }
-
-    #[tracing_test::traced_test]
-    #[test]
-    fn genuinely_empty_results_do_not_warn() {
-        let body = r#"{"web": {"results": []}}"#;
-        let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
-
-        assert!(parsed.into_results().is_empty());
-        assert!(
-            !logs_contain("no `web` object"),
-            "an ordinary empty search must not warn"
-        );
+    fn empty_results_warn_only_if_the_web_object_is_absent() {
+        for (body, warnings) in [
+            (r#"{"web":{"results":[]}}"#, 0),
+            (r#"{"web":{}}"#, 0),
+            ("{}", 1),
+            (r#"{"web":null}"#, 2),
+        ] {
+            let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
+            assert!(parsed.into_results().is_empty());
+            logs_assert(|lines| {
+                let count = lines
+                    .iter()
+                    .filter(|l| l.contains("no `web` object"))
+                    .count();
+                assert_eq!(count, warnings, "{body}");
+                Ok(())
+            });
+        }
     }
 
     #[test]
