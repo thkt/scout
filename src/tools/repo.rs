@@ -395,10 +395,9 @@ mod tests {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &section)| fails(i).then_some(section));
-            let Some(output) = run_overview(ResponseTemplate::new(status), None, lists).await
-            else {
-                return;
-            };
+            let output = crate::loopback_or_return!(
+                run_overview(ResponseTemplate::new(status), None, lists).await
+            );
             let markdown = output.markdown().to_owned();
             let wire = serde_json::to_value(output).unwrap();
             let (notes, reasons): (Vec<_>, Vec<_>) = expected.unzip();
@@ -449,9 +448,7 @@ mod tests {
             (body(Some("IA==")), None, Some(" "), None),
         ] {
             let lists = array::from_fn(|_| json_ok(json!([])));
-            let Some(output) = run_overview(entry, blob, lists).await else {
-                return;
-            };
+            let output = crate::loopback_or_return!(run_overview(entry, blob, lists).await);
             assert_eq!(output.markdown().contains("## README"), text.is_some());
             if let Some(text) = text {
                 assert!(

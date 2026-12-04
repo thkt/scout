@@ -84,9 +84,7 @@ async fn refused_connections_are_retryable_and_service_clients_redact_the_url() 
     use crate::test_support::connection_refused_error;
 
     async fn check<E: From<reqwest::Error> + Classify>(service: &str, redact: bool) {
-        let Some(error) = connection_refused_error(service).await else {
-            return;
-        };
+        let error = crate::loopback_or_return!(connection_refused_error(service).await);
         assert!(
             error.is_connect() && error.to_string().contains("should-refuse"),
             "{error}"

@@ -27,11 +27,11 @@ fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
             if json {
                 cmd.arg("--json");
             }
-            let Some(output) =
-                common::with_http_response(&mut cmd, Some(b"text/plain; charset=utf-8"), body)
-            else {
-                return;
-            };
+            let output = crate::loopback_or_return!(common::with_http_response(
+                &mut cmd,
+                Some(b"text/plain; charset=utf-8"),
+                body
+            ));
             assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
             assert!(output.stderr.is_empty(), "{output:?}");
             if json {
@@ -68,9 +68,11 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     let mut cmd = common::scout_with_clean_env();
     cmd.env("PATH", empty_path.path())
         .args(["--json", "fetch", "http://example.com/guide.pdf"]);
-    let Some(output) = common::with_http_response(&mut cmd, Some(b"application/pdf"), pdf) else {
-        return;
-    };
+    let output = crate::loopback_or_return!(common::with_http_response(
+        &mut cmd,
+        Some(b"application/pdf"),
+        pdf
+    ));
     let envelope = assert_cli_failure(&output, 74, "IO_ERROR", "missing pdftotext");
     assert!(
         envelope["error"]["message"]
@@ -95,9 +97,7 @@ fn proxied_status_selects_exit_and_json_code() {
         }
         let server =
             common::spawn_http_proxy(status, Duration::ZERO, None, b"upstream response body");
-        let Some(output) = common::with_proxy(&mut cmd, key, server) else {
-            return;
-        };
+        let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, key, server));
         assert_cli_failure(&output, exit, code, &format!("{key} status {status}"));
     }
 }
@@ -105,13 +105,11 @@ fn proxied_status_selects_exit_and_json_code() {
 #[test]
 fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
     let server = common::spawn_http_proxy(200, Duration::from_secs(2), None, b"too slow to matter");
-    let Some(output) = common::with_proxy(
+    let output = crate::loopback_or_return!(common::with_proxy(
         fetch_command().env("SCOUT_FETCH_TIMEOUT_SECS", "1"),
         "HTTP_PROXY",
         server,
-    ) else {
-        return;
-    };
+    ));
     let envelope = assert_cli_failure(&output, 124, "TIMEOUT", "slow proxy response");
     let message = envelope["error"]["message"]
         .as_str()
@@ -128,9 +126,11 @@ fn non_http_proxy_response_exits_104_unknown() {
     let server = common::spawn_mock_proxy_raw_response(
         b"not an http response at all, just garbage bytes\r\n\r\n",
     );
-    let Some(output) = common::with_proxy(&mut fetch_command(), "HTTP_PROXY", server) else {
-        return;
-    };
+    let output = crate::loopback_or_return!(common::with_proxy(
+        &mut fetch_command(),
+        "HTTP_PROXY",
+        server
+    ));
     assert_cli_failure(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
 }
 

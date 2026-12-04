@@ -272,7 +272,7 @@ pub(crate) async fn expect_get(
 }
 
 mod loopback;
-use loopback::{bind_loopback, join_server_thread_with_deadline};
+use loopback::bind_loopback;
 pub(crate) use loopback::{join_server_thread, spawn_accept_loop};
 
 fn warn_loopback_skip(test_name: &str) {
@@ -281,10 +281,7 @@ fn warn_loopback_skip(test_name: &str) {
 
 macro_rules! mock_server_or_skip {
     ($name:expr) => {
-        match $crate::test_support::try_spawn_mock_server($name).await {
-            Some(server) => server,
-            None => return,
-        }
+        $crate::loopback_or_return!($crate::test_support::try_spawn_mock_server($name).await)
     };
 }
 pub(crate) use mock_server_or_skip;
@@ -323,6 +320,7 @@ pub(crate) fn spawn_forward_proxy(body: &str) -> Option<loopback::CountedServer>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::io;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use tracing_test::traced_test;
@@ -375,92 +373,73 @@ mod tests {
 
     #[test]
     fn accept_loop_keeps_accepting_after_a_failed_response_and_returns_the_first_error() {
-        let accept_count = 3;
-        let Some((addr, counter, handle)) = spawn_accept_loop(
-            "accept_loop_keeps_accepting_after_a_failed_response_and_returns_the_first_error",
-            accept_count,
-            |_stream: &mut TcpStream| -> io::Result<()> { Err(io::Error::other("respond failed")) },
-        ) else {
-            return;
-        };
-
-        let host = addr
-            .strip_prefix("http://")
-            .expect("spawn_accept_loop should return an http:// URL");
-        for _ in 0..accept_count {
-            let _ = TcpStream::connect(host);
+        let attempt = Cell::new(0);
+        let (addr, counter, handle) =
+            crate::loopback_or_return!(spawn_accept_loop("first response error", 3, move |_| {
+                let n = attempt.get();
+                attempt.set(n + 1);
+                match n {
+                    0 => Err(io::Error::other("first response failed")),
+                    1 => Ok(()),
+                    _ => Err(io::Error::other("last response failed")),
+                }
+            },));
+        let host = addr.strip_prefix("http://").unwrap();
+        for _ in 0..3 {
+            drop(TcpStream::connect(host).unwrap());
         }
-
-        let error = handle
-            .join()
-            .expect("server thread should not panic")
-            .unwrap_err();
-        assert_eq!(error.to_string(), "respond failed");
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            accept_count,
-            "accept loop should keep accepting connections after a respond error"
-        );
+        let error = handle.join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "first response failed");
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
     }
 
     #[test]
-    #[should_panic(expected = "accept_count")]
     fn accept_count_exceeding_client_connections_panics_naming_accept_count_after_deadline() {
-        let Some((addr, _counter, handle)) = spawn_accept_loop(
-            "accept_count_exceeding_client_connections_panics_naming_accept_count_after_deadline",
-            2,
-            |_stream: &mut TcpStream| -> io::Result<()> { Ok(()) },
-        ) else {
-            return;
-        };
-
-        let host = addr
-            .strip_prefix("http://")
-            .expect("spawn_accept_loop should return an http:// URL");
-        let _ = TcpStream::connect(host);
-
-        join_server_thread_with_deadline(handle, Duration::from_millis(200));
-    }
-
-    #[test]
-    fn finished_server_thread_returns_before_deadline_elapses() {
-        let handle = thread::spawn(|| -> io::Result<()> { Ok(()) });
-
-        let deadline = Duration::from_secs(5);
-        let started = Instant::now();
-        join_server_thread_with_deadline(handle, deadline);
-
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "a finished server thread should join immediately, not wait out the {deadline:?} deadline; took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn server_thread_err_panics_with_existing_message_before_deadline() {
-        let handle =
-            thread::spawn(|| -> io::Result<()> { Err(io::Error::other("respond failed")) });
-
-        let deadline = Duration::from_secs(5);
+        let (addr, _, handle) =
+            crate::loopback_or_return!(spawn_accept_loop("accept deadline", 2, |_| Ok(())));
+        let host = addr.strip_prefix("http://").unwrap();
+        drop(TcpStream::connect(host).unwrap());
+        let deadline = Duration::from_millis(200);
         let started = Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            join_server_thread_with_deadline(handle, deadline);
+            loopback::wait_for_server(&handle, deadline)
         }));
         let elapsed = started.elapsed();
+        drop(TcpStream::connect(host).unwrap());
+        join_server_thread(handle);
+        assert!(elapsed >= deadline);
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<String>()
+                .unwrap()
+                .contains("accept_count")
+        );
+    }
 
-        let panic_payload = result.expect_err("respond Err should panic, not return Ok");
-        let message = panic_payload
-            .downcast_ref::<String>()
-            .expect("expect's panic payload is a formatted String");
-        assert!(
-            message.contains("server thread should not fail while writing the response"),
-            "panic message should keep the existing respond-Err diagnostic, got: {message}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "respond-Err panic should fire immediately, not wait out the {deadline:?} deadline; took {elapsed:?}"
-        );
+    #[test]
+    fn completed_servers_report_success_or_the_write_error_before_the_deadline() {
+        for fails in [false, true] {
+            let handle = thread::spawn(move || {
+                if fails {
+                    Err(io::Error::other("respond failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            let started = Instant::now();
+            let result = catch_unwind(AssertUnwindSafe(|| join_server_thread(handle)));
+            assert!(started.elapsed() < Duration::from_millis(500));
+            if fails {
+                let error = result.unwrap_err();
+                let message = error.downcast_ref::<String>().unwrap();
+                assert!(
+                    message.contains("server thread should not fail while writing the response")
+                );
+            } else {
+                result.unwrap();
+            }
+        }
     }
 }
 

@@ -111,11 +111,9 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
         enough to clear the thin-body and thin-extract thresholds so the JS \
         rendering fallback path is never taken in this proxied fetch test.</p>\
         </body></html>";
-    let Some((proxy_url, _, handle)) =
-        spawn_forward_proxy(body_without_scripts_and_long_enough_to_skip_js_fallback)
-    else {
-        return;
-    };
+    let (proxy_url, _, handle) = crate::loopback_or_return!(spawn_forward_proxy(
+        body_without_scripts_and_long_enough_to_skip_js_fallback
+    ));
 
     let scout = ScoutBuilder {
         egress: Some(EgressMode::Proxied(proxy_url.clone())),

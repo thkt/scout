@@ -92,16 +92,15 @@ async fn failed_render_uses_the_original_only_for_automatic_rendering() {
 #[tokio::test]
 #[ignore = "requires Lightpanda and access to captive.apple.com"]
 async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
-    let Some(result) = fetch_via_proxy(
-        THIN_ARTICLE,
-        "http://captive.apple.com/",
-        real_resolver(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            THIN_ARTICLE,
+            "http://captive.apple.com/",
+            real_resolver(),
+            PageOptions::default(),
+        )
+        .await
+    );
     let page = result.expect("a rendered page must be returned");
     assert!(
         page.markdown().contains("Success"),

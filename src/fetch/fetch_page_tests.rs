@@ -77,16 +77,15 @@ async fn public_fetch_uses_the_forward_proxy_without_dns() {
     let dns = Arc::new(FailingDnsResolver(
         "resolver must not be consulted in Proxied mode".to_owned(),
     ));
-    let Some(result) = fetch_via_proxy(
-        rich_body_without_script,
-        "http://example.com/page",
-        dns,
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            rich_body_without_script,
+            "http://example.com/page",
+            dns,
+            PageOptions::default(),
+        )
+        .await
+    );
     let page = result.expect("proxied fetch of a public URL should succeed");
     assert!(
         page.markdown().contains("proxied body content"),
@@ -173,16 +172,15 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
         "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
         <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
     );
-    let Some(result) = fetch_via_proxy(
-        &html,
-        "http://example.com/article",
-        real_resolver(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            &html,
+            "http://example.com/article",
+            real_resolver(),
+            PageOptions::default(),
+        )
+        .await
+    );
 
     let page = result.expect("a rich article page with a table must fetch successfully");
     assert!(
@@ -203,16 +201,15 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
 async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extraction_was_thin() {
     let thin_page_without_script_or_spa_root =
         "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
-    let Some(result) = fetch_via_proxy(
-        thin_page_without_script_or_spa_root,
-        "http://example.com/article",
-        real_resolver(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            thin_page_without_script_or_spa_root,
+            "http://example.com/article",
+            real_resolver(),
+            PageOptions::default(),
+        )
+        .await
+    );
 
     assert!(
         result.is_ok(),

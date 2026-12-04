@@ -38,9 +38,8 @@ async fn declared_and_streamed_sizes_enforce_the_same_cap() {
         (None, close_delimited(CAP + 1)),
         (Some(17), declared_without_body(CAP + 1)),
     ] {
-        let Some((url, _, handle)) = spawn_raw_response("body_limit::over_cap", 1, raw) else {
-            return;
-        };
+        let (url, _, handle) =
+            crate::loopback_or_return!(spawn_raw_response("body_limit::over_cap", 1, raw));
         let response = get(&url).await;
         assert_eq!(response.content_length(), declared);
         let result = read_body_capped(response, CAP, || BodyError::TooLarge).await;
@@ -83,13 +82,11 @@ async fn body_limit_counts_the_head_and_preserves_all_bytes_through_the_cap() {
 #[tokio::test]
 async fn diagnostic_snippet_of_a_close_delimited_body_stops_at_the_limit() {
     const LIMIT: usize = 32;
-    let Some((url, _, handle)) = spawn_raw_response(
+    let (url, _, handle) = crate::loopback_or_return!(spawn_raw_response(
         "body_limit::diagnostic_prefix",
         1,
         close_delimited(LIMIT * 100),
-    ) else {
-        return;
-    };
+    ));
 
     let body = read_body_snippet(get(&url).await, LIMIT).await.unwrap();
     assert_eq!(body, vec![b'x'; LIMIT]);
@@ -116,11 +113,11 @@ async fn diagnostic_snippet_returns_exact_prefix_at_each_limit() {
 #[tokio::test]
 async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
     const CAP: usize = 4;
-    let Some((url, _, handle)) =
-        spawn_raw_response("body_limit::oversized_head", 1, declared_without_body(1))
-    else {
-        return;
-    };
+    let (url, _, handle) = crate::loopback_or_return!(spawn_raw_response(
+        "body_limit::oversized_head",
+        1,
+        declared_without_body(1)
+    ));
     let resp = get(&url).await;
 
     let result: Result<Vec<u8>, BodyError> =
@@ -132,13 +129,11 @@ async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
 
 #[tokio::test]
 async fn diagnostic_prefix_finishes_before_a_missing_chunk_terminator() {
-    let Some((url, _, server)) = spawn_raw_response(
+    let (url, _, server) = crate::loopback_or_return!(spawn_raw_response(
         "incomplete chunk",
         5,
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
-    ) else {
-        return;
-    };
+    ));
     let client = no_redirect_client();
     for (limit, expected) in [
         (0, Some(&b""[..])),

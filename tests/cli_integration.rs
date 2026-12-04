@@ -41,17 +41,14 @@ fn commands_do_not_consult_unneeded_github_credentials() {
         assert_eq!(output.status.code(), Some(expected_code), "{args:?}");
     }
 
-    let Some((proxy, _, server)) = spawn_mock_proxy_raw_response(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nPublic body"
-    ) else { return; };
-    let output = scout_with_clean_env()
-        .env("PATH", dir.path())
+    let server = spawn_mock_proxy_raw_response(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nPublic body",
+    );
+    let mut cmd = scout_with_clean_env();
+    cmd.env("PATH", dir.path())
         .env("SCOUT_GH_MARKER", &marker)
-        .env("HTTP_PROXY", proxy)
-        .args(["fetch", "http://example.com/body"])
-        .output()
-        .unwrap();
-    common::join_server_thread(server);
+        .args(["fetch", "http://example.com/body"]);
+    let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, "HTTP_PROXY", server));
     assert_eq!(
         output.status.code(),
         Some(0),

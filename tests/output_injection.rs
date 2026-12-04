@@ -56,9 +56,7 @@ fn assert_rendered_article(html: &str, expected: &str) {
             "#### Marker Injection Post\n\n",
         ),
     ] {
-        let Some(markdown) = fetch_article(title, html) else {
-            return;
-        };
+        let markdown = crate::loopback_or_return!(fetch_article(title, html));
         let expected = format!(
             r#"---
 title: "{yaml_title}"
@@ -176,9 +174,8 @@ fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output
 fn fetch_output_truncated_at_the_cap_leaves_no_live_yaml_document_marker() {
     let filler = "x".repeat(80) + "\n";
     let pre_content = format!("---\nevil: true\n{}", filler.repeat(1_500));
-    let Some(markdown) = fetch_article(TITLE, &format!("<pre>{pre_content}</pre>")) else {
-        return;
-    };
+    let markdown =
+        crate::loopback_or_return!(fetch_article(TITLE, &format!("<pre>{pre_content}</pre>")));
     let (_, body) = markdown
         .strip_prefix("---\n")
         .unwrap()

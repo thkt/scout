@@ -1047,6 +1047,14 @@ theorem command_returns_iff (saved checks interceptions value) :
     saved = some value ∧ checks = 0 ∧ interceptions = 0 := by
   by_cases h : interceptions = 0 ∧ checks = 0 <;> simp_all [readyReply, and_comm]
 
+theorem loopback_first_response_error (responses : List (Option ε)) (earlier : Option ε) :
+    responses.foldl Option.or earlier = earlier.or (responses.findSome? id) := by
+  induction responses generalizing earlier with
+  | nil => cases earlier <;> rfl
+  | cons response rest ih =>
+    simp only [List.foldl_cons, ih]
+    cases earlier <;> cases response <;> rfl
+
 -- Secrets are abstract opaque values. Each entry is the result *after*
 -- Redacted::new rejects missing/blank values and trims the rest. The fallback
 -- decision here is its resulting value, not a claim the command was executed.

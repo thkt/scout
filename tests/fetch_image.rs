@@ -139,9 +139,7 @@ fn assert_saved(url: &str, filename: &Path, header: Option<&[u8]>, mime: &str, b
         if json_mode {
             flags.push("--json");
         }
-        let Some(output) = fetch_response(url, header, body, &flags) else {
-            return;
-        };
+        let output = crate::loopback_or_return!(fetch_response(url, header, body, &flags));
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(fs::read(path).unwrap(), body);
         let bytes = body.len();
@@ -284,9 +282,7 @@ fn reject(header: Option<&[u8]>, body: &[u8], flags: &[&str], (message, hint): (
         if json_mode {
             cmd.arg("--json");
         }
-        let Some(output) = common::with_http_response(&mut cmd, header, body) else {
-            return;
-        };
+        let output = crate::loopback_or_return!(common::with_http_response(&mut cmd, header, body));
         assert_eq!(output.status.code(), Some(65), "{output:?}");
         assert!(output.stdout.is_empty());
         if json_mode {

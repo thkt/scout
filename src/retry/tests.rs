@@ -109,9 +109,7 @@ fn backoff_from_attempt_10_on_equals_the_retry_after_cap() {
 )]
 #[tokio::test]
 async fn body_dropped_mid_stream_is_a_transient_network_failure() {
-    let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
-        return;
-    };
+    let (url, _counter, handle) = crate::loopback_or_return!(spawn_mid_stream_drop_server(1));
     let client = test_client();
     let resp = client.get(&url).send().await.expect("send");
     let result: Result<serde_json::Value, _> = resp.json().await;

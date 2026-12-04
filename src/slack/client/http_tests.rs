@@ -760,9 +760,7 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
 
 #[tokio::test]
 async fn mid_stream_body_drop_classifies_as_temp_failure() {
-    let Some((url, _counter, handle)) = spawn_mid_stream_drop_server(1) else {
-        return;
-    };
+    let (url, _counter, handle) = crate::loopback_or_return!(spawn_mid_stream_drop_server(1));
     let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
     let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a mid-stream drop must not resolve to a body");

@@ -32,11 +32,12 @@ fn non_html_source_survives_normal_raw_markdown_and_json() {
     ] {
         for raw in [false, true] {
             for json in [false, true] {
-                let Some((markdown, stderr)) =
-                    fetch(Some(content_type.as_bytes()), body, raw, json)
-                else {
-                    return;
-                };
+                let (markdown, stderr) = crate::loopback_or_return!(fetch(
+                    Some(content_type.as_bytes()),
+                    body,
+                    raw,
+                    json
+                ));
                 assert_eq!(markdown, format!("---\n---\n\n{body}"));
                 assert!(!stderr.contains("trying JS rendering"), "{stderr}");
                 assert!(
@@ -65,9 +66,7 @@ fn html_xhtml_and_untyped_responses_are_converted_as_html() {
             "<p>Visible &amp; readable {}</p><script>hidden</script>",
             "ordinary article content ".repeat(8)
         );
-        let Some((markdown, _)) = fetch(content_type, &body, true, false) else {
-            return;
-        };
+        let (markdown, _) = crate::loopback_or_return!(fetch(content_type, &body, true, false));
         assert!(markdown.contains("Visible & readable"), "{markdown}");
         assert!(!markdown.contains("<p>"), "{markdown}");
         assert!(!markdown.contains("hidden"), "{markdown}");
@@ -78,14 +77,12 @@ fn html_xhtml_and_untyped_responses_are_converted_as_html() {
 fn non_html_source_keeps_yaml_output_defense() {
     for content_type in ["text/plain", "text/markdown", "application/xml"] {
         for json in [false, true] {
-            let Some((markdown, _)) = fetch(
+            let (markdown, _) = crate::loopback_or_return!(fetch(
                 Some(content_type.as_bytes()),
                 "before\n---\n...\nafter\n",
                 false,
                 json,
-            ) else {
-                return;
-            };
+            ));
             assert_eq!(markdown, "---\n---\n\nbefore\n***\n***\nafter\n");
         }
     }
@@ -141,11 +138,11 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         cmd.env("PATH", empty_path.path())
             .args(["fetch", "http://article.example/page"])
             .args(flags);
-        let Some(output) =
-            common::with_http_response(&mut cmd, Some(b"text/html"), body.as_bytes())
-        else {
-            return;
-        };
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"text/html"),
+            body.as_bytes()
+        ));
         let stderr = str::from_utf8(&output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{stderr}");
         for text in [
@@ -196,9 +193,11 @@ fn forced_js_distinguishes_missing_executable_and_unusable_profile_directory() {
         if let Some(tmpdir) = tmpdir {
             cmd.env("TMPDIR", tmpdir);
         }
-        let Some(output) = common::with_http_response(&mut cmd, Some(b"text/html"), b"") else {
-            return;
-        };
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"text/html"),
+            b""
+        ));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(code), "{stderr}");
         assert!(stderr.contains(message), "{stderr}");
@@ -220,14 +219,12 @@ fn pdf_text_is_extracted_through_the_cli() {
 #[test]
 fn x_login_wall_is_a_fetch_error_with_no_article_output() {
     let body = "<title>Post / X</title><h2>Log in or sign up for X</h2>";
-    let Some(output) = common::fetch_response(
+    let output = crate::loopback_or_return!(common::fetch_response(
         "http://x.com/awilkinson/status/2127434438682542350",
         Some(b"text/html"),
         body.as_bytes(),
         &["--json"],
-    ) else {
-        return;
-    };
+    ));
     assert_eq!(output.status.code(), Some(64));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));

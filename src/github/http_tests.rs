@@ -177,9 +177,8 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
 async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent() {
     let expected_attempts =
         usize::try_from(DEFAULT_MAX_RETRIES + 1).expect("DEFAULT_MAX_RETRIES + 1 fits usize");
-    let Some((url, counter, handle)) = spawn_mid_stream_drop_server(expected_attempts) else {
-        return;
-    };
+    let (url, counter, handle) =
+        crate::loopback_or_return!(spawn_mid_stream_drop_server(expected_attempts));
 
     let client = GitHubClient::with_base_url(test_client(), &url, Clock::System);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
