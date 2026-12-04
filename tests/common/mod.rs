@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 #[path = "../../src/test_support/loopback.rs"]
-mod loopback;
+pub(crate) mod loopback;
 use loopback::CountedServer;
 pub(crate) use loopback::join_server_thread;
 

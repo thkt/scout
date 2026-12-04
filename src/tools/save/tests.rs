@@ -36,29 +36,24 @@ fn failed_sync_removes_the_file_it_created() {
 }
 
 #[test]
-fn existing_file_is_not_replaced_at_write_time() {
+fn preflight_and_exclusive_create_agree_when_the_destination_is_taken() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("saved.png");
-    fs::write(&path, b"earlier content").unwrap();
-
-    let err = save_new_file(&path, b"\x89PNG").unwrap_err();
-
-    assert_eq!(err.error_kind(), ErrorCode::IoError, "{err}");
-    assert_eq!(fs::read(&path).unwrap(), b"earlier content");
-}
-
-#[test]
-fn pre_download_check_rejects_paths_that_cannot_be_created() {
-    let dir = tempfile::tempdir().unwrap();
-    let existing = dir.path().join("existing.png");
-    fs::write(&existing, b"earlier content").unwrap();
-
-    for rejected in [existing, dir.path().join("absent").join("saved.png")] {
-        let err = ensure_new_file_can_be_created(&rejected).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::IoError, "{err}");
-    }
-    ensure_new_file_can_be_created(&dir.path().join("new.png")).unwrap();
     ensure_new_file_can_be_created(Path::new("bare-name.png")).unwrap();
+    ensure_new_file_can_be_created(&path).unwrap();
+    fs::write(&path, b"earlier content").unwrap(); // Another writer finished after preflight.
+    let missing = dir.path().join("absent").join("saved.png");
+    for rejected in [&path, &missing] {
+        for result in [
+            ensure_new_file_can_be_created(rejected),
+            save_new_file(rejected, b"image"),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err.error_kind(), ErrorCode::IoError, "{err}");
+        }
+    }
+    assert_eq!(fs::read(path).unwrap(), b"earlier content");
+    assert!(!missing.parent().unwrap().exists());
 }
 
 #[test]

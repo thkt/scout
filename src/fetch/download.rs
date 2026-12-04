@@ -1,5 +1,5 @@
 use reqwest::Response;
-use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION, ToStrError};
 use tracing::{debug, warn};
 
 use super::PageIdentity;
@@ -59,12 +59,10 @@ impl Fetcher {
 
     pub(crate) async fn page_identity(&self, url: &str) -> Result<PageIdentity, FetchError> {
         let download = self.download(url, true).await?;
-        let mime = download
-            .response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
+        let mime = content_type(&download.response)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if PageFormat::from_content_type(mime) != Ok(PageFormat::Html) {
             return Ok(PageIdentity::new(download.url.as_url(), None));
         }
@@ -145,17 +143,13 @@ impl Fetcher {
 impl FinalResponse {
     pub(super) async fn page(self) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
         let Self { url, response } = self;
-        let header = match response
-            .headers()
-            .get(CONTENT_TYPE)
-            .map(HeaderValue::to_str)
-        {
-            Some(Ok(header)) => header,
-            None => {
+        let header = match content_type(&response) {
+            Ok(Some(header)) => header,
+            Ok(None) => {
                 debug!(url = %RedactedLogUrl(url.as_str()), "no Content-Type header, proceeding as text");
                 ""
             }
-            Some(Err(_)) => {
+            Err(_) => {
                 warn!(url = %RedactedLogUrl(url.as_str()), "Content-Type header is not valid ASCII, proceeding as text");
                 ""
             }
@@ -176,11 +170,9 @@ impl FinalResponse {
     pub(super) async fn image(self, js: bool) -> Result<DownloadedImage, FetchError> {
         let Self { url, mut response } = self;
         let content_length = response.content_length();
-        let header = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .map_or(Ok(""), HeaderValue::to_str)
-            .map_err(|_| FetchError::NotAnImage(DeclaredType::NotAscii))?;
+        let header = content_type(&response)
+            .map_err(|_| FetchError::NotAnImage(DeclaredType::NotAscii))?
+            .unwrap_or_default();
         let mime = essence(header);
 
         let mut head = Vec::new();
@@ -220,6 +212,14 @@ impl FinalResponse {
             bytes,
         })
     }
+}
+
+fn content_type(response: &Response) -> Result<Option<&str>, ToStrError> {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .map(HeaderValue::to_str)
+        .transpose()
 }
 
 fn extract_charset(content_type: &str) -> Option<String> {

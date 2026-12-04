@@ -243,21 +243,20 @@ impl Scout {
         save_new_file(path, &image.bytes)?;
         info!(url = %RedactedLogUrl(url), bytes = image.bytes.len(), "fetch complete (image saved)");
 
-        let path = path.display().to_string();
-        let content_type = image.format.mime();
+        let bytes = image.bytes.len();
         let mut markdown = String::from("---\n");
-        write_yaml_str_whole(&mut markdown, "path", &path);
-        write_yaml_str_whole(&mut markdown, "url", &image.url);
-        write_yaml_str_whole(&mut markdown, "content_type", content_type);
-        let _ = writeln!(markdown, "bytes: {}", image.bytes.len());
-        markdown.push_str("---\n");
-        let data = serde_json::Value::from_iter([
-            ("path", serde_json::Value::String(path)),
-            ("url", image.url.into()),
-            ("content_type", content_type.into()),
-            ("bytes", image.bytes.len().into()),
-        ]);
-        Ok(CommandOutput::ok(markdown, data))
+        let mut data = serde_json::Map::new();
+        for (key, value) in [
+            ("path", path.display().to_string()),
+            ("url", image.url),
+            ("content_type", image.format.mime().to_owned()),
+        ] {
+            write_yaml_str_whole(&mut markdown, key, &value);
+            data.insert(key.into(), value.into());
+        }
+        let _ = writeln!(markdown, "bytes: {bytes}\n---");
+        data.insert("bytes".into(), bytes.into());
+        Ok(CommandOutput::ok(markdown, data.into()))
     }
 
     async fn within_fetch_timeout<T>(

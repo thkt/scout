@@ -994,6 +994,15 @@ theorem sniff_conserves_bytes (head : List UInt8) (chunks : List (List UInt8)) :
   | cons x xs ih =>
     by_cases h : head.length < 12 <;> simp [sniffHead, h, ih]
 
+theorem sniff_signature_prefix (head : List UInt8) (chunks : List (List UInt8)) :
+    (sniffHead head chunks).1.take 12 = (head ++ chunks.flatten).take 12 := by
+  induction chunks generalizing head with
+  | nil => simp [sniffHead]
+  | cons chunk rest ih =>
+    by_cases h : head.length < 12
+    · simpa [sniffHead, h] using ih (head ++ chunk)
+    · simp [sniffHead, h, List.take_append, Nat.sub_eq_zero_of_le (Nat.le_of_not_gt h)]
+
 theorem sniff_overshoot (extra : Nat) :
     (sniffHead [] [List.replicate (12 + extra) 0]).1.length = 12 + extra := by
   simp [sniffHead]
