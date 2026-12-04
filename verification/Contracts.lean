@@ -689,17 +689,38 @@ theorem remaining_cr (c : Char) (next : Option Char) :
     normalizeCR c next = '\r' ↔ c = '\r' ∧ next = some '\n' := by
   by_cases hc : c = '\r' <;> by_cases hn : next = some '\n' <;> simp [normalizeCR, hc, hn]
 
-def normalizedChars : List Char → List Char
-  | [] => []
-  | c :: cs => normalizeCR c cs.head? :: normalizedChars cs
+-- The reverse scan carries one bit: after spaces and tabs, the suffix begins
+-- with CR, LF, or EOF. Its recurrence uses the unmodified source character.
+def horizontal (c : Char) := c == ' ' || c == '\t'
+def lineEnd (c : Char) := c == '\r' || c == '\n'
+def trailingPadding (cs : List Char) := ((cs.dropWhile horizontal).head?).all lineEnd
 
-theorem prefix_offsets_preserved (chars : List Char) (k : Nat) :
-    ((normalizedChars chars).take k).map Char.utf8Size =
+theorem trailing_step (c : Char) (cs : List Char) :
+    trailingPadding (c :: cs) = (lineEnd c || (trailingPadding cs && horizontal c)) := by
+  by_cases h : horizontal c = true
+  · have e : lineEnd c = false := by
+      simp [horizontal] at h
+      rcases h with rfl | rfl <;> decide
+    simp [trailingPadding, List.dropWhile, h, e]
+  · simp [trailingPadding, List.dropWhile, h]
+
+def normalizedChars (tabs : Bool) : List Char → List Char
+  | [] => []
+  | c :: cs =>
+    (if tabs && trailingPadding cs && c == '\t' then ' ' else normalizeCR c cs.head?) ::
+      normalizedChars tabs cs
+
+theorem prefix_offsets_preserved (chars : List Char) (k : Nat) (tabs : Bool := false) :
+    ((normalizedChars tabs chars).take k).map Char.utf8Size =
     (chars.take k).map Char.utf8Size := by
   induction chars generalizing k with
   | nil => simp [normalizedChars]
   | cons c cs ih =>
-    cases k <;> simp [normalizedChars, cr_width, ih]
+    cases k with
+    | zero => rfl
+    | succ k =>
+      simp only [normalizedChars, List.take_succ_cons, List.map_cons, ih]
+      split <;> simp_all [cr_width] <;> decide
 
 -- A slice that already fits can end with a partial line. This witness explains
 -- why reusing the Slack cut rule elsewhere needs the truncation precondition.

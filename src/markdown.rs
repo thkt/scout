@@ -196,8 +196,8 @@ pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
 }
 
 fn report_parser_input(body: &str) -> Cow<'_, str> {
-    if !body.contains(['\r', '\t']) {
-        return Cow::Borrowed(body);
+    if !body.as_bytes().contains(&b'\t') {
+        return normalize_lone_cr(body);
     }
     let mut bytes = body.as_bytes().to_vec();
     let mut trailing = true;
@@ -298,8 +298,15 @@ mod tests {
     #[test]
     fn parser_normalization_preserves_offsets_across_mixed_line_endings() {
         use crate::test_support::words_over;
-        for input in words_over(['猫', ' ', '\t', '\r', '\n'], 6) {
-            let line_endings = normalize_lone_cr(&input);
+        for input in words_over(['猫', ' ', '\t', '\r', '\n', '\0'], 6) {
+            let line_endings = input
+                .split("\r\n")
+                .map(|segment| segment.replace('\r', "\n"))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let slack = normalize_lone_cr(&input);
+            assert_eq!(slack, line_endings, "{input:?}");
+            assert_eq!(matches!(slack, Cow::Borrowed(_)), input == line_endings);
             let mut expected = String::new();
             for line in line_endings.split_inclusive(['\r', '\n']) {
                 let body = line.trim_end_matches(['\r', '\n']);
@@ -311,6 +318,10 @@ mod tests {
             let actual = report_parser_input(&input);
             assert_eq!(actual, expected, "{input:?}");
             assert_eq!(actual.len(), input.len());
+            assert_eq!(
+                matches!(actual, Cow::Borrowed(_)),
+                !input.contains('\t') && input == expected
+            );
         }
     }
     use crate::yaml::{ReportBody, finish_report_body};
@@ -492,35 +503,30 @@ mod tests {
     }
 
     #[test]
-    fn md_link_renders_safe_scheme() {
-        assert_eq!(md_link("A", "https://a.com"), "[A](https://a.com)");
-        assert_eq!(md_link("A", "http://a.com"), "[A](http://a.com)");
-    }
-
-    #[test]
-    fn md_link_neutralizes_unsafe_scheme() {
-        assert_eq!(
-            md_link("click", "javascript:alert(1)"),
-            r"click (javascript:alert\(1\))"
-        );
-        assert_eq!(
-            md_link("x", "data:text/html,<script>"),
-            r"x (data:text/html,\<script>)"
-        );
-    }
-
-    #[test]
-    fn md_link_unsafe_scheme_obfuscation_fails_closed() {
-        assert_eq!(
-            md_link("x", "JaVaScRiPt:alert(1)"),
-            r"x (JaVaScRiPt:alert\(1\))"
-        );
-        assert_eq!(md_link("x", " javascript:1"), "x ( javascript:1)");
+    fn links_render_http_destinations_and_neutralize_other_schemes() {
+        for (text, url, expected) in [
+            ("A", "https://a.com", "[A](https://a.com)"),
+            ("A", "http://a.com", "[A](http://a.com)"),
+            (
+                "click",
+                "javascript:alert(1)",
+                r"click (javascript:alert\(1\))",
+            ),
+            (
+                "x",
+                "data:text/html,<script>",
+                r"x (data:text/html,\<script>)",
+            ),
+            ("x", "JaVaScRiPt:alert(1)", r"x (JaVaScRiPt:alert\(1\))"),
+            ("x", " javascript:1", "x ( javascript:1)"),
+            ("a]b", "https://a.com", r"[a\]b](https://a.com)"),
+        ] {
+            assert_eq!(md_link(text, url), expected, "{url:?}");
+        }
     }
 
     #[test]
     fn md_link_escapes_text() {
-        assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
         for suffix in [
             "?symbol=&copy;",
             "?literal=&#38;",

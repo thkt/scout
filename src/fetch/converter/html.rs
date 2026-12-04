@@ -143,17 +143,14 @@ fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
 }
 
 fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
-    let content = children(node, preformatted);
-    let inner = trim(&content);
-    if inner.is_empty() {
-        return content;
+    let mut content = children(node, preformatted);
+    if let Some(range) = content
+        .substr_range(trim(&content))
+        .filter(|r| !r.is_empty())
+    {
+        content.insert_str(range.end, marker);
+        content.insert_str(range.start, marker);
     }
-    let range = content
-        .substr_range(inner)
-        .expect("trim returns a subslice");
-    let mut content = content;
-    content.insert_str(range.end, marker);
-    content.insert_str(range.start, marker);
     content
 }
 

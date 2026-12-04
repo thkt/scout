@@ -78,23 +78,6 @@ fn preformatted_children_preserve_raw_text_and_normalize_element_boundaries() {
 }
 
 #[test]
-fn renders_inline_formatting_and_link_destinations() {
-    let html = r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#;
-    assert_markdown(
-        html,
-        r"Hello **bold *and italic***. [Link](https://example.com/a\(b\)) ![an \[image\]](https://example.com/image.png)",
-    );
-}
-
-#[test]
-fn image_alt_preserves_one_space_at_each_edge_and_non_ascii_spaces() {
-    assert_markdown(
-        "<img src='a' alt=' \t文\u{a0}\u{3000}字\n\x0c'>",
-        "![ 文\u{a0}\u{3000}字 ](a)",
-    );
-}
-
-#[test]
 fn renders_nested_lists_and_ordered_start() {
     let markdown =
         convert("<ol start=3><li>first<ul><li>nested</li></ul></li><li>second</li></ol>");
@@ -124,27 +107,52 @@ fn list_numbers_count_only_items_and_saturate() {
 }
 
 #[test]
-fn renders_blockquotes() {
-    assert_markdown(
-        "<blockquote><p>one <em>two</em></p><p>three</p></blockquote>",
-        "> one *two*\n> \n> three",
-    );
-}
-
-#[test]
-fn preserves_math_spans_outside_preformatted_content() {
-    assert_markdown(
-        r#"<p><span class="math math-inline">a_b</span> <span class="math math-display">c_d</span></p><pre><span class="math math-inline">a_b</span></pre>"#,
-        "$a_b$ $$c_d$$\n\n```\na_b\n```",
-    );
-}
-
-#[test]
-fn suppresses_inert_content() {
-    assert_markdown(
-        "<p>visible<!-- secret --><template>secret</template></p><pre>x<template>secret</template>y</pre>",
-        "visible\n\n```\nxy\n```",
-    );
+fn html_fragments_render_exact_markdown() {
+    for (html, expected) in [
+        (
+            r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#,
+            r"Hello **bold *and italic***. [Link](https://example.com/a\(b\)) ![an \[image\]](https://example.com/image.png)",
+        ),
+        (
+            "<img src='a' alt=' \t文\u{a0}\u{3000}字\n\x0c'>",
+            "![ 文\u{a0}\u{3000}字 ](a)",
+        ),
+        (
+            "<blockquote><p>one <em>two</em></p><p>three</p></blockquote>",
+            "> one *two*\n> \n> three",
+        ),
+        (
+            r#"<p><span class="math math-inline">a_b</span> <span class="math math-display">c_d</span></p><pre><span class="math math-inline">a_b</span></pre>"#,
+            "$a_b$ $$c_d$$\n\n```\na_b\n```",
+        ),
+        (
+            "<p>visible<!-- secret --><template>secret</template></p><pre>x<template>secret</template>y</pre>",
+            "visible\n\n```\nxy\n```",
+        ),
+        (
+            "<pre>prefix<code>x</code>suffix</pre><p>after</p>",
+            "prefix\n\n```\nx\n```\n\nsuffix\n\nafter",
+        ),
+        (
+            "<pre><span># main.rs</span><code class=\"language-rust\">a\n</code><button>Copy</button></pre>",
+            "\\# main.rs\n\n```rust\na\n```\n\nCopy",
+        ),
+        (
+            "<p><span class=\"math math-inline\">x\n\n# H\n\n[c](javascript:alert(1))</span></p>",
+            r"x # H \[c\](javascript:alert(1))",
+        ),
+        (
+            r#"<p><span class="math math-inline">a&lt;b&gt;c</span></p>"#,
+            r"a\<b>c",
+        ),
+        ("<p> # not a heading</p>", r"\# not a heading"),
+        ("<p>\n  > not a quote</p>", r"\> not a quote"),
+        ("<p> - not an item</p>", r"\- not an item"),
+        ("<p> + not an item</p>", r"\+ not an item"),
+        ("<p> 1. not an item</p>", r"1\. not an item"),
+    ] {
+        assert_markdown(html, expected);
+    }
 }
 
 #[test]
@@ -225,31 +233,6 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
 }
 
 #[test]
-fn escapes_block_markers_after_leading_whitespace() {
-    for (html, expected) in [
-        ("<p> # not a heading</p>", r"\# not a heading"),
-        ("<p>\n  > not a quote</p>", r"\> not a quote"),
-        ("<p> - not an item</p>", r"\- not an item"),
-        ("<p> + not an item</p>", r"\+ not an item"),
-        ("<p> 1. not an item</p>", r"1\. not an item"),
-    ] {
-        assert_markdown(html, expected);
-    }
-}
-
-#[test]
-fn fences_pre_once_when_code_has_sibling_text() {
-    assert_markdown(
-        "<pre>prefix<code>x</code>suffix</pre><p>after</p>",
-        "prefix\n\n```\nx\n```\n\nsuffix\n\nafter",
-    );
-    assert_markdown(
-        "<pre><span># main.rs</span><code class=\"language-rust\">a\n</code><button>Copy</button></pre>",
-        "\\# main.rs\n\n```rust\na\n```\n\nCopy",
-    );
-}
-
-#[test]
 fn renders_non_http_scheme_links_as_inert_text() {
     for (href, label, expected) in [
         ("javascript:alert(1)", "x", r"x (javascript:alert\(1\))"),
@@ -272,18 +255,6 @@ fn renders_non_http_scheme_links_as_inert_text() {
     ] {
         assert_markdown(&format!(r#"<a href="{href}">{label}</a>"#), expected);
     }
-}
-
-#[test]
-fn math_span_with_markdown_structure_is_escaped() {
-    assert_markdown(
-        "<p><span class=\"math math-inline\">x\n\n# H\n\n[c](javascript:alert(1))</span></p>",
-        r"x # H \[c\](javascript:alert(1))",
-    );
-    assert_markdown(
-        r#"<p><span class="math math-inline">a&lt;b&gt;c</span></p>"#,
-        r"a\<b>c",
-    );
 }
 
 #[test]
