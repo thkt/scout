@@ -1,6 +1,7 @@
 use super::*;
 use crate::markdown::ReportFences;
 use crate::slack::parse_slack_url;
+use crate::test_support::markdown_prose_and_code;
 
 fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
     ResolvedMessage {
@@ -104,8 +105,6 @@ fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
 
 #[test]
 fn message_fences_never_absorb_reply_labels_or_later_bodies() {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-
     #[derive(Default)]
     struct FenceCase {
         text: &'static str,
@@ -195,19 +194,7 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
             ];
             let output = format_slack_output(&url, "#general", &first, &replies);
             let body = output.split_once("---\n\n").unwrap().1;
-            let mut in_code = false;
-            let mut prose = String::new();
-            let mut code = String::new();
-            for event in Parser::new(body) {
-                match event {
-                    Event::Start(Tag::CodeBlock(_)) => in_code = true,
-                    Event::End(TagEnd::CodeBlock) => in_code = false,
-                    Event::Text(text) if in_code => code.push_str(&text),
-                    Event::Text(text) => prose.push_str(&text),
-                    _ => {}
-                }
-            }
-
+            let (prose, code) = markdown_prose_and_code(body);
             let check = |output: &str, required: bool, fragments: &[&str]| {
                 for fragment in fragments {
                     assert_eq!(
@@ -250,8 +237,6 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
 
 #[test]
 fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-
     let closed = "```rust\nlet x = 1;\n```\n";
     assert!(truncate_slack_output(closed, closed.len()).is_none());
     for (marker, width, expect_closed) in [
@@ -279,22 +264,9 @@ fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
                 "closure must fit in the original byte cap"
             );
             assert!(note.contains(&format!(" / {} bytes)", source.len())));
-            let mut in_code = false;
-            let mut note_in_prose = false;
-            let mut code = String::new();
-            for event in Parser::new(&output) {
-                match event {
-                    Event::Start(Tag::CodeBlock(_)) => in_code = true,
-                    Event::End(TagEnd::CodeBlock) => in_code = false,
-                    Event::Text(text) if text.contains("(truncated:") => {
-                        assert!(!in_code, "truncation note must not become code");
-                        note_in_prose = true;
-                    }
-                    Event::Text(text) if in_code => code.push_str(&text),
-                    _ => {}
-                }
-            }
-            assert!(note_in_prose);
+            let (prose, code) = markdown_prose_and_code(&output);
+            assert!(prose.contains("(truncated:"));
+            assert!(!code.contains("(truncated:"));
             if expect_closed && source.contains("let x = 1;") {
                 assert_eq!(
                     code, "\tlet x = 1;\t\n",

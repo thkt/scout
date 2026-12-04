@@ -18,23 +18,15 @@ pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
         return None;
     }
     let document = Document::from(html);
-    let metas = document.select("meta");
-    let first_content = |name: &str| {
-        metas
-            .nodes()
-            .iter()
-            .find(|meta| {
-                meta.attr("name")
-                    .is_some_and(|value| value.eq_ignore_ascii_case(name))
-            })
-            .and_then(|meta| meta.attr("content"))
-    };
-
-    let method = first_content("agent:method")?;
+    let method = document
+        .select("meta[name='agent:method' i]")
+        .attr("content")?;
     if !method.trim().eq_ignore_ascii_case("GET") {
         return None;
     }
-    let content = first_content("agent:endpoint")?;
+    let content = document
+        .select("meta[name='agent:endpoint' i]")
+        .attr("content")?;
     let endpoint = content.trim();
     if endpoint.len() > MAX_AGENT_ENDPOINT_BYTES || !endpoint.contains("{query}") {
         return None;

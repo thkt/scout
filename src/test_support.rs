@@ -101,6 +101,22 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     )
 }
 
+pub(crate) fn markdown_prose_and_code(markdown: &str) -> (String, String) {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let (mut prose, mut code) = (String::new(), String::new());
+    let mut in_code = false;
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(text) if in_code => code.push_str(&text),
+            Event::Text(text) => prose.push_str(&text),
+            _ => {}
+        }
+    }
+    (prose, code)
+}
+
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
 use crate::test_support::http_fixture::HttpFixture;
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use crate::test_support::markdown_prose_and_code;
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
 
@@ -194,18 +194,10 @@ async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fen
         fetch_capped_thread(&server, json!([{"user": "U1", "text": huge, "ts": TS}])).await;
     assert_degradation(&output, &[THREAD, OUTPUT]);
     assert!(output.markdown().contains("let x = 1;"));
-    let mut in_code = false;
-    for event in Parser::new(output.markdown()) {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
-            Event::Text(text)
-                if text.contains("Thread truncated") || text.contains("(truncated:") =>
-            {
-                assert!(!in_code, "generated notes must remain outside code")
-            }
-            _ => {}
-        }
+    let (prose, code) = markdown_prose_and_code(output.markdown());
+    for note in ["Thread truncated", "(truncated:"] {
+        assert!(prose.contains(note), "{note}");
+        assert!(!code.contains(note), "{note}");
     }
 }
 

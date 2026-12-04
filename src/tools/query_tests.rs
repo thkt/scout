@@ -1,5 +1,6 @@
 use crate::test_support::{
-    get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get, try_spawn_mock_server,
+    expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+    try_spawn_mock_server,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -32,6 +33,20 @@ async fn expect_auto_search(
         .await;
 }
 
+async fn expect_search_results(server: &MockServer, query: &str, rows: impl serde::Serialize) {
+    expect_auto_search(server, query, json_ok(json!({"web": {"results": rows}})), 1).await;
+}
+
+async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
+    ScoutBuilder {
+        brave_endpoint: Some(server.uri()),
+        fetch_http: Some(https_fixture_client(server, hosts).await),
+        dns: Some(Arc::new(StaticDnsResolver::public())),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build()
+}
+
 #[tokio::test]
 async fn search_returns_plain_url_list_and_exact_source_data() {
     for (query, sources, markdown) in [
@@ -53,13 +68,7 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
         let Some(server) = try_spawn_mock_server("tools::search_results").await else {
             continue;
         };
-        expect_auto_search(
-            &server,
-            query,
-            json_ok(json!({"web":{"results":sources}})),
-            1,
-        )
-        .await;
+        expect_search_results(&server, query, &sources).await;
         let result = scout_with_brave(&server.uri())
             .run(cli_command(["search", query]))
             .await
@@ -105,13 +114,7 @@ async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
         ),
     ] {
         server.reset().await;
-        expect_auto_search(
-            &server,
-            "query",
-            json_ok(json!({"web":{"results":received}})),
-            1,
-        )
-        .await;
+        expect_search_results(&server, "query", &received).await;
         let result = scout_with_brave(&server.uri())
             .run(cli_command(["search", "query"]))
             .await
@@ -338,13 +341,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
         1,
     )
     .await;
-    let scout = ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
-        fetch_http: Some(https_fixture_client(&server, &["start.example", "docs.example"]).await),
-        dns: Some(Arc::new(StaticDnsResolver::public())),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .build();
+    let scout = scout_with_pages(&server, &["start.example", "docs.example"]).await;
 
     let title = "---\ntitle: \"Scout Test\"\n";
     let block = format!("{title}agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n\n");
@@ -548,13 +545,7 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
             json!({"url": japanese["url"], "title":"Later Japanese"}),
         ];
         sources.extend(extra.iter().map(|url| json!({"url":url,"title":"Other"})));
-        expect_auto_search(
-            &server,
-            "evals",
-            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})),
-            1,
-        )
-        .await;
+        expect_search_results(&server, "evals", &sources).await;
         let result = ScoutBuilder {
             brave_endpoint: Some(server.uri()),
             dns: Some(Arc::new(StaticDnsResolver(Vec::new()))),
@@ -577,7 +568,6 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
 
 #[tokio::test]
 async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
-    use wiremock::matchers::path;
     let server = mock_server_or_skip!("search::canonical");
     let host = "https://pages.example";
     let rows = [
@@ -600,27 +590,14 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
         ("/another/guide", "Reprint"),
         ("/solo?q=1", "Singleton"),
     ];
-    let client = https_fixture_client(&server, &["pages.example"]).await;
-    let scout = ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
-        fetch_http: Some(client),
-        dns: Some(Arc::new(StaticDnsResolver::public())),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .build();
+    let scout = scout_with_pages(&server, &["pages.example"]).await;
     for cmd in ["search", "research"] {
         server.reset().await;
         let sources: Vec<_> = rows
             .iter()
             .map(|(path, title)| json!({"url":format!("{host}{path}"), "title":title}))
             .collect();
-        expect_auto_search(
-            &server,
-            "evals",
-            json_ok(json!({"web":{"results":sources}})),
-            1,
-        )
-        .await;
+        expect_search_results(&server, "evals", &sources).await;
         let html = |head: &str| {
             ResponseTemplate::new(200).set_body_raw(
                 format!(
@@ -630,76 +607,42 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
                 "text/html",
             )
         };
+        let canonical = |url: &str| html(&format!("<link rel='canonical' href='{url}'>"));
+        let redirect =
+            |url: &'static str| ResponseTemplate::new(302).insert_header("Location", url);
         for (route, count, response) in [
-            (
-                "/article",
-                2,
-                html("<link rel='canonical' href='/research/article'>"),
-            ),
+            ("/article", 2, canonical("/research/article")),
             (
                 "/engineering/old",
                 1,
                 html("<base href='/research/'><link rel='alternate CANONICAL' href='article'>"),
             ),
-            ("/other", 1, html("<link rel='canonical' href='/other'>")),
+            ("/other", 1, canonical("/other")),
             ("/unavailable", 1, ResponseTemplate::new(503)),
-            (
-                "/old-link",
-                1,
-                ResponseTemplate::new(302).insert_header("Location", "/target"),
-            ),
+            ("/old-link", 1, redirect("/target")),
             ("/target", 2, html("")),
-            (
-                "/engineering/guide",
-                1,
-                html("<link rel='canonical' href='/docs/guide'>"),
-            ),
-            (
-                "/research/guide/",
-                1,
-                html("<link rel='canonical' href='/docs/guide'>"),
-            ),
-            (
-                "/old/setup",
-                1,
-                ResponseTemplate::new(302).insert_header("Location", "/current/setup"),
-            ),
+            ("/engineering/guide", 1, canonical("/docs/guide")),
+            ("/research/guide/", 1, canonical("/docs/guide")),
+            ("/old/setup", 1, redirect("/current/setup")),
             ("/current/setup", 2, html("")),
-            (
-                "/old/install",
-                1,
-                ResponseTemplate::new(302).insert_header("Location", "/new/install"),
-            ),
+            ("/old/install", 1, redirect("/new/install")),
             ("/new/install", 2, html("")),
-            (
-                "/a/overview",
-                1,
-                ResponseTemplate::new(302).insert_header("Location", "/login"),
-            ),
-            (
-                "/b/overview",
-                1,
-                ResponseTemplate::new(302).insert_header("Location", "/login"),
-            ),
-            ("/login", 2, html("<link rel='canonical' href='/login'>")),
+            ("/a/overview", 1, redirect("/login")),
+            ("/b/overview", 1, redirect("/login")),
+            ("/login", 2, canonical("/login")),
             (
                 "/external/guide",
                 1,
-                html("<link rel='canonical' href='https://other.example/guide'>"),
+                canonical("https://other.example/guide"),
             ),
             (
                 "/another/guide",
                 1,
-                html("<link rel='canonical' href='https://other.example/guide'>"),
+                canonical("https://other.example/guide"),
             ),
             ("/solo", 0, html("")),
         ] {
-            Mock::given(method("GET"))
-                .and(path(route))
-                .respond_with(response)
-                .expect(count)
-                .mount(&server)
-                .await;
+            expect_get(&server, route, count, response).await;
         }
         let mut args = vec![cmd, "evals"];
         if cmd == "research" {
@@ -753,25 +696,13 @@ async fn optional_canonical_check_at_command_deadline_keeps_search_results() {
         .iter()
         .map(|url| json!({"url":url,"title":"Same title"}))
         .collect();
-    expect_auto_search(
-        &server,
-        "aliases",
-        json_ok(json!({"web":{"results":sources}})),
-        1,
-    )
-    .await;
+    expect_search_results(&server, "aliases", &sources).await;
     get_route("/article")
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(10)))
         .expect(2)
         .mount(&server)
         .await;
-    let mut scout = ScoutBuilder {
-        brave_endpoint: Some(server.uri()),
-        fetch_http: Some(https_fixture_client(&server, &["pages.example"]).await),
-        dns: Some(Arc::new(StaticDnsResolver::public())),
-        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-    }
-    .build();
+    let mut scout = scout_with_pages(&server, &["pages.example"]).await;
     scout.config.search_timeout = Duration::from_millis(300);
     let result = scout.run(cli_command(["search", "aliases"])).await.unwrap();
     assert_eq!(result.markdown(), urls.join("\n"));
