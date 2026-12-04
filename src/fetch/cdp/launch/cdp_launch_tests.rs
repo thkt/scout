@@ -51,18 +51,12 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
                     kill_result
                 }
             },
+            |_| panic!("cannot confirm group cleanup after wait failed"),
         )
         .await;
         assert_eq!(sent, [Signal::TERM, Signal::KILL]);
         assert!(waited.get(), "wait must follow signal failure");
         assert_eq!(armed, kill_result == Err(Errno::PERM));
-        if armed {
-            armed = kill_needs_retry(pgid, |_, signal| {
-                assert_eq!(signal, Signal::KILL);
-                Ok(())
-            });
-            assert!(!armed, "successful fallback must disarm");
-        }
     }
     assert!(logs_contain("killpg SIGTERM failed"));
     assert!(logs_contain("killpg SIGKILL failed"));
@@ -78,6 +72,7 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
             sent.push(signal);
             Err(Errno::SRCH)
         },
+        |_| unreachable!(),
     )
     .await;
     assert_eq!(sent, [Signal::TERM], "gone group must not receive KILL");
@@ -85,7 +80,14 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
 
     armed = true;
     let started = Instant::now();
-    reap_group(pgid, &mut armed, pending(), |_, _| Ok(())).await;
+    reap_group(
+        pgid,
+        &mut armed,
+        pending(),
+        |_, _| Ok(()),
+        |_| unreachable!(),
+    )
+    .await;
     assert!(
         !armed,
         "bounded wait must not rearm an already killed group"
@@ -95,6 +97,53 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
         PGROUP_SIGTERM_GRACE + Duration::from_secs(2)
     );
     assert!(logs_contain("browser child did not exit within timeout"));
+}
+
+#[tokio::test(start_paused = true)]
+#[tracing_test::traced_test]
+async fn permission_denied_is_quiet_only_after_wait_and_a_confirmed_absent_group() {
+    use std::os::unix::process::ExitStatusExt;
+    for (index, probe_result) in [Err(Errno::SRCH), Ok(()), Err(Errno::PERM)]
+        .into_iter()
+        .enumerate()
+    {
+        let pgid = Pid::from_raw(42 + i32::try_from(index).unwrap()).unwrap();
+        let waited = Cell::new(false);
+        let mut armed = true;
+        reap_group(
+            pgid,
+            &mut armed,
+            async {
+                waited.set(true);
+                Ok(ExitStatus::from_raw(0))
+            },
+            |_, signal| {
+                if signal == Signal::TERM {
+                    Ok(())
+                } else {
+                    Err(Errno::PERM)
+                }
+            },
+            |group| {
+                assert_eq!(group, pgid);
+                assert!(waited.get());
+                probe_result
+            },
+        )
+        .await;
+        assert_eq!(armed, probe_result != Err(Errno::SRCH));
+        assert_eq!(logs_contain(&format!("pgid={pgid}")), armed);
+    }
+}
+
+#[test]
+#[tracing_test::traced_test]
+fn final_kill_warns_on_permission_failure_and_accepts_an_absent_group() {
+    let pgid = Pid::from_raw(42).unwrap();
+    warn_on_kill_failure(pgid, Some(Errno::SRCH));
+    assert!(!logs_contain("killpg SIGKILL failed"));
+    warn_on_kill_failure(pgid, Some(Errno::PERM));
+    assert!(logs_contain("killpg SIGKILL failed"));
 }
 
 #[test]

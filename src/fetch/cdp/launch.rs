@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tempfile::{Builder, TempDir};
 use tokio::io::{AsyncBufRead, BufReader};
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
@@ -66,6 +66,7 @@ impl BrowserProcess {
             &mut self.group_armed,
             self.child.wait(),
             kill_process_group,
+            test_kill_process_group,
         )
         .await;
     }
@@ -76,7 +77,9 @@ async fn reap_group(
     armed: &mut bool,
     wait: impl Future<Output = io::Result<ExitStatus>>,
     mut signal: impl FnMut(Pid, Signal) -> Result<(), Errno>,
+    probe: impl FnOnce(Pid) -> Result<(), Errno>,
 ) {
+    let mut kill_error = None;
     match signal(pgid, Signal::TERM) {
         Err(Errno::SRCH) => *armed = false,
         term => {
@@ -84,32 +87,35 @@ async fn reap_group(
                 warn!(error = %e, pgid = %pgid, "killpg SIGTERM failed");
             }
             sleep(PGROUP_SIGTERM_GRACE).await;
-            *armed = kill_needs_retry(pgid, signal);
+            kill_error = signal(pgid, Signal::KILL).err();
+            *armed = !matches!(kill_error, None | Some(Errno::SRCH));
         }
     }
     match timeout(CHILD_EXIT_TIMEOUT, wait).await {
-        Ok(Ok(_)) => {}
+        Ok(Ok(_)) => {
+            if kill_error == Some(Errno::PERM) && probe(pgid) == Err(Errno::SRCH) {
+                *armed = false;
+                kill_error = None;
+            }
+        }
         Ok(Err(e)) => warn!(error = %e, pgid = %pgid, "browser child.wait() failed during reap"),
         Err(_) => {
             warn!(timeout_secs = CHILD_EXIT_TIMEOUT.as_secs(), pgid = %pgid, "browser child did not exit within timeout after SIGKILL")
         }
     }
+    warn_on_kill_failure(pgid, kill_error);
 }
 
-fn kill_needs_retry(pgid: Pid, signal: impl FnOnce(Pid, Signal) -> Result<(), Errno>) -> bool {
-    match signal(pgid, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => false,
-        Err(e) => {
-            warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed");
-            true
-        }
+fn warn_on_kill_failure(pgid: Pid, error: Option<Errno>) {
+    if let Some(e) = error.filter(|e| *e != Errno::SRCH) {
+        warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed");
     }
 }
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         if self.group_armed {
-            kill_needs_retry(self.pgid, kill_process_group);
+            warn_on_kill_failure(self.pgid, kill_process_group(self.pgid, Signal::KILL).err());
         }
     }
 }
