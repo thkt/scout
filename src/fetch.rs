@@ -354,6 +354,7 @@ impl Fetcher {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PageIdentity {
     pub(crate) final_url: url::Url,
     pub(crate) canonical: Option<url::Url>,

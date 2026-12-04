@@ -61,6 +61,7 @@ impl Classify for ParallelError {
 #[derive(Deserialize)]
 struct SearchResponse {
     results: Vec<WebResult>,
+    session_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +69,11 @@ struct WebResult {
     url: String,
     title: Option<String>,
     excerpts: Vec<String>,
+}
+
+pub(crate) struct SearchRefill<'a> {
+    pub(crate) previous: &'a [SearchResult],
+    pub(crate) session_id: Option<&'a str>,
 }
 
 pub(crate) struct ParallelClient {
@@ -97,16 +103,43 @@ impl ParallelClient {
         &self,
         query: &str,
         lang: Lang,
-    ) -> Result<Vec<SearchResult>, ParallelError> {
+        refill: Option<SearchRefill<'_>>,
+    ) -> Result<(Vec<SearchResult>, Option<String>), ParallelError> {
         let mut payload = json!({ "mode": "fast", "search_queries": [query] });
         match lang {
             Lang::Ja => payload["objective"] = "Prefer sources written in Japanese.".into(),
             Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
             Lang::Auto => {}
         }
+        if let Some(ref refill) = refill {
+            if let Some(session_id) = refill.session_id {
+                payload["session_id"] = session_id.into();
+            }
+            let mut objective =
+                String::from("Find additional distinct pages relevant to the original search.");
+            if let Some(language) = payload["objective"].as_str() {
+                objective.push(' ');
+                objective.push_str(language);
+            }
+            if !refill.previous.is_empty() {
+                objective.push_str(" Prefer pages other than the following URLs:");
+            }
+            for source in refill.previous {
+                // Bound the instructions even when result URLs are very long.
+                if objective.len() + source.url.len() < 5000 {
+                    objective.push('\n');
+                    objective.push_str(&source.url);
+                }
+            }
+            payload["objective"] = objective.into();
+        }
         let body = Bytes::from(payload.to_string());
-        let response = self.retry.run(|| self.send_request(body.clone())).await?;
-        Ok(response
+        let response = if refill.is_some() {
+            self.send_request(body).await?
+        } else {
+            self.retry.run(|| self.send_request(body.clone())).await?
+        };
+        let sources = response
             .results
             .into_iter()
             .filter(|result| is_search_url_line(&result.url))
@@ -115,7 +148,8 @@ impl ParallelClient {
                 title: result.title.unwrap_or_default(),
                 description: result.excerpts.join("\n\n"),
             })
-            .collect())
+            .collect();
+        Ok((sources, response.session_id))
     }
 
     async fn send_request(&self, body: Bytes) -> Result<SearchResponse, ParallelError> {

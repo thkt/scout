@@ -1,16 +1,17 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
 
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
-use crate::parallel::{ParallelClient, ParallelError};
+use crate::parallel::{ParallelClient, ParallelError, SearchRefill};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
-use crate::search::{Lang, Provider, normalize_sources};
+use crate::search::{Provider, normalize_sources};
 use crate::secret_source::Credential;
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
@@ -30,19 +31,6 @@ impl SelectedClient<'_> {
             Self::Parallel(_) => Provider::Parallel,
             Self::Brave(_) => Provider::Brave,
         }
-    }
-
-    async fn lookup<'q>(
-        &self,
-        query: &'q str,
-        lang: Lang,
-    ) -> Result<SearchResults<'q>, ScoutError> {
-        let mut sources = match self {
-            Self::Parallel(client) => client.search(query, lang).await?,
-            Self::Brave(client) => client.search(query, lang).await?,
-        };
-        normalize_sources(&mut sources);
-        Ok(SearchResults { query, sources })
     }
 }
 
@@ -102,15 +90,42 @@ impl Scout {
         let client = self.search_client(params.provider).await?;
         let provider = client.provider();
         *selected = Some(provider);
-        let report = match client.lookup(&query, params.lang).await {
-            Ok(results) => {
-                results
-                    .fetch_pages(&self.fetcher, depth.unwrap_or(0), FETCH_TIMEOUT, deadline)
-                    .await
+        let parallel_search = matches!(client, SelectedClient::Parallel(_)) && depth.is_none();
+        let mut identities = HashMap::new();
+        let lookup: Result<_, ScoutError> = match &client {
+            SelectedClient::Parallel(parallel) => parallel
+                .search(&query, params.lang, None)
+                .await
+                .map_err(Into::into),
+            SelectedClient::Brave(brave) => brave
+                .search(&query, params.lang)
+                .await
+                .map(|sources| (sources, None))
+                .map_err(Into::into),
+        };
+        let (report, session_id) = match lookup {
+            Ok((mut sources, session_id)) => {
+                normalize_sources(&mut sources);
+                let report = SearchResults {
+                    query: &query,
+                    sources,
+                }
+                .fetch_pages(
+                    &self.fetcher,
+                    depth.unwrap_or(0),
+                    FETCH_TIMEOUT,
+                    deadline,
+                    parallel_search.then_some(&mut identities),
+                )
+                .await;
+                (report, session_id)
             }
             Err(e) if depth.is_some() && e.retryable() => {
                 warn!(%provider, error = %e, "search failed; returning degraded report");
-                ResearchReport::search_failed(&query, e.message().to_owned())
+                (
+                    ResearchReport::search_failed(&query, e.message().to_owned()),
+                    None,
+                )
             }
             Err(e) => return Err(e),
         };
@@ -126,7 +141,41 @@ impl Scout {
             let data = to_data_value(&report, "research report")?;
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
-        let results = report.search;
+        let mut results = report.search;
+        if let SelectedClient::Parallel(parallel) = client {
+            const TARGET: usize = 10;
+            if results.sources.len() < TARGET && Instant::now() < deadline {
+                let refill = parallel.search(
+                    &query,
+                    params.lang,
+                    Some(SearchRefill {
+                        previous: &results.sources,
+                        session_id: session_id.as_deref(),
+                    }),
+                );
+                if let Ok(Ok((mut extra, _))) = timeout_at(deadline, refill).await {
+                    normalize_sources(&mut extra);
+                    // Previously checked aliases (including discarded ones) already
+                    // have a representative in the first batch.
+                    extra.retain(|source| !identities.contains_key(&source.url));
+                    if !extra.is_empty() {
+                        results.sources.extend(extra);
+                        normalize_sources(&mut results.sources);
+                        results = results
+                            .fetch_pages(
+                                &self.fetcher,
+                                0,
+                                FETCH_TIMEOUT,
+                                deadline,
+                                Some(&mut identities),
+                            )
+                            .await
+                            .search;
+                    }
+                }
+            }
+            results.sources.truncate(TARGET);
+        }
         info!(sources = results.sources.len(), "search complete");
 
         let markdown = results
