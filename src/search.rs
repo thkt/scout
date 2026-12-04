@@ -42,7 +42,8 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
     use std::collections::{HashMap, hash_map::Entry};
     use url::Url;
 
-    let mut ranks = HashMap::new();
+    // Only a Japanese result can still be replaced at its original rank.
+    let mut replaceable_ranks = HashMap::new();
     let candidates = mem::take(sources);
     for mut source in candidates {
         let Ok(mut key) = Url::parse(&source.url) else {
@@ -110,16 +111,16 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
             let query = remaining.join("&");
             key.set_query((!query.is_empty()).then_some(query.as_str()));
         }
-        match ranks.entry((key, english_variant.is_some())) {
+        match replaceable_ranks.entry((key, english_variant.is_some())) {
             Entry::Vacant(slot) => {
-                slot.insert((sources.len(), english_variant == Some(true)));
+                slot.insert((english_variant == Some(false)).then_some(sources.len()));
                 sources.push(source);
             }
             Entry::Occupied(mut slot) => {
-                let (rank, already_english) = slot.get_mut();
-                if !*already_english && english_variant == Some(true) {
-                    sources[*rank] = source;
-                    *already_english = true;
+                if english_variant == Some(true)
+                    && let Some(rank) = slot.get_mut().take()
+                {
+                    sources[rank] = source;
                 }
             }
         }

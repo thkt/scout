@@ -137,20 +137,16 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         (article.as_str(), vec![], 0, false),
         (shell, vec![], 0, true),
     ] {
-        let Some((proxy, _, server)) =
-            common::spawn_content_proxy(Some(b"text/html"), body.as_bytes())
+        let mut cmd = common::scout_with_clean_env();
+        cmd.env("PATH", empty_path.path())
+            .args(["fetch", "http://article.example/page"])
+            .args(flags);
+        let Some(output) =
+            common::with_http_response(&mut cmd, Some(b"text/html"), body.as_bytes())
         else {
             return;
         };
-        let output = common::scout_with_clean_env()
-            .env("PATH", empty_path.path())
-            .env("HTTP_PROXY", proxy)
-            .args(["fetch", "http://article.example/page"])
-            .args(flags)
-            .output()
-            .unwrap();
-        server.join().unwrap();
-        let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+        let stderr = str::from_utf8(&output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{stderr}");
         for text in [
             "https://github.com/lightpanda-io/browser/releases/tag/1.0.6",
@@ -179,42 +175,34 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
 
 #[cfg(feature = "js-rendering")]
 #[test]
-fn forced_js_reports_the_missing_selected_lightpanda_executable() {
-    let Some((proxy, _, handle)) = common::spawn_mock_proxy_raw_response(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
-    ) else {
-        return;
-    };
+fn forced_js_distinguishes_missing_executable_and_unusable_profile_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let output = common::scout_with_clean_env()
-        .env("HTTP_PROXY", proxy)
-        .env("SCOUT_LIGHTPANDA", dir.path().join("missing"))
-        .args(["fetch", "--js", "http://scout-audit.example/article"])
-        .output()
-        .unwrap();
-    handle.join().unwrap();
-    assert_eq!(output.status.code(), Some(64));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("SCOUT_LIGHTPANDA"));
-}
-
-#[cfg(feature = "js-rendering")]
-#[test]
-fn forced_js_reports_an_unusable_profile_directory_as_an_io_error() {
-    let Some((proxy, _, handle)) = common::spawn_content_proxy(Some(b"text/html"), b"") else {
-        return;
-    };
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let output = common::scout_with_clean_env()
-        .env("HTTP_PROXY", proxy)
-        .env("SCOUT_LIGHTPANDA", "/bin/sh")
-        .env("TMPDIR", file.path())
-        .args(["fetch", "--js", "http://scout-audit.example/article"])
-        .output()
-        .unwrap();
-    handle.join().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(74), "{stderr}");
-    assert!(stderr.contains("create browser profile dir"), "{stderr}");
+    let profile_file = tempfile::NamedTempFile::new().unwrap();
+    for (executable, tmpdir, code, message) in [
+        (dir.path().join("missing"), None, 64, "SCOUT_LIGHTPANDA"),
+        (
+            "/bin/sh".into(),
+            Some(profile_file.path()),
+            74,
+            "create browser profile dir",
+        ),
+    ] {
+        let mut cmd = common::scout_with_clean_env();
+        cmd.env("SCOUT_LIGHTPANDA", executable).args([
+            "fetch",
+            "--js",
+            "http://scout-audit.example/article",
+        ]);
+        if let Some(tmpdir) = tmpdir {
+            cmd.env("TMPDIR", tmpdir);
+        }
+        let Some(output) = common::with_http_response(&mut cmd, Some(b"text/html"), b"") else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
 }
 
 #[test]

@@ -544,6 +544,8 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
             json!({"url":tracked,"title":"Article"}),
             later.clone(),
             json!({"url": article, "title":"duplicate"}),
+            json!({"url": english["url"], "title":"Later English"}),
+            json!({"url": japanese["url"], "title":"Later Japanese"}),
         ];
         sources.extend(extra.iter().map(|url| json!({"url":url,"title":"Other"})));
         expect_auto_search(
@@ -589,6 +591,7 @@ fn reported_aliases_keep_one_rank_and_the_preferred_source_metadata() {
         (distinct.clone(), "different query"),
         (format!("{canonical}?format=txt"), "duplicate"),
         (docs.to_owned(), "Agent evaluation"),
+        (format!("{docs}?hl=en"), "Later English title"),
     ]
     .into_iter()
     .map(|(url, title)| SearchResult {

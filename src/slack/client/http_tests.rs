@@ -40,11 +40,16 @@ fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
     }))
 }
 
+async fn fetch_permalink(server: &MockServer, url: &str) -> Result<SlackFetchOutcome, SlackError> {
+    client_at(server)
+        .fetch_message(&parse_slack_url(url).unwrap())
+        .await
+}
+
 async fn render_complete_thread(server: &MockServer, url: String, messages: &Value) -> String {
     mount_get(server, "/conversations.replies", replies_page(messages, "")).await;
     mount_users_info_resolving(server).await;
-    client_at(server)
-        .fetch_message(&parse_slack_url(&url).unwrap())
+    fetch_permalink(server, &url)
         .await
         .expect("complete thread resolves")
         .markdown
@@ -311,10 +316,8 @@ async fn target_reply_on_the_second_replies_page_is_found() {
         .mount(&server)
         .await;
 
-    let client = client_at(&server);
     let url = slack_url(target_ts, Some(parent_ts));
-    let out = client
-        .fetch_message(&parse_slack_url(&url).unwrap())
+    let out = fetch_permalink(&server, &url)
         .await
         .expect("target message on page 2 is found via pagination")
         .markdown;
@@ -407,10 +410,8 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .await;
     mount_users_info_resolving(&server).await;
 
-    let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
-    let outcome = client
-        .fetch_message(&parse_slack_url(&url).unwrap())
+    let outcome = fetch_permalink(&server, &url)
         .await
         .expect("thread spanning two pages resolves");
     let requests = server.received_requests().await.unwrap();
@@ -496,45 +497,32 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
         {"user": "U1", "text": "parent", "ts": parent_ts},
         {"user": "U2", "text": "first reply", "ts": "1000.000002"}
     ]);
-    let bodies = [
-        (
-            "empty next_cursor",
-            json!({
-                "ok": true,
-                "messages": messages,
-                "has_more": true,
-                "response_metadata": {"next_cursor": ""}
-            }),
-        ),
-        (
-            "no response_metadata",
-            json!({"ok": true, "messages": messages, "has_more": true}),
-        ),
-    ];
-    for (case, body) in bodies {
+    for metadata in [Some(json!({"next_cursor": ""})), None] {
         server.reset().await;
+        let mut body = json!({"ok": true, "messages": messages, "has_more": true});
+        if let Some(value) = &metadata {
+            body["response_metadata"] = value.clone();
+        }
         mount_get(&server, "/conversations.replies", json_ok(body)).await;
         mount_users_info_resolving(&server).await;
 
-        let client = client_at(&server);
-        let outcome = client
-            .fetch_message(&parse_slack_url(&slack_url(parent_ts, Some(parent_ts))).unwrap())
+        let outcome = fetch_permalink(&server, &slack_url(parent_ts, Some(parent_ts)))
             .await
-            .unwrap_or_else(|e| panic!("{case}: the fetched replies must resolve, got: {e}"));
+            .unwrap_or_else(|e| panic!("{metadata:?}: the fetched replies must resolve, got: {e}"));
         assert!(
             outcome.markdown.contains("first reply"),
-            "{case}: replies fetched before the missing cursor must be kept: {}",
+            "{metadata:?}: replies fetched before the missing cursor must be kept: {}",
             outcome.markdown
         );
         let (notes, reasons) = outcome.degradation.into_parts();
         assert!(
             reasons.contains(&DegradedReason::SlackThreadTruncated),
-            "{case}: a thread Slack says continues must be flagged truncated, got: {reasons:?}"
+            "{metadata:?}: a thread Slack says continues must be flagged truncated, got: {reasons:?}"
         );
         assert!(
             notes.iter().any(|n| n
                 == "Thread truncated: Slack reported more replies without a cursor, some replies are omitted."),
-            "{case}: the note must name the missing cursor, got: {notes:?}"
+            "{metadata:?}: the note must name the missing cursor, got: {notes:?}"
         );
     }
     assert!(logs_contain(
@@ -546,7 +534,6 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
 async fn missing_target_reports_where_paging_stopped() {
     let parent_ts = "1000.000001";
     let url = slack_url("9999.999999", Some(parent_ts));
-    let target = parse_slack_url(&url).unwrap();
     let parent = json!([{"user": "U1", "text": "parent", "ts": parent_ts}]);
     let missing_cursor = "because Slack reported more replies without a cursor";
     for (messages, cursor, pages, stop) in [
@@ -561,8 +548,8 @@ async fn missing_target_reports_where_paging_stopped() {
         }));
         expect_get(&server, "/conversations.replies", pages, page).await;
         mount_users_info_resolving(&server).await;
-        let Err(err) = client_at(&server).fetch_message(&target).await else {
-            panic!("unexpected match for {target:?}");
+        let Err(err) = fetch_permalink(&server, &url).await else {
+            panic!("unexpected match for {url}");
         };
         assert_matches!(err, SlackError::Api { .. });
         assert_eq!(err.classify().kind, ErrorCode::NotFound);
@@ -700,14 +687,10 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
     let parent_ts = "1000.000001";
     get_route("/conversations.replies")
         .and(query_param_is_missing("cursor"))
-        .respond_with(json_ok(serde_json::json!({
-            "ok": true,
-            "messages": [
-                {"user": "U1", "text": "parent", "ts": parent_ts}
-            ],
-            "has_more": true,
-            "response_metadata": {"next_cursor": "PAGE2"}
-        })))
+        .respond_with(replies_page(
+            &json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
+            "PAGE2",
+        ))
         .expect(1)
         .mount(&server)
         .await;
@@ -721,9 +704,8 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
         .mount(&server)
         .await;
 
-    let client = client_at(&server);
     let url = slack_url(parent_ts, Some(parent_ts));
-    let result = client.fetch_message(&parse_slack_url(&url).unwrap()).await;
+    let result = fetch_permalink(&server, &url).await;
 
     assert!(
         result.is_err(),

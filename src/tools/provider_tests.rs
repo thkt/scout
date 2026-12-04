@@ -5,14 +5,12 @@ use crate::test_support::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::test_helpers::FailedLookup;
+use super::test_helpers::{FailedLookup, cli_command};
 use super::{Command, ScoutBuilder};
-use crate::cli::Cli;
 use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::secret_source::Credential;
@@ -83,7 +81,7 @@ impl Providers {
 }
 
 fn command(name: &str, selected: Option<&str>, language: Option<&str>) -> Command {
-    let mut args = vec!["scout", name, QUERY];
+    let mut args = vec![name, QUERY];
     if name == "research" {
         args.extend(["--depth", "1"]);
     }
@@ -93,7 +91,7 @@ fn command(name: &str, selected: Option<&str>, language: Option<&str>) -> Comman
     if let Some(lang) = language {
         args.extend(["--lang", lang]);
     }
-    Cli::try_parse_from(args).unwrap().command
+    cli_command(args)
 }
 
 #[tokio::test]
@@ -477,10 +475,7 @@ async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
         "Rust Kani 形式検証 使い方",
         "AIエージェント 評価 eval ハーネス 設計",
     ] {
-        let command = Cli::try_parse_from(["scout", "research", query])
-            .unwrap()
-            .command;
-        scout.run(command).await.unwrap();
+        scout.run(cli_command(["research", query])).await.unwrap();
         let requests = servers.parallel.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
         assert_eq!(body["search_queries"], json!([query]));

@@ -74,6 +74,22 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
     fillSlots outcome (fun _ => none) order j = some (outcome j) := by
   simp [slot_after_completions, completed]
 
+-- For one normalized Cloud-docs key (default English, explicit English, or Japanese),
+-- the first row fixes the rank. Only a Japanese row leaves that slot open.
+def preferEnglish (current : Bool × α) : List (Bool × α) → Bool × α
+  | [] => current
+  | row :: rest => if current.1 then current else
+      preferEnglish (if row.1 then row else current) rest
+
+theorem first_english_at_original_rank (current : Bool × α) (rows : List (Bool × α)) :
+    preferEnglish current rows = ((current :: rows).find? Prod.fst).getD current := by
+  induction rows generalizing current with
+  | nil => cases current with | mk en _ => cases en <;> rfl
+  | cons row rows ih =>
+    obtain ⟨en, payload⟩ := current
+    obtain ⟨nextEn, nextPayload⟩ := row
+    cases en <;> cases nextEn <;> simp [preferEnglish, List.find?, ih]
+
 end Scout.Search
 
 namespace Scout.Search.PageNotes
