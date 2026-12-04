@@ -122,6 +122,7 @@ async fn nonexistent_browser_path_fails_at_lightpanda_spawn() {
 
 #[tokio::test]
 #[ignore = "requires lightpanda and access to example.com"]
+#[tracing_test::traced_test]
 async fn lightpanda_renders_the_page_and_removes_its_profile_dir() {
     let recording = tempdir().expect("profile recorder");
     let profile_record = recording.path().join("profile");
@@ -155,6 +156,7 @@ exec '{browser}' "$@"
         "rendered HTML should contain page content, not only the hostname that an error page also shows; got {} bytes",
         html.len()
     );
+    assert!(!logs_contain("killpg SIGKILL failed"));
     let profile =
         PathBuf::from(fs::read_to_string(profile_record).expect("recorded browser profile"));
     assert!(
