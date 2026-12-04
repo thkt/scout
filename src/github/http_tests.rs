@@ -308,30 +308,34 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
         assert_eq!(recorded_requests(&server).await.len(), 1);
     }
 
-    let metadata = r#"["o/r",null,"url","main",null,0,0,0,[],null]"#;
-    for explicit in [false, true] {
+    for (explicit, branch, encoded) in [
+        (true, "main", "main"),
+        (false, "main", "main"),
+        (false, "release?1", "release%3F1"),
+    ] {
         server.reset().await;
+        let tree = format!("/repos/o/r/git/trees/{encoded}");
+        let metadata = serde_json::json!(["o/r", null, "url", branch, null, 0, 0, 0, [], null]);
+        mount_get(&server, "/repos/o/r", json_ok(metadata)).await;
         mount_get(
             &server,
-            "/repos/o/r",
-            ResponseTemplate::new(200).set_body_string(metadata),
+            &tree,
+            json_ok(serde_json::json!({"truncated":false,"tree":[]})),
         )
         .await;
-        mount_get(
-            &server,
-            "/repos/o/r/git/trees/main",
-            ResponseTemplate::new(200).set_body_string(r#"{"truncated":false,"tree":[]}"#),
-        )
-        .await;
-        let requested = explicit.then(|| GitRef::parse("main".into()).unwrap());
+        let requested = explicit.then(|| GitRef::parse(branch.into()).unwrap());
         let (resolved, _) = client
             .get_tree(parse_repo("o/r").unwrap(), requested)
             .await
             .unwrap();
-        assert_eq!(resolved.as_str(), "main");
+        assert_eq!(resolved, branch);
         let requests = recorded_requests(&server).await;
-        let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
-        let expected = ["/repos/o/r", "/repos/o/r/git/trees/main"];
+        let paths: Vec<_> = requests
+            .iter()
+            .map(|r| &r.url[url::Position::BeforePath..])
+            .collect();
+        let endpoint = format!("{tree}?recursive=1");
+        let expected = ["/repos/o/r", &endpoint];
         assert_eq!(paths, &expected[usize::from(explicit)..]);
     }
 }

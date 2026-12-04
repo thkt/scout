@@ -3,37 +3,30 @@ use std::assert_matches;
 use super::*;
 
 #[test]
-fn repo_parses_from_slug_https_url_subpath_url_and_git_suffix() {
-    for (input, owner, repo) in [
-        ("facebook/react", "facebook", "react"),
-        ("https://github.com/facebook/react", "facebook", "react"),
-        (
-            "https://github.com/facebook/react/tree/main/src",
-            "facebook",
-            "react",
-        ),
-        ("https://github.com/facebook/react.git", "facebook", "react"),
-        ("owner/repo.git", "owner", "repo"),
-        ("http://github.com/o/r.git///", "o", "r"),
-        ("o/r.git/tree/main", "o", "r.git"),
-        ("o/r.git.git", "o", "r.git"),
-        ("user/user.github.io", "user", "user.github.io"),
-        (".../repo", "...", "repo"),
-        ("..a/repo", "..a", "repo"),
-        ("a../repo", "a..", "repo"),
-        ("owner/a.b.c", "owner", "a.b.c"),
+fn repo_slug_uses_the_first_two_fields_after_stripping_url_and_git_suffix() {
+    let check = |input: &str, owner, name| {
+        let parsed = parse_repo(input).unwrap();
+        assert_eq!((parsed.owner(), parsed.name()), (owner, name), "{input}");
+        assert_eq!(parsed.to_string(), format!("{owner}/{name}"), "{input}");
+    };
+    for (owner, name) in [
+        ("facebook", "react"),
+        ("owner", "repo"),
+        ("o", "r"),
+        ("user", "user.github.io"),
+        ("...", "repo"),
+        ("..a", "repo"),
+        ("a..", "repo"),
+        ("owner", "a.b.c"),
     ] {
-        let parsed = parse_repo(input).unwrap_or_else(|_| panic!("should parse: {input}"));
-        assert_eq!(
-            (parsed.owner(), parsed.name()),
-            (owner, repo),
-            "input: {input}"
-        );
-        assert_eq!(
-            parsed.to_string(),
-            format!("{owner}/{repo}"),
-            "input: {input}"
-        );
+        for prefix in ["", "http://github.com/", "https://github.com/"] {
+            for suffix in ["", ".git", ".git///", "/tree/main/src"] {
+                check(&format!("{prefix}{owner}/{name}{suffix}"), owner, name);
+            }
+        }
+    }
+    for input in ["o/r.git/tree/main", "o/r.git.git"] {
+        check(input, "o", "r.git");
     }
 }
 
@@ -58,71 +51,51 @@ fn repo_is_rejected_when_empty_incomplete_or_unsafe() {
 }
 
 #[test]
-fn branch_like_ref_is_accepted() {
-    let input = String::from("feature/my-branch");
-    let storage = input.as_ptr();
-    let parsed = GitRef::parse(input).unwrap();
-    assert_eq!(parsed.as_str(), "feature/my-branch");
-    assert_eq!(parsed.as_str().as_ptr(), storage);
-}
-
-#[test]
-fn ref_violating_check_ref_format_is_rejected() {
-    for input in [
-        "",
-        "main\0",
-        "refs/../../HEAD",
-        "main..develop",
-        "ref with space",
-        "ref~1",
-        "ref^2",
-        "ref:path",
-        "ref\\path",
-        "ref*glob",
-        "ref?wild",
-        "ref[bracket",
-        "branch.",
-        "refs/heads/main.lock",
+fn refs_and_paths_have_distinct_input_languages() {
+    for (input, valid_ref, valid_path) in [
+        ("feature/my-branch", true, true),
+        ("src/lib.rs", true, true),
+        (".github/workflows/ci.yml", true, true),
+        ("path/to/file..name", false, true),
+        ("", false, false),
+        ("main\0", false, false),
+        ("main\r", false, false),
+        ("main\n", false, false),
+        ("refs/../../HEAD", false, false),
+        ("../etc/passwd", false, false),
+        ("src/../../secret", false, false),
+        ("a/..", false, false),
+        ("/etc/passwd", true, false),
+        ("main..develop", false, true),
+        ("ref with space", false, true),
+        ("ref~1", false, true),
+        ("ref^2", false, true),
+        ("ref:path", false, true),
+        ("ref\\path", false, true),
+        ("ref*glob", false, true),
+        ("ref?wild", false, true),
+        ("ref[bracket", false, true),
+        ("branch.", false, true),
+        ("refs/heads/main.lock", false, true),
     ] {
         let owned = input.to_owned();
         let storage = owned.as_ptr();
-        assert_matches!(
-            GitRef::parse(owned),
-            Err(GitHubError::InvalidRef(ref r)) if r == input && r.as_ptr() == storage,
-            "should reject ref: {input}"
-        );
-    }
-}
-
-#[test]
-fn relative_repo_paths_are_accepted() {
-    for input in [
-        "src/lib.rs",
-        ".github/workflows/ci.yml",
-        "path/to/file..name",
-    ] {
-        assert_eq!(
-            RepoPath::parse(input).map(RepoPath::as_str).ok(),
-            Some(input),
-            "should accept path: {input}"
-        );
-    }
-}
-
-#[test]
-fn absolute_and_traversal_repo_paths_are_rejected() {
-    for input in [
-        "",
-        "/etc/passwd",
-        "../etc/passwd",
-        "src/../../secret",
-        "a/..",
-    ] {
-        assert_matches!(
-            RepoPath::parse(input),
-            Err(GitHubError::InvalidPath(ref p)) if p == input,
-            "should reject path: {input}"
-        );
+        let parsed = GitRef::parse(owned);
+        let (accepted, value) = match &parsed {
+            Ok(r) => (true, r.as_str()),
+            Err(GitHubError::InvalidRef(r)) => (false, r.as_str()),
+            Err(e) => panic!("{input:?}: {e}"),
+        };
+        assert_eq!(accepted, valid_ref, "{input:?}");
+        assert_eq!(value, input);
+        assert_eq!(value.as_ptr(), storage);
+        match RepoPath::parse(input) {
+            Ok(path) => assert_eq!((true, path.as_str()), (valid_path, input)),
+            Err(GitHubError::InvalidPath(path)) => {
+                assert_eq!((false, path.as_str()), (valid_path, input))
+            }
+            Err(e) => panic!("{input:?}: {e}"),
+        }
     }
 }
 
@@ -155,13 +128,6 @@ fn line_range_accepts_range_open_ended_and_first_n_forms() {
 }
 
 #[test]
-fn line_range_rejects_zero_start_inverted_bounds_and_zero_count() {
-    for input in ["0", "80-1", "0-10"] {
-        assert!(parse_line_range(input).is_err(), "should reject: {input}");
-    }
-}
-
-#[test]
 fn open_and_maximum_line_endpoints_select_the_same_bytes() {
     let max = usize::MAX.to_string();
     let content = "猫\r\n\r\nlast line";
@@ -188,7 +154,16 @@ fn open_and_maximum_line_endpoints_select_the_same_bytes() {
             assert_eq!(numbered, expected, "{input}");
         }
     }
-    for invalid in ["", " -2 ", "1-2-3", "０", &format!("{max}0-")] {
+    for invalid in [
+        "0",
+        "80-1",
+        "0-10",
+        "",
+        " -2 ",
+        "1-2-3",
+        "０",
+        &format!("{max}0-"),
+    ] {
         assert_matches!(
             parse_line_range(invalid),
             Err(GitHubError::InvalidLineRange(value)) if value == invalid.trim()
@@ -275,15 +250,24 @@ fn filter_tree_paths_and_types() {
 }
 
 #[test]
-fn github_name_accepts_alphanumerics_hyphens_underscores_and_dots() {
-    for name in ["facebook", "my-repo.js", "repo_name"] {
-        assert!(is_valid_github_name(name), "should accept: {name}");
+fn github_name_components_allow_only_ascii_slug_characters_and_exclude_dot_segments() {
+    for (name, expected) in [
+        ("facebook", true),
+        ("my-repo.js", true),
+        ("repo_name", true),
+        ("", false),
+        (".", false),
+        ("..", false),
+        ("repo?q", false),
+        ("repo#frag", false),
+        ("a/b", false),
+        ("文", false),
+    ] {
+        assert_eq!(is_valid_github_name(name), expected, "{name:?}");
     }
-}
-
-#[test]
-fn github_name_rejects_empty_dot_dot_and_special_characters() {
-    for name in ["", "..", "repo?q", "repo#frag", "a/b"] {
-        assert!(!is_valid_github_name(name), "should reject: {name}");
+    for byte in 0..=127u8 {
+        let name = format!("a{}b", char::from(byte));
+        let expected = matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-');
+        assert_eq!(is_valid_github_name(&name), expected, "{name:?}");
     }
 }

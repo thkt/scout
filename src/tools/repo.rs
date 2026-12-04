@@ -37,11 +37,11 @@ impl Scout {
 
         tree.retain_files(path, matcher.as_ref());
 
-        let markdown = tree.markdown(repo, ref_.as_str());
+        let markdown = tree.markdown(repo, &ref_);
         let data = serde_json::json!({
             "owner": repo.owner(),
             "repo": repo.name(),
-            "ref": ref_.as_str(),
+            "ref": ref_,
             "entries": tree.tree,
             "truncated": tree.truncated,
         });

@@ -74,6 +74,20 @@ theorem tree_request_order (explicit defaultReply : Option String) :
         (explicit.or defaultReply).toList.map TreeRequest.tree := by
   cases explicit <;> cases defaultReply <;> rfl
 
+-- The CLI checks an explicit ref before issuing requests. A metadata reply
+-- can supply a branch that the same CLI would reject as an override.
+theorem rejected_ref_only_from_metadata (accepts : String → Bool) (explicit reply : Option String)
+    (name : String) (rejected : accepts name = false) :
+    TreeRequest.tree name ∈ (if explicit.all accepts then treeRequests explicit reply else []) ↔
+      explicit = none ∧ reply = some name := by
+  cases explicit with
+  | none => cases reply <;> simp [treeRequests, eq_comm]
+  | some arg =>
+    by_cases ok : accepts arg = true
+    · have different : name ≠ arg := fun eq => by simp_all
+      simp [treeRequests, ok, different]
+    · simp [ok]
+
 -- A key ranks a candidate by distance and then input position. Inserting
 -- into the retained prefix suffices even if smaller keys arrive later.
 private def insertKey (x : Nat) : List Nat → List Nat

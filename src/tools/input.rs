@@ -113,38 +113,29 @@ mod tests {
         "Pass <QUERY>, pipe it via stdin, or use `-` to read stdin interactively";
 
     #[tokio::test]
-    async fn one_mib_ascii_stdin_is_returned_in_full() {
-        let expected = format!("{}z", "a".repeat(1_048_575));
-        for value in [None, Some("-")] {
-            let result = read_args(
-                [query(value)],
-                false,
-                io::Cursor::new(expected.clone().into_bytes()),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result, [expected.as_str()]);
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_ascii_stdin_is_rejected_after_only_one_probe_byte() {
+    async fn stdin_reads_at_most_one_probe_byte_and_keeps_the_whole_accepted_value() {
         use std::io::{Seek, Write};
 
-        for size in [1_048_577, 1_048_578] {
+        for size in [1_048_576, 1_048_577, 1_048_578] {
+            let mut text = "a".repeat(size);
+            if size == 1_048_576 {
+                text.replace_range(size - 1.., "z");
+            }
             let mut input = tempfile::tempfile().unwrap();
-            input.write_all(&vec![b'a'; size]).unwrap();
-            input.rewind().unwrap();
-            // Cloned file handles share their read position with the stdin worker.
-            let result = read_args([query(None)], false, input.try_clone().unwrap()).await;
-            assert!(
-                result.is_err(),
-                "{size} bytes must not be silently truncated"
-            );
-            let message = result.unwrap_err().to_string().to_ascii_lowercase();
-            assert!(message.contains("stdin"), "{message}");
-            assert!(message.contains("1 mib"), "{message}");
-            assert_eq!(input.stream_position().unwrap(), 1_048_577);
+            input.write_all(text.as_bytes()).unwrap();
+            for value in [None, Some("-")] {
+                input.rewind().unwrap();
+                let result = read_args([query(value)], false, input.try_clone().unwrap()).await;
+                assert_eq!(input.stream_position().unwrap(), size.min(1_048_577) as u64);
+                if size == 1_048_576 {
+                    assert_eq!(result.unwrap(), [text.as_str()]);
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().to_string(),
+                        "failed to read stdin: stdin exceeds the 1 MiB (1,048,576 bytes) limit"
+                    );
+                }
+            }
         }
     }
 

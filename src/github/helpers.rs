@@ -26,11 +26,9 @@ pub(super) fn encode_path(s: &str) -> PercentEncode<'_> {
 }
 
 fn is_valid_github_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && s != ".."
-        && s != "."
+    !matches!(s, "" | "." | "..")
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,8 +86,8 @@ impl GitRef {
         Ok(Self(ref_))
     }
 
-    pub(super) fn from_api(ref_: String) -> Self {
-        Self(ref_)
+    pub(super) fn into_string(self) -> String {
+        self.0
     }
 
     pub(crate) fn as_str(&self) -> &str {

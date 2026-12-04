@@ -13,30 +13,20 @@ async fn stdin_overflow_is_reported_before_missing_search_credentials() {
         stdin.write_all(&vec![b'a'; size]).await.unwrap();
         drop(stdin);
         let output = child.wait_with_output().await.unwrap();
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        let envelope = common::parse_envelope(&output, "stdin size boundary");
+        let envelope =
+            common::assert_cli_failure(&output, 64, "USAGE_ERROR", "stdin size boundary");
+        assert_eq!(envelope["error"]["retryable"], false);
         let message = envelope["error"]["message"].as_str().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         let within_limit = size == 1_048_576;
         assert_eq!(stderr.contains("query="), within_limit, "{size}: {stderr}");
         if within_limit {
-            assert_eq!(output.status.code(), Some(64));
-            assert_eq!(envelope["error"]["code"], "USAGE_ERROR");
             assert!(message.contains("BRAVE_SEARCH_API_KEY"), "{message}");
         } else {
-            assert!(
-                matches!(
-                    (output.status.code(), envelope["error"]["code"].as_str()),
-                    (Some(64), Some("USAGE_ERROR")) | (Some(65), Some("DATA_ERROR"))
-                ),
-                "overflow must be classified as an input error: {envelope}"
-            );
             let message = message.to_ascii_lowercase();
             assert!(message.contains("stdin"), "{message}");
             assert!(message.contains("1 mib"), "{message}");
             assert!(!message.contains("brave_search_api_key"), "{message}");
-            assert_eq!(envelope["error"]["retryable"], false);
         }
     }
 }

@@ -154,15 +154,15 @@ impl GitHubClient {
         &self,
         repo: RepoRef<'_>,
         ref_: Option<GitRef>,
-    ) -> Result<(GitRef, TreeResponse), (&'static str, GitHubError)> {
+    ) -> Result<(String, TreeResponse), (&'static str, GitHubError)> {
         let resolved = match ref_ {
-            Some(r) => r,
+            Some(r) => r.into_string(),
             None => {
                 let info = self.get_repo(repo).await.map_err(|e| ("get_repo", e))?;
-                GitRef::from_api(info.default_branch)
+                info.default_branch
             }
         };
-        let encoded = encode_path(resolved.as_str());
+        let encoded = encode_path(&resolved);
         let tree = self
             .get_json(&format!("/repos/{repo}/git/trees/{encoded}?recursive=1"))
             .await

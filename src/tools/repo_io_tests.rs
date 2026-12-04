@@ -1,7 +1,6 @@
 use super::test_helpers::*;
 use crate::test_support::{json_ok, mock_server_or_skip, recorded_requests};
-use wiremock::Mock;
-use wiremock::matchers::{method, path_regex};
+use serde_json::json;
 
 #[tokio::test]
 async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
@@ -22,7 +21,7 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         expect_repo_get(
             &server,
             "contents/test.txt",
-            json_ok(serde_json::json!({"sha": "abc123", "content": base64})),
+            json_ok(json!({"sha": "abc123", "content": base64})),
         )
         .await;
 
@@ -39,7 +38,7 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         );
         assert_eq!(
             result.data().to_string(),
-            serde_json::json!({
+            json!({
                 "path": "test.txt",
                 "total_lines": 1,
                 "content": format!("    1\t{body}"),
@@ -56,19 +55,23 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 
     mount_repo_info(&server).await;
 
-    Mock::given(method("GET"))
-        .and(path_regex(r"^/repos/owner/repo/git/trees/"))
-        .respond_with(json_ok(serde_json::json!({
-            "tree": [
-                {"path": "src/main.rs", "type": "blob", "size": 100},
-                {"path": "src/lib.rs", "type": "blob", "size": 200},
-                {"path": "README.md", "type": "blob", "size": 50},
-                {"path": "Cargo.toml", "type": "blob", "size": 80},
-            ],
-            "truncated": false
-        })))
-        .mount(&server)
+    let tree = json_ok(json!({
+        "tree": [
+            {"path": "src/main.rs", "type": "blob", "size": 100},
+            {"path": "src/lib.rs", "type": "blob", "size": 200},
+            {"path": "README.md", "type": "blob", "size": 50},
+            {"path": "Cargo.toml", "type": "blob", "size": 80},
+        ],
+        "truncated": false
+    }));
+    for branch in ["main", "release%231"] {
+        expect_repo_get(
+            &server,
+            &format!("git/trees/{branch}?recursive=1"),
+            tree.clone(),
+        )
         .await;
+    }
 
     let s = scout_with_github(server.uri());
     let result = s
@@ -79,24 +82,14 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         result.markdown(),
         "owner/repo (ref: main)\nfiles: 2\n\n```\nsrc/main.rs (100 B)\nsrc/lib.rs (200 B)\n```\n"
     );
-    assert_eq!(
-        result.data(),
-        &serde_json::json!({
-            "owner": "owner", "repo": "repo", "ref": "main", "truncated": false,
-            "entries": [
-                {"path": "src/main.rs", "type": "blob", "size": 100},
-                {"path": "src/lib.rs", "type": "blob", "size": 200}
-            ]
-        })
+    let wire = concat!(
+        r#"{"data":{"entries":[{"path":"src/main.rs","size":100,"type":"blob"},"#,
+        r#"{"path":"src/lib.rs","size":200,"type":"blob"}],"owner":"owner","ref":"main","#,
+        r#""repo":"repo","truncated":false},"degraded":false,"notes":[]}"#
     );
-    assert_eq!(
-        result.clone().render(true),
-        concat!(
-            r#"{"data":{"entries":[{"path":"src/main.rs","size":100,"type":"blob"},"#,
-            r#"{"path":"src/lib.rs","size":200,"type":"blob"}],"owner":"owner","ref":"main","#,
-            r#""repo":"repo","truncated":false},"degraded":false,"notes":[]}"#
-        )
-    );
+    let expected: serde_json::Value = serde_json::from_str(wire).unwrap();
+    assert_eq!(result.data(), &expected["data"]);
+    assert_eq!(result.render(true), wire);
     let explicit = s
         .run_cli(["repo-tree", "owner/repo", "--ref", "release#1"])
         .await
@@ -124,6 +117,8 @@ async fn invalid_repo_options_fail_before_any_request() {
     let read = ["repo-read", "owner/repo", "missing.txt", "--ref", "main"];
     let tree = ["repo-tree", "owner/repo", "--ref", "main"];
     for (cmd, option, expected) in [
+        (&read[..3], ["--ref", "release?1"], "Invalid ref: release?1"),
+        (&tree[..2], ["--ref", "release?1"], "Invalid ref: release?1"),
         (tree.as_slice(), ["--pattern", "["], "Invalid glob pattern:"),
         (
             read.as_slice(),
