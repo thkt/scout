@@ -74,7 +74,7 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
     fillSlots outcome (fun _ => none) order j = some (outcome j) := by
   simp [slot_after_completions, completed]
 
--- For one normalized Cloud-docs key with exactly one English or Japanese hl,
+-- For one normalized Cloud-docs key (default English, explicit English, or Japanese),
 -- the first row fixes the rank. Only a Japanese row leaves that slot open.
 def preferEnglish (current : Bool × α) : List (Bool × α) → Bool × α
   | [] => current

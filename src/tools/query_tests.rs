@@ -528,7 +528,6 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
         "https://cloud.google.com/other?hl=ja",
         "https://docs.cloud.google.com/doc?hl=ja&id=2",
         "https://docs.cloud.google.com/doc?id=1&hl=fr",
-        "https://docs.cloud.google.com/doc?id=1",
         "https://other.example/doc?hl=ja&spm=1",
         "https://other.example/doc?hl=en&spm=1",
     ];
@@ -563,10 +562,57 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
         let data = result.data();
         assert_eq!(data["sources"][0], english);
         assert_eq!(data["sources"][1]["title"], "Article");
-        let expected: Vec<_> = [english["url"].as_str().unwrap(), &article]
-            .into_iter()
-            .chain(extra)
-            .collect();
+        let expected: Vec<_> = [
+            english["url"].as_str().unwrap(),
+            "https://www.anthropic.com/research/demystifying-evals-for-ai-agents",
+        ]
+        .into_iter()
+        .chain(extra)
+        .collect();
         assert_eq!(result.markdown(), expected.join("\n"));
     }
+}
+
+#[test]
+fn reported_aliases_keep_one_rank_and_the_preferred_source_metadata() {
+    use crate::search::{SearchResult, normalize_sources};
+    let anthropic = "https://www.anthropic.com";
+    let slug = "demystifying-evals-for-ai-agents";
+    let canonical = format!("{anthropic}/research/{slug}");
+    let docs = "https://docs.cloud.google.com/gemini-enterprise-agent-platform/optimize/evaluation/agent-evaluation";
+    let unrelated = format!("{anthropic}/engineering/other?format=txt");
+    let distinct = format!("{canonical}?a=2");
+    let mut sources: Vec<_> = [
+        (format!("{anthropic}/engineering/{slug}"), "first"),
+        (format!("{canonical}?curius=2107"), "duplicate"),
+        (unrelated.clone(), "other"),
+        (format!("{canonical}?a=1"), "duplicate"),
+        (format!("{docs}?hl=ja"), "エージェントの評価"),
+        (distinct.clone(), "different query"),
+        (format!("{canonical}?format=txt"), "duplicate"),
+        (docs.to_owned(), "Agent evaluation"),
+        (format!("{docs}?hl=en"), "Later English title"),
+    ]
+    .into_iter()
+    .map(|(url, title)| SearchResult {
+        url,
+        title: title.into(),
+        description: title.into(),
+    })
+    .collect();
+    normalize_sources(&mut sources);
+    let ranked: Vec<_> = sources
+        .iter()
+        .map(|s| (s.url.as_str(), s.title.as_str()))
+        .collect();
+    assert_eq!(
+        ranked,
+        [
+            (canonical.as_str(), "first"),
+            (unrelated.as_str(), "other"),
+            (docs, "Agent evaluation"),
+            (distinct.as_str(), "different query")
+        ]
+    );
+    assert_eq!(sources[2].description, "Agent evaluation");
 }
