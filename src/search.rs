@@ -56,26 +56,17 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
             continue;
         }
 
-        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com")) {
-            const ARTICLE: &str = "/research/demystifying-evals-for-ai-agents";
-            if key.path() == "/engineering/demystifying-evals-for-ai-agents" {
-                key.set_path(ARTICLE);
+        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"))
+            && let Some(query) = key.query()
+        {
+            let clean = query
+                .split('&')
+                .filter(|pair| pair.split('=').next() != Some("spm"))
+                .collect::<Vec<_>>()
+                .join("&");
+            if query != clean {
+                key.set_query((!clean.is_empty()).then_some(&clean));
                 source.url = key.as_str().to_owned();
-            }
-            if let Some(query) = key.query() {
-                let clean = query
-                    .split('&')
-                    .filter(|pair| {
-                        pair.split('=').next() != Some("spm")
-                            && !(key.path() == ARTICLE
-                                && matches!(*pair, "curius=2107" | "a=1" | "format=txt"))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("&");
-                if query != clean {
-                    key.set_query((!clean.is_empty()).then_some(&clean));
-                    source.url = key.as_str().to_owned();
-                }
             }
         }
         let mut english_variant = None;

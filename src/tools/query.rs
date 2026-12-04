@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
 
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tracing::{info, warn};
 
 use crate::brave::client::{BraveClient, BraveError};
@@ -89,6 +89,7 @@ impl Scout {
         &self,
         params: SearchParams,
         selected: &mut Option<Provider>,
+        deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
         let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
 
@@ -96,7 +97,12 @@ impl Scout {
 
         let client = self.search_client(params.provider).await?;
         *selected = Some(client.provider());
-        let results = client.lookup(&query, params.lang).await?;
+        let results = client
+            .lookup(&query, params.lang)
+            .await?
+            .fetch_pages(&self.fetcher, 0, FETCH_TIMEOUT, deadline)
+            .await
+            .search;
 
         info!(sources = results.sources.len(), "search complete");
 
@@ -255,6 +261,7 @@ impl Scout {
         &self,
         ResearchParams { search, depth }: ResearchParams,
         selected: &mut Option<Provider>,
+        deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
         let [query] = input::resolve([(search.query, "query", QUERY)]).await?;
 
@@ -265,7 +272,7 @@ impl Scout {
         let report = match client.lookup(&query, search.lang).await {
             Ok(results) => {
                 results
-                    .fetch_pages(&self.fetcher, depth, FETCH_TIMEOUT)
+                    .fetch_pages(&self.fetcher, depth, FETCH_TIMEOUT, deadline)
                     .await
             }
             Err(e) if e.retryable() => {
