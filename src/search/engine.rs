@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+mod candidates;
+use candidates::{comparison_groups, is_duplicate};
 use std::fmt::Write;
 use std::mem;
 use std::time::Duration;
@@ -43,40 +44,6 @@ pub(crate) struct FailedUrl {
     pub(crate) reason: String,
 }
 
-// A shared title or path identifies candidates only. The GET response supplies
-// the evidence that determines whether a later rank is actually removed.
-fn comparison_candidates(sources: &[SearchResult]) -> Vec<bool> {
-    let mut titles = HashMap::<_, Vec<usize>>::new();
-    let mut paths = HashMap::<_, (bool, Vec<usize>)>::new();
-    for (rank, source) in sources.iter().enumerate() {
-        let Ok(url) = Url::parse(&source.url) else {
-            continue;
-        };
-        let title = source.title.trim();
-        if !title.is_empty() {
-            titles.entry((url.origin(), title)).or_default().push(rank);
-        }
-        let (has_query, ranks) = paths
-            .entry((url.origin(), url.path().to_owned()))
-            .or_default();
-        *has_query |= url.query().is_some();
-        ranks.push(rank);
-    }
-    let mut candidates = vec![false; sources.len()];
-    for ranks in titles.into_values().chain(
-        paths
-            .into_values()
-            .filter_map(|(has_query, ranks)| has_query.then_some(ranks)),
-    ) {
-        if ranks.len() > 1 {
-            for rank in ranks {
-                candidates[rank] = true;
-            }
-        }
-    }
-    candidates
-}
-
 impl<'q> SearchResults<'q> {
     pub(crate) async fn fetch_pages(
         self,
@@ -89,13 +56,11 @@ impl<'q> SearchResults<'q> {
             search: self,
             ..Default::default()
         };
-        let candidates = comparison_candidates(&report.search.sources);
+        let (memberships, mut groups) = comparison_groups(&report.search.sources);
         let mut sources = mem::take(&mut report.search.sources)
             .into_iter()
-            .zip(candidates);
+            .zip(memberships);
         let mut remaining = usize::from(depth);
-        let mut final_urls = HashSet::new();
-        let mut canonicals = HashSet::new();
         while sources.len() > 0 {
             // Fill depth in rank order. When a duplicate frees a slot, fetch the
             // next source. After depth is full only comparison candidates need I/O.
@@ -105,12 +70,12 @@ impl<'q> SearchResults<'q> {
             let mut slots: Vec<_> = sources
                 .by_ref()
                 .take(count)
-                .map(|(source, compare)| (source, compare, None, None))
+                .map(|(source, memberships)| (source, memberships, None, None))
                 .collect();
             stream::iter(&mut slots)
                 .for_each_concurrent(
                     MAX_CONCURRENT_PAGE_FETCHES,
-                    |(source, compare, identity, page)| async move {
+                    |(source, memberships, identity, page)| async move {
                         if fetch_body {
                             let result = timeout(
                                 source_timeout,
@@ -120,7 +85,7 @@ impl<'q> SearchResults<'q> {
                                         https_only: true,
                                         ..PageOptions::default()
                                     },
-                                    *compare,
+                                    !memberships.is_empty(),
                                 ),
                             )
                             .await
@@ -131,7 +96,7 @@ impl<'q> SearchResults<'q> {
                                 *identity = evidence;
                                 body
                             }));
-                        } else if *compare && Instant::now() < deadline {
+                        } else if !memberships.is_empty() && Instant::now() < deadline {
                             *identity = timeout_at(deadline, fetcher.page_identity(&source.url))
                                 .await
                                 .ok()
@@ -140,16 +105,10 @@ impl<'q> SearchResults<'q> {
                     },
                 )
                 .await;
-            for (source, _, identity, page) in slots {
+            for (source, memberships, identity, page) in slots {
                 if let Some(identity) = identity {
-                    let origin = Url::parse(&source.url)
-                        .expect("validated search URL")
-                        .origin();
-                    let same_final = !final_urls.insert((origin.clone(), identity.final_url));
-                    let same_canonical = identity
-                        .canonical
-                        .is_some_and(|url| !canonicals.insert((origin, url)));
-                    if same_final || same_canonical {
+                    let original = Url::parse(&source.url).expect("validated search URL");
+                    if is_duplicate(&mut groups, &memberships, &original, &identity) {
                         continue;
                     }
                 }

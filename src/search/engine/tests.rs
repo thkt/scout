@@ -13,6 +13,25 @@ fn make_source(url: &str, title: &str) -> SearchResult {
     }
 }
 
+#[test]
+fn slug_candidates_require_a_nonempty_case_sensitive_segment_on_the_same_origin() {
+    let urls = [
+        "https://site.example/engineering/article",
+        "https://site.example/research/article/?read=full",
+        "https://other.example/research/article",
+        "https://site.example:8443/research/article",
+        "https://site.example/notes/Article",
+        "https://site.example/#first",
+        "https://site.example/#second",
+    ];
+    let sources = urls.map(|url| make_source(url, ""));
+    let (memberships, groups) = comparison_groups(&sources);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(memberships[0], memberships[1]);
+    assert_eq!(memberships[0].len(), 1);
+    assert!(memberships[2..].iter().all(Vec::is_empty));
+}
+
 fn page(url: &str, body: impl Into<String>) -> FetchResult {
     FetchResult::for_test(url.into(), body.into(), false)
 }
