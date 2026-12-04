@@ -87,10 +87,8 @@ async fn reap_group(
                 warn!(error = %e, pgid = %pgid, "killpg SIGTERM failed");
             }
             sleep(PGROUP_SIGTERM_GRACE).await;
-            kill_error = signal(pgid, Signal::KILL)
-                .err()
-                .filter(|e| *e != Errno::SRCH);
-            *armed = kill_error.is_some();
+            kill_error = signal(pgid, Signal::KILL).err();
+            *armed = !matches!(kill_error, None | Some(Errno::SRCH));
         }
     }
     match timeout(CHILD_EXIT_TIMEOUT, wait).await {
@@ -105,18 +103,19 @@ async fn reap_group(
             warn!(timeout_secs = CHILD_EXIT_TIMEOUT.as_secs(), pgid = %pgid, "browser child did not exit within timeout after SIGKILL")
         }
     }
-    if let Some(e) = kill_error {
+    warn_on_kill_failure(pgid, kill_error);
+}
+
+fn warn_on_kill_failure(pgid: Pid, error: Option<Errno>) {
+    if let Some(e) = error.filter(|e| *e != Errno::SRCH) {
         warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed");
     }
 }
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
-        if self.group_armed
-            && let Err(e) = kill_process_group(self.pgid, Signal::KILL)
-            && e != Errno::SRCH
-        {
-            warn!(error = %e, pgid = %self.pgid, "killpg SIGKILL failed");
+        if self.group_armed {
+            warn_on_kill_failure(self.pgid, kill_process_group(self.pgid, Signal::KILL).err());
         }
     }
 }

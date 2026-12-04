@@ -137,6 +137,16 @@ async fn permission_denied_is_quiet_only_after_wait_and_a_confirmed_absent_group
 }
 
 #[test]
+#[tracing_test::traced_test]
+fn final_kill_warns_on_permission_failure_and_accepts_an_absent_group() {
+    let pgid = Pid::from_raw(42).unwrap();
+    warn_on_kill_failure(pgid, Some(Errno::SRCH));
+    assert!(!logs_contain("killpg SIGKILL failed"));
+    warn_on_kill_failure(pgid, Some(Errno::PERM));
+    assert!(logs_contain("killpg SIGKILL failed"));
+}
+
+#[test]
 fn lightpanda_delegates_dns_to_scout_and_has_an_isolated_home() {
     let cmd = browser_command(
         Path::new("/bin/lightpanda"),
