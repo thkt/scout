@@ -1,22 +1,14 @@
 mod common;
 
-use std::process::Stdio;
-
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 #[tokio::test]
 async fn stdin_overflow_is_reported_before_missing_search_credentials() {
     for size in [1_048_576, 1_048_577] {
-        let mut child = Command::from(common::scout_with_clean_env())
-            .env("RUST_LOG", "scout::tools::query=info")
-            .args(["--json", "search"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut cmd = common::scout_with_clean_env();
+        cmd.env("RUST_LOG", "scout::tools::query=info")
+            .args(["--json", "search"]);
+        let mut child = common::spawn_piped(cmd);
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(&vec![b'a'; size]).await.unwrap();
         drop(stdin);
@@ -26,19 +18,13 @@ async fn stdin_overflow_is_reported_before_missing_search_credentials() {
         let envelope = common::parse_envelope(&output, "stdin size boundary");
         let message = envelope["error"]["message"].as_str().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if size == 1_048_576 {
-            assert!(
-                stderr.contains("query="),
-                "the normal control must reach the search entry log"
-            );
+        let within_limit = size == 1_048_576;
+        assert_eq!(stderr.contains("query="), within_limit, "{size}: {stderr}");
+        if within_limit {
             assert_eq!(output.status.code(), Some(64));
             assert_eq!(envelope["error"]["code"], "USAGE_ERROR");
             assert!(message.contains("BRAVE_SEARCH_API_KEY"), "{message}");
         } else {
-            assert!(
-                !stderr.contains("query="),
-                "oversized stdin must stop before the search entry log"
-            );
             assert!(
                 matches!(
                     (output.status.code(), envelope["error"]["code"].as_str()),

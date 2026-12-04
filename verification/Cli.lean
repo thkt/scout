@@ -87,4 +87,18 @@ theorem stdout_exit_agrees (write : WriteOutcome) (degraded : Bool) :
      else if write == .failed then (74, true) else (0, false)) := by
   cases write <;> cases degraded <;> decide
 
+-- Model the optional fields between message and retryable in ScoutError::json_line.
+-- Text escaping and the literal field names are checked against the Rust serializer.
+inductive DiagnosticField | hint (text : String) | candidates (values : List String)
+  deriving DecidableEq
+
+def optionalFields (hint : Option String) (choices : List String) : List DiagnosticField :=
+  (hint.map .hint).toList ++ (if choices.isEmpty then [] else [.candidates choices])
+
+theorem optional_fields_injective (h k : Option String) (xs ys : List String) :
+    optionalFields h xs = optionalFields k ys ↔ h = k ∧ xs = ys := by
+  cases h <;> cases k <;> cases xs <;> cases ys <;> simp [optionalFields]
+
+example : optionalFields (some "") [""] ≠ optionalFields none [] := by decide
+
 end Scout.Cli

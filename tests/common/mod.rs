@@ -5,10 +5,11 @@
 
 use std::env;
 use std::io::Write;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
+use tokio::process::{Child, Command as AsyncCommand};
 
 #[path = "../../src/test_support/loopback.rs"]
 pub(crate) mod loopback;
@@ -38,17 +39,55 @@ pub(crate) fn parse_envelope(output: &Output, context: &str) -> serde_json::Valu
 }
 
 #[track_caller]
+pub(crate) fn assert_failure_status(output: &Output, exit: i32) {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[track_caller]
 pub(crate) fn assert_cli_failure(
     output: &Output,
     exit: i32,
     code: &str,
     context: &str,
 ) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(exit), "{context}: {output:?}");
-    assert!(output.stdout.is_empty(), "{context}: {output:?}");
+    assert_failure_status(output, exit);
     let envelope = parse_envelope(output, context);
     assert_eq!(envelope["error"]["code"], code, "{context}: {envelope}");
     envelope
+}
+
+#[track_caller]
+pub(crate) fn assert_diagnostic(
+    output: &Output,
+    json: bool,
+    exit: i32,
+    code: &str,
+    message: &str,
+    hint: &str,
+) {
+    assert_failure_status(output, exit);
+    if json {
+        assert_eq!(
+            parse_envelope(output, message),
+            serde_json::json!({"error": {
+                "code": code, "message": message, "next_step": hint, "retryable": false
+            }})
+        );
+    } else {
+        let expected = format!("error: {message} — {hint}\n");
+        assert!(output.stderr.ends_with(expected.as_bytes()), "{output:?}");
+    }
+}
+
+pub(crate) fn spawn_piped(command: Command) -> Child {
+    AsyncCommand::from(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn scout with piped I/O")
 }
 
 pub(crate) fn spawn_http_proxy(
@@ -125,26 +164,22 @@ fn serve_proxy(name: &str, response: Vec<u8>, delay: Duration) -> Option<Counted
     })
 }
 
-pub(crate) fn scout_with_clean_env() -> Command {
-    let mut cmd = scout_with_env(&env::var("PATH").unwrap_or_default());
-    forward_coverage_profile(&mut cmd);
-    cmd
-}
-
-pub(crate) fn forward_coverage_profile(cmd: &mut Command) {
-    set_coverage_profile(cmd, env::var("LLVM_PROFILE_FILE").ok().as_deref());
-}
-
-pub(crate) fn set_coverage_profile(cmd: &mut Command, profile: Option<&str>) {
+pub(crate) fn scout_with_profile(profile: Option<&str>) -> Command {
+    let mut cmd = scout();
+    cmd.env_clear();
     if let Some(profile) = profile {
         cmd.env("LLVM_PROFILE_FILE", profile);
     }
+    cmd
 }
 
-pub(crate) fn scout_with_env(path: &str) -> Command {
-    let mut cmd = scout();
-    cmd.env_clear()
-        .env("PATH", path)
+pub(crate) fn scout_without_env() -> Command {
+    scout_with_profile(env::var("LLVM_PROFILE_FILE").ok().as_deref())
+}
+
+pub(crate) fn scout_with_clean_env() -> Command {
+    let mut cmd = scout_without_env();
+    cmd.env("PATH", env::var("PATH").unwrap_or_default())
         .env("SCOUT_NO_KEYCHAIN", "1");
     cmd
 }

@@ -1,6 +1,6 @@
 mod common;
 
-use common::fetch_response;
+use common::{assert_diagnostic, assert_failure_status, fetch_response};
 use serde_json::json;
 use std::fs;
 use std::io::ErrorKind;
@@ -74,8 +74,7 @@ fn output_path_validation_precedes_the_request_and_preserves_the_filesystem() {
                         .contains(path.to_str().unwrap())
                 );
             } else {
-                assert_eq!(output.status.code(), Some(74), "{output:?}");
-                assert!(output.stdout.is_empty());
+                assert_failure_status(&output, 74);
             }
             if let Some(listener) = &proxy {
                 assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
@@ -116,8 +115,7 @@ fn non_utf8_output_path_is_a_usage_error() {
         .output()
         .expect("scout should launch");
 
-    assert_eq!(output.status.code(), Some(64), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_failure_status(&output, 64);
 }
 
 const UNTYPED_HEADERS: [Option<&[u8]>; 5] = [
@@ -283,22 +281,13 @@ fn reject(header: Option<&[u8]>, body: &[u8], flags: &[&str], (message, hint): (
             cmd.arg("--json");
         }
         let output = crate::loopback_or_return!(common::with_http_response(&mut cmd, header, body));
-        assert_eq!(output.status.code(), Some(65), "{output:?}");
-        assert!(output.stdout.is_empty());
-        if json_mode {
-            let envelope = common::parse_envelope(&output, "image rejection");
-            assert_eq!(
-                envelope,
-                json!({"error":{"code":"DATA_ERROR","message":message,"next_step":hint,"retryable":false}})
-            );
-        } else {
+        assert_diagnostic(&output, json_mode, 65, "DATA_ERROR", message, hint);
+        if !json_mode {
             let stderr = String::from_utf8(output.stderr).unwrap();
-            let diagnostic = format!("error: {message} — {hint}\n");
-            assert!(stderr.ends_with(&diagnostic), "{stderr}");
             for needle in ["remove --js", "remove --output", "missing"] {
                 assert_eq!(
                     stderr.contains(needle),
-                    diagnostic.contains(needle),
+                    message.contains(needle) || hint.contains(needle),
                     "{stderr}"
                 );
             }

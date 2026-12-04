@@ -2,8 +2,7 @@ mod common;
 #[path = "cli_integration/display.rs"]
 mod display;
 
-use common::{assert_cli_failure, scout};
-use std::process::Output;
+use common::{assert_cli_failure, assert_diagnostic, assert_failure_status, scout};
 
 #[cfg(unix)]
 #[test]
@@ -22,6 +21,11 @@ fn commands_do_not_consult_unneeded_github_credentials() {
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
 
+    let command = || {
+        let mut cmd = scout_with_clean_env();
+        cmd.env("PATH", dir.path()).env("SCOUT_GH_MARKER", &marker);
+        cmd
+    };
     for (args, expected_code) in [
         (vec!["search", "query"], 64),
         (vec!["research", "query"], 64),
@@ -32,31 +36,19 @@ fn commands_do_not_consult_unneeded_github_credentials() {
         (vec!["repo-tree", "owner/repo", "--ref", "main..evil"], 65),
         (vec!["repo-read", "owner/repo", "../etc/passwd"], 65),
     ] {
-        let output = scout_with_clean_env()
-            .env("PATH", dir.path())
-            .env("SCOUT_GH_MARKER", &marker)
-            .args(&args)
-            .output()
-            .unwrap();
+        let output = command().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(expected_code), "{args:?}");
     }
 
     let server = spawn_mock_proxy_raw_response(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nPublic body",
     );
-    let mut cmd = scout_with_clean_env();
-    cmd.env("PATH", dir.path())
-        .env("SCOUT_GH_MARKER", &marker)
-        .args(["fetch", "http://example.com/body"]);
+    let mut cmd = command();
+    cmd.args(["fetch", "http://example.com/body"]);
     let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, "HTTP_PROXY", server));
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(
-        String::from_utf8(output.stdout)
+        str::from_utf8(&output.stdout)
             .unwrap()
             .contains("Public body")
     );
@@ -82,18 +74,8 @@ fn non_utf8_arguments_fail_parsing_and_unrelated_non_utf8_env_keeps_the_url_erro
             cmd.env("SCOUT_TEST_NON_UTF8", value);
         }
         let output = cmd.arg("fetch").arg(argument).output().unwrap();
-        assert_eq!(output.status.code(), Some(expected), "{output:?}");
-        assert!(output.stdout.is_empty());
+        assert_failure_status(&output, expected);
     }
-}
-
-fn assert_cli_error(output: &Output, exit: i32, code: &str, message: &str, hint: &str) {
-    assert_eq!(
-        assert_cli_failure(output, exit, code, message),
-        serde_json::json!({"error": {
-            "code": code, "message": message, "next_step": hint, "retryable": false,
-        }})
-    );
 }
 
 #[test]
@@ -137,20 +119,20 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
             &[None]
         };
         for key in keys {
-            let run = |prefix: &[&str], suffix: &[&str]| {
+            for (prefix, suffix) in [(None, None), (Some("--json"), None), (None, Some("--json"))] {
                 let mut cmd = common::scout_with_clean_env();
                 if let Some(value) = key {
                     cmd.env("BRAVE_SEARCH_API_KEY", value);
                 }
-                cmd.args(prefix).args(args).args(suffix).output().unwrap()
-            };
-            let plain = run(&[], &[]);
-            assert_eq!(plain.status.code(), Some(exit), "{plain:?}");
-            assert!(plain.stdout.is_empty());
-            let expected = format!("error: {message} — {hint}\n");
-            assert!(plain.stderr.ends_with(expected.as_bytes()), "{plain:?}");
-            for json in [run(&["--json"], &[]), run(&[], &["--json"])] {
-                assert_cli_error(&json, exit, code, message, hint);
+                let output = cmd.args(prefix).args(args).args(suffix).output().unwrap();
+                assert_diagnostic(
+                    &output,
+                    prefix.or(suffix).is_some(),
+                    exit,
+                    code,
+                    message,
+                    hint,
+                );
             }
         }
     }
@@ -166,9 +148,7 @@ fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
         #[cfg(feature = "js-rendering")]
         (literal, None, &["--js"]),
     ] {
-        let mut cmd = scout();
-        cmd.env_clear();
-        common::forward_coverage_profile(&mut cmd);
+        let mut cmd = common::scout_without_env();
         if let Some(proxy) = proxy {
             cmd.env("HTTP_PROXY", proxy);
         }
@@ -178,8 +158,9 @@ fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
             .arg(url)
             .output()
             .unwrap();
-        assert_cli_error(
+        assert_diagnostic(
             &output,
+            true,
             65,
             "DATA_ERROR",
             "blocked: internal/private host not allowed",
@@ -191,9 +172,7 @@ fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
 #[test]
 fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
     let check = |directive: Option<&str>, change_retries: bool, visible: bool| {
-        let mut cmd = scout();
-        cmd.env_clear();
-        common::forward_coverage_profile(&mut cmd);
+        let mut cmd = common::scout_without_env();
         if change_retries {
             cmd.env("SCOUT_MAX_RETRIES", "3");
         }
@@ -201,8 +180,7 @@ fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
             cmd.env("RUST_LOG", filter);
         }
         let output = cmd.args(["fetch", "not-a-valid-url"]).output().unwrap();
-        assert_eq!(output.status.code(), Some(65), "{output:?}");
-        assert!(output.stdout.is_empty());
+        assert_failure_status(&output, 65);
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             !stderr.contains('\u{1b}') && !stderr.contains("Brave"),
@@ -246,10 +224,7 @@ fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
 
 #[tokio::test]
 async fn stalled_stdin_counts_against_the_command_deadline() {
-    use std::process::Stdio;
     use std::time::Duration;
-
-    use tokio::process::Command;
     use tokio::time::timeout;
 
     for (budget, args, message) in [
@@ -264,16 +239,9 @@ async fn stalled_stdin_counts_against_the_command_deadline() {
             "research timed out after 1s",
         ),
     ] {
-        let mut child = Command::from(common::scout_with_clean_env())
-            .env(budget, "1")
-            .arg("--json")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut cmd = common::scout_with_clean_env();
+        cmd.env(budget, "1").arg("--json").args(args);
+        let mut child = common::spawn_piped(cmd);
         let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
         let output = timeout(Duration::from_secs(6), child.wait_with_output())
             .await
