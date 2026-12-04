@@ -8,8 +8,8 @@ use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::search::Provider;
 use crate::test_support::{
-    PROXIED_ARTICLE, expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests, spawn_forward_proxy, try_spawn_mock_server,
+    PROXIED_ARTICLE, checked_requests, expect_get, join_server_thread, json_ok,
+    mock_server_or_skip, mount_get, spawn_forward_proxy, try_spawn_mock_server,
 };
 use std::array;
 use std::collections::VecDeque;
@@ -164,8 +164,7 @@ async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<
         .await;
     let github = scout.github.take().unwrap().at_base_url(&server.uri());
     let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
-    let requests = recorded_requests(server).await;
-    assert_eq!(requests.len(), 1);
+    let requests = checked_requests(server, 1).await;
     requests[0]
         .headers
         .get("authorization")

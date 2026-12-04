@@ -255,6 +255,18 @@ pub(crate) async fn recorded_requests(server: &MockServer) -> Vec<wiremock::Requ
         .expect("test server must record all requests")
 }
 
+pub(crate) async fn checked_requests(server: &MockServer, total: usize) -> Vec<wiremock::Request> {
+    server.verify().await;
+    let requests = recorded_requests(server).await;
+    assert_eq!(
+        requests.len(),
+        total,
+        "unexpected request count at {}",
+        server.uri()
+    );
+    requests
+}
+
 pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
     use wiremock::matchers::{method, path};
     wiremock::Mock::given(method("GET")).and(path(route))

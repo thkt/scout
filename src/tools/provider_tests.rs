@@ -1,6 +1,6 @@
 use crate::test_support::{
-    expect_get, expect_sequence, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests,
+    checked_requests, expect_get, expect_sequence, https_fixture_client, json_ok,
+    mock_server_or_skip, mount_get, recorded_requests,
 };
 use std::iter;
 use std::time::Duration;
@@ -85,12 +85,8 @@ impl Providers {
         } else {
             (&self.brave, "x-subscription-token")
         };
-        assert!(
-            recorded_requests(idle).await.is_empty(),
-            "{provider} contacted the other API"
-        );
-        let requests = recorded_requests(active).await;
-        assert_eq!(requests.len(), count, "{provider}");
+        checked_requests(idle, 0).await;
+        let requests = checked_requests(active, count).await;
         for r in &requests {
             assert_eq!(r.method.as_str(), verb);
             assert_eq!(r.url.path(), endpoint);
@@ -234,14 +230,14 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 );
                 if name == "search" {
                     assert_eq!(output.markdown(), format!("{ARTICLE}\n{OUTSIDE_DEPTH}"));
-                    assert!(recorded_requests(&pages).await.is_empty());
+                    checked_requests(&pages, 0).await;
                 } else {
                     assert_eq!(output.data()["fetched_pages"][0]["url"], ARTICLE);
                     assert!(output.markdown().contains("Primary source body"));
                     assert!(output.markdown().ends_with(&format!(
                         "## Sources\n\n- [Notes]({ARTICLE})\n- [{OUTSIDE_DEPTH}]({OUTSIDE_DEPTH})\n"
                     )));
-                    assert_eq!(recorded_requests(&pages).await.len(), 1);
+                    checked_requests(&pages, 1).await;
                 }
 
                 let calls = 1 + usize::from(provider == "parallel" && name == "search");
@@ -326,8 +322,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
     let objective = refill["objective"].as_str().unwrap();
     assert!(objective.contains("Prefer sources written in Japanese."));
     assert!(expected[..9].iter().all(|url| objective.contains(url)));
-    pages.verify().await;
-    assert_eq!(recorded_requests(&pages).await.len(), 3);
+    checked_requests(&pages, 3).await;
 }
 
 #[tokio::test]
@@ -563,7 +558,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
                 assert!(result.is_err());
             }
             server.verify().await;
-            assert!(recorded_requests(&other).await.is_empty());
+            checked_requests(&other, 0).await;
         }
     }
 }

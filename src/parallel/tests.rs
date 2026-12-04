@@ -1,5 +1,5 @@
 use crate::search::Provider;
-use crate::test_support::{expect_sequence, json_ok, mock_server_or_skip, recorded_requests};
+use crate::test_support::{checked_requests, expect_sequence, json_ok, mock_server_or_skip};
 use serde_json::json;
 use std::assert_matches;
 
@@ -40,7 +40,7 @@ async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_
         .search_parallel("docs", Lang::Auto, Some(refill))
         .await
         .unwrap();
-    let request = &recorded_requests(&server).await[0];
+    let request = &checked_requests(&server, 1).await[0];
     let payload: serde_json::Value = request.body_json().unwrap();
     assert_eq!(payload["objective"], format!("{prefix}\n{fitting}"));
 }
@@ -109,14 +109,12 @@ async fn retry_replays_identical_serialized_query_and_headers() {
             )
             .await;
             client.search_parallel(query, lang, None).await.unwrap();
-            let requests = recorded_requests(&server).await;
-            assert_eq!(requests.len(), 1 + usize::from(retry));
+            let requests = checked_requests(&server, 1 + usize::from(retry)).await;
             for request in requests {
                 assert_eq!(request.body, expected.as_bytes());
                 assert_eq!(request.headers["content-type"], "application/json");
                 assert_eq!(request.headers["x-api-key"], "parallel-test");
             }
-            server.verify().await;
         }
     }
 }

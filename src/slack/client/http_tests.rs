@@ -1,8 +1,8 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, expect_sequence, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
-    mount_users_info_resolving, recorded_requests, test_client, test_client_builder,
-    with_dropped_body,
+    checked_requests, expect_get, expect_sequence, get_route, json_ok, log_event,
+    mock_server_or_skip, mount_get, mount_users_info_resolving, recorded_requests, test_client,
+    test_client_builder, with_dropped_body,
 };
 use std::assert_matches;
 use std::time::Duration;
@@ -162,11 +162,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
             err,
             SlackError::RateLimited { retry_after } if retry_after == expected_delay
         );
-        assert_eq!(
-            recorded_requests(&server).await.len(),
-            attempts,
-            "{status} {hint:?}"
-        );
+        checked_requests(&server, attempts).await;
     }
     assert!(logs_contain("Slack API rate limited"));
     assert!(logs_contain("delay_ms=4000"));
@@ -208,7 +204,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
             SlackError::Decode(_) => assert_eq!(expected_kind, ErrorCode::Internal),
             other => panic!("unexpected {status} error: {other:?}"),
         }
-        assert_eq!(recorded_requests(&server).await.len(), attempts);
+        checked_requests(&server, attempts).await;
     }
 }
 
@@ -694,12 +690,8 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), Clock::System);
     let err = client.test_method().await.unwrap_err();
     assert!(assert_network_error(err, ErrorCode::Unknown).is_redirect());
-    let requests = recorded_requests(&server).await;
-    assert_eq!(
-        requests.len(),
-        2,
-        "one attempt is initial + 1 followed redirect; a retry would raise this to 4"
-    );
+    // One initial request plus one redirect. A retry would send both again.
+    checked_requests(&server, 2).await;
 }
 
 #[tokio::test]

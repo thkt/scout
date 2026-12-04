@@ -1,7 +1,7 @@
 use super::test_helpers::*;
 use super::*;
 use crate::test_support::{
-    expect_get, log_event, mock_server_or_skip, recorded_requests, repo_metadata,
+    checked_requests, expect_get, log_event, mock_server_or_skip, repo_metadata,
 };
 use std::time::Duration;
 use wiremock::matchers::method;
@@ -74,7 +74,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
         .await
         .unwrap_err();
     assert_eq!(err.exit_code(), 66);
-    assert_eq!(recorded_requests(&server).await.len(), 1);
+    checked_requests(&server, 1).await;
 }
 
 #[tokio::test]

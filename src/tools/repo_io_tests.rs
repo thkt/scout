@@ -1,5 +1,5 @@
 use super::test_helpers::*;
-use crate::test_support::{json_ok, mock_server_or_skip, recorded_requests};
+use crate::test_support::{checked_requests, json_ok, mock_server_or_skip, recorded_requests};
 use serde_json::json;
 
 #[tokio::test]
@@ -138,5 +138,5 @@ async fn invalid_repo_options_fail_before_any_request() {
         assert_eq!(err.exit_code(), 65, "{err}");
         assert!(err.message().starts_with(expected), "{err}");
     }
-    assert!(recorded_requests(&server).await.is_empty());
+    checked_requests(&server, 0).await;
 }

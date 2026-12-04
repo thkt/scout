@@ -238,7 +238,7 @@ async fn fetch_readme(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{
-        json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
+        checked_requests, json_ok, mock_server_or_skip, try_spawn_mock_server,
     };
     use crate::tools::test_helpers::{
         assert_missing_path, expect_repo_get, mount_overview, scout_with_github,
@@ -315,7 +315,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_missing_path(&err, "REDME.md", &[]);
-        assert_eq!(recorded_requests(&server).await.len(), 1);
+        checked_requests(&server, 1).await;
     }
 
     async fn run_overview(
@@ -332,7 +332,7 @@ mod tests {
             .run_cli(["repo-overview", "owner/repo"])
             .await
             .unwrap();
-        assert_eq!(recorded_requests(&server).await.len(), expected_requests);
+        checked_requests(&server, expected_requests).await;
         let markdown = output.markdown().to_owned();
         let mut wire = serde_json::to_value(output).unwrap();
         let (notes, reasons): (Vec<_>, Vec<_>) = failures.into_iter().unzip();

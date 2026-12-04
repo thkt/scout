@@ -1,7 +1,7 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_sequence, get_route, json_ok, mock_server_or_skip, mount_get, recorded_requests,
-    test_client, with_dropped_body,
+    checked_requests, expect_sequence, get_route, json_ok, mock_server_or_skip, mount_get,
+    recorded_requests, test_client, with_dropped_body,
 };
 use std::assert_matches;
 
@@ -115,11 +115,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             GitHubError::RateLimited { retry_after } if retry_after == delay,
             "{status} {headers:?}: {err:?}"
         );
-        assert_eq!(
-            recorded_requests(&server).await.len(),
-            attempts,
-            "{headers:?}"
-        );
+        checked_requests(&server, attempts).await;
     }
     assert!(
         logs_contain("delay_ms=30000"),
@@ -162,8 +158,7 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
             ("decode", GitHubError::Decode(_)) | ("size", GitHubError::ResponseTooLarge) => {}
             (_, err) => panic!("unexpected {kind} error: {err:?}"),
         }
-        let requests = recorded_requests(&server).await;
-        assert_eq!(requests.len(), attempts);
+        let requests = checked_requests(&server, attempts).await;
         assert!(
             requests
                 .iter()
@@ -307,7 +302,7 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
             .unwrap_err();
         assert_eq!(stage, "get_repo");
         assert_eq!(error.classify().kind, ErrorCode::Internal);
-        assert_eq!(recorded_requests(&server).await.len(), 1);
+        checked_requests(&server, 1).await;
     }
 
     for (explicit, branch, encoded) in [

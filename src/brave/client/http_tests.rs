@@ -1,8 +1,8 @@
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::search::Provider;
 use crate::test_support::{
-    expect_get, expect_sequence, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
-    recorded_requests,
+    checked_requests, expect_get, expect_sequence, get_route, json_ok, log_event,
+    mock_server_or_skip, mount_get,
 };
 
 use super::*;
@@ -70,13 +70,12 @@ async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key
                 ]));
             }
         }
-        let requests = recorded_requests(&server).await;
+        let requests = checked_requests(&server, 3).await;
         let queries: Vec<_> = requests.iter().map(|r| r.url.query().unwrap()).collect();
         assert_eq!(
             queries,
             ["q=foo", "q=foo&search_lang=ja", "q=foo&search_lang=en"]
         );
-        server.verify().await;
     }
 }
 
@@ -118,8 +117,7 @@ async fn search_retries_then_reads_the_successful_response() {
             )
             .await;
             assert_eq!(client.search_brave(query, lang).await.unwrap().len(), 1);
-            let requests = recorded_requests(&server).await;
-            assert_eq!(requests.len(), 2);
+            let requests = checked_requests(&server, 2).await;
             for request in requests {
                 assert_eq!(request.url.query(), Some(expected));
                 assert_eq!(request.headers["accept"], "application/json");
@@ -166,7 +164,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
             _ => panic!("unexpected {status} error: {err:?}"),
         };
         assert!(logs_contain(event), "{event}");
-        assert_eq!(recorded_requests(&server).await.len(), attempts, "{status}");
+        checked_requests(&server, attempts).await;
     }
     assert!(logs_contain("delay_ms=1000"));
 }
