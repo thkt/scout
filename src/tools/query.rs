@@ -10,7 +10,7 @@ use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelClient, ParallelError};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
-use crate::search::{Lang, Provider};
+use crate::search::{Lang, Provider, normalize_sources};
 use crate::secret_source::Credential;
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
@@ -37,10 +37,11 @@ impl SelectedClient<'_> {
         query: &'q str,
         lang: Lang,
     ) -> Result<SearchResults<'q>, ScoutError> {
-        let sources = match self {
+        let mut sources = match self {
             Self::Parallel(client) => client.search(query, lang).await?,
             Self::Brave(client) => client.search(query, lang).await?,
         };
+        normalize_sources(&mut sources);
         Ok(SearchResults { query, sources })
     }
 }
@@ -137,6 +138,7 @@ impl Scout {
             js: params.js,
             raw: params.raw,
             agent_search: true,
+            https_only: false,
         };
         let result = self
             .within_fetch_timeout(&url, self.fetcher.page(&url, opts))

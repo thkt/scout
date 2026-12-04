@@ -16,13 +16,14 @@ use crate::{emit_error, stdout_exit};
     version,
     about = "Web search, page and Slack thread fetching, and GitHub repository exploration",
     after_help = "\
-Exit codes (sysexits.h + GNU coreutils + POSIX signal convention):
+Exit codes:
   0    Success
+  1    Partial result (degraded)
   64   Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401 or permission-denied 403, browser not found)
   65   Data error (invalid repository name, ref or path, unrecognized file encoding or repository file that cannot be decoded, other 4xx)
   66   Not found (repo/file not found, 404)
   70   Internal (scout-side invariant violation, unexpected response schema)
-  74   IO error (browser rendering failure, --output file not writable)
+  74   IO error (pdftotext unavailable, browser rendering failure, --output file not writable)
   75   Temporary failure (rate limit (including GitHub rate-limit 403), HTTP 408/429 or 5xx)
   104  Unknown (unclassifiable failure; rising rate signals classification gap)
   124  Timeout (request/transport timeout, retryable — longer backoff advised)
@@ -80,7 +81,7 @@ pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
         .any(|arg| arg == "--json");
     let kind = err.kind();
     if matches!(kind, DisplayHelp | DisplayVersion) {
-        let status = stdout_exit(err.print(), json_mode);
+        let status = stdout_exit(err.print(), ExitCode::SUCCESS, json_mode);
         if kind == DisplayVersion && status == ExitCode::SUCCESS {
             let _ = writeln!(stderr().lock(), "{AGENT_HELP_HINT}");
         }

@@ -25,6 +25,45 @@ pub(crate) fn test_client_builder() -> ClientBuilder {
     Client::builder().no_proxy()
 }
 
+pub(crate) async fn https_fixture_client(server: &MockServer, hosts: &[&str]) -> Client {
+    use reqwest::Certificate;
+    use tokio::io::copy_bidirectional;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
+
+    let names: Vec<String> = hosts.iter().map(|host| String::from(*host)).collect();
+    let credentials = rcgen::generate_simple_self_signed(names).unwrap();
+    let cert = credentials.cert.der();
+    let key = PrivatePkcs8KeyDer::from(credentials.signing_key.serialize_der());
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key.into())
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let backend = *server.address();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut tls = acceptor.accept(stream).await.unwrap();
+                let mut upstream = TcpStream::connect(backend).await.unwrap();
+                let _ = copy_bidirectional(&mut tls, &mut upstream).await;
+            });
+        }
+    });
+    let mut builder = test_client_builder()
+        .redirect(Policy::none())
+        .tls_certs_only([Certificate::from_der(cert).unwrap()]);
+    for host in hosts {
+        builder = builder.resolve(host, addr);
+    }
+    builder.build().unwrap()
+}
+
 pub(crate) fn test_client() -> Client {
     test_client_builder()
         .build()

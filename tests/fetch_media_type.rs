@@ -93,18 +93,11 @@ fn non_html_source_keeps_yaml_output_defense() {
 
 fn fetch(
     content_type: Option<&[u8]>,
-    body: &str,
+    body: impl AsRef<[u8]>,
     raw: bool,
     json: bool,
 ) -> Option<(String, String)> {
-    let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
-    if let Some(content_type) = content_type {
-        response.extend_from_slice(b"Content-Type: ");
-        response.extend_from_slice(content_type);
-        response.extend_from_slice(b"\r\n");
-    }
-    response.extend_from_slice(format!("Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
-    let (proxy, connections, handle) = common::spawn_mock_proxy_raw_response(&response)?;
+    let (proxy, connections, handle) = common::spawn_content_proxy(content_type, body.as_ref())?;
     let mut command = common::scout_with_clean_env();
     command
         .env("HTTP_PROXY", &proxy)
@@ -134,4 +127,38 @@ fn fetch(
         stdout
     };
     Some((markdown, stderr))
+}
+
+#[test]
+fn pdf_text_is_extracted_through_the_cli() {
+    if let Some((markdown, _)) = fetch(
+        Some(b"application/pdf"),
+        include_bytes!("fixtures/japanese.pdf"),
+        false,
+        true,
+    ) {
+        assert_eq!(markdown.trim_end(), "---\n---\n\nAI評価");
+    }
+}
+
+#[test]
+fn x_login_wall_is_a_fetch_error_with_no_article_output() {
+    let body = "<title>Post / X</title><h2>Log in or sign up for X</h2>";
+    let Some((proxy, _, handle)) = common::spawn_content_proxy(Some(b"text/html"), body.as_bytes())
+    else {
+        return;
+    };
+    let output = common::scout_with_clean_env()
+        .env("HTTP_PROXY", proxy)
+        .args([
+            "fetch",
+            "http://x.com/awilkinson/status/2127434438682542350",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(output.status.code(), Some(64));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));
 }

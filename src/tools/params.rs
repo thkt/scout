@@ -45,7 +45,7 @@ pub(crate) struct SearchParams {
     /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
     #[arg(long, value_enum)]
     pub(super) provider: Option<Provider>,
-    /// Search language
+    /// Search language (auto lets the provider choose)
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
 }

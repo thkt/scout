@@ -18,6 +18,7 @@ async fn announcement_deadline_ends_before_the_websocket_handshake() {
     );
     let connect = Connection::from_announcement(
         announcement.as_bytes(),
+        false,
         Arc::new(StaticDnsResolver::public()),
     );
     tokio::pin!(connect);
@@ -41,7 +42,7 @@ async fn pair_with(resolver: Arc<dyn DnsResolver>) -> (Connection, Peer) {
         "DevTools listening on ws://{}/devtools/browser/test\n",
         listener.local_addr().unwrap()
     );
-    let client = Connection::from_announcement(announcement.as_bytes(), resolver);
+    let client = Connection::from_announcement(announcement.as_bytes(), true, resolver);
     let server = async {
         let (stream, _) = listener.accept().await.unwrap();
         accept_async(stream).await.unwrap()
@@ -170,6 +171,7 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
             let navigation = receive(&mut peer, "Page.navigate").await;
             for (url, expected) in [
                 ("https://example.com/script.js", "Fetch.continueRequest"),
+                ("http://example.com/public", "Fetch.failRequest"),
                 ("http://127.0.0.1/private", "Fetch.failRequest"),
                 ("file:///etc/passwd", "Fetch.failRequest"),
             ] {

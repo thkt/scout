@@ -13,14 +13,10 @@ use rustix::process::{Pid, Signal, kill_process};
 fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
     let source_media_that_only_explicit_js_renders =
         b"<catalog><item id=\"42\">fixture</item></catalog>";
-    let mut response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n",
-        source_media_that_only_explicit_js_renders.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(source_media_that_only_explicit_js_renders);
-    let Some((proxy, connections, _handle)) = common::spawn_mock_proxy_raw_response(&response)
-    else {
+    let Some((proxy, connections, _handle)) = common::spawn_content_proxy(
+        Some(b"application/xml"),
+        source_media_that_only_explicit_js_renders,
+    ) else {
         return;
     };
     let browser = FakeBrowser::new(false);
