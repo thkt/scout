@@ -223,44 +223,47 @@ async fn missing_names_warn_and_fall_back_to_the_requested_id() {
     }
 }
 
+async fn assert_name_responses(
+    server: &MockServer,
+    client: &SlackClient,
+    body: &Value,
+    channel: (&str, bool),
+    user: (&str, bool),
+) {
+    server.reset().await;
+    for (lookup, endpoint, (name, failed)) in [
+        (NameLookup::Channel, "/conversations.info", channel),
+        (NameLookup::User, "/users.info", user),
+    ] {
+        expect_get(server, endpoint, 1, json_ok(body)).await;
+        assert_eq!(
+            client.resolve_name(lookup, "id").await,
+            (name.to_owned(), failed)
+        );
+    }
+    server.verify().await;
+}
+
 #[tokio::test]
 async fn present_empty_names_keep_their_endpoint_specific_meaning() {
     let server = mock_server_or_skip!("slack::empty_names");
     let client = client_at(&server);
-    for (lookup, endpoint, body, expected) in [
+    for (mut body, channel, user) in [
+        (json!({"channel":{"name":""}}), "#", "id"),
         (
-            NameLookup::Channel,
-            "/conversations.info",
-            json!({"channel":{"name":""}}),
-            "#",
-        ),
-        (
-            NameLookup::User,
-            "/users.info",
             json!({"user":{"profile":{"display_name":""},"real_name":"Full"}}),
+            "id",
             "Full",
         ),
+        (json!({"user":{"real_name":""}}), "id", ""),
         (
-            NameLookup::User,
-            "/users.info",
-            json!({"user":{"real_name":""}}),
-            "",
-        ),
-        (
-            NameLookup::User,
-            "/users.info",
             json!({"user":{"profile":{"display_name":"Nick"},"real_name":"Full"}}),
+            "id",
             "Nick",
         ),
     ] {
-        server.reset().await;
-        let mut payload = body;
-        payload["ok"] = true.into();
-        mount_get(&server, endpoint, json_ok(payload)).await;
-        assert_eq!(
-            client.resolve_name(lookup, "id").await,
-            (expected.to_owned(), false)
-        );
+        body["ok"] = true.into();
+        assert_name_responses(&server, &client, &body, (channel, false), (user, false)).await;
     }
 }
 
@@ -296,17 +299,7 @@ async fn only_the_requested_name_object_is_type_checked() {
         ),
     ];
     for (body, channel, user) in cases {
-        server.reset().await;
-        for (lookup, endpoint, (name, failed)) in [
-            (NameLookup::Channel, "/conversations.info", channel),
-            (NameLookup::User, "/users.info", user),
-        ] {
-            mount_get(&server, endpoint, json_ok(&body)).await;
-            assert_eq!(
-                client.resolve_name(lookup, "id").await,
-                (name.to_owned(), failed)
-            );
-        }
+        assert_name_responses(&server, &client, &body, channel, user).await;
     }
 }
 
