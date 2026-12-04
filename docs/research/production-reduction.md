@@ -15,13 +15,7 @@ counts at those revisions, including the original verification journal.
 
 From the repository root, retrieve the full trial record and its original
 state diagrams with `git show d4eb11a22db92dd20191257acb32d3b4d2cd7752:verification/Scope.md`.
-To repeat the counts on a checkout, run the following commands. The Rust
-counter excludes blank lines, comments, test-only items and proof harnesses.
-
-```sh
-uv run --script verification/production_lines.py
-git ls-files -z | xargs -0 cat | wc -l
-```
+The production counts exclude blank lines, comments, test-only items and proof harnesses.
 
 The [verification scope](../../verification/Scope.md) links the current
 contracts to their proofs and executable checks.
