@@ -851,6 +851,23 @@ def slackKeep (seen : List Nat) : List (Option Nat × α) → List (Option Nat �
   | (some t, v) :: xs =>
       if t ∈ seen then slackKeep seen xs else (some t, v) :: slackKeep (t :: seen) xs
 
+-- Carrying the timestamp set across a page boundary preserves payload order.
+def rememberTimestamp (seen : List Nat) (row : Option Nat × α) : List Nat :=
+  match row.1 with
+  | none => seen
+  | some t => if t ∈ seen then seen else t :: seen
+
+theorem slack_page_boundary (page rest : List (Option Nat × α)) (seen : List Nat) :
+    slackKeep seen (page ++ rest) =
+      slackKeep seen page ++ slackKeep (page.foldl rememberTimestamp seen) rest := by
+  induction page generalizing seen with
+  | nil => simp [slackKeep]
+  | cons row page ih =>
+    obtain ⟨key, v⟩ := row
+    cases key with
+    | none => simp [slackKeep, rememberTimestamp, ih]
+    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, rememberTimestamp, h, ih]
+
 theorem slack_first_payload (xs : List (Option Nat × α)) (t : Nat) (seen : List Nat) :
     (slackKeep seen xs).filter (fun x => x.1 == some t) =
       (if t ∈ seen then [] else (xs.filter (fun x => x.1 == some t)).take 1) := by

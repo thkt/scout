@@ -41,9 +41,7 @@ use crate::yaml::truncate_and_reneutralize;
 #[cfg(test)]
 use crate::envelope::DegradedReason;
 #[cfg(test)]
-use params::{
-    FetchParams, RepoOverviewParams, RepoReadParams, RepoTreeParams, ResearchParams, SearchParams,
-};
+use params::FetchParams;
 
 const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 

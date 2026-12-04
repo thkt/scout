@@ -74,43 +74,23 @@ async fn connect_time_resolution_preserves_public_address_order_and_duplicates()
 }
 
 #[test]
-fn redaction_strips_username_and_password() {
-    let url = "https://user:password@example.com/path";
-    let safe = redact_url_credentials(url);
-    assert!(!safe.contains("user"));
-    assert!(!safe.contains("password"));
-    assert!(safe.contains("example.com/path"));
-}
-
-#[test]
-fn redaction_returns_a_url_without_userinfo_verbatim() {
-    let url = "https://example.com/path";
-    assert_eq!(redact_url_credentials(url), url);
-}
-
-#[test]
-fn redaction_strips_a_username_without_password() {
-    let url = "https://admin@example.com/";
-    let safe = redact_url_credentials(url);
-    assert!(!safe.contains("admin"));
-    assert!(safe.contains("example.com"));
-}
-
-#[test]
-fn redacted_log_url_display_strips_userinfo() {
-    let formatted = format!("{}", RedactedLogUrl("https://user:secret@example.com/path"));
-    assert!(!formatted.contains("secret"));
-    assert!(!formatted.contains("user:"));
-    assert!(formatted.contains("example.com/path"));
-}
-
-#[test]
-fn unparseable_url_with_credentials_redacts_to_the_placeholder() {
-    let unparseable_file_url_with_credentials = "file://user:pass@host/path";
-    let safe = redact_url_credentials(unparseable_file_url_with_credentials);
-    assert!(!safe.contains("user"), "username leaked: {safe}");
-    assert!(!safe.contains("pass"), "password leaked: {safe}");
-    assert_eq!(safe, "[redacted-url]");
+fn log_urls_preserve_the_resource_and_remove_credentials() {
+    for (url, expected) in [
+        (
+            "https://user:password@example.com/path",
+            "https://example.com/path",
+        ),
+        ("https://example.com/path", "https://example.com/path"),
+        ("https://admin@example.com/", "https://example.com/"),
+        (
+            "https://user:secret@example.com/path",
+            "https://example.com/path",
+        ),
+        ("file://user:pass@host/path", "[redacted-url]"),
+    ] {
+        assert_eq!(redact_url_credentials(url), expected);
+        assert_eq!(RedactedLogUrl(url).to_string(), expected);
+    }
 }
 
 #[test]

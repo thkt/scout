@@ -52,11 +52,7 @@ pub(crate) enum BraveError {
     Network(#[source] reqwest::Error),
 }
 
-impl From<reqwest::Error> for BraveError {
-    fn from(e: reqwest::Error) -> Self {
-        Self::Network(e.without_url())
-    }
-}
+crate::redacted::redact_request_url!(BraveError);
 
 impl Classify for BraveError {
     fn classify(&self) -> Classification {
@@ -217,27 +213,3 @@ mod classify_tests;
 mod constructor_tests;
 #[cfg(test)]
 mod http_tests;
-#[cfg(test)]
-mod network_error_tests {
-    use super::BraveError;
-    use crate::test_support::connection_refused_error;
-
-    #[tokio::test]
-    async fn reqwest_conversion_drops_the_url_that_carries_the_search_query() {
-        let Some(err) = connection_refused_error("brave::url_strip").await else {
-            return;
-        };
-        let with_url = err.to_string();
-
-        let converted = BraveError::from(err).to_string();
-
-        assert!(
-            with_url.contains("should-refuse"),
-            "the fixture must start out carrying its URL, got: {with_url}"
-        );
-        assert!(
-            !converted.contains("should-refuse"),
-            "the converted error must not carry the URL, got: {converted}"
-        );
-    }
-}

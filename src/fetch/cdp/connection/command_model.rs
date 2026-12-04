@@ -20,10 +20,10 @@ enum Action {
     Pause(usize),
     CheckFinished(usize),
     Ack(usize, bool),
-    ForeignAck(usize),
+    ForeignAck(usize, bool),
     CommandReply(bool),
-    WrongId,
-    WrongSession,
+    WrongId(bool),
+    WrongSession(bool),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -72,10 +72,12 @@ impl Model for CommandWait {
         if state.outcome != Outcome::Waiting {
             return;
         }
-        if !state.saw_success_reply {
-            actions.extend([Action::CommandReply(true), Action::CommandReply(false)]);
+        for ok in [false, true] {
+            if !state.saw_success_reply {
+                actions.push(Action::CommandReply(ok));
+            }
+            actions.extend([Action::WrongId(ok), Action::WrongSession(ok)]);
         }
-        actions.extend([Action::WrongId, Action::WrongSession]);
         for (slot, request) in state.requests.iter().enumerate() {
             match request {
                 Request::Idle => actions.push(Action::Pause(slot)),
@@ -83,7 +85,8 @@ impl Model for CommandWait {
                 Request::AwaitingAck => actions.extend([
                     Action::Ack(slot, true),
                     Action::Ack(slot, false),
-                    Action::ForeignAck(slot),
+                    Action::ForeignAck(slot, false),
+                    Action::ForeignAck(slot, true),
                 ]),
                 Request::Done => {}
             }
@@ -108,13 +111,13 @@ impl Model for CommandWait {
                 next.requests[i] = Request::Done;
                 Some((INTERCEPTS[i], SESSION, ok))
             }
-            Action::ForeignAck(i) => Some((INTERCEPTS[i], Some("other"), false)),
+            Action::ForeignAck(i, ok) => Some((INTERCEPTS[i], Some("other"), ok)),
             Action::CommandReply(ok) => {
                 next.saw_success_reply = ok;
                 Some((COMMAND, SESSION, ok))
             }
-            Action::WrongId => Some((99, SESSION, true)),
-            Action::WrongSession => Some((COMMAND, Some("other"), true)),
+            Action::WrongId(ok) => Some((99, SESSION, ok)),
+            Action::WrongSession(ok) => Some((COMMAND, Some("other"), ok)),
         };
 
         if let Some((id, session, ok)) = wire {
@@ -174,6 +177,15 @@ impl Model for CommandWait {
             Property::always(
                 "reply and outstanding work agree with peer events",
                 |_, s: &State| s.agrees,
+            ),
+            Property::sometimes(
+                "a saved success waits for both a DNS check and an interception acknowledgment",
+                |_, s: &State| {
+                    s.saved.is_some()
+                        && s.requests.contains(&Request::Checking)
+                        && s.requests.contains(&Request::AwaitingAck)
+                        && s.outcome == Outcome::Waiting
+                },
             ),
             Property::sometimes(
                 "interception fails after a saved command reply",

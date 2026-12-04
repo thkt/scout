@@ -2,205 +2,133 @@ use std::assert_matches;
 use std::io::Write;
 use std::sync::Arc;
 
+use crate::test_support::{expect_get, mock_server_or_skip, mount_get, no_redirect_client};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fetch::{FETCH_MAX_REDIRECTS, ssrf};
-use crate::test_support::{no_redirect_client, try_spawn_mock_server};
-
-fn validated(url: &str) -> ValidatedUrl {
-    ValidatedUrl::for_test(url)
-}
 
 fn public_resolver() -> ssrf::StaticDnsResolver {
     ssrf::StaticDnsResolver::single("8.8.8.8")
 }
 
-fn fetcher(resolver: ssrf::StaticDnsResolver, mode: ssrf::EgressMode) -> Fetcher {
+async fn follow(
+    server: &MockServer,
+    path: &str,
+    resolver: ssrf::StaticDnsResolver,
+    mode: ssrf::EgressMode,
+    limit: usize,
+) -> Result<FinalResponse, FetchError> {
+    let url = ValidatedUrl::for_test(&format!("{}{path}", server.uri()));
     Fetcher::new(no_redirect_client(), Arc::new(resolver), mode)
+        .follow_redirects(url, limit, false)
+        .await
+}
+
+async fn get(server: &MockServer, path: &str) -> Result<FinalResponse, FetchError> {
+    follow(
+        server,
+        path,
+        public_resolver(),
+        ssrf::EgressMode::Direct,
+        FETCH_MAX_REDIRECTS,
+    )
+    .await
 }
 
 async fn download_default(
-    uri: &str,
+    server: &MockServer,
     path: &str,
 ) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
-    fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(
-            validated(&format!("{uri}{path}")),
-            FETCH_MAX_REDIRECTS,
-            false,
-        )
-        .await?
-        .page()
-        .await
+    get(server, path).await?.page().await
 }
 
 #[tokio::test]
 async fn a_successful_html_response_returns_its_url_and_text() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/page"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_string("<html><body><p>hello</p></body></html>"),
-        )
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("fetch::download");
+    mount_get(
+        &server,
+        "/page",
+        ResponseTemplate::new(200).set_body_string("<html><body><p>hello</p></body></html>"),
+    )
+    .await;
 
-    let (url, _, body) = download_default(&server.uri(), "/page").await.unwrap();
+    let (url, _, body) = download_default(&server, "/page").await.unwrap();
 
     assert!(url.as_str().contains("/page"));
     assert!(body.text.contains("hello"));
 }
 
 #[tokio::test]
-async fn charset_inside_a_quoted_parameter_does_not_change_the_page_text() {
-    let Some(server) = try_spawn_mock_server("fetch::quoted_parameter").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/quoted"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header(
-                    "content-type",
-                    r#"text/plain; name="x;charset=windows-1252"; charset=UTF-8"#,
-                )
-                .set_body_bytes("£".as_bytes().to_vec()),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let (_, _, body) = download_default(&server.uri(), "/quoted").await.unwrap();
-    assert_eq!(body.text, "£");
-    assert!(!body.uncertain);
-}
-
-#[tokio::test]
-async fn windows_1252_body_labeled_utf8_returns_lossy_text_flagged_decode_uncertain() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    let mut body = b"<html><body><p>It\x92s a fine day, isn\x92t it? ".to_vec();
-    body.extend_from_slice(
+async fn response_charset_uses_the_unquoted_parameter_and_recovers_mislabeled_bodies() {
+    let server = mock_server_or_skip!("fetch::download_charset");
+    let japanese = "<html><body><p>これはシフトジスでエンコードされた日本語の本文です。誤ったラベルが付いていても検知で復元されます。十分な長さの文章を用意します。</p></body></html>";
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(japanese);
+    let mut windows = b"<html><body><p>It\x92s a fine day, isn\x92t it? ".to_vec();
+    windows.extend_from_slice(
         b"\x93Quoted\x94 text and an \x97 em dash, with plenty more prose.</p></body></html>",
     );
-    Mock::given(method("GET"))
-        .and(path("/mojibake"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/html; charset=utf-8")
-                .set_body_bytes(body),
+    let lossy = String::from_utf8_lossy(&windows);
+    let utf8 = "text/html; charset=utf-8";
+    let quoted = r#"text/plain; name="x;charset=windows-1252"; charset=UTF-8"#;
+    for (route, content_type, bytes, expected, uncertain) in [
+        ("/quoted", quoted, "£".as_bytes(), "£", false),
+        ("/mojibake", utf8, &windows, lossy.as_ref(), true),
+        ("/sjis", utf8, sjis.as_ref(), japanese, false),
+    ] {
+        expect_get(
+            &server,
+            route,
+            1,
+            ResponseTemplate::new(200).set_body_raw(bytes.to_vec(), content_type),
         )
-        .mount(&server)
         .await;
-
-    let (_, _, body) = download_default(&server.uri(), "/mojibake").await.unwrap();
-
-    assert!(body.uncertain, "undecodable body must set decode_uncertain");
-    assert!(
-        !body.text.is_empty(),
-        "a best-effort body must still be returned"
-    );
-}
-
-#[tokio::test]
-async fn shift_jis_body_labeled_utf8_is_recovered_without_flagging_decode_uncertain() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(
-        "<html><body><p>これはシフトジスでエンコードされた日本語の本文です。誤ったラベルが付いていても検知で復元されます。十分な長さの文章を用意します。</p></body></html>",
-    );
-    Mock::given(method("GET"))
-        .and(path("/sjis"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/html; charset=utf-8")
-                .set_body_bytes(sjis.to_vec()),
-        )
-        .mount(&server)
-        .await;
-
-    let (_, _, body) = download_default(&server.uri(), "/sjis").await.unwrap();
-
-    assert!(
-        !body.uncertain,
-        "recovered multi-byte body must not be flagged uncertain"
-    );
-    assert!(
-        body.text.contains("日本語の本文"),
-        "recovered text should be present, got: {}",
-        body.text
-    );
+        let (_, _, body) = download_default(&server, route).await.unwrap();
+        assert_eq!(body.uncertain, uncertain, "{route}");
+        assert_eq!(body.text, expected, "{route}");
+    }
 }
 
 #[tokio::test]
 async fn non_success_status_returns_a_status_error() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/404"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/500"))
-        .respond_with(ResponseTemplate::new(500))
-        .mount(&server)
-        .await;
-
-    assert_matches!(
-        download_default(&server.uri(), "/404").await,
-        Err(FetchError::Status(404))
-    );
-    assert_matches!(
-        download_default(&server.uri(), "/500").await,
-        Err(FetchError::Status(500))
-    );
+    let server = mock_server_or_skip!("fetch::download");
+    for (route, status) in [("/404", 404), ("/500", 500)] {
+        mount_get(&server, route, ResponseTemplate::new(status)).await;
+        assert_matches!(download_default(&server, route).await, Err(FetchError::Status(code)) if code == status);
+    }
 }
 
 #[tokio::test]
 async fn body_over_the_response_cap_is_rejected_as_too_large() {
     let oversized = "x".repeat(MAX_RESPONSE_BYTES + 1);
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/huge"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(oversized))
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("fetch::download");
+    mount_get(
+        &server,
+        "/huge",
+        ResponseTemplate::new(200).set_body_string(oversized),
+    )
+    .await;
 
-    let result = download_default(&server.uri(), "/huge").await;
+    let result = download_default(&server, "/huge").await;
     assert_matches!(result, Err(FetchError::TooLarge));
 }
 
 #[tokio::test]
 async fn binary_content_types_are_rejected_with_the_unsupported_content_type_message() {
     for content_type in ["application/zip", "image/png"] {
-        let Some(server) = try_spawn_mock_server("fetch::download").await else {
-            return;
-        };
-        Mock::given(method("GET"))
-            .and(path("/binary"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", content_type)
-                    .set_body_bytes(b"\x89PNG\r\n\x1a\n".to_vec()),
-            )
-            .mount(&server)
-            .await;
+        let server = mock_server_or_skip!("fetch::download");
+        mount_get(
+            &server,
+            "/binary",
+            ResponseTemplate::new(200)
+                .insert_header("content-type", content_type)
+                .set_body_bytes(b"\x89PNG\r\n\x1a\n".to_vec()),
+        )
+        .await;
 
-        let err = download_default(&server.uri(), "/binary")
-            .await
-            .unwrap_err();
+        let err = download_default(&server, "/binary").await.unwrap_err();
         assert_eq!(
             err.to_string(),
             format!("unsupported content type: {content_type} (expected text, HTML or PDF)")
@@ -209,78 +137,64 @@ async fn binary_content_types_are_rejected_with_the_unsupported_content_type_mes
 }
 
 #[tokio::test]
-async fn redirect_to_a_literal_private_ip_is_blocked() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1/secret"),
-        )
-        .mount(&server)
-        .await;
+async fn redirect_policy_blocks_private_hosts_before_page_or_image_download() {
+    use ssrf::EgressMode::{Direct, Proxied};
 
-    let result = download_default(&server.uri(), "/redir").await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "redirect to 127.0.0.1 should be blocked, got: {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn redirect_to_a_domain_resolving_to_a_private_ip_is_blocked() {
-    let private_resolver = ssrf::StaticDnsResolver::single("10.0.0.1");
-
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://evil.com/internal"),
-        )
-        .mount(&server)
-        .await;
-
-    let result = fetcher(private_resolver, ssrf::EgressMode::Direct)
-        .follow_redirects(
-            validated(&format!("{}/redir", server.uri())),
-            FETCH_MAX_REDIRECTS,
-            false,
-        )
-        .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "redirect to domain resolving to private IP should be blocked, got: {result:?}"
-    );
+    let local = "http://127.0.0.1/secret";
+    let proxy = Proxied("http://proxy.example:8080".into());
+    for (location, ip, mode) in [
+        (local, "8.8.8.8", Direct),
+        ("http://127.0.0.1/secret.png", "8.8.8.8", Direct),
+        ("http://evil.com/internal", "10.0.0.1", Direct),
+        (local, "8.8.8.8", proxy),
+    ] {
+        let server = mock_server_or_skip!("fetch::download");
+        let redirect = ResponseTemplate::new(302).insert_header("location", location);
+        expect_get(&server, "/redir", 2, redirect).await;
+        for image in [false, true] {
+            let result = async {
+                let dns = ssrf::StaticDnsResolver::single(ip);
+                let response =
+                    follow(&server, "/redir", dns, mode.clone(), FETCH_MAX_REDIRECTS).await?;
+                if image {
+                    response.image(false).await.map(|_| ())
+                } else {
+                    response.page().await.map(|_| ())
+                }
+            }
+            .await;
+            assert_matches!(
+                result,
+                Err(FetchError::InternalHost),
+                "{location}: {result:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(ResponseTemplate::new(302).insert_header(
+    let server = mock_server_or_skip!("fetch::download");
+    mount_get(
+        &server,
+        "/redir",
+        ResponseTemplate::new(302).insert_header(
             "location",
             "https://EXAMPLE.com:443/base/../next?q=one#section",
-        ))
-        .mount(&server)
-        .await;
+        ),
+    )
+    .await;
 
     let max_redirects = 0;
-    let result = fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(
-            validated(&format!("{}/redir", server.uri())),
-            max_redirects,
-            false,
-        )
-        .await;
+    let result = follow(
+        &server,
+        "/redir",
+        public_resolver(),
+        ssrf::EgressMode::Direct,
+        max_redirects,
+    )
+    .await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
     assert!(logs_contain("redirect_chain_length"));
@@ -288,48 +202,36 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     assert!(logs_contain("final_url"));
     assert!(logs_contain("https://example.com/next?q=one#section"));
 
-    let empty_dns = fetcher(
+    let empty_dns = follow(
+        &server,
+        "/redir",
         ssrf::StaticDnsResolver(Vec::new()),
         ssrf::EgressMode::Direct,
-    )
-    .follow_redirects(
-        validated(&format!("{}/redir", server.uri())),
         max_redirects,
-        false,
     )
     .await;
     assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))
         if detail == "DNS lookup for example.com returned no addresses");
 
     server.reset().await;
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(ResponseTemplate::new(302))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let missing_location = fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(
-            validated(&format!("{}/redir", server.uri())),
-            max_redirects,
-            false,
-        )
-        .await;
+    expect_get(&server, "/redir", 1, ResponseTemplate::new(302)).await;
+    let missing_location = follow(
+        &server,
+        "/redir",
+        public_resolver(),
+        ssrf::EgressMode::Direct,
+        max_redirects,
+    )
+    .await;
     assert_matches!(missing_location, Err(FetchError::RedirectMissingLocation));
 }
 
 #[tokio::test]
 async fn redirect_without_a_location_header_returns_an_error() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/bad-redir"))
-        .respond_with(ResponseTemplate::new(302))
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("fetch::download");
+    mount_get(&server, "/bad-redir", ResponseTemplate::new(302)).await;
 
-    let result = download_default(&server.uri(), "/bad-redir").await;
+    let result = download_default(&server, "/bad-redir").await;
     assert_matches!(
         result,
         Err(FetchError::RedirectMissingLocation),
@@ -339,9 +241,7 @@ async fn redirect_without_a_location_header_returns_an_error() {
 
 #[tokio::test]
 async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("fetch::download");
     let html = "<html><body><p>hello</p></body></html>";
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(html.as_bytes()).unwrap();
@@ -351,101 +251,41 @@ async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
         ("/gz", "gzip", gzip.finish().unwrap()),
         ("/df", "deflate", deflate.finish().unwrap()),
     ] {
-        Mock::given(method("GET"))
-            .and(path(route))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/html; charset=utf-8")
-                    .insert_header("content-encoding", coding)
-                    .set_body_bytes(bytes),
-            )
-            .mount(&server)
-            .await;
-        let (_, _, body) = download_default(&server.uri(), route).await.unwrap();
+        mount_get(
+            &server,
+            route,
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html; charset=utf-8")
+                .insert_header("content-encoding", coding)
+                .set_body_bytes(bytes),
+        )
+        .await;
+        let (_, _, body) = download_default(&server, route).await.unwrap();
         assert_eq!(body.text, html, "{coding}");
     }
 }
 
-#[tokio::test]
-async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_ip_url() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1/secret"),
-        )
-        .mount(&server)
-        .await;
-
-    let result = fetcher(
-        public_resolver(),
-        ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
-    )
-    .follow_redirects(
-        validated(&format!("{}/redir", server.uri())),
-        FETCH_MAX_REDIRECTS,
-        false,
-    )
-    .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "proxied mode must block a redirect hop to a literal private IP, got: {result:?}"
-    );
-}
-
-async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage, FetchError> {
-    fetcher(public_resolver(), ssrf::EgressMode::Direct)
-        .follow_redirects(
-            validated(&format!("{uri}{path}")),
-            FETCH_MAX_REDIRECTS,
-            false,
-        )
-        .await?
-        .image(false)
-        .await
+async fn download_image_default(
+    server: &MockServer,
+    path: &str,
+) -> Result<DownloadedImage, FetchError> {
+    get(server, path).await?.image(false).await
 }
 
 #[tokio::test]
 async fn image_body_over_the_response_cap_is_rejected_as_too_large() {
     let mut oversized = b"\x89PNG\r\n\x1a\n".to_vec();
     oversized.resize(MAX_RESPONSE_BYTES + 1, 0);
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/huge.png"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "image/png")
-                .set_body_bytes(oversized),
-        )
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("fetch::download");
+    mount_get(
+        &server,
+        "/huge.png",
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "image/png")
+            .set_body_bytes(oversized),
+    )
+    .await;
 
-    let result = download_image_default(&server.uri(), "/huge.png").await;
+    let result = download_image_default(&server, "/huge.png").await;
     assert_matches!(result, Err(FetchError::TooLarge));
-}
-
-#[tokio::test]
-async fn image_redirect_to_a_literal_private_ip_is_blocked() {
-    let Some(server) = try_spawn_mock_server("fetch::download").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1/secret.png"),
-        )
-        .mount(&server)
-        .await;
-
-    let result = download_image_default(&server.uri(), "/redir").await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "redirect to 127.0.0.1 should be blocked, got: {result:?}"
-    );
 }

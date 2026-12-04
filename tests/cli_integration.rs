@@ -151,203 +151,87 @@ fn missing_search_keys_are_a_usage_error() {
 }
 
 #[test]
-fn fetch_invalid_url_exits_65() {
-    let output = scout()
-        .args(["fetch", "not-a-valid-url"])
-        .output()
-        .expect("scout fetch failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(65),
-        "invalid URL should be exit 65 (EX_DATAERR)"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("error:"),
-        "stderr should contain error: prefix, got:\n{stderr}"
-    );
+fn invalid_fetch_url_and_repository_name_report_data_errors() {
+    for args in [["fetch", "not-a-valid-url"], ["repo-tree", "no-slash-here"]] {
+        let output = scout().args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(65), "{args:?}: {stderr}");
+        assert!(stderr.contains("error:"), "{stderr}");
+    }
 }
 
-#[test]
-fn repo_tree_bad_format_exits_65() {
-    let output = scout()
-        .args(["repo-tree", "no-slash-here"])
-        .output()
-        .expect("scout repo-tree failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(65),
-        "malformed owner/repo should be exit 65 (EX_DATAERR)"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("error:"),
-        "stderr should contain error: prefix, got:\n{stderr}"
-    );
-}
-
-#[test]
-fn json_malformed_repository_emits_exactly_one_data_error_envelope() {
-    let output = scout()
-        .args(["--json", "repo-tree", "no-slash-here"])
-        .output()
-        .expect("scout --json repo-tree failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(65),
-        "malformed owner/repo should still exit 65 (EX_DATAERR) in --json mode"
-    );
+fn assert_cli_error(output: &Output, exit: i32, code: &str, message: &str, hint: &str) {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.lines().filter(|line| line.starts_with('{')).count(),
         1,
         "{stderr}"
     );
-    let value = parse_envelope(&output, "malformed owner/repo");
     assert_eq!(
-        value["error"]["code"], "DATA_ERROR",
-        "code should be DATA_ERROR, got: {value}"
-    );
-    assert_eq!(
-        value["error"]["retryable"], false,
-        "retryable should be false for DATA_ERROR, got: {value}"
-    );
-    assert!(
-        value["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("Invalid repository format")),
-        "message should describe the input failure, got: {value}"
-    );
-    assert!(
-        value["error"]["next_step"]
-            .as_str()
-            .is_some_and(|s| s.contains("owner/repo")),
-        "next_step should hint at owner/repo format, got: {value}"
-    );
-    assert!(
-        value["error"].get("candidates").is_none(),
-        "candidates should be omitted when empty, got: {value}"
+        parse_envelope(output, message),
+        serde_json::json!({"error": {
+            "code": code, "message": message, "next_step": hint, "retryable": false,
+        }})
     );
 }
 
 #[test]
-fn json_missing_api_key_emits_usage_error_with_next_step() {
-    let output = scout()
-        .args(["--json", "search", "test query"])
-        .env_remove("BRAVE_SEARCH_API_KEY")
-        .env_remove("PARALLEL_API_KEY")
-        .env("SCOUT_NO_KEYCHAIN", "1")
-        .output()
-        .expect("scout --json search failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(64),
-        "missing API key → exit 64 (EX_USAGE)"
-    );
-    let value = parse_envelope(&output, "missing API key");
-    assert_eq!(
-        value["error"]["code"], "USAGE_ERROR",
-        "missing API key is a usage problem, got: {value}"
-    );
-    assert!(
-        value["error"]["next_step"]
-            .as_str()
-            .is_some_and(|s| s.contains("BRAVE_SEARCH_API_KEY") || s.contains("PARALLEL_API_KEY")),
-        "next_step should point user to a usable search credential, got: {value}"
-    );
-}
-
-fn assert_reject_envelope(output: &Output, form_name: &str) -> serde_json::Value {
-    assert_eq!(
-        output.status.code(),
-        Some(65),
-        "{form_name} literal loopback fetch should exit 65 (EX_DATAERR), got:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value = parse_envelope(output, form_name);
-    assert_eq!(
-        value["error"]["code"], "DATA_ERROR",
-        "{form_name} literal loopback should classify as DATA_ERROR, got: {value}"
-    );
-    assert!(
-        value["error"]["next_step"]
-            .as_str()
-            .is_some_and(|s| s.contains("private IPs are blocked")),
-        "{form_name} next_step should state private IPs are blocked, got: {value}"
-    );
-    value
-}
-
-#[test]
-fn localhost_hostname_fetch_exits_65_data_error() {
-    let mut cmd = scout();
-    cmd.env_clear();
-    common::forward_coverage_profile(&mut cmd);
-    let output = cmd
-        .args(["--json", "fetch", "http://localhost/"])
-        .output()
-        .expect("scout --json fetch failed to run");
-    assert_reject_envelope(&output, "localhost hostname");
-}
-
-const PROXY_ON_A_CLOSED_PORT_SO_A_MISSED_REJECTION_FAILS_FAST: &str = "http://127.0.0.1:1";
-
-struct LaunchForm {
-    name: &'static str,
-    args: Vec<&'static str>,
-    env: Vec<(&'static str, &'static str)>,
-}
-
-#[test]
-fn direct_proxied_and_js_launch_forms_return_same_error_code_and_next_step_for_the_same_url() {
-    let mut forms = vec![
-        LaunchForm {
-            name: "Direct",
-            args: vec![],
-            env: vec![],
-        },
-        LaunchForm {
-            name: "Proxied",
-            args: vec![],
-            env: vec![(
-                "HTTP_PROXY",
-                PROXY_ON_A_CLOSED_PORT_SO_A_MISSED_REJECTION_FAILS_FAST,
-            )],
-        },
-    ];
-    if cfg!(feature = "js-rendering") {
-        forms.push(LaunchForm {
-            name: "--js",
-            args: vec!["--js"],
-            env: vec![],
-        });
+fn malformed_repository_and_missing_credentials_have_distinct_json_errors() {
+    for (args, exit, code, message, hint) in [
+        (
+            ["repo-tree", "no-slash-here"],
+            65,
+            "DATA_ERROR",
+            "Invalid repository format: expected 'owner/repo', got 'no-slash-here'",
+            "Use 'owner/repo' format, e.g., 'facebook/react'",
+        ),
+        (
+            ["search", "test query"],
+            64,
+            "USAGE_ERROR",
+            "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
+            "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
+        ),
+    ] {
+        let output = common::scout_with_clean_env()
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_cli_error(&output, exit, code, message, hint);
     }
+}
 
-    let mut envelopes: Vec<(&str, serde_json::Value)> = Vec::new();
-    for form in &forms {
+#[test]
+fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
+    let literal = "http://127.0.0.1/";
+    for (url, proxy, flags) in [
+        ("http://localhost/", None, &[] as &[&str]),
+        (literal, None, &[]),
+        (literal, Some("http://127.0.0.1:1"), &[]),
+        #[cfg(feature = "js-rendering")]
+        (literal, None, &["--js"]),
+    ] {
         let mut cmd = scout();
         cmd.env_clear();
         common::forward_coverage_profile(&mut cmd);
-        for (key, val) in &form.env {
-            cmd.env(key, val);
+        if let Some(proxy) = proxy {
+            cmd.env("HTTP_PROXY", proxy);
         }
-        cmd.arg("--json").arg("fetch");
-        for arg in &form.args {
-            cmd.arg(arg);
-        }
-        cmd.arg("http://127.0.0.1/");
         let output = cmd
+            .args(["--json", "fetch"])
+            .args(flags)
+            .arg(url)
             .output()
-            .unwrap_or_else(|e| panic!("scout --json fetch ({}) failed to run: {e}", form.name));
-        let envelope = assert_reject_envelope(&output, form.name);
-        envelopes.push((form.name, envelope));
-    }
-
-    let (baseline_name, baseline) = &envelopes[0];
-    for (name, envelope) in &envelopes[1..] {
-        assert_eq!(
-            envelope["error"]["next_step"], baseline["error"]["next_step"],
-            "{name} should return the same next_step as {baseline_name}, got: {envelope}"
+            .unwrap();
+        assert_cli_error(
+            &output,
+            65,
+            "DATA_ERROR",
+            "blocked: internal/private host not allowed",
+            "URL must point to an external host (private IPs are blocked)",
         );
     }
 }
@@ -409,62 +293,46 @@ fn fetch_without_brave_key_logs_nothing_about_brave() {
 }
 
 #[tokio::test]
-async fn stalled_stdin_does_not_hold_the_process_after_its_deadline() {
+async fn stalled_stdin_counts_against_the_command_deadline() {
     use std::process::Stdio;
     use std::time::Duration;
 
     use tokio::process::Command;
     use tokio::time::timeout;
 
-    let mut child = Command::from(common::scout_with_clean_env())
-        .env("SCOUT_GITHUB_TIMEOUT_SECS", "1")
-        .args(["--json", "repo-read", "-", "file"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
-    let output = timeout(Duration::from_secs(6), child.wait_with_output())
-        .await
-        .expect("the CLI should exit without EOF")
-        .unwrap();
-    assert_eq!(output.status.code(), Some(124));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        parse_envelope(&output, "stalled stdin")["error"]["code"],
-        "TIMEOUT"
-    );
-}
-
-#[tokio::test]
-async fn stalled_stdin_counts_against_the_research_budget() {
-    use std::process::Stdio;
-    use std::time::Duration;
-
-    use tokio::process::Command;
-    use tokio::time::timeout;
-
-    let mut child = Command::from(common::scout_with_clean_env())
-        .env("SCOUT_RESEARCH_TIMEOUT_SECS", "1")
-        .args(["--json", "research", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
-    let output = timeout(Duration::from_secs(6), child.wait_with_output())
-        .await
-        .expect("the CLI should exit without EOF")
-        .unwrap();
-    assert_eq!(output.status.code(), Some(124));
-    assert!(output.stdout.is_empty());
-    let envelope = parse_envelope(&output, "stalled research stdin");
-    assert_eq!(envelope["error"]["code"], "TIMEOUT");
-    assert_eq!(envelope["error"]["message"], "research timed out after 1s");
+    for (budget, args, message) in [
+        (
+            "SCOUT_GITHUB_TIMEOUT_SECS",
+            &["repo-read", "-", "file"][..],
+            "repo-read timed out after 1s",
+        ),
+        (
+            "SCOUT_RESEARCH_TIMEOUT_SECS",
+            &["research", "-"],
+            "research timed out after 1s",
+        ),
+    ] {
+        let mut child = Command::from(common::scout_with_clean_env())
+            .env(budget, "1")
+            .arg("--json")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let _held_stdin_writer_keeps_the_pipe_open = child.stdin.take().unwrap();
+        let output = timeout(Duration::from_secs(6), child.wait_with_output())
+            .await
+            .expect("the CLI should exit without EOF")
+            .unwrap();
+        assert_eq!(output.status.code(), Some(124));
+        assert!(output.stdout.is_empty());
+        let envelope = parse_envelope(&output, budget);
+        assert_eq!(envelope["error"]["code"], "TIMEOUT");
+        assert_eq!(envelope["error"]["message"], message);
+    }
 }
 
 #[test]

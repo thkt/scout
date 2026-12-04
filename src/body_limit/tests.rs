@@ -1,9 +1,7 @@
 use super::*;
-use crate::test_support::no_redirect_client;
-use crate::test_support::test_client;
 use crate::test_support::{
-    join_server_thread, spawn_close_delimited_body_server, spawn_declared_length_no_body_server,
-    try_spawn_mock_server,
+    join_server_thread, mock_server_or_skip, no_redirect_client, spawn_close_delimited_body_server,
+    spawn_declared_length_no_body_server, test_client,
 };
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
@@ -44,9 +42,7 @@ async fn declared_and_streamed_sizes_enforce_the_same_cap() {
 #[tokio::test]
 async fn body_of_exactly_cap_bytes_returns_in_full() {
     const CAP: usize = 16;
-    let Some(server) = try_spawn_mock_server("body_limit::exact_cap").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("body_limit::exact_cap");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; CAP]))
         .mount(&server)
@@ -90,9 +86,7 @@ async fn diagnostic_snippet_of_a_close_delimited_body_stops_at_the_limit() {
 
 #[tokio::test]
 async fn diagnostic_snippet_returns_exact_prefix_at_each_limit() {
-    let Some(server) = try_spawn_mock_server("body_limit::snippet_short").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("body_limit::snippet_short");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(400).set_body_string("nope"))
         .mount(&server)
@@ -111,9 +105,7 @@ async fn diagnostic_snippet_returns_exact_prefix_at_each_limit() {
 #[tokio::test]
 async fn bytes_already_read_count_toward_the_download_limit() {
     const CAP: usize = 16;
-    let Some(server) = try_spawn_mock_server("body_limit::rest_after_head").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("body_limit::rest_after_head");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; CAP - 4]))
         .mount(&server)

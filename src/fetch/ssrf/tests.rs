@@ -81,50 +81,21 @@ fn addresses_just_outside_the_cgn_range_are_allowed() {
 }
 
 #[tokio::test]
-async fn proxied_mode_validates_a_public_domain_url_without_consulting_the_dns_resolver() {
+async fn proxied_validation_skips_dns_but_rejects_local_destinations() {
     let resolver = FailingDnsResolver("lookup failed".into());
-    let result = ssrf_check(
-        "https://example.com/page",
-        &resolver,
-        &EgressMode::Proxied("http://proxy.example:8080".to_owned()),
-    )
-    .await;
-    assert!(
-        result.is_ok(),
-        "proxied mode must skip the DNS pre-check and validate the public domain, got: {result:?}"
+    let mode = EgressMode::Proxied("http://proxy.example:8080".to_owned());
+    let public = "https://example.com/page";
+    assert_eq!(
+        ssrf_check(public, &resolver, &mode).await.unwrap().as_str(),
+        public
     );
-}
-
-#[tokio::test]
-async fn proxied_mode_rejects_a_literal_private_ip_url_with_internalhost() {
-    let resolver = FailingDnsResolver("lookup failed".into());
-    let result = ssrf_check(
-        "http://127.0.0.1/secret",
-        &resolver,
-        &EgressMode::Proxied("http://proxy.example:8080".to_owned()),
-    )
-    .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "proxied mode must still reject a literal private IP, got: {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn proxied_mode_rejects_a_localhost_domain_url_with_internalhost() {
-    let resolver = FailingDnsResolver("lookup failed".into());
-    let result = ssrf_check(
-        "http://localhost/secret",
-        &resolver,
-        &EgressMode::Proxied("http://proxy.example:8080".to_owned()),
-    )
-    .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "proxied mode must still reject a localhost domain, got: {result:?}"
-    );
+    for url in ["http://127.0.0.1/secret", "http://localhost/secret"] {
+        assert_matches!(
+            ssrf_check(url, &resolver, &mode).await,
+            Err(FetchError::InternalHost),
+            "{url}"
+        );
+    }
 }
 
 #[test]

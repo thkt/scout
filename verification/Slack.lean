@@ -162,6 +162,17 @@ theorem budget_and_first_stop (fuel page : Nat) (observe : Nat → Option Stop) 
     have next := ih (page + 1)
     cases h : observe page <;> simp_all [readPages, List.range']
 
+theorem exhausted_iff (fuel page : Nat) (observe : Nat → Option Stop) :
+    (readPages fuel page observe).2 = none ↔
+      ∀ i ∈ List.range' page fuel, observe i = none := by
+  rw [(budget_and_first_stop fuel page observe).2]
+  simp
+
+-- Reaching the page count alone cannot identify truncation.
+example : readPages 50 0 (fun i => if i = 49 then some .missingCursor else none) =
+    (50, some .missingCursor) := rfl
+example : readPages 50 0 (fun _ => none) = (50, none) := rfl
+
 end Scout.Slack.Pagination
 
 namespace Scout.Slack.Envelope

@@ -36,68 +36,60 @@ fn output(code: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
 
 #[tokio::test]
 async fn environment_priority_and_keychain_opt_out_skip_the_command() {
-    let both = [(GITHUB, "preferred-token"), (GH, "fallback-token")];
-    for (provider, env, mac, expected, reads) in [
-        (
-            Brave,
-            &[(KEY, "from-env")][..],
-            true,
-            Some("from-env"),
-            &[KEY][..],
-        ),
-        (
-            Slack,
-            &[(TOKEN, " xoxp-user ")],
-            false,
-            Some("xoxp-user"),
-            &[TOKEN],
-        ),
-        (
-            GitHub,
-            &[(GITHUB, "test-token-from-env")],
-            true,
-            Some("test-token-from-env"),
-            &[GITHUB],
-        ),
-        (
-            Parallel,
-            &[(PARALLEL_KEY, "parallel-env")],
-            true,
-            Some("parallel-env"),
-            &[PARALLEL_KEY],
-        ),
-        (
-            Parallel,
-            &[(DISABLE, "1")],
-            true,
-            None,
-            &[PARALLEL_KEY, DISABLE],
-        ),
-        (GitHub, &both, true, Some("preferred-token"), &[GITHUB]),
-        (
-            GitHub,
-            &[(GITHUB, "   "), (GH, "real-token")],
-            true,
-            Some("real-token"),
-            &[GITHUB, GH],
-        ),
-        (Brave, &[(DISABLE, "1")], true, None, &[KEY, DISABLE]),
-        (Slack, &[(DISABLE, " 1 ")], true, None, &[TOKEN, DISABLE]),
-        (Brave, &[], false, None, &[KEY]),
+    let check =
+        async |provider, env: &[(&str, &str)], mac, expected: Option<&str>, reads: &[&str]| {
+            let observed = RefCell::default();
+            let answer = resolve(
+                provider,
+                env_from(env, &observed),
+                mac,
+                |_| -> Ready<io::Result<Output>> {
+                    panic!("unexpected credential command for {provider:?}")
+                },
+            )
+            .await;
+            assert_eq!(observed.into_inner(), reads);
+            assert_eq!(answer.unwrap().as_ref().map(Redacted::expose), expected);
+        };
+    for (provider, key, raw) in [
+        (Brave, KEY, "from-env"),
+        (Slack, TOKEN, " xoxp-user "),
+        (Parallel, PARALLEL_KEY, "parallel-env"),
+        (GitHub, GITHUB, "test-token-from-env"),
     ] {
-        let observed = RefCell::default();
-        let answer = resolve(
-            provider,
-            env_from(env, &observed),
-            mac,
-            |_| -> Ready<io::Result<Output>> {
-                panic!("unexpected credential command for {provider:?}")
-            },
-        )
-        .await;
-        assert_eq!(observed.into_inner(), reads);
-        assert_eq!(answer.unwrap().as_ref().map(Redacted::expose), expected);
+        for mac in [false, true] {
+            check(provider, &[(key, raw)], mac, Some(raw.trim()), &[key]).await;
+        }
+        if provider != GitHub {
+            for disabled in ["1", " 1 "] {
+                check(
+                    provider,
+                    &[(DISABLE, disabled)],
+                    true,
+                    None,
+                    &[key, DISABLE],
+                )
+                .await;
+            }
+            check(provider, &[], false, None, &[key]).await;
+        }
     }
+    check(
+        GitHub,
+        &[(GITHUB, "preferred-token"), (GH, "fallback-token")],
+        true,
+        Some("preferred-token"),
+        &[GITHUB],
+    )
+    .await;
+    check(
+        GitHub,
+        &[(GITHUB, "   "), (GH, "real-token")],
+        true,
+        Some("real-token"),
+        &[GITHUB, GH],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -136,20 +128,13 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
             |cmd| {
                 assert_eq!(*observed.borrow(), reads);
                 called.set(true);
-                let (program, args): (_, &[&str]) = match provider {
-                    Parallel => (
+                let (program, args): (_, &[&str]) = if provider == GitHub {
+                    ("gh", &["auth", "token"])
+                } else {
+                    (
                         "/usr/bin/security",
-                        &["find-generic-password", "-s", PARALLEL_KEY, "-w"],
-                    ),
-                    Brave => (
-                        "/usr/bin/security",
-                        &["find-generic-password", "-s", KEY, "-w"],
-                    ),
-                    Slack => (
-                        "/usr/bin/security",
-                        &["find-generic-password", "-s", TOKEN, "-w"],
-                    ),
-                    GitHub => ("gh", &["auth", "token"]),
+                        &["find-generic-password", "-s", reads[0], "-w"],
+                    )
                 };
                 assert_eq!(cmd.as_std().get_program(), program);
                 assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), args);

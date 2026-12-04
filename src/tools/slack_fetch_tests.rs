@@ -1,10 +1,11 @@
+use super::test_helpers::scout_with_slack;
+use crate::test_support::{json_ok, mock_server_or_skip, mount_get, mount_users_info_resolving};
 use std::ops::Range;
 use std::time::Duration;
 
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
 use crate::test_support::http_fixture::HttpFixture;
-use crate::test_support::{mount_get, mount_users_info_resolving, try_spawn_mock_server};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
@@ -63,8 +64,7 @@ async fn mount_channel_info(server: &MockServer) {
     mount_get(
         server,
         "/conversations.info",
-        ResponseTemplate::new(200)
-            .set_body_json(json!({"ok": true, "channel": {"id": "C1", "name": "general"}})),
+        json_ok(json!({"ok": true, "channel": {"id": "C1", "name": "general"}})),
     )
     .await;
 }
@@ -75,15 +75,8 @@ async fn fetch_with_response(
     endpoint: &str,
     body: Value,
 ) -> CommandOutput {
-    mount_get(
-        server,
-        endpoint,
-        ResponseTemplate::new(200).set_body_json(body),
-    )
-    .await;
-    ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri())
-        .build()
+    mount_get(server, endpoint, json_ok(body)).await;
+    scout_with_slack(server.uri())
         .fetch(FetchParams::for_test(url))
         .await
         .expect("the permalink resolves through the Slack API")
@@ -119,9 +112,7 @@ async fn fetch_capped_thread(server: &MockServer, messages: Value) -> CommandOut
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn thread_reaching_the_page_cap_is_flagged_truncated_with_a_note_before_the_body() {
-    let Some(server) = try_spawn_mock_server("tools::slack_thread_cap").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_thread_cap");
     let output = fetch_capped_thread(
         &server,
         json!([{"user": "U1", "text": "parent body", "ts": TS}]),
@@ -155,9 +146,7 @@ async fn request_count(server: &MockServer, path: &str) -> usize {
 #[tokio::test]
 async fn mentions_beyond_fifty_users_are_flagged_capped_and_exactly_fifty_are_not() {
     for (count, reasons) in [(100, [USERS].as_slice()), (60, &[USERS]), (50, &[])] {
-        let Some(server) = try_spawn_mock_server("tools::slack_users_cap").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("tools::slack_users_cap");
         mount_users_info_resolving(&server).await;
         let output = fetch_history(&server, json!({"text": mentions(0..count), "ts": TS})).await;
         assert_degradation(&output, reasons);
@@ -168,9 +157,7 @@ async fn mentions_beyond_fifty_users_are_flagged_capped_and_exactly_fifty_are_no
 #[tokio::test]
 async fn failed_user_lookup_keeps_the_raw_author_id_and_flags_lookup_failure() {
     for success in [false, true] {
-        let Some(server) = try_spawn_mock_server("tools::slack_users_info").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("tools::slack_users_info");
         if success {
             mount_users_info_resolving(&server).await;
         } else {
@@ -193,18 +180,14 @@ async fn failed_user_lookup_keeps_the_raw_author_id_and_flags_lookup_failure() {
 
 #[tokio::test]
 async fn slack_message_over_the_output_cap_is_flagged_truncated() {
-    let Some(server) = try_spawn_mock_server("tools::slack_output_trunc").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_output_trunc");
     let output = fetch_history(&server, json!({"text": "x".repeat(150_000), "ts": TS})).await;
     assert_degradation(&output, &[OUTPUT]);
 }
 
 #[tokio::test]
 async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fence() {
-    let Some(server) = try_spawn_mock_server("tools::slack_combo_cap").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_combo_cap");
     let huge = format!("```rust\n{}\n```", "let x = 1;\n".repeat(15_000));
     mount_channel_info(&server).await;
     let output =
@@ -228,9 +211,7 @@ async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fen
 
 #[tokio::test]
 async fn fetch_slack_without_caps_stays_undegraded() {
-    let Some(server) = try_spawn_mock_server("tools::slack_no_cap").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_no_cap");
     let output = fetch_history(
         &server,
         json!({"text": "a short healthy message", "ts": TS}),
@@ -241,9 +222,7 @@ async fn fetch_slack_without_caps_stays_undegraded() {
 
 #[tokio::test]
 async fn thread_and_user_cap_notes_sit_between_frontmatter_and_the_first_reply() {
-    let Some(server) = try_spawn_mock_server("tools::slack_thread_users_cap").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_thread_users_cap");
     mount_channel_info(&server).await;
     let output = fetch_capped_thread(
         &server,
@@ -263,9 +242,7 @@ async fn thread_and_user_cap_notes_sit_between_frontmatter_and_the_first_reply()
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn fetch_slack_timeout_message_states_the_timeout_once() {
-    let Some(server) = try_spawn_mock_server("tools::slack_timeout").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_timeout");
     mount_get(
         &server,
         "/conversations.history",
@@ -277,10 +254,8 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     )
     .await;
 
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri())
-        .with_slack_timeout(Duration::from_secs(1))
-        .build();
+    let mut scout = scout_with_slack(server.uri());
+    scout.config.slack_timeout = Duration::from_secs(1);
 
     let err = scout
         .fetch(FetchParams::for_test(SINGLE_URL))
@@ -319,7 +294,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn slack_fetch_failure_warning_starts_after_client_initialization() {
-    let scout = ScoutBuilder::for_test().with_secrets(&[]).build();
+    let scout = ScoutBuilder::with_secrets(&[]).build();
     let err = scout
         .fetch(FetchParams::for_test(SINGLE_URL))
         .await
@@ -327,19 +302,15 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
     assert!(!logs_contain("slack fetch failed"));
 
-    let Some(server) = try_spawn_mock_server("tools::slack_failed_fetch").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::slack_failed_fetch");
     mount_channel_info(&server).await;
     mount_get(
         &server,
         "/conversations.history",
-        ResponseTemplate::new(200).set_body_json(json!({"ok": false, "error":"channel_not_found"})),
+        json_ok(json!({"ok": false, "error":"channel_not_found"})),
     )
     .await;
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri())
-        .build();
+    let scout = scout_with_slack(server.uri());
     let err = scout
         .fetch(FetchParams::for_test(SINGLE_URL))
         .await
@@ -351,7 +322,7 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
 
 #[tokio::test]
 async fn page_and_image_flags_on_a_slack_permalink_are_usage_errors() {
-    let scout = ScoutBuilder::for_test().build();
+    let scout = ScoutBuilder::default().build();
     for (js, raw, output, flag) in [
         (true, false, None, "--js"),
         (false, true, None, "--raw"),
@@ -404,9 +375,7 @@ async fn slack_reply_permalink_preserves_target_and_context() {
         ),
     ])
     .await;
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri)
-        .build();
+    let scout = scout_with_slack(server.uri.clone());
     let result = scout
         .run(Command::Fetch(FetchParams::for_test(
             "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",

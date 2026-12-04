@@ -13,7 +13,7 @@ use tracing_test::traced_test;
 
 use super::transport::{dial_and_tunnel, dial_first_reachable};
 use super::{dial_candidates, first_blocked_ip, handle_conn, spawn_ssrf_proxy};
-use crate::fetch::ssrf::{DnsResolver, StaticDnsResolver};
+use crate::fetch::ssrf::StaticDnsResolver;
 
 const GREETING: [u8; 3] = [0x05, 0x01, 0x00];
 
@@ -100,56 +100,43 @@ async fn request_reader_consumes_one_frame_and_preserves_partial_read_diagnostic
     }
 }
 
-async fn run_proxy(resolver: Arc<dyn DnsResolver>, client_bytes: Vec<u8>) -> Vec<u8> {
+async fn run_proxy(resolver: StaticDnsResolver, client_bytes: &[u8]) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let _ = handle_conn(stream, resolver.as_ref()).await;
+        let _ = handle_conn(stream, &resolver).await;
     });
 
     let mut client = TcpStream::connect(addr).await.unwrap();
-    client.write_all(&client_bytes).await.unwrap();
+    client.write_all(client_bytes).await.unwrap();
     let mut reply = Vec::new();
     client.read_to_end(&mut reply).await.unwrap();
     server.await.unwrap();
     reply
 }
 
-fn rep_code(reply: &[u8]) -> u8 {
-    assert!(reply.len() >= 4, "reply too short: {reply:?}");
-    reply[3]
+fn reply_for(code: u8) -> [u8; 12] {
+    [5, 0, 5, code, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0]
 }
 
 #[tokio::test]
 #[traced_test]
-async fn domain_resolving_to_the_metadata_address_is_refused_not_allowed_and_logged() {
-    let resolver = Arc::new(StaticDnsResolver::single("169.254.169.254"));
-    let mut bytes = GREETING.to_vec();
-    bytes.extend(connect_domain("evil.test", 443));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(
-        rep_code(&reply),
-        REP_NOT_ALLOWED,
-        "private resolution must reply NOT_ALLOWED"
-    );
-    assert!(
-        logs_contain("blocked connect to private IP"),
-        "block reason must be logged"
-    );
-}
-
-#[tokio::test]
-async fn ipv4_loopback_literal_is_refused_not_allowed() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let mut bytes = GREETING.to_vec();
-    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, ATYP_IPV4, 127, 0, 0, 1, 0, 80]);
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(rep_code(&reply), REP_NOT_ALLOWED);
+async fn domain_rejections_distinguish_blocked_and_empty_answers() {
+    let metadata = "169.254.169.254".parse().unwrap();
+    let public = "93.184.216.34".parse().unwrap();
+    for (domain, ips, code) in [
+        ("evil.test", vec![metadata], REP_NOT_ALLOWED),
+        ("evil.test", vec![public, metadata], REP_NOT_ALLOWED),
+        ("empty.test", vec![], REP_HOST_UNREACHABLE),
+    ] {
+        let frame = [GREETING.as_slice(), &connect_domain(domain, 443)].concat();
+        let reply = run_proxy(StaticDnsResolver(ips), &frame).await;
+        assert_eq!(reply, reply_for(code));
+        if code == REP_NOT_ALLOWED {
+            assert!(logs_contain("blocked connect to private IP"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -165,103 +152,44 @@ async fn domain_resolving_to_a_public_ip_passes_validation_without_a_block_log()
 }
 
 #[tokio::test]
-async fn resolution_mixing_public_and_private_ips_is_refused_not_allowed() {
-    let resolver = Arc::new(StaticDnsResolver(vec![
-        "93.184.216.34".parse().unwrap(),
-        "169.254.169.254".parse().unwrap(),
-    ]));
-    let mut bytes = GREETING.to_vec();
-    bytes.extend(connect_domain("evil.test", 443));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(
-        rep_code(&reply),
-        REP_NOT_ALLOWED,
-        "one private IP must reject the set"
-    );
-}
-
-#[tokio::test]
-async fn bind_command_is_refused_command_not_supported() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let mut bytes = GREETING.to_vec();
-    bytes.extend_from_slice(&request_header_without_address(0x05, CMD_BIND, ATYP_IPV4));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(rep_code(&reply), REP_COMMAND_NOT_SUPPORTED);
-}
-
-#[tokio::test]
-async fn non_socks5_greeting_closes_without_a_reply() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let socks4_greeting_head_without_methods = vec![0x04, 0x01];
-
-    let reply = run_proxy(resolver, socks4_greeting_head_without_methods).await;
-
+async fn rejected_requests_return_only_the_reply_for_the_last_completed_phase() {
+    let header = request_header_without_address;
+    let ipv4 = [
+        header(5, CMD_CONNECT, ATYP_IPV4).as_slice(),
+        &[127, 0, 0, 1, 0, 80],
+    ]
+    .concat();
+    let ipv6 = [
+        header(5, CMD_CONNECT, ATYP_IPV6).as_slice(),
+        &Ipv6Addr::LOCALHOST.octets(),
+        &80u16.to_be_bytes(),
+    ]
+    .concat();
+    for (request, reply) in [
+        (ipv4, reply_for(REP_NOT_ALLOWED).to_vec()),
+        (ipv6, reply_for(REP_NOT_ALLOWED).to_vec()),
+        (
+            header(5, CMD_BIND, ATYP_IPV4).to_vec(),
+            reply_for(REP_COMMAND_NOT_SUPPORTED).to_vec(),
+        ),
+        (
+            header(5, CMD_CONNECT, ATYP_UNKNOWN).to_vec(),
+            reply_for(REP_ADDRESS_TYPE_NOT_SUPPORTED).to_vec(),
+        ),
+        (header(4, CMD_CONNECT, ATYP_IPV4).to_vec(), vec![5, 0]),
+    ] {
+        let frame = [GREETING.as_slice(), &request].concat();
+        assert_eq!(
+            run_proxy(StaticDnsResolver::public(), &frame).await,
+            reply,
+            "{request:?}"
+        );
+    }
     assert!(
-        reply.is_empty(),
-        "no reply expected for non-SOCKS5 greeting"
+        run_proxy(StaticDnsResolver::public(), &[4, 1])
+            .await
+            .is_empty()
     );
-}
-
-#[tokio::test]
-async fn request_with_a_wrong_version_closes_after_the_method_reply() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let mut bytes = GREETING.to_vec();
-    bytes.extend_from_slice(&request_header_without_address(
-        0x04,
-        CMD_CONNECT,
-        ATYP_IPV4,
-    ));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(
-        reply,
-        vec![0x05, 0x00],
-        "only the greeting method reply, no request reply"
-    );
-}
-
-#[tokio::test]
-async fn ipv6_loopback_literal_is_refused_not_allowed() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let mut bytes = GREETING.to_vec();
-    bytes.extend_from_slice(&[0x05, CMD_CONNECT, 0x00, ATYP_IPV6]);
-    bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-    bytes.extend_from_slice(&80u16.to_be_bytes());
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(rep_code(&reply), REP_NOT_ALLOWED);
-}
-
-#[tokio::test]
-async fn unknown_address_type_is_refused_address_type_not_supported() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let mut bytes = GREETING.to_vec();
-    bytes.extend_from_slice(&request_header_without_address(
-        0x05,
-        CMD_CONNECT,
-        ATYP_UNKNOWN,
-    ));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(rep_code(&reply), REP_ADDRESS_TYPE_NOT_SUPPORTED);
-}
-
-#[tokio::test]
-async fn domain_resolving_to_no_address_is_refused_host_unreachable() {
-    let resolver = Arc::new(StaticDnsResolver(vec![]));
-    let mut bytes = GREETING.to_vec();
-    bytes.extend(connect_domain("empty.test", 443));
-
-    let reply = run_proxy(resolver, bytes).await;
-
-    assert_eq!(rep_code(&reply), REP_HOST_UNREACHABLE);
 }
 
 #[tokio::test]
@@ -370,47 +298,30 @@ async fn client_disconnecting_before_the_greeting_is_logged_as_a_connection_erro
 
 #[tokio::test(start_paused = true)]
 #[traced_test]
-async fn client_sending_nothing_is_closed_without_a_reply_at_the_handshake_timeout() {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let (mut client, server) = duplex(64);
-
-    let result = handle_conn(server, resolver.as_ref()).await;
-
-    assert!(
-        result.is_ok(),
-        "handshake timeout closes cleanly, not as Err"
-    );
-    assert!(
-        logs_contain("SOCKS5 handshake timed out"),
-        "the timeout path must log its reason"
-    );
-    let mut reply = Vec::new();
-    client.read_to_end(&mut reply).await.unwrap();
-    assert!(reply.is_empty(), "no reply on handshake timeout");
-}
-
-#[tokio::test(start_paused = true)]
-#[traced_test]
-async fn client_stalling_after_the_greeting_is_closed_after_the_method_reply_at_the_handshake_timeout()
- {
-    let resolver = Arc::new(StaticDnsResolver::public());
-    let (mut client, server) = duplex(64);
-
-    client.write_all(&GREETING).await.unwrap();
-    let result = handle_conn(server, resolver.as_ref()).await;
-
-    assert!(
-        result.is_ok(),
-        "handshake timeout closes cleanly, not as Err"
-    );
-    assert!(logs_contain("SOCKS5 handshake timed out"));
-    let mut reply = Vec::new();
-    client.read_to_end(&mut reply).await.unwrap();
-    assert_eq!(
-        reply,
-        vec![0x05, 0x00],
-        "only the greeting method reply precedes the timeout"
-    );
+async fn handshake_timeout_preserves_only_the_completed_method_reply() {
+    for (index, (input, expected)) in [(&[][..], &[][..]), (GREETING.as_slice(), &[5, 0])]
+        .into_iter()
+        .enumerate()
+    {
+        let (mut client, server) = duplex(64);
+        client.write_all(input).await.unwrap();
+        handle_conn(server, &StaticDnsResolver::public())
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, expected);
+        logs_assert(|lines| {
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.contains("SOCKS5 handshake timed out"))
+                    .count(),
+                index + 1
+            );
+            Ok(())
+        });
+    }
 }
 
 fn candidate(last_octet: u8) -> SocketAddr {

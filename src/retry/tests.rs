@@ -9,9 +9,8 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::test_support::test_client;
 use crate::test_support::{
-    join_server_thread, spawn_mid_stream_drop_server, try_spawn_mock_server,
+    join_server_thread, mock_server_or_skip, spawn_mid_stream_drop_server, test_client,
 };
 
 #[tokio::test(start_paused = true)]
@@ -141,9 +140,7 @@ async fn body_dropped_mid_stream_is_a_transient_network_failure() {
 )]
 #[tokio::test]
 async fn malformed_json_body_is_not_a_transient_network_failure() {
-    let Some(server) = try_spawn_mock_server("retry::is_transient_network_schema").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("retry::is_transient_network_schema");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string("{not valid json"))
         .mount(&server)

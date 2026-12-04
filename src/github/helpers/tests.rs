@@ -121,31 +121,23 @@ fn absolute_and_traversal_repo_paths_are_rejected() {
 }
 
 #[test]
-fn path_encoding_percent_encodes_reserved_characters() {
-    assert_eq!(
-        encode_path("main?recursive=0").to_string(),
-        "main%3Frecursive%3D0"
-    );
-    assert_eq!(encode_path("ref#frag").to_string(), "ref%23frag");
-    assert_eq!(encode_path("a b").to_string(), "a%20b");
-    assert_eq!(encode_path("a\\..\\b").to_string(), "a%5C..%5Cb");
-    assert_eq!(encode_path("100%").to_string(), "100%25");
-    assert_eq!(encode_path("a&b").to_string(), "a%26b");
-    assert!(encode_path("ref+1").to_string().contains("%2B"));
-    assert!(encode_path("a@b").to_string().contains("%40"));
-    assert!(encode_path("a[0]").to_string().contains("%5B"));
-    assert!(encode_path("a;b").to_string().contains("%3B"));
-}
-
-#[test]
-fn encode_path_preserves_slashes_and_encodes_non_ascii() {
-    assert_eq!(
-        encode_path("feature/my-branch").to_string(),
-        "feature/my-branch"
-    );
-    let encoded = encode_path("docs/日本語.md").to_string();
-    assert!(encoded.starts_with("docs/"));
-    assert!(!encoded.contains("日本語"));
+fn path_encoding_preserves_separators_and_escapes_reserved_and_utf8_bytes() {
+    for (raw, expected) in [
+        ("main?recursive=0", "main%3Frecursive%3D0"),
+        ("ref#frag", "ref%23frag"),
+        ("a b", "a%20b"),
+        ("a\\..\\b", "a%5C..%5Cb"),
+        ("100%", "100%25"),
+        ("a&b", "a%26b"),
+        ("ref+1", "ref%2B1"),
+        ("a@b", "a%40b"),
+        ("a[0]", "a%5B0%5D"),
+        ("a;b", "a%3Bb"),
+        ("feature/my-branch", "feature/my-branch"),
+        ("docs/日本語.md", "docs/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"),
+    ] {
+        assert_eq!(encode_path(raw).to_string(), expected, "{raw}");
+    }
 }
 
 #[test]
@@ -223,76 +215,55 @@ fn numbered_rows_share_the_width_of_the_largest_line_number() {
 
 #[test]
 fn filter_tree_paths_and_types() {
-    let entries = || {
-        [
-            ("src", "tree"),
-            ("src/main.rs", "blob"),
-            ("src/lib.ts", "blob"),
-            ("src/lib.rs", "blob"),
-            ("src2/other.rs", "blob"),
-            ("src-old/legacy.rs", "blob"),
-            ("README.md", "blob"),
-            ("README.md.bak", "blob"),
-            ("submodule", "commit"),
-            ("src/main.rs", "blob"),
-        ]
-        .map(|(path, kind)| {
-            serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
-        })
-    };
-    let src = ["src/main.rs", "src/lib.ts", "src/lib.rs", "src/main.rs"];
-    let cases: &[(Option<&str>, Option<&str>, &[&str])] = &[
-        (
-            None,
-            None,
-            &[
-                "src/main.rs",
-                "src/lib.ts",
-                "src/lib.rs",
-                "src2/other.rs",
-                "src-old/legacy.rs",
-                "README.md",
-                "README.md.bak",
-                "src/main.rs",
-            ],
-        ),
-        (Some("src/"), None, &src),
-        (Some("src"), None, &src),
-        (Some("README.md"), None, &["README.md"]),
-        (
-            None,
-            Some("*.rs"),
-            &[
-                "src/main.rs",
-                "src/lib.rs",
-                "src2/other.rs",
-                "src-old/legacy.rs",
-                "src/main.rs",
-            ],
-        ),
-        (
-            None,
-            Some("src/*.rs"),
-            &["src/main.rs", "src/lib.rs", "src/main.rs"],
-        ),
-        (
-            Some("src"),
-            Some("*.rs"),
-            &["src/main.rs", "src/lib.rs", "src/main.rs"],
-        ),
-        (Some("missing"), None, &[]),
+    let entries = [
+        ("src", "tree"),
+        ("src/main.rs", "blob"),
+        ("src/lib.ts", "blob"),
+        ("src/lib.rs", "blob"),
+        ("src2/other.rs", "blob"),
+        ("src-old/legacy.rs", "blob"),
+        ("README.md", "blob"),
+        ("README.md.bak", "blob"),
+        ("submodule", "commit"),
+        ("src/main.rs", "blob"),
     ];
-    for &(path, glob, expected) in cases {
-        let path = path.map(|p| RepoPath::parse(p).unwrap());
-        let matcher = glob.map(|p| parse_pattern(p).unwrap());
-        let mut response = TreeResponse {
-            tree: Vec::from(entries()),
-            truncated: true,
-        };
-        response.retain_files(path, matcher.as_ref());
-        assert!(response.truncated);
-        let paths: Vec<_> = response.tree.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, expected, "{path:?} {glob:?}");
+    for prefix in [
+        None,
+        Some("src/"),
+        Some("src"),
+        Some("README.md"),
+        Some("missing"),
+    ] {
+        for glob in [None, Some("*.rs"), Some("src/*.rs")] {
+            let mut response = TreeResponse {
+                tree: entries
+                    .map(|(path, kind)| {
+                        serde_json::from_value(serde_json::json!({"path": path, "type": kind}))
+                            .unwrap()
+                    })
+                    .into(),
+                truncated: true,
+            };
+            let path = prefix.map(|p| RepoPath::parse(p).unwrap());
+            let matcher = glob.map(|p| parse_pattern(p).unwrap());
+            response.retain_files(path, matcher.as_ref());
+            assert!(response.truncated);
+            let paths: Vec<_> = response.tree.iter().map(|e| e.path.as_str()).collect();
+            let expected: Vec<_> = entries
+                .into_iter()
+                .filter(|(path, kind)| {
+                    *kind == "blob"
+                        && prefix.is_none_or(|p| {
+                            p.trim_end_matches('/') == path.split('/').next().unwrap()
+                        })
+                        && glob.is_none_or(|g| {
+                            path.ends_with(".rs") && (g == "*.rs" || path.starts_with("src/"))
+                        })
+                })
+                .map(|(path, _)| path)
+                .collect();
+            assert_eq!(paths, expected, "{prefix:?} {glob:?}");
+        }
     }
 }
 

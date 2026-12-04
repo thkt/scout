@@ -176,8 +176,8 @@ mod tests {
     };
 
     #[tokio::test(start_paused = true)]
-    async fn drive_returns_the_received_signal() {
-        let cancel = watch::channel(false).0;
+    async fn interrupt_returns_signal_and_notifies_current_and_late_subscribers() {
+        let (cancel, rx) = watch::channel(false);
         let outcome = drive(
             pending::<Result<CommandOutput, ScoutError>>(),
             ready(InterruptSignal::Sigint),
@@ -189,17 +189,6 @@ mod tests {
             *cancel.subscribe().borrow(),
             "late subscribers must see SIGINT"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn drive_interrupt_notifies_cancel_handle() {
-        let (cancel, rx) = watch::channel(false);
-        let _ = drive(
-            pending::<Result<CommandOutput, ScoutError>>(),
-            ready(InterruptSignal::Sigint),
-            &cancel,
-        )
-        .await;
         assert!(
             *rx.borrow(),
             "cancel handle must be notified so CDP can close gracefully"
@@ -274,27 +263,13 @@ mod tests {
     }
 
     #[test]
-    fn write_output_writes_no_line_for_empty_output() {
-        let mut buf = Vec::new();
-        let output = CommandOutput::ok("".into(), serde_json::Value::Null);
-        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn write_output_appends_newline_when_missing() {
-        let mut buf = Vec::new();
-        let output = CommandOutput::ok("hello".into(), serde_json::Value::Null);
-        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
-        assert_eq!(&buf, b"hello\n");
-    }
-
-    #[test]
-    fn write_output_preserves_existing_newline() {
-        let mut buf = Vec::new();
-        let output = CommandOutput::ok("hello\n".into(), serde_json::Value::Null);
-        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
-        assert_eq!(&buf, b"hello\n");
+    fn stdout_terminates_nonempty_lines_once() {
+        for (input, expected) in [("", ""), ("hello", "hello\n"), ("hello\n", "hello\n")] {
+            let mut buf = Vec::new();
+            let output = CommandOutput::ok(input.into(), serde_json::Value::Null);
+            assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
+            assert_eq!(buf, expected.as_bytes(), "{input:?}");
+        }
     }
 
     #[test]

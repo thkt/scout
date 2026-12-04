@@ -22,12 +22,16 @@ fn backoff_matches_previous_delay() {
 fn retry_wait_bounded() {
     let eligible: bool = kani::any();
     let hint: Option<u64> = kani::any();
-    let delay = delay::retry_delay_ms(eligible, hint, kani::any(), |range| {
+    let attempt: u32 = kani::any();
+    let mut sampled = false;
+    let delay = delay::retry_delay_ms(eligible, hint, attempt, |range| {
+        sampled = true;
         let sample: u64 = kani::any();
         assert!(range.end > 0);
         kani::assume(sample < range.end);
         sample
     });
+    assert_eq!(sampled, eligible && hint.is_none() && attempt < 10);
     assert!(delay.is_none_or(|ms| ms <= 300_000));
     match (eligible, hint) {
         (false, _) => assert_eq!(delay, None),

@@ -1,14 +1,11 @@
 use super::ssrf::EgressMode;
 use super::*;
-use crate::test_support::test_client_builder;
 use crate::test_support::{
-    join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy,
+    join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy, test_client_builder,
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
 use std::assert_matches;
-use std::io;
-use std::thread::JoinHandle;
 
 #[tokio::test]
 async fn blocks_ssrf_to_localhost() {
@@ -97,36 +94,25 @@ async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_d
         enough to clear the thin-body and thin-extract thresholds so the JS \
         rendering fallback path is never taken in this proxied fetch test.</p>\
         </body></html>";
-    let Some((proxy_url, handle)) = spawn_forward_proxy(rich_body_without_script) else {
-        return;
-    };
-
-    let client = test_client_builder()
-        .redirect(Policy::none())
-        .proxy(Proxy::all(&proxy_url).expect("proxy url"))
-        .build()
-        .unwrap();
-
-    let resolver_that_fails_if_consulted: Arc<dyn DnsResolver> = Arc::new(FailingDnsResolver(
+    let dns = Arc::new(FailingDnsResolver(
         "resolver must not be consulted in Proxied mode".to_owned(),
     ));
-    let fetcher = Fetcher::new(
-        client,
-        resolver_that_fails_if_consulted,
-        EgressMode::Proxied(proxy_url.clone()),
-    );
-    let result = fetcher
-        .page("http://example.com/page", PageOptions::default())
-        .await;
-
+    let Some(result) = fetch_via_proxy(
+        rich_body_without_script,
+        "http://example.com/page",
+        dns,
+        PageOptions::default(),
+    )
+    .await
+    else {
+        return;
+    };
     let page = result.expect("proxied fetch of a public URL should succeed");
     assert!(
         page.markdown().contains("proxied body content"),
         "proxied fetch should return the page body, got: {:?}",
         page.markdown()
     );
-
-    join_server_thread(handle);
 }
 
 fn article_page(title: &str, payload: &str) -> String {
@@ -154,79 +140,50 @@ fn article_page(title: &str, payload: &str) -> String {
     )
 }
 
-async fn fetch_article_via_proxy(
-    html: &str,
-    configure_opts: impl FnOnce(PageOptions) -> PageOptions,
-) -> Option<(Result<FetchResult, FetchError>, JoinHandle<io::Result<()>>)> {
-    let (proxy_url, handle) = spawn_forward_proxy(html)?;
+pub(super) async fn fetch_via_proxy(
+    body: &str,
+    url: &str,
+    dns: Arc<dyn DnsResolver>,
+    opts: PageOptions,
+) -> Option<Result<FetchResult, FetchError>> {
+    let (proxy_url, handle) = spawn_forward_proxy(body)?;
     let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
         .unwrap();
-    let fetcher = Fetcher::new(client, real_resolver(), EgressMode::Proxied(proxy_url));
-    let opts = configure_opts(PageOptions::default());
-    let result = fetcher.page("http://example.com/article", opts).await;
-    Some((result, handle))
+    let fetcher = Fetcher::new(client, dns, EgressMode::Proxied(proxy_url));
+    let result = fetcher.page(url, opts).await;
+    join_server_thread(handle);
+    Some(result)
 }
 
 #[tokio::test]
-async fn default_path_keeps_pre_class_language_and_drops_nav_without_raw_fallback() {
-    let Some((result, handle)) = fetch_article_via_proxy(
-        &article_page(
-            "Understanding Rust Ownership",
-            "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
-        ),
-        |opts| opts,
-    )
-    .await
-    else {
-        return;
-    };
-
-    let page = result.expect("a rich article page must fetch successfully");
-    assert!(
-        !page.used_raw_fallback(),
-        "a rich article with plenty of paragraph text must not fall back to raw HTML: {:?}",
-        page.markdown()
+async fn raw_and_extracted_pages_keep_the_rust_fence() {
+    let html = article_page(
+        "Understanding Rust Ownership",
+        "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
     );
-    assert!(
-        page.markdown().contains("```rust\nfn main() {}\n```"),
-        "the `language-rust` class must reach the fence info string: {:?}",
-        page.markdown()
-    );
-    assert!(
-        !page.markdown().contains("Site navigation"),
-        "Readability must drop the <nav> chrome on the default path: {:?}",
-        page.markdown()
-    );
-
-    join_server_thread(handle);
-}
-
-#[tokio::test]
-async fn raw_path_keeps_pre_class_language_in_the_fence() {
-    let Some((result, handle)) = fetch_article_via_proxy(
-        &article_page(
-            "Understanding Rust Ownership",
-            "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
-        ),
-        |opts| PageOptions { raw: true, ..opts },
-    )
-    .await
-    else {
-        return;
-    };
-
-    let page = result.expect("a rich article page must fetch successfully in raw mode");
-    assert!(
-        page.markdown().contains("```rust"),
-        "the raw path carries the class attribute through unchanged, so a \
-        `rust` fence info string must survive: {:?}",
-        page.markdown()
-    );
-
-    join_server_thread(handle);
+    for raw in [false, true] {
+        let opts = PageOptions {
+            raw,
+            ..Default::default()
+        };
+        let Some(result) =
+            fetch_via_proxy(&html, "http://example.com/article", real_resolver(), opts).await
+        else {
+            continue;
+        };
+        let page = result.expect("a rich article must fetch successfully");
+        assert!(
+            page.markdown().contains("```rust\nfn main() {}\n```"),
+            "{page:?}"
+        );
+        if !raw {
+            assert!(!page.used_raw_fallback());
+            assert!(!page.markdown().contains("Site navigation"), "{page:?}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -236,7 +193,14 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
         "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
         <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
     );
-    let Some((result, handle)) = fetch_article_via_proxy(&html, |opts| opts).await else {
+    let Some(result) = fetch_via_proxy(
+        &html,
+        "http://example.com/article",
+        real_resolver(),
+        PageOptions::default(),
+    )
+    .await
+    else {
         return;
     };
 
@@ -269,8 +233,6 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
         markdown.contains("Springfield") && markdown.contains("150000"),
         "the data row must survive the default path: {markdown:?}"
     );
-
-    join_server_thread(handle);
 }
 
 #[tokio::test]
@@ -299,8 +261,13 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
 async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extraction_was_thin() {
     let thin_page_without_script_or_spa_root =
         "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
-    let Some((result, handle)) =
-        fetch_article_via_proxy(thin_page_without_script_or_spa_root, |opts| opts).await
+    let Some(result) = fetch_via_proxy(
+        thin_page_without_script_or_spa_root,
+        "http://example.com/article",
+        real_resolver(),
+        PageOptions::default(),
+    )
+    .await
     else {
         return;
     };
@@ -313,7 +280,6 @@ async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extractio
         logs_contain("extraction yielded too little content"),
         "Fetcher::page must warn when is_thin_extract gates the CDP fallback"
     );
-    join_server_thread(handle);
 }
 
 #[test]

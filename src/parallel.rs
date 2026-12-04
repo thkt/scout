@@ -38,11 +38,7 @@ pub(crate) enum ParallelError {
     ParseJson(#[from] serde_json::Error),
 }
 
-impl From<reqwest::Error> for ParallelError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Network(error.without_url())
-    }
-}
+crate::redacted::redact_request_url!(ParallelError);
 
 impl Classify for ParallelError {
     fn classify(&self) -> Classification {

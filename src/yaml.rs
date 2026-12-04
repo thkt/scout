@@ -393,33 +393,10 @@ mod tests {
 
     #[test]
     fn truncated_all_escapable_value_still_closes_the_quote() {
-        let long_backslashes = "\\".repeat(10_000);
         let mut fields = String::new();
-        write_yaml_str(&mut fields, "title", &long_backslashes);
-        let title_line = fields.lines().next().expect("title line");
-
-        assert!(
-            title_line.starts_with("title: \""),
-            "title line must open its quoted scalar: {title_line}"
-        );
-        assert!(
-            title_line.ends_with('"'),
-            "title line must close its quoted scalar, not trail off unterminated: {title_line}"
-        );
-        let before_closing_quote = &title_line[..title_line.len() - 1];
-        let trailing_backslashes = before_closing_quote
-            .chars()
-            .rev()
-            .take_while(|&c| c == '\\')
-            .count();
-        assert!(
-            trailing_backslashes % 2 == 0,
-            "an odd run of backslashes right before the closing quote would escape it: {title_line}"
-        );
-        assert!(
-            fields.len() < long_backslashes.len(),
-            "an all-backslash title over the cap must be truncated"
-        );
+        write_yaml_str(&mut fields, "title", &"\\".repeat(10_000));
+        let escaped = "\\\\".repeat(MAX_FIELD_BYTES);
+        assert_eq!(fields, format!("title: \"{escaped}…\"\n"));
     }
 
     #[test]

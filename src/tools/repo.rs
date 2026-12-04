@@ -244,18 +244,18 @@ async fn fetch_readme(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::try_spawn_mock_server;
-    use crate::tools::test_helpers::{mount_repo_info, scout_with_github};
-    use crate::tools::{Command, ScoutBuilder};
+    use crate::test_support::json_ok;
+    use crate::test_support::{expect_get, get_route};
+    use crate::test_support::{mock_server_or_skip, try_spawn_mock_server};
+    use crate::tools::ScoutBuilder;
+    use crate::tools::test_helpers::{cli_command, mount_repo_info, scout_with_github};
     use std::array;
-    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::matchers::{method, path_regex};
     use wiremock::{Mock, ResponseTemplate};
 
     #[tokio::test]
     async fn repo_read_not_found_preserves_contract_with_bounded_candidates() {
-        let Some(server) = try_spawn_mock_server("repo_read_bounded_candidates").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("repo_read_bounded_candidates");
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/contents/"))
             .respond_with(ResponseTemplate::new(404))
@@ -297,23 +297,24 @@ mod tests {
             ("large", "REDME.md", large, false, None),
             ("truncated", "REDME.md", small, true, None),
         ] {
-            Mock::given(method("GET"))
-                .and(path(format!("/repos/owner/repo/git/trees/{ref_}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            expect_get(
+                &server,
+                format!("/repos/owner/repo/git/trees/{ref_}"),
+                1,
+                json_ok(serde_json::json!({
                     "tree": tree,
                     "truncated": truncated
-                })))
-                .expect(1)
-                .mount(&server)
-                .await;
+                })),
+            )
+            .await;
             let err = scout
-                .run(super::super::Command::RepoRead(RepoReadParams {
-                    repository: Some("owner/repo".into()),
-                    path: Some(target.into()),
-                    ref_: Some(ref_.into()),
-                    lines: None,
-                    encoding: None,
-                }))
+                .run(cli_command([
+                    "repo-read",
+                    "owner/repo",
+                    target,
+                    "--ref",
+                    ref_,
+                ]))
                 .await
                 .unwrap_err();
             assert_eq!(err.exit_code(), 66, "{ref_}");
@@ -341,27 +342,23 @@ mod tests {
 
     #[tokio::test]
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
-        let Some(server) = try_spawn_mock_server("repo_read_skips_candidates").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("repo_read_skips_candidates");
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/contents/"))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"default_branch": "main"})),
-            )
-            .expect(0)
-            .mount(&server)
-            .await;
+        expect_get(
+            &server,
+            "/repos/owner/repo",
+            0,
+            json_ok(serde_json::json!({"default_branch": "main"})),
+        )
+        .await;
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/git/trees/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            .respond_with(json_ok(serde_json::json!({
                 "tree": [{"path": "README.md", "type": "blob"}],
                 "truncated": false
             })))
@@ -369,18 +366,14 @@ mod tests {
             .mount(&server)
             .await;
 
-        let scout = ScoutBuilder::for_test()
-            .with_github_endpoint(&server.uri())
-            .with_not_found_candidates(false)
-            .build();
+        let mut scout = ScoutBuilder {
+            github_endpoint: Some(server.uri()),
+            ..ScoutBuilder::default()
+        }
+        .build();
+        scout.not_found_candidates = false;
         let err = scout
-            .run(super::super::Command::RepoRead(RepoReadParams {
-                repository: Some("owner/repo".into()),
-                path: Some("REDME.md".into()),
-                ref_: None,
-                lines: None,
-                encoding: None,
-            }))
+            .run(cli_command(["repo-read", "owner/repo", "REDME.md"]))
             .await
             .unwrap_err();
         assert_eq!(err.exit_code(), 66);
@@ -413,8 +406,7 @@ mod tests {
                 let (section, query) = endpoint
                     .split_once('?')
                     .map_or((endpoint, None), |(section, q)| (section, Some(q)));
-                Mock::given(method("GET"))
-                    .and(path(format!("/repos/owner/repo/{section}")))
+                get_route(format!("/repos/owner/repo/{section}"))
                     .and(move |req: &wiremock::Request| req.url.query() == query)
                     .respond_with(response)
                     .expect(1)
@@ -423,9 +415,7 @@ mod tests {
             }
         }
         let output = scout_with_github(&server.uri(), &server.uri())
-            .run(Command::RepoOverview(RepoOverviewParams {
-                repository: Some("owner/repo".into()),
-            }))
+            .run(cli_command(["repo-overview", "owner/repo"]))
             .await
             .unwrap();
         assert_eq!(
@@ -444,8 +434,8 @@ mod tests {
         let pr = json!({"number":2,"title":"PR as issue","html_url":"https://github.com/owner/repo/issues/2","labels":[],"user":null,"pull_request":{}});
         let failure = ResponseTemplate::new(422)
             .set_body_json(json!({"message":"boom\n\n## Injected [x](http://evil.example)"}));
-        let empty = ResponseTemplate::new(200).set_body_json(json!([]));
-        let issues = ResponseTemplate::new(200).set_body_json(json!([issue, pr]));
+        let empty = json_ok(json!([]));
+        let issues = json_ok(json!([issue, pr]));
         let cases = [
             (404, [issues, empty.clone(), empty.clone()], &[][..]),
             (
@@ -502,9 +492,7 @@ mod tests {
     #[tokio::test]
     async fn repo_overview_distinguishes_missing_empty_and_invalid_readme_bodies() {
         use serde_json::json;
-        let body = |content| {
-            ResponseTemplate::new(200).set_body_json(json!({"sha":"readme","content":content}))
-        };
+        let body = |content| json_ok(json!({"sha":"readme","content":content}));
         let decode_failure = Some(("README could not be decoded", "README_DECODE_FAILED"));
         for (entry, blob, text, expected) in [
             (
@@ -520,7 +508,7 @@ mod tests {
             (body(Some("\n")), None, None, None),   // Base64 wrapping around an empty body
             (body(Some("IA==")), None, Some(" "), None),
         ] {
-            let lists = array::from_fn(|_| ResponseTemplate::new(200).set_body_json(json!([])));
+            let lists = array::from_fn(|_| json_ok(json!([])));
             let Some(output) = run_overview(entry, blob, lists).await else {
                 return;
             };

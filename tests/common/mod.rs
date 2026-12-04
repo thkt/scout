@@ -64,6 +64,24 @@ pub(crate) fn spawn_content_proxy(
     serve_proxy("spawn_content_proxy", response, Duration::ZERO, false)
 }
 
+pub(crate) fn fetch_response(
+    url: &str,
+    content_type: Option<&[u8]>,
+    body: &[u8],
+    flags: &[&str],
+) -> Option<Output> {
+    let (proxy, connections, server) = spawn_content_proxy(content_type, body)?;
+    let output = scout_with_clean_env()
+        .env("HTTP_PROXY", proxy)
+        .args(["fetch", url])
+        .args(flags)
+        .output()
+        .expect("scout fetch should run");
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "{output:?}");
+    server.join().expect("proxy should finish");
+    Some(output)
+}
+
 pub(crate) fn spawn_mock_proxy_raw_response(
     raw_response: &[u8],
 ) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {

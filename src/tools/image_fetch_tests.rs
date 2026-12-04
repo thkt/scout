@@ -1,25 +1,21 @@
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
+use crate::test_support::{expect_get, mock_server_or_skip};
+use wiremock::ResponseTemplate;
 
 use super::params::FetchParams;
 use super::test_helpers::scout_reaching;
-use crate::test_support::try_spawn_mock_server;
 
 #[tokio::test]
 async fn interrupted_image_fetch_writes_no_file() {
-    let Some(server) = try_spawn_mock_server("tools::image_fetch").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/picture.png"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "image/png")
-                .set_body_bytes(b"\x89PNG\r\n\x1a\n pixels".to_vec()),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("tools::image_fetch");
+    expect_get(
+        &server,
+        "/picture.png",
+        1,
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "image/png")
+            .set_body_bytes(b"\x89PNG\r\n\x1a\n pixels".to_vec()),
+    )
+    .await;
     let addr = *server.address();
     let scout = scout_reaching(addr);
     let dir = tempfile::tempdir().unwrap();

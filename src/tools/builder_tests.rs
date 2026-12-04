@@ -1,4 +1,6 @@
 use super::test_helpers::FailedLookup;
+use super::test_helpers::cli_command;
+use super::test_helpers::scout_with_slack;
 use super::*;
 use crate::classify::Classify;
 use crate::clock::Clock;
@@ -6,84 +8,68 @@ use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};
 use crate::github::parse_repo;
 use crate::redacted::Redacted;
-use crate::search::{Lang, Provider};
+use crate::search::Lang;
 use crate::secret_source::SecretFuture;
-use crate::test_support::{join_server_thread, spawn_forward_proxy, try_spawn_mock_server};
+use crate::test_support::{
+    expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get, spawn_forward_proxy,
+    try_spawn_mock_server,
+};
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::Mutex;
 use tokio::task::yield_now;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, method};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
-async fn fetch_of_a_public_name_is_rejected_when_the_injected_resolver_answers_a_private_ip() {
-    let injected: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::single("10.0.0.1"));
-    let scout = ScoutBuilder::for_test().with_dns(injected.clone()).build();
-
-    let result = scout
-        .run(Command::Fetch(FetchParams::for_test(
-            "https://example.com/page",
-        )))
-        .await;
-    let err = result.expect_err("injected private IP must trip SSRF check");
-    assert_eq!(
-        err.error_kind(),
-        ErrorCode::DataError,
-        "SSRF InternalHost maps to DataError (sysexits EX_DATAERR)"
-    );
-    assert!(
-        err.message().contains("internal/private"),
-        "error message must surface the SSRF cause, got: {}",
-        err.message()
-    );
-}
-
-#[tokio::test]
-async fn fetch_reports_a_dns_failure_when_the_injected_resolver_fails() {
-    let injected: Arc<dyn DnsResolver> =
-        Arc::new(FailingDnsResolver("simulated DNS failure".into()));
-    let scout = ScoutBuilder::for_test().with_dns(injected).build();
-
-    let result = scout
-        .run(Command::Fetch(FetchParams::for_test(
-            "https://example.com/page",
-        )))
-        .await;
-    let err = result.expect_err("injected resolver failure must surface as error");
-    assert!(
-        err.message().contains("DNS resolution failed"),
-        "error message must surface the DNS failure cause, got: {}",
-        err.message()
-    );
+async fn public_fetch_reports_the_injected_resolvers_failure() {
+    let private: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::single("10.0.0.1"));
+    let failure = Arc::new(FailingDnsResolver("simulated DNS failure".into()));
+    for (dns, kind, detail) in [
+        (private, ErrorCode::DataError, "internal/private"),
+        (
+            failure,
+            ErrorCode::TempFailure,
+            "DNS resolution failed: simulated DNS failure",
+        ),
+    ] {
+        let scout = ScoutBuilder {
+            dns: Some(dns),
+            ..ScoutBuilder::default()
+        }
+        .build();
+        let error = scout
+            .run(cli_command(["fetch", "https://example.com/page"]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_kind(), kind);
+        assert!(error.message().contains(detail), "{}", error.message());
+    }
 }
 
 #[tokio::test]
 async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_request() {
-    let Some(server) = try_spawn_mock_server("tools::scout_builder_seam").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo"))
-        .respond_with(
-            ResponseTemplate::new(403)
-                .append_header("x-ratelimit-remaining", "0")
-                .append_header("x-ratelimit-reset", "1600")
-                .set_body_json(serde_json::json!({"message": "rate limit exceeded"})),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("tools::scout_builder_seam");
+    expect_get(
+        &server,
+        "/repos/owner/repo",
+        1,
+        ResponseTemplate::new(403)
+            .append_header("x-ratelimit-remaining", "0")
+            .append_header("x-ratelimit-reset", "1600")
+            .set_body_json(serde_json::json!({"message": "rate limit exceeded"})),
+    )
+    .await;
 
-    let scout = ScoutBuilder::for_test()
-        .with_clock(Clock::Fixed(1000))
-        .with_github_endpoint(&server.uri())
-        .build();
+    let scout = ScoutBuilder {
+        clock: Some(Clock::Fixed(1000)),
+        github_endpoint: Some(server.uri()),
+        ..ScoutBuilder::default()
+    }
+    .build();
 
     let err = scout
-        .run(Command::RepoOverview(RepoOverviewParams {
-            repository: Some("owner/repo".into()),
-        }))
+        .run(cli_command(["repo-overview", "owner/repo"]))
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
@@ -92,23 +78,20 @@ async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_req
 
 #[tokio::test]
 async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_token() {
-    let Some(server) = try_spawn_mock_server("tools::scout_builder_slack_seam").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/conversations.history"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+    let server = mock_server_or_skip!("tools::scout_builder_slack_seam");
+    mount_get(
+        &server,
+        "/conversations.history",
+        json_ok(serde_json::json!({
             "ok": true,
             "messages": [
                 {"type": "message", "text": "hello from wiremock", "ts": "1773819598.273499"}
             ]
-        })))
-        .mount(&server)
-        .await;
+        })),
+    )
+    .await;
 
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri())
-        .build();
+    let scout = scout_with_slack(server.uri());
 
     let result = scout
         .fetch(FetchParams::for_test(
@@ -136,12 +119,14 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
         return;
     };
 
-    let scout = ScoutBuilder::for_test()
-        .with_egress(EgressMode::Proxied(proxy_url.clone()))
-        .with_dns(Arc::new(FailingDnsResolver(
+    let scout = ScoutBuilder {
+        egress: Some(EgressMode::Proxied(proxy_url.clone())),
+        dns: Some(Arc::new(FailingDnsResolver(
             "resolver must not be consulted in Proxied mode".into(),
-        )))
-        .build();
+        ))),
+        ..ScoutBuilder::default()
+    }
+    .build();
 
     let result = scout
         .fetch(FetchParams::for_test("http://example.com/page"))
@@ -188,9 +173,11 @@ async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_auth
         (None, None),
     ] {
         let source = ScriptedSource::new([(Credential::GitHub, value)]);
-        let mut scout = ScoutBuilder::for_test()
-            .with_secret_source(source.clone())
-            .build();
+        let mut scout = ScoutBuilder {
+            source: Some(source.clone()),
+            ..ScoutBuilder::default()
+        }
+        .build();
         assert_eq!(source.0.lock().unwrap().len(), 1);
         let (first, second) = tokio::join!(scout.github(), scout.github());
         assert!(ptr::eq(first, second));
@@ -224,9 +211,11 @@ async fn overlapping_first_uses_of_brave_and_slack_share_one_client_each() {
         (Credential::Brave, Some("key-from-source")),
         (Credential::Slack, Some("xoxp-from-source")),
     ]);
-    let scout = ScoutBuilder::for_test()
-        .with_secret_source(source.clone())
-        .build();
+    let scout = ScoutBuilder {
+        source: Some(source.clone()),
+        ..ScoutBuilder::default()
+    }
+    .build();
     assert_eq!(source.0.lock().unwrap().len(), 2);
     let (first, second) = tokio::join!(scout.brave(), scout.brave());
     let first = first.unwrap();
@@ -248,15 +237,13 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         (Credential::Slack, Some("xoxb-from-source")),
         (Credential::Slack, Some("xoxp-from-source")),
     ]);
-    let scout = ScoutBuilder::for_test()
-        .with_secret_source(source.clone())
-        .build();
+    let scout = ScoutBuilder {
+        source: Some(source.clone()),
+        ..ScoutBuilder::default()
+    }
+    .build();
     let err = scout
-        .run(Command::Search(SearchParams {
-            provider: Some(Provider::Brave),
-            query: Some("rust".into()),
-            lang: Lang::Auto,
-        }))
+        .run(cli_command(["search", "rust", "--provider", "brave"]))
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
@@ -271,46 +258,42 @@ async fn required_credentials_are_resolved_again_after_an_error() {
 
 #[tokio::test]
 async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
-    let Some(server) = try_spawn_mock_server("tools::builder_no_secret").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/page"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("Content-Type", "text/html")
-                .set_body_string(
-                    "<html><body><h1>Plain Article</h1><p>plain page body long enough to \
+    let server = mock_server_or_skip!("tools::builder_no_secret");
+    expect_get(
+        &server,
+        "/page",
+        1,
+        ResponseTemplate::new(200)
+            .insert_header("Content-Type", "text/html")
+            .set_body_string(
+                "<html><body><h1>Plain Article</h1><p>plain page body long enough to \
                      clear the thin-body and thin-extract thresholds so the JS rendering \
                      fallback path is never taken in this fetch test.</p></body></html>",
-                ),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+            ),
+    )
+    .await;
     super::test_helpers::mount_repo_info(&server).await;
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo/readme"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
+    mount_get(
+        &server,
+        "/repos/owner/repo/readme",
+        ResponseTemplate::new(404),
+    )
+    .await;
     for endpoint in [
         "/repos/owner/repo/issues",
         "/repos/owner/repo/pulls",
         "/repos/owner/repo/releases",
     ] {
-        Mock::given(method("GET"))
-            .and(path(endpoint))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
+        mount_get(&server, endpoint, json_ok(serde_json::json!([]))).await;
     }
 
-    let scout = ScoutBuilder::for_test()
-        .with_secret_source(ScriptedSource::new([]))
-        .with_egress(EgressMode::Proxied(server.uri()))
-        .with_github_endpoint(&server.uri())
-        .build();
+    let scout = ScoutBuilder {
+        source: Some(ScriptedSource::new([])),
+        egress: Some(EgressMode::Proxied(server.uri())),
+        github_endpoint: Some(server.uri()),
+        ..ScoutBuilder::default()
+    }
+    .build();
 
     let fetched = scout
         .run(Command::Fetch(FetchParams::for_test(
@@ -324,9 +307,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
         fetched.markdown()
     );
     let overview = scout
-        .run(Command::RepoOverview(RepoOverviewParams {
-            repository: Some("owner/repo".into()),
-        }))
+        .run(cli_command(["repo-overview", "owner/repo"]))
         .await
         .expect("repo-overview must succeed without a secret");
     assert_eq!(overview.data()["repository"]["full_name"], "owner/repo");
@@ -334,7 +315,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
 
 #[tokio::test]
 async fn for_test_resolves_no_secret() {
-    let scout = ScoutBuilder::for_test().build();
+    let scout = ScoutBuilder::default().build();
 
     let brave = scout.brave().await.map(|_| ()).unwrap_err();
     let slack = scout.slack().await.map(|_| ()).unwrap_err();
@@ -345,15 +326,11 @@ async fn for_test_resolves_no_secret() {
 
 #[tokio::test]
 async fn search_mock_endpoints_are_independent_of_their_credentials() {
-    let Some(brave) = try_spawn_mock_server("builder::brave_endpoint").await else {
-        return;
-    };
-    let Some(parallel) = try_spawn_mock_server("builder::parallel_endpoint").await else {
-        return;
-    };
+    let brave = mock_server_or_skip!("builder::brave_endpoint");
+    let parallel = mock_server_or_skip!("builder::parallel_endpoint");
     Mock::given(method("GET"))
         .and(header("x-subscription-token", "brave-fixture-key"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .respond_with(json_ok(serde_json::json!({})))
         .expect(1)
         .mount(&brave)
         .await;
@@ -363,11 +340,12 @@ async fn search_mock_endpoints_are_independent_of_their_credentials() {
             secrets.push(("BRAVE_SEARCH_API_KEY", "brave-fixture-key"));
         }
         let parallel_uri = parallel.uri();
-        let scout = ScoutBuilder::for_test()
-            .with_secrets(&secrets)
-            .with_brave_endpoint(&brave.uri())
-            .with_parallel_endpoint(&parallel_uri)
-            .build();
+        let scout = ScoutBuilder {
+            brave_endpoint: Some(brave.uri()),
+            parallel_endpoint: Some(parallel_uri.clone()),
+            ..ScoutBuilder::with_secrets(&secrets)
+        }
+        .build();
         assert_eq!(
             scout.parallel_endpoint.as_deref(),
             Some(parallel_uri.as_str())
@@ -393,17 +371,17 @@ async fn search_mock_endpoints_are_independent_of_their_credentials() {
 
 #[tokio::test]
 async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fails() {
-    let Some(server) = try_spawn_mock_server("builder::github_lookup_unavailable").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("builder::github_lookup_unavailable");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(404))
         .expect(1)
         .mount(&server)
         .await;
-    let mut scout = ScoutBuilder::for_test()
-        .with_secret_source(Arc::new(FailedLookup(Credential::GitHub)))
-        .build();
+    let mut scout = ScoutBuilder {
+        source: Some(Arc::new(FailedLookup(Credential::GitHub))),
+        ..ScoutBuilder::default()
+    }
+    .build();
     scout.github().await;
     let github = scout.github.take().unwrap().at_base_url(&server.uri());
     let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
@@ -413,9 +391,11 @@ async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fa
             .contains_key("authorization")
     );
 
-    let scout = ScoutBuilder::for_test()
-        .with_secret_source(Arc::new(FailedLookup(Credential::Slack)))
-        .build();
+    let scout = ScoutBuilder {
+        source: Some(Arc::new(FailedLookup(Credential::Slack))),
+        ..ScoutBuilder::default()
+    }
+    .build();
     let error = scout.slack().await.map(|_| ()).unwrap_err();
     assert_eq!(error.error_kind(), ErrorCode::UsageError);
     assert!(error.message().contains("SLACK_TOKEN"));
@@ -423,7 +403,7 @@ async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fa
 
 #[tokio::test]
 async fn missing_brave_key_is_api_key_not_set() {
-    let scout = ScoutBuilder::for_test().build();
+    let scout = ScoutBuilder::default().build();
     let result = scout.brave().await;
     std::assert_matches!(
         result,

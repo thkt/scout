@@ -117,12 +117,6 @@ mod tests {
         assert!(matches.is_empty());
     }
 
-    async fn matches_at_exactly(target: &str, candidate: &str, distance: usize) -> bool {
-        let within =
-            |d| async move { !closest_matches(target, [candidate], d, 1).await.is_empty() };
-        within(distance).await && (distance == 0 || !within(distance - 1).await)
-    }
-
     #[tokio::test]
     async fn short_path_scores_match_non_overlapping_edit_scripts() {
         const ALPHABET: [char; 2] = ['a', '猫'];
@@ -176,33 +170,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identical_strings_have_distance_zero() {
-        assert!(matches_at_exactly("README.md", "README.md", 0).await);
-        assert!(matches_at_exactly("", "", 0).await);
-    }
-
-    #[tokio::test]
-    async fn empty_input_returns_length() {
-        assert!(matches_at_exactly("", "hello", 5).await);
-        assert!(matches_at_exactly("hello", "", 5).await);
-    }
-
-    #[tokio::test]
-    async fn transposition_counts_as_one() {
-        assert!(matches_at_exactly("REDAME", "README", 1).await);
-        assert!(matches_at_exactly("ab", "ba", 1).await);
-        assert!(matches_at_exactly("ab猫犬cd", "ba犬猫dc", 3).await);
-        assert!(matches_at_exactly("CA", "ABC", 3).await);
-    }
-
-    #[tokio::test]
-    async fn substitution_counts_as_one() {
-        assert!(matches_at_exactly("kitten", "sitten", 1).await);
-    }
-
-    #[tokio::test]
-    async fn kitten_sitting_distance_three() {
-        assert!(matches_at_exactly("kitten", "sitting", 3).await);
+    async fn matches_use_the_exact_edit_distance_including_transpositions() {
+        for (target, candidate, distance) in [
+            ("README.md", "README.md", 0usize),
+            ("", "", 0),
+            ("", "hello", 5),
+            ("hello", "", 5),
+            ("REDAME", "README", 1),
+            ("ab", "ba", 1),
+            ("ab猫犬cd", "ba犬猫dc", 3),
+            ("CA", "ABC", 3),
+            ("kitten", "sitten", 1),
+            ("kitten", "sitting", 3),
+        ] {
+            for limit in distance.saturating_sub(1)..=distance {
+                let matches = closest_matches(target, [candidate], limit, 1).await;
+                assert_eq!(
+                    matches.first().map(String::as_str),
+                    (limit == distance).then_some(candidate)
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -248,17 +236,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closest_matches_empty_pool_returns_empty() {
-        let pool: Vec<&str> = vec![];
-        let matches = closest_matches("REDAME.md", pool, 3, 3).await;
-        assert!(matches.is_empty());
-    }
-
-    #[tokio::test]
-    async fn closest_matches_all_too_far_returns_empty() {
-        let pool = ["totally-different.txt", "completely-unrelated.json"];
-        let matches = closest_matches("REDAME.md", pool.iter().copied(), 3, 3).await;
-        assert!(matches.is_empty());
+    async fn no_qualifying_paths_returns_no_suggestions() {
+        for pool in [
+            &[][..],
+            &["totally-different.txt", "completely-unrelated.json"],
+        ] {
+            assert!(
+                closest_matches("REDAME.md", pool.iter().copied(), 3, 3)
+                    .await
+                    .is_empty()
+            );
+        }
     }
 
     #[tokio::test]

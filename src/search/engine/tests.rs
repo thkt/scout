@@ -1,11 +1,9 @@
 use super::*;
 use crate::fetch::converter::plain_text_result;
 use crate::fetch::{EgressMode, StaticDnsResolver};
-use crate::test_support::https_fixture_client;
-use crate::test_support::try_spawn_mock_server;
+use crate::test_support::{https_fixture_client, mock_server_or_skip, mount_get};
 use std::sync::Arc;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::ResponseTemplate;
 
 fn make_source(url: &str, title: &str) -> SearchResult {
     SearchResult {
@@ -152,18 +150,15 @@ fn long_page_truncation_note_reports_shown_and_total_bytes() {
 
 #[tokio::test]
 async fn source_fetch_timeout_states_the_timeout_once() {
-    let Some(server) = try_spawn_mock_server("engine::source_timeout").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/slow"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(Duration::from_secs(2))
-                .set_body_string("too slow to matter"),
-        )
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("engine::source_timeout");
+    mount_get(
+        &server,
+        "/slow",
+        ResponseTemplate::new(200)
+            .set_delay(Duration::from_secs(2))
+            .set_body_string("too slow to matter"),
+    )
+    .await;
 
     let http = https_fixture_client(&server, &["scout-test.example"]).await;
     let fetcher = Fetcher::new(

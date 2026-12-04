@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder};
-use wiremock::{MockServer, ResponseTemplate};
+use wiremock::{MockServer, Respond, ResponseTemplate, Times};
 
 use crate::fetch::{DnsResolver, TokioDnsResolver};
 
@@ -91,11 +91,15 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     )
 }
 
+pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
 pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
     mount_get(
         server,
         "/users.info",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        json_ok(serde_json::json!({
             "ok": true,
             "user": {"real_name": "Someone"}
         })),
@@ -103,13 +107,28 @@ pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
     .await;
 }
 
-pub(crate) async fn mount_get(server: &MockServer, path: &str, template: ResponseTemplate) {
-    use wiremock::Mock;
-    use wiremock::matchers::{method, path as path_matcher};
+pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
+    use wiremock::matchers::{method, path};
+    wiremock::Mock::given(method("GET")).and(path(route))
+}
 
-    Mock::given(method("GET"))
-        .and(path_matcher(path))
-        .respond_with(template)
+pub(crate) async fn mount_get(
+    server: &MockServer,
+    path: impl Into<String>,
+    response: impl Respond + 'static,
+) {
+    expect_get(server, path, .., response).await;
+}
+
+pub(crate) async fn expect_get(
+    server: &MockServer,
+    path: impl Into<String>,
+    count: impl Into<Times>,
+    response: impl Respond + 'static,
+) {
+    get_route(path)
+        .respond_with(response)
+        .expect(count)
         .mount(server)
         .await;
 }
@@ -120,6 +139,16 @@ use loopback::bind_loopback;
 fn warn_loopback_skip(test_name: &str) {
     tracing::warn!("[network-guard] {test_name}: loopback bind unavailable, early return");
 }
+
+macro_rules! mock_server_or_skip {
+    ($name:expr) => {
+        match $crate::test_support::try_spawn_mock_server($name).await {
+            Some(server) => server,
+            None => return,
+        }
+    };
+}
+pub(crate) use mock_server_or_skip;
 
 pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer> {
     let listener = bind_loopback(test_name)?;
@@ -232,9 +261,7 @@ mod tests {
 
     #[tokio::test]
     async fn successful_loopback_bind_yields_a_mock_server_on_127_0_0_1() {
-        let Some(server) = try_spawn_mock_server("normal_env").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("normal_env");
 
         let uri = server.uri();
         assert!(

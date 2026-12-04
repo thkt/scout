@@ -1,9 +1,8 @@
+use crate::test_support::{get_route, json_ok, mock_server_or_skip, test_client};
 use std::assert_matches;
 
 use super::*;
-use crate::test_support::test_client;
-use crate::test_support::try_spawn_mock_server;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, method, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 fn ok_body() -> serde_json::Value {
@@ -19,14 +18,11 @@ fn ok_body() -> serde_json::Value {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn search_sends_each_language_filter_with_the_key_and_logs_completion() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/"))
+    let server = mock_server_or_skip!("brave::http");
+    get_route("/")
         .and(header("X-Subscription-Token", "test-key"))
         .and(query_param("q", "foo"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+        .respond_with(json_ok(ok_body()))
         .expect(3)
         .mount(&server)
         .await;
@@ -63,9 +59,7 @@ async fn search_sends_each_language_filter_with_the_key_and_logs_completion() {
 
 #[tokio::test]
 async fn search_retries_then_reads_the_successful_response() {
-    let Some(server) = try_spawn_mock_server("brave::retry_success").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("brave::retry_success");
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     for response in [
         ResponseTemplate::new(429).insert_header("Retry-After", "0"),
@@ -78,7 +72,7 @@ async fn search_retries_then_reads_the_successful_response() {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+            .respond_with(json_ok(ok_body()))
             .mount(&server)
             .await;
         assert_eq!(client.search("foo", Lang::Auto).await.unwrap().len(), 1);
@@ -89,9 +83,7 @@ async fn search_retries_then_reads_the_successful_response() {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn persistent_status_returns_the_expected_error_and_request_count() {
-    let Some(server) = try_spawn_mock_server("brave::http_failures").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("brave::http_failures");
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     for (status, delay, attempts) in [
         (429, Some(0), 3),
@@ -139,9 +131,7 @@ async fn persistent_status_returns_the_expected_error_and_request_count() {
 
 #[tokio::test]
 async fn oversized_success_payload_is_rejected_after_one_request() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("brave::http");
     let body = vec![b'x'; MAX_API_RESPONSE_BYTES + 1];
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
@@ -161,9 +151,7 @@ async fn oversized_success_payload_is_rejected_after_one_request() {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn malformed_json_returns_and_logs_the_parse_error() {
-    let Some(server) = try_spawn_mock_server("brave::http").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("brave::http");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string("{\"web\":"))
         .mount(&server)

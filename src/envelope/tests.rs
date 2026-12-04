@@ -29,57 +29,29 @@ fn partial_output_preserves_ordered_notes_and_reasons() {
 
 #[test]
 fn degraded_reason_serializes_screaming_snake_case() {
+    use DegradedReason::*;
     let pairs = [
-        (
-            DegradedReason::IssuesFetchFailed,
-            r#""ISSUES_FETCH_FAILED""#,
-        ),
-        (DegradedReason::PullsFetchFailed, r#""PULLS_FETCH_FAILED""#),
-        (
-            DegradedReason::ReleasesFetchFailed,
-            r#""RELEASES_FETCH_FAILED""#,
-        ),
-        (
-            DegradedReason::ReadmeFetchFailed,
-            r#""README_FETCH_FAILED""#,
-        ),
-        (
-            DegradedReason::ReadmeBlobFetchFailed,
-            r#""README_BLOB_FETCH_FAILED""#,
-        ),
-        (
-            DegradedReason::ReadmeDecodeFailed,
-            r#""README_DECODE_FAILED""#,
-        ),
-        (DegradedReason::UrlFetchFailed, r#""URL_FETCH_FAILED""#),
-        (
-            DegradedReason::ReadabilityFallback,
-            r#""READABILITY_FALLBACK""#,
-        ),
-        (
-            DegradedReason::BraveSearchFailed,
-            r#""BRAVE_SEARCH_FAILED""#,
-        ),
-        (
-            DegradedReason::SlackThreadTruncated,
-            r#""SLACK_THREAD_TRUNCATED""#,
-        ),
-        (DegradedReason::SlackUsersCapped, r#""SLACK_USERS_CAPPED""#),
-        (
-            DegradedReason::SlackOutputTruncated,
-            r#""SLACK_OUTPUT_TRUNCATED""#,
-        ),
-        (
-            DegradedReason::SlackLookupFailed,
-            r#""SLACK_LOOKUP_FAILED""#,
-        ),
-        (DegradedReason::DecodeUncertain, r#""DECODE_UNCERTAIN""#),
+        (IssuesFetchFailed, "ISSUES_FETCH_FAILED"),
+        (PullsFetchFailed, "PULLS_FETCH_FAILED"),
+        (ReleasesFetchFailed, "RELEASES_FETCH_FAILED"),
+        (ReadmeFetchFailed, "README_FETCH_FAILED"),
+        (ReadmeBlobFetchFailed, "README_BLOB_FETCH_FAILED"),
+        (ReadmeDecodeFailed, "README_DECODE_FAILED"),
+        (UrlFetchFailed, "URL_FETCH_FAILED"),
+        (ReadabilityFallback, "READABILITY_FALLBACK"),
+        (BraveSearchFailed, "BRAVE_SEARCH_FAILED"),
+        (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
+        (SlackThreadTruncated, "SLACK_THREAD_TRUNCATED"),
+        (SlackUsersCapped, "SLACK_USERS_CAPPED"),
+        (SlackOutputTruncated, "SLACK_OUTPUT_TRUNCATED"),
+        (SlackLookupFailed, "SLACK_LOOKUP_FAILED"),
+        (DecodeUncertain, "DECODE_UNCERTAIN"),
     ];
     for (reason, expected) in pairs {
-        let actual = serde_json::to_string(&reason).unwrap();
         assert_eq!(
-            actual, expected,
-            "reason {reason:?} should serialize as {expected}"
+            serde_json::to_string(&reason).unwrap(),
+            format!(r#""{expected}""#),
+            "{reason:?}"
         );
     }
 }

@@ -1,3 +1,6 @@
+use crate::test_support::{
+    get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get, try_spawn_mock_server,
+};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,11 +13,8 @@ use super::*;
 use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::fetch::converter::plain_text_result;
-use crate::search::Lang;
-use crate::test_support::https_fixture_client;
-use crate::test_support::{mount_get, try_spawn_mock_server};
 use serde_json::json;
-use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{method, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn expect_auto_search(
@@ -23,8 +23,7 @@ async fn expect_auto_search(
     response: ResponseTemplate,
     attempts: u64,
 ) {
-    Mock::given(method("GET"))
-        .and(path("/"))
+    get_route("/")
         .and(query_param("q", query))
         .and(query_param_is_missing("search_lang"))
         .respond_with(response)
@@ -57,16 +56,12 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
         expect_auto_search(
             &server,
             query,
-            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})),
+            json_ok(json!({"web":{"results":sources}})),
             1,
         )
         .await;
         let result = scout_with_brave(&server.uri())
-            .run(Command::Search(SearchParams {
-                provider: None,
-                query: Some(query.into()),
-                lang: Lang::Auto,
-            }))
+            .run(cli_command(["search", query]))
             .await
             .unwrap();
         assert_eq!(result.markdown(), markdown);
@@ -88,9 +83,7 @@ fn emitted(result: CommandOutput, json_mode: bool, expected: ExitCode) -> String
 
 #[tokio::test]
 async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
-    let Some(server) = try_spawn_mock_server("tools::multiline_search_urls").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::multiline_search_urls");
     let first = json!({"url":"https://a.example/%0A", "title":"A\nB", "description":"first"});
     let second = json!({"url":"https://b.example/", "title":"B", "description":"last"});
     let empty = json!({"url":"", "title":"Empty URL", "description":""});
@@ -115,16 +108,12 @@ async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
         expect_auto_search(
             &server,
             "query",
-            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":received}})),
+            json_ok(json!({"web":{"results":received}})),
             1,
         )
         .await;
         let result = scout_with_brave(&server.uri())
-            .run(Command::Search(SearchParams {
-                provider: None,
-                query: Some("query".into()),
-                lang: Lang::Auto,
-            }))
+            .run(cli_command(["search", "query"]))
             .await
             .unwrap();
         let envelope: serde_json::Value =
@@ -139,9 +128,7 @@ async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
 #[tokio::test]
 async fn research_search_failure_is_distinct_from_successful_zero_results() {
     const WARNING: &str = "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n";
-    let Some(server) = try_spawn_mock_server("tools::research_search").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::research_search");
     let scout = scout_with_brave(&server.uri());
     let empty = json!({"web": {"results": []}});
     let unavailable = ResponseTemplate::new(503).set_body_json(&empty);
@@ -158,14 +145,12 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         }
         expect_auto_search(&server, query, response, attempts).await;
         let result = scout
-            .run(Command::Research(ResearchParams {
-                depth,
-                search: SearchParams {
-                    provider: None,
-                    query: Some(query.into()),
-                    lang: Lang::Auto,
-                },
-            }))
+            .run(cli_command([
+                "research",
+                query,
+                "--depth",
+                &depth.to_string(),
+            ]))
             .await;
         server.verify().await;
         if status == 401 {
@@ -205,14 +190,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
     }
     server.reset().await;
     expect_auto_search(&server, "foo", unavailable, 3).await;
-    let err = scout
-        .run(Command::Search(SearchParams {
-            provider: None,
-            query: Some("foo".into()),
-            lang: Lang::Auto,
-        }))
-        .await
-        .unwrap_err();
+    let err = scout.run(cli_command(["search", "foo"])).await.unwrap_err();
     server.verify().await;
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
     assert_eq!(err.exit_code(), 75);
@@ -327,9 +305,7 @@ fn serialization_failure_is_an_internal_error_with_exit_70() {
 
 #[tokio::test]
 async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research_omits_it() {
-    let Some(server) = try_spawn_mock_server("query::announced_search").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("query::announced_search");
     let initial = "https://start.example/start";
     let final_url = "https://docs.example/article";
     let endpoint = format!("https://DOCS.example:443/{}?q={{query}}", "x".repeat(500));
@@ -356,18 +332,19 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     expect_auto_search(
         &server,
         "docs",
-        ResponseTemplate::new(200).set_body_json(json!({
+        json_ok(json!({
             "web":{"results":[{"url":initial,"title":"Scout Test"}]}
         })),
         1,
     )
     .await;
-    let scout = ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(&server.uri())
-        .with_fetch_http(https_fixture_client(&server, &["start.example", "docs.example"]).await)
-        .with_dns(Arc::new(StaticDnsResolver::public()))
-        .build();
+    let scout = ScoutBuilder {
+        brave_endpoint: Some(server.uri()),
+        fetch_http: Some(https_fixture_client(&server, &["start.example", "docs.example"]).await),
+        dns: Some(Arc::new(StaticDnsResolver::public())),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build();
 
     let title = "---\ntitle: \"Scout Test\"\n";
     let block = format!("{title}agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n\n");
@@ -390,14 +367,7 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     }
 
     let report = scout
-        .run(Command::Research(ResearchParams {
-            depth: 1,
-            search: SearchParams {
-                provider: None,
-                query: Some("docs".into()),
-                lang: Lang::Auto,
-            },
-        }))
+        .run(cli_command(["research", "docs", "--depth", "1"]))
         .await
         .unwrap();
     let page = &report.data()["fetched_pages"][0];
@@ -425,22 +395,19 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
 
 #[tokio::test]
 async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
-    let Some(server) = try_spawn_mock_server("query::fetch_decode_uncertain").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("query::fetch_decode_uncertain");
     let mut body = b"<html><body><p>It\x92s a fine day, isn\x92t it? ".to_vec();
     body.extend_from_slice(
         b"\x93Quoted\x94 text and an \x97 em dash, with plenty more prose.</p></body></html>",
     );
-    Mock::given(method("GET"))
-        .and(path("/page"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/html; charset=utf-8")
-                .set_body_bytes(body),
-        )
-        .mount(&server)
-        .await;
+    mount_get(
+        &server,
+        "/page",
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/html; charset=utf-8")
+            .set_body_bytes(body),
+    )
+    .await;
 
     let addr = *server.address();
     let scout = scout_reaching(addr);
@@ -475,25 +442,20 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
 
 #[tokio::test]
 async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout() {
-    let Some(server) = try_spawn_mock_server("tools::search_timeout").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::search_timeout");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
         .mount(&server)
         .await;
 
-    let s = ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(&server.uri())
-        .with_search_timeout(Duration::from_millis(200))
-        .build();
+    let mut s = ScoutBuilder {
+        brave_endpoint: Some(server.uri()),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build();
+    s.config.search_timeout = Duration::from_millis(200);
     let err = s
-        .run(Command::Search(SearchParams {
-            provider: None,
-            query: Some("rust".into()),
-            lang: Lang::Auto,
-        }))
+        .run(cli_command(["search", "rust"]))
         .await
         .expect_err("a slow Brave must trip the outer search_timeout");
 
@@ -533,28 +495,20 @@ fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
 
 #[tokio::test]
 async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
-    let Some(server) = try_spawn_mock_server("tools::japanese_search").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::japanese_search");
     Mock::given(method("GET"))
         .and(query_param_is_missing("search_lang"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":[
-                {"url":"ftp://example.org/article","title":"FTP"},
-                {"url":"/article","title":"Relative"},
-                {"url":"http://example.org/article?id=1","title":"first"},
-                {"url":"https://example.org/article?utm_source=feed&id=1","title":"duplicate"},
-                {"url":"http://example.org:8080/article?id=2","title":"second"}
-            ]}})),
-        )
+        .respond_with(json_ok(json!({"web":{"results":[
+            {"url":"ftp://example.org/article","title":"FTP"},
+            {"url":"/article","title":"Relative"},
+            {"url":"http://example.org/article?id=1","title":"first"},
+            {"url":"https://example.org/article?utm_source=feed&id=1","title":"duplicate"},
+            {"url":"http://example.org:8080/article?id=2","title":"second"}
+        ]}})))
         .mount(&server)
         .await;
     let result = scout_with_brave(&server.uri())
-        .run(Command::Search(SearchParams {
-            provider: None,
-            query: Some("Rust Kani 形式検証 使い方".into()),
-            lang: Lang::Auto,
-        }))
+        .run(cli_command(["search", "Rust Kani 形式検証 使い方"]))
         .await
         .unwrap();
     assert_eq!(
