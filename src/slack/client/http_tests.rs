@@ -1,6 +1,6 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, expect_retry, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
+    expect_get, expect_sequence, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
     mount_users_info_resolving, recorded_requests, test_client, test_client_builder,
     with_dropped_body,
 };
@@ -645,11 +645,13 @@ async fn user_lookups_keep_authors_in_message_order_before_mentions() {
 #[tokio::test(start_paused = true)]
 async fn slack_internal_error_is_retried_and_the_following_success_is_returned() {
     let server = mock_server_or_skip!("slack::http");
-    expect_retry(
+    expect_sequence(
         &server,
         || get_route("/test.method"),
-        json_ok(json!({"ok": false, "error": "internal_error"})),
-        json_ok(json!({"ok": true})),
+        [
+            json_ok(json!({"ok": false, "error": "internal_error"})),
+            json_ok(json!({"ok": true})),
+        ],
     )
     .await;
     let client = client_at(&server);

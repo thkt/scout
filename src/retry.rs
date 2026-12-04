@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
@@ -24,12 +23,10 @@ impl RetryPolicy {
         Self { max_retries, clock }
     }
 
-    pub(crate) async fn run<T, E, F, Fut>(self, operation: F) -> Result<T, E>
-    where
-        F: Fn() -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-        E: Classify,
-    {
+    pub(crate) async fn run<T, E: Classify>(
+        self,
+        mut operation: impl AsyncFnMut() -> Result<T, E>,
+    ) -> Result<T, E> {
         for attempt in 0..self.max_retries {
             let error = match operation().await {
                 Ok(value) => return Ok(value),

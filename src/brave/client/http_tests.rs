@@ -1,5 +1,5 @@
 use crate::test_support::{
-    expect_get, expect_retry, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
+    expect_get, expect_sequence, get_route, json_ok, log_event, mock_server_or_skip, mount_get,
     recorded_requests, test_client,
 };
 
@@ -68,32 +68,57 @@ async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key
             }
         }
         let requests = recorded_requests(&server).await;
-        let languages: Vec<_> = requests
-            .iter()
-            .map(|r| {
-                r.url
-                    .query_pairs()
-                    .find(|(k, _)| k == "search_lang")
-                    .map(|(_, v)| v)
-            })
-            .collect();
-        assert_eq!(languages, [None, Some("ja".into()), Some("en".into())]);
+        let queries: Vec<_> = requests.iter().map(|r| r.url.query().unwrap()).collect();
+        assert_eq!(
+            queries,
+            ["q=foo", "q=foo&search_lang=ja", "q=foo&search_lang=en"]
+        );
         server.verify().await;
     }
 }
 
 #[tokio::test]
 async fn search_retries_then_reads_the_successful_response() {
+    let cases = [
+        ("foo", Lang::Auto, "q=foo"),
+        (
+            "a b&c/d=é+?#",
+            Lang::Ja,
+            "q=a+b%26c%2Fd%3D%C3%A9%2B%3F%23&search_lang=ja",
+        ),
+        ("foo", Lang::En, "q=foo&search_lang=en"),
+        ("", Lang::Auto, "q="),
+    ];
+    let base = Url::parse(API_BASE).unwrap();
+    for (query, lang, expected) in cases {
+        assert_eq!(
+            build_url(&base, query, lang).as_str(),
+            format!("https://api.search.brave.com/res/v1/web/search?{expected}")
+        );
+    }
     let server = mock_server_or_skip!("brave::retry_success");
     let client = BraveClient::with_base_url(test_client(), &server.uri());
     for response in [
         ResponseTemplate::new(429).insert_header("Retry-After", "0"),
         ResponseTemplate::new(408).set_body_string("request timeout"),
     ] {
-        server.reset().await;
-        expect_retry(&server, || get_route("/"), response, json_ok(ok_body())).await;
-        assert_eq!(client.search("foo", Lang::Auto).await.unwrap().len(), 1);
-        assert_eq!(recorded_requests(&server).await.len(), 2);
+        for (query, lang, expected) in cases {
+            server.reset().await;
+            expect_sequence(
+                &server,
+                || get_route("/"),
+                [response.clone(), json_ok(ok_body())],
+            )
+            .await;
+            assert_eq!(client.search(query, lang).await.unwrap().len(), 1);
+            let requests = recorded_requests(&server).await;
+            assert_eq!(requests.len(), 2);
+            for request in requests {
+                assert_eq!(request.url.query(), Some(expected));
+                assert_eq!(request.headers["accept"], "application/json");
+                assert_eq!(request.headers["x-subscription-token"], "test-key");
+            }
+        }
     }
 }
 
@@ -175,21 +200,4 @@ async fn invalid_success_bodies_fail_once_and_only_malformed_json_logs_a_parse_e
         }
         server.verify().await;
     }
-}
-
-#[test]
-fn request_url_carries_the_form_encoded_query_and_language_on_the_production_base() {
-    let base = Url::parse(API_BASE).unwrap();
-    assert_eq!(
-        build_url(&base, "a b&c/d=é+?#", Lang::Ja).as_str(),
-        "https://api.search.brave.com/res/v1/web/search?q=a+b%26c%2Fd%3D%C3%A9%2B%3F%23&search_lang=ja"
-    );
-    assert_eq!(
-        build_url(&base, "foo", Lang::En).as_str(),
-        "https://api.search.brave.com/res/v1/web/search?q=foo&search_lang=en"
-    );
-    assert_eq!(
-        build_url(&base, "", Lang::Auto).as_str(),
-        "https://api.search.brave.com/res/v1/web/search?q="
-    );
 }

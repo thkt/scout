@@ -1,6 +1,6 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_retry, get_route, json_ok, mock_server_or_skip, mount_get, recorded_requests,
+    expect_sequence, get_route, json_ok, mock_server_or_skip, mount_get, recorded_requests,
     test_client, with_dropped_body,
 };
 use std::assert_matches;
@@ -187,11 +187,13 @@ async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent(
 #[tokio::test(start_paused = true)]
 async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     let server = mock_server_or_skip!("github::http_408_retry");
-    expect_retry(
+    expect_sequence(
         &server,
         || get_route("/repos/owner/repo"),
-        ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
-        json_ok(serde_json::json!({"id": 1})),
+        [
+            ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
+            json_ok(serde_json::json!({"id": 1})),
+        ],
     )
     .await;
     let client = client_at(&server);

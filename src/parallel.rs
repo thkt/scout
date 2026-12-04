@@ -1,7 +1,6 @@
 use bytes::Bytes;
 use reqwest::{Client, Url};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::classify::{Classification, Classify};
@@ -102,21 +101,24 @@ impl ParallelClient {
         lang: Lang,
         refill: Option<SearchRefill<'_>>,
     ) -> Result<(Vec<SearchResult>, Option<String>), ParallelError> {
-        let mut payload = json!({ "mode": "fast", "search_queries": [query] });
-        match lang {
-            Lang::Ja => payload["objective"] = "Prefer sources written in Japanese.".into(),
-            Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
-            Lang::Auto => {}
+        #[derive(Serialize)]
+        #[serde(tag = "mode", rename = "fast")]
+        struct Payload<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            objective: Option<&'a str>,
+            search_queries: [&'a str; 1],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            session_id: Option<&'a str>,
         }
-        let mut retry = self.retry;
-        if let Some(refill) = refill {
-            retry.max_retries = 0;
-            if let Some(session_id) = refill.session_id {
-                payload["session_id"] = session_id.into();
-            }
+        let language = match lang {
+            Lang::Ja => Some("Prefer sources written in Japanese."),
+            Lang::En => Some("Prefer sources written in English."),
+            Lang::Auto => None,
+        };
+        let objective = refill.as_ref().map(|refill| {
             let mut objective =
                 String::from("Find additional distinct pages relevant to the original search.");
-            if let Some(language) = payload["objective"].as_str() {
+            if let Some(language) = language {
                 objective.push(' ');
                 objective.push_str(language);
             }
@@ -130,10 +132,19 @@ impl ParallelClient {
                     objective.push_str(&source.url);
                 }
             }
-            payload["objective"] = objective.into();
-        }
-        let body = Bytes::from(payload.to_string());
-        let response = retry.run(|| self.send_request(body.clone())).await?;
+            objective
+        });
+        let payload = Payload {
+            objective: objective.as_deref().or(language),
+            search_queries: [query],
+            session_id: refill.as_ref().and_then(|r| r.session_id),
+        };
+        let body = Bytes::from(serde_json::to_vec(&payload).expect("strings serialize to JSON"));
+        let response = if refill.is_some() {
+            self.send_request(body).await?
+        } else {
+            self.retry.run(|| self.send_request(body.clone())).await?
+        };
         let sources = response
             .results
             .into_iter()

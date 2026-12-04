@@ -1,6 +1,5 @@
 use crate::classify::Classification;
 use crate::parallel::ParallelError;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::time::Instant;
 
@@ -11,47 +10,38 @@ use crate::test_support::{test_client, with_dropped_body};
 
 #[tokio::test(start_paused = true)]
 async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_at_once() {
-    for (hint, should_retry) in [
-        (None, true),
-        (Some(0), true),
-        (Some(1), true),
-        (Some(299), true),
-        (Some(300), true),
-        (Some(301), false),
-        (Some(500), false),
-        (Some(u64::MAX), false),
+    for (hint, retry_window_ms) in [
+        (None, Some((500, 1000))),
+        (Some(0), Some((0, 5))),
+        (Some(1), Some((1000, 1005))),
+        (Some(299), Some((299_000, 299_005))),
+        (Some(300), Some((300_000, 300_005))),
+        (Some(301), None),
+        (Some(500), None),
+        (Some(u64::MAX), None),
     ] {
-        let attempts = AtomicUsize::new(0);
+        let mut attempts = 0;
         let start = Instant::now();
         let result = RetryPolicy::new(2, Clock::System)
-            .run(|| async {
-                match attempts.fetch_add(1, Ordering::SeqCst) {
-                    0 => Err(ParallelError::RateLimited { retry_after: hint }),
+            .run(async || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(ParallelError::RateLimited { retry_after: hint }),
                     _ => Ok("success"),
                 }
             })
             .await;
         let elapsed = start.elapsed();
-        if should_retry {
+        if let Some((min, max)) = retry_window_ms {
             assert_eq!(result.unwrap(), "success", "{hint:?}");
-            assert_eq!(attempts.load(Ordering::SeqCst), 2, "{hint:?}");
-            if let Some(secs) = hint {
-                let wait = Duration::from_secs(secs);
-                assert!(
-                    (wait..=wait + Duration::from_millis(5)).contains(&elapsed),
-                    "{hint:?}: {elapsed:?}"
-                );
-            } else {
-                assert!(
-                    (Duration::from_millis(500)..=Duration::from_millis(1000)).contains(&elapsed),
-                    "{elapsed:?}"
-                );
-            }
+            assert_eq!(attempts, 2, "{hint:?}");
+            let window = Duration::from_millis(min)..=Duration::from_millis(max);
+            assert!(window.contains(&elapsed), "{hint:?}: {elapsed:?}");
         } else {
             assert!(
                 matches!(result, Err(ParallelError::RateLimited { retry_after }) if retry_after == hint)
             );
-            assert_eq!(attempts.load(Ordering::SeqCst), 1, "{hint:?}");
+            assert_eq!(attempts, 1, "{hint:?}");
             assert_eq!(elapsed, Duration::ZERO, "{hint:?}");
         }
     }
@@ -61,15 +51,15 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
 async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
         let start = Instant::now();
-        let attempts = AtomicUsize::new(0);
+        let mut attempts = 0;
         let result: Result<(), _> = RetryPolicy::new(budget, Clock::System)
-            .run(|| async {
-                attempts.fetch_add(1, Ordering::SeqCst);
+            .run(async || {
+                attempts += 1;
                 Err(ParallelError::Http(503))
             })
             .await;
         assert!(matches!(result, Err(ParallelError::Http(503))));
-        assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
+        assert_eq!(attempts, expected_attempts);
         let elapsed = start.elapsed();
         assert!(
             (Duration::from_millis(min_ms)..=Duration::from_millis(max_ms)).contains(&elapsed),

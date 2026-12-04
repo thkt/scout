@@ -1,5 +1,6 @@
 use crate::test_support::{
-    expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get, recorded_requests,
+    expect_get, expect_sequence, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+    recorded_requests,
 };
 use std::iter;
 use std::time::Duration;
@@ -101,14 +102,13 @@ impl Providers {
         requests
     }
 
-    async fn parallel_batch(&self, response: ResponseTemplate) {
-        Mock::given(method("POST"))
-            .and(path("/v1/search"))
-            .respond_with(response)
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(&self.parallel)
-            .await;
+    async fn parallel_batches(&self, responses: impl IntoIterator<Item = ResponseTemplate>) {
+        expect_sequence(
+            &self.parallel,
+            || Mock::given(method("POST")).and(path("/v1/search")),
+            responses,
+        )
+        .await;
     }
 
     fn with_pages(&self, http: &reqwest::Client) -> Scout {
@@ -251,22 +251,14 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 let req = &servers.requests(provider, calls).await[0];
                 if provider == "brave" {
                     assert_eq!(req.headers["x-subscription-token"], BRAVE.1);
-                    let mut pairs = req.url.query_pairs();
-                    assert!(
-                        pairs
-                            .clone()
-                            .any(|(key, value)| key == "q" && value == QUERY)
-                    );
-                    assert_eq!(
-                        pairs
-                            .find(|(key, _)| key == "search_lang")
-                            .map(|(_, v)| v.into_owned())
-                            .as_deref(),
-                        language
-                    );
+                    let mut expected = vec![("q".into(), QUERY.into())];
+                    if let Some(language) = language {
+                        expected.push(("search_lang".into(), language.into()));
+                    }
+                    assert_eq!(req.url.query_pairs().collect::<Vec<_>>(), expected);
                 } else {
                     assert_eq!(req.headers["x-api-key"], PARALLEL.1);
-                    let body: Value = serde_json::from_slice(&req.body).unwrap();
+                    let body: Value = req.body_json().unwrap();
                     assert_eq!(body["mode"], "fast");
                     assert_eq!(body["search_queries"], json!([QUERY]));
                     assert_eq!(body.get("objective"), objective.map(Value::from).as_ref());
@@ -293,11 +285,6 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|n| parallel_page(&format!("page-{n}")))
         .collect();
     first.extend(others.iter().cloned());
-    servers
-        .parallel_batch(json_ok(
-            json!({"results": first, "session_id":"session_first"}),
-        ))
-        .await;
     let extra = [
         "repo?from_theconsensus=1",
         "repo?read=full",
@@ -307,7 +294,10 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
     ]
     .map(parallel_page);
     servers
-        .parallel_batch(json_ok(json!({"results": extra})))
+        .parallel_batches([
+            json_ok(json!({"results": first, "session_id":"session_first"})),
+            json_ok(json!({"results": extra})),
+        ])
         .await;
     expect_get(
         &pages,
@@ -332,7 +322,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
     assert_eq!(result.markdown(), expected.join("\n"));
     assert_eq!(result.urls("sources"), expected);
     let requests = servers.requests("parallel", 2).await;
-    let refill: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let refill: Value = requests[1].body_json().unwrap();
     assert_eq!(refill["mode"], "fast");
     assert_eq!(refill["session_id"], "session_first");
     assert_eq!(refill["search_queries"], json!([QUERY]));
@@ -352,14 +342,10 @@ async fn a_full_initial_batch_stops_at_the_first_ten_distinct_sources() {
         let first: Vec<_> = (0..size)
             .map(|n| parallel_page(&format!("page-{n}")))
             .collect();
+        let refill = (size == 9).then(|| json_ok(json!({"results":[parallel_page("page-9")]})));
         servers
-            .parallel_batch(json_ok(json!({"results": first})))
+            .parallel_batches(iter::once(json_ok(json!({"results":first}))).chain(refill))
             .await;
-        if size == 9 {
-            servers
-                .parallel_batch(json_ok(json!({"results":[parallel_page("page-9")]})))
-                .await;
-        }
         let result = scout.run_query("search", None, None).await.unwrap();
         let urls: Vec<_> = (0..10)
             .map(|n| format!("https://articles.example/page-{n}"))
@@ -383,8 +369,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
         batch.clone().set_delay(Duration::from_secs(10)),
     ] {
         servers.parallel.reset().await;
-        servers.parallel_batch(batch.clone()).await;
-        servers.parallel_batch(refill).await;
+        servers.parallel_batches([batch.clone(), refill]).await;
         let mut scout = servers.builder(&[PARALLEL]).build();
         scout.config.search_timeout = Duration::from_millis(300);
         let result = scout.run_query("search", None, None).await.unwrap();
@@ -597,7 +582,7 @@ async fn parallel_fast_auto_leaves_language_open_for_mixed_queries() {
     ] {
         scout.run_cli(["research", query]).await.unwrap();
         let requests = recorded_requests(&servers.parallel).await;
-        let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        let body: Value = requests.last().unwrap().body_json().unwrap();
         assert_eq!(body["search_queries"], json!([query]));
         assert_eq!(body["mode"], "fast");
         assert!(body.get("objective").is_none());

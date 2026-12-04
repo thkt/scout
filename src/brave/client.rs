@@ -119,44 +119,42 @@ impl BraveClient {
         query: &str,
         lang: Lang,
     ) -> Result<Vec<SearchResult>, BraveError> {
-        self.retry.run(|| self.send_request(query, lang)).await
-    }
-
-    async fn send_request(&self, query: &str, lang: Lang) -> Result<Vec<SearchResult>, BraveError> {
-        let url = build_url(&self.base_url, query, lang);
         let query_len = query.len();
+        self.retry
+            .run(async || {
+                info!(query_len, "Brave search dispatching");
+                let started = Instant::now();
 
-        info!(query_len, "Brave search dispatching");
-        let started = Instant::now();
+                let response = self
+                    .http
+                    .get(build_url(&self.base_url, query, lang))
+                    .header("X-Subscription-Token", self.api_key.expose())
+                    .header("Accept", "application/json")
+                    .timeout(REQUEST_TIMEOUT)
+                    .send()
+                    .await?;
 
-        let response = self
-            .http
-            .get(url)
-            .header("X-Subscription-Token", self.api_key.expose())
-            .header("Accept", "application/json")
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await?;
+                let response = classify_response(response, self.retry.clock).await?;
+                let parsed: WebSearchResponse = read_json_capped(
+                    response,
+                    MAX_API_RESPONSE_BYTES,
+                    || BraveError::ResponseTooLarge,
+                    |e| {
+                        warn!(query_len, error = %e, "Brave search response parse failed");
+                        BraveError::ParseJson(e)
+                    },
+                )
+                .await?;
 
-        let response = classify_response(response, self.retry.clock).await?;
-        let parsed: WebSearchResponse = read_json_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || BraveError::ResponseTooLarge,
-            |e| {
-                warn!(query_len, error = %e, "Brave search response parse failed");
-                BraveError::ParseJson(e)
-            },
-        )
-        .await?;
-
-        info!(
-            query_len,
-            result_count = parsed.web.as_ref().map_or_default(|w| w.results.len()),
-            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "Brave search complete"
-        );
-        Ok(parsed.into_results())
+                info!(
+                    query_len,
+                    result_count = parsed.web.as_ref().map_or_default(|w| w.results.len()),
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "Brave search complete"
+                );
+                Ok(parsed.into_results())
+            })
+            .await
     }
 }
 

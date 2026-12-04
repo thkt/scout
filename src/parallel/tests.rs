@@ -1,6 +1,7 @@
 use crate::test_support::{
-    expect_retry, json_ok, mock_server_or_skip, recorded_requests, test_client,
+    expect_sequence, json_ok, mock_server_or_skip, recorded_requests, test_client,
 };
+use serde_json::json;
 use std::assert_matches;
 
 use wiremock::matchers::method;
@@ -46,7 +47,7 @@ async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_
         .await
         .unwrap();
     let request = &recorded_requests(&server).await[0];
-    let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    let payload: serde_json::Value = request.body_json().unwrap();
     assert_eq!(payload["objective"], format!("{prefix}\n{fitting}"));
 }
 
@@ -84,55 +85,42 @@ async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget_or_refill_is
 async fn retry_replays_identical_serialized_query_and_headers() {
     let server = mock_server_or_skip!("parallel::wire_requests");
     let client = client_at(&server.uri());
-    let query = "é\t\\\"猫";
-    for (query, lang, retry, expected) in [
-        (
-            query,
-            Lang::Auto,
-            false,
-            r#"{"mode":"fast","search_queries":["é\t\\\"猫"]}"#,
-        ),
-        (
-            query,
-            Lang::En,
-            false,
-            r#"{"mode":"fast","objective":"Prefer sources written in English.","search_queries":["é\t\\\"猫"]}"#,
-        ),
-        (
-            query,
-            Lang::Ja,
-            false,
-            r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["é\t\\\"猫"]}"#,
-        ),
-        (
-            "cat \"猫\"\n",
-            Lang::Ja,
-            true,
-            r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["cat \"猫\"\n"]}"#,
-        ),
+    for (query, quoted, retry) in [
+        ("é\t\\\"猫", r#""é\t\\\"猫""#, false),
+        ("cat \"猫\"\n", r#""cat \"猫\"\n""#, true),
     ] {
-        server.reset().await;
-        let success = json_ok(json!({"results":[]}));
-        if retry {
-            expect_retry(
+        for (lang, objective) in [
+            (Lang::Auto, ""),
+            (
+                Lang::En,
+                r#","objective":"Prefer sources written in English.""#,
+            ),
+            (
+                Lang::Ja,
+                r#","objective":"Prefer sources written in Japanese.""#,
+            ),
+        ] {
+            let expected = format!(r#"{{"mode":"fast"{objective},"search_queries":[{quoted}]}}"#);
+            server.reset().await;
+            let success = json_ok(json!({"results":[]}));
+            let limited =
+                retry.then(|| ResponseTemplate::new(429).insert_header("Retry-After", "0"));
+            expect_sequence(
                 &server,
                 || Mock::given(method("POST")),
-                ResponseTemplate::new(429).insert_header("Retry-After", "0"),
-                success,
+                limited.into_iter().chain([success]),
             )
             .await;
-        } else {
-            expect_post(&server, 1, success).await;
+            client.search(query, lang, None).await.unwrap();
+            let requests = recorded_requests(&server).await;
+            assert_eq!(requests.len(), 1 + usize::from(retry));
+            for request in requests {
+                assert_eq!(request.body, expected.as_bytes());
+                assert_eq!(request.headers["content-type"], "application/json");
+                assert_eq!(request.headers["x-api-key"], "parallel-test");
+            }
+            server.verify().await;
         }
-        client.search(query, lang, None).await.unwrap();
-        let requests = recorded_requests(&server).await;
-        assert_eq!(requests.len(), 1 + usize::from(retry));
-        for request in requests {
-            assert_eq!(request.body, expected.as_bytes());
-            assert_eq!(request.headers["content-type"], "application/json");
-            assert_eq!(request.headers["x-api-key"], "parallel-test");
-        }
-        server.verify().await;
     }
 }
 

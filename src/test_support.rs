@@ -246,13 +246,12 @@ pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
     wiremock::Mock::given(method("GET")).and(path(route))
 }
 
-pub(crate) async fn expect_retry(
+pub(crate) async fn expect_sequence(
     server: &MockServer,
     route: impl Fn() -> wiremock::MockBuilder,
-    first: ResponseTemplate,
-    second: ResponseTemplate,
+    responses: impl IntoIterator<Item = ResponseTemplate>,
 ) {
-    for response in [first, second] {
+    for response in responses {
         route()
             .respond_with(response)
             .up_to_n_times(1)
