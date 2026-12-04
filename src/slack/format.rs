@@ -134,34 +134,3 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
 mod format_tests;
 #[cfg(test)]
 mod resolve_messages_tests;
-#[cfg(test)]
-mod frontmatter_tests {
-    use super::{ResolvedMessage, format_slack_output};
-    use crate::slack::parse_slack_url;
-
-    #[test]
-    fn a_message_without_replies_omits_context_messages_so_its_absence_marks_a_non_thread() {
-        let slack_url = parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
-            .expect("URL fixture should parse");
-        let only = ResolvedMessage {
-            author: "author".into(),
-            text: "body".into(),
-            ts: "1111111111.222222".into(),
-        };
-
-        let output = format_slack_output(&slack_url, "#general", &only, &[]);
-
-        let expected = "\
----
-workspace: \"team\"
-channel: \"#general\"
-author: \"author\"
-ts: \"1111111111.222222\"
-url: \"https://team.slack.com/archives/C123/p1111111111222222\"
----
-
-body
-";
-        assert_eq!(output, expected);
-    }
-}

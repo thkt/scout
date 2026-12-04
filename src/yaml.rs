@@ -41,9 +41,11 @@ fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> 
     out
 }
 
-pub(crate) fn neutralize_yaml_markers_outside_fences(body: &str) -> String {
+pub(crate) fn neutralize_outside_fences(body: &str, force_from: Option<usize>) -> String {
     let mut fence = None;
-    let out = rewrite_markers(body, |offset, line| !track_fence(&mut fence, offset, line));
+    let out = rewrite_markers(body, |offset, line| {
+        !track_fence(&mut fence, offset, line) || force_from.is_some_and(|start| offset >= start)
+    });
     if fence.is_some() {
         return neutralize_yaml_markers(body);
     }
@@ -66,25 +68,21 @@ pub(crate) enum ReportBody {
 
 pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     let fences = ReportFences::observe(body);
-    let conservative = conservative_dangling_start(body);
-    let fetched = matches!(kind, ReportBody::Fetched);
-    let rewrite_from = conservative
-        .map(|start| if fetched { start } else { 0 })
-        .into_iter()
-        .chain(fences.dangling.map(|(start, _, _)| start))
-        .min();
-    let mut body = Cow::Borrowed(body);
-    if fetched {
-        body = fences.normalize_closing_tabs(body);
-        if rewrite_from.is_none() {
-            return body;
+    let parser_start = fences.dangling.map(|(start, _, _)| start);
+    let mut out = match kind {
+        ReportBody::Readme => neutralize_outside_fences(body, parser_start),
+        ReportBody::Fetched => {
+            let start = conservative_dangling_start(body)
+                .into_iter()
+                .chain(parser_start)
+                .min();
+            let normalized = fences.normalize_closing_tabs(Cow::Borrowed(body));
+            let Some(start) = start else {
+                return normalized;
+            };
+            rewrite_markers(&normalized, |offset, _| offset >= start)
         }
-    }
-    let mut fence = None;
-    let mut out = rewrite_markers(&body, |offset, line| {
-        rewrite_from.is_some_and(|start| offset >= start)
-            || (!fetched && !track_fence(&mut fence, offset, line))
-    });
+    };
     fences.close_dangling(&mut out);
     Cow::Owned(out)
 }
@@ -299,80 +297,74 @@ mod tests {
     }
 
     #[test]
-    fn neutralize_yaml_markers_rewrites_bare_doc_markers() {
+    fn marker_lines_rewrite_only_the_marker_and_its_empty_suffix() {
+        for marker in ["---", "..."] {
+            for (suffix, kept) in [
+                ("", "***"),
+                ("  ", "***"),
+                ("\r", "***\r"),
+                (" evil: true", "*** evil: true"),
+                (" #x", "*** #x"),
+                ("\tfoo", "***\tfoo"),
+                (" bar", "*** bar"),
+            ] {
+                let source = format!("{marker}{suffix}");
+                assert_eq!(neutralize_yaml_markers(&source), kept);
+                assert_eq!(neutralize_outside_fences(&source, None), kept);
+            }
+        }
+        for source in ["  ---", "a --- b", "----", "...foo", "plain"] {
+            assert_eq!(neutralize_yaml_markers(source), source);
+            assert_eq!(neutralize_outside_fences(source, None), source);
+        }
         assert_eq!(
             neutralize_yaml_markers("before\n---\nmiddle\n...\nafter"),
             "before\n***\nmiddle\n***\nafter"
         );
-        assert_eq!(neutralize_yaml_markers("---  "), "***");
-        assert_eq!(neutralize_yaml_markers("...\r"), "***\r");
     }
 
     #[test]
-    fn neutralize_yaml_markers_preserves_non_markers() {
-        assert_eq!(neutralize_yaml_markers("  ---"), "  ---");
-        assert_eq!(neutralize_yaml_markers("a --- b"), "a --- b");
-        assert_eq!(neutralize_yaml_markers("----"), "----");
-        assert_eq!(neutralize_yaml_markers("...foo"), "...foo");
-        assert_eq!(neutralize_yaml_markers("plain"), "plain");
-    }
-
-    #[test]
-    fn neutralize_yaml_markers_rewrites_marker_with_content() {
-        assert_eq!(neutralize_yaml_markers("--- evil: true"), "*** evil: true");
-        assert_eq!(neutralize_yaml_markers("--- #x"), "*** #x");
-        assert_eq!(neutralize_yaml_markers("---\tfoo"), "***\tfoo");
-        assert_eq!(neutralize_yaml_markers("... bar"), "*** bar");
-    }
-
-    #[test]
-    fn yaml_marker_after_unclosed_fence_is_still_rewritten() {
-        assert_eq!(
-            neutralize_yaml_markers_outside_fences("```yaml\n---\nfoo"),
-            "```yaml\n***\nfoo"
-        );
-        assert_eq!(
-            neutralize_yaml_markers_outside_fences(
-                "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail"
+    fn only_a_balanced_fence_protects_markers_before_the_forced_suffix() {
+        for (source, expected) in [
+            ("```yaml\n---\nfoo", "```yaml\n***\nfoo"),
+            ("```\n---\n```\n...\nafter", "```\n---\n```\n***\nafter"),
+            ("---\n```\ncode\n```\n...", "***\n```\ncode\n```\n***"),
+            ("````\n```\n---\n````\n...", "````\n```\n---\n````\n***"),
+            (
+                "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail",
+                "```\n***\n***\n```\n*** outside\n```` ``` ```` before marker\n*** tail",
             ),
-            "```\n***\n***\n```\n*** outside\n```` ``` ```` before marker\n*** tail"
-        );
-    }
-
-    #[test]
-    fn dangling_fence_changes_a_marker_in_an_earlier_closed_block() {
+        ] {
+            for eol in ["\n", "\r\n", "\r"] {
+                let body = source.replace('\n', eol);
+                let expected = expected.replace('\n', eol);
+                for start in [None, Some(body.len())] {
+                    assert_eq!(
+                        neutralize_outside_fences(&body, start),
+                        expected,
+                        "{body:?}"
+                    );
+                }
+            }
+        }
         for eol in ["\n", "\r\n", "\r"] {
             let lines = ["---  ", "雪", "```", "...\t", "```", "--- keep", "~~~"];
             let expected = ["***", "雪", "```", "***", "```", "*** keep", "~~~"];
-            assert_eq!(
-                neutralize_yaml_markers_outside_fences(&lines.join(eol)),
-                expected.join(eol)
-            );
+            let body = lines.join(eol);
+            assert_eq!(neutralize_outside_fences(&body, None), expected.join(eol));
+            let closed = format!("{body}{eol}~~~");
+            for start in marker_lines(&closed).map(|(offset, _)| offset) {
+                let mut after = expected;
+                if start > closed.find("...").unwrap() {
+                    after[3] = "...\t";
+                }
+                assert_eq!(
+                    neutralize_outside_fences(&closed, Some(start)),
+                    format!("{}{eol}~~~", after.join(eol)),
+                    "{closed:?}, {start}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn yaml_marker_inside_closed_fence_is_preserved() {
-        assert_eq!(
-            neutralize_yaml_markers_outside_fences("```\n---\n```\n...\nafter"),
-            "```\n---\n```\n***\nafter"
-        );
-    }
-
-    #[test]
-    fn yaml_marker_outside_fence_is_rewritten() {
-        assert_eq!(
-            neutralize_yaml_markers_outside_fences("---\n```\ncode\n```\n..."),
-            "***\n```\ncode\n```\n***"
-        );
-    }
-
-    #[test]
-    fn three_backtick_line_inside_four_backtick_fence_does_not_close_it() {
-        assert_eq!(
-            neutralize_yaml_markers_outside_fences("````\n```\n---\n````\n..."),
-            "````\n```\n---\n````\n***"
-        );
     }
 
     #[test]

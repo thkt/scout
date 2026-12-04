@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
 use crate::test_support::http_fixture::HttpFixture;
-use crate::test_support::markdown_prose_and_code;
+use crate::test_support::markdown_prose_and_blocks;
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
 
@@ -194,7 +194,8 @@ async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fen
         fetch_capped_thread(&server, json!([{"user": "U1", "text": huge, "ts": TS}])).await;
     assert_degradation(&output, &[THREAD, OUTPUT]);
     assert!(output.markdown().contains("let x = 1;"));
-    let (prose, code) = markdown_prose_and_code(output.markdown());
+    let (prose, blocks) = markdown_prose_and_blocks(output.markdown());
+    let code = blocks.concat();
     for note in ["Thread truncated", "(truncated:"] {
         assert!(prose.contains(note), "{note}");
         assert!(!code.contains(note), "{note}");

@@ -2,8 +2,10 @@ use super::*;
 use crate::fetch::converter::plain_text_result;
 use crate::fetch::{EgressMode, StaticDnsResolver};
 use crate::test_support::{
-    https_fixture_client, long_fenced_blocks, markdown_sections, mock_server_or_skip, mount_get,
+    https_fixture_client, long_fenced_blocks, markdown_headings, markdown_prose_and_blocks,
+    mock_server_or_skip, mount_get,
 };
+use pulldown_cmark::HeadingLevel;
 use std::sync::Arc;
 use wiremock::ResponseTemplate;
 
@@ -82,20 +84,14 @@ fn empty_report_keeps_the_sanitized_heading_and_marks_no_results() {
 
 #[test]
 fn generic_type_names_stay_visible_in_research_headings_and_sources() {
-    use pulldown_cmark::{Event, Parser};
-
     let mut report = report("Vec<T> vs Vec<U>", vec![]);
     report
         .search
         .sources
         .push(make_source("https://example.org", "Using Vec<T>"));
     let markdown = report.render(Provider::Brave).0;
-    let visible: String = Parser::new(&markdown)
-        .filter_map(|event| match event {
-            Event::Text(text) => Some(text.into_string()),
-            _ => None,
-        })
-        .collect();
+    let (visible, blocks) = markdown_prose_and_blocks(&markdown);
+    assert!(blocks.is_empty());
     assert!(visible.contains("Research: Vec<T> vs Vec<U>"), "{visible}");
     assert!(visible.contains("Using Vec<T>"), "{visible}");
 }
@@ -212,8 +208,6 @@ async fn source_fetch_timeout_states_the_timeout_once() {
 
 #[test]
 fn combined_research_output_keeps_each_pages_code_fences_independent() {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-
     let page1 = page(
         "https://page1.example",
         "intro\n\n```\nfence one\n```\n\nmiddle\n\n```\nfence two\n```\n",
@@ -224,27 +218,7 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
     );
     let text = report("q", vec![page1, page2]).render(Provider::Brave).0;
 
-    let mut code_blocks = Vec::new();
-    let mut headings = Vec::new();
-    let mut events = Parser::new(&text);
-    while let Some(event) = events.next() {
-        let (end, blocks) = match event {
-            Event::Start(Tag::CodeBlock(_)) => (TagEnd::CodeBlock, &mut code_blocks),
-            Event::Start(Tag::Heading { level, .. }) => (TagEnd::Heading(level), &mut headings),
-            _ => continue,
-        };
-        let mut contents = String::new();
-        for event in events
-            .by_ref()
-            .take_while(|event| *event != Event::End(end))
-        {
-            if let Event::Text(value) | Event::Code(value) = event {
-                contents.push_str(&value);
-            }
-        }
-        blocks.push(contents);
-    }
-
+    let (_, code_blocks) = markdown_prose_and_blocks(&text);
     assert_eq!(
         code_blocks,
         [
@@ -256,8 +230,8 @@ fn combined_research_output_keeps_each_pages_code_fences_independent() {
         "{text}"
     );
     assert!(
-        headings.iter().any(|h| h == "https://page2.example"),
-        "the second page's URL must parse as a heading, got {headings:?}:\n{text}"
+        markdown_headings(&text, HeadingLevel::H3).contains(&"### https://page2.example"),
+        "{text}"
     );
 }
 
@@ -354,7 +328,10 @@ fn closing_fence_tabs_leave_sources_visible_and_fetched_page_data_intact() {
         vec![plain_text_result(body, "https://example.com".into(), false)],
     );
     let text = report.render(Provider::Brave).0;
-    assert!(markdown_sections(&text).contains(&"## Sources"), "{text}");
+    assert!(
+        markdown_headings(&text, HeadingLevel::H2).contains(&"## Sources"),
+        "{text}"
+    );
     assert!(text.contains("~~~\ncode\tline\t\n~~~ \n"));
     let data = serde_json::to_value(&report).unwrap();
     assert_eq!(

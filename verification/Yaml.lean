@@ -138,6 +138,27 @@ theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
     obtain ⟨marker, start⟩ := state
     cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
 
+def readmeScan (force : Line → Bool) (state : Option (Nat × Nat)) :
+    List Line → Option (Nat × Nat) × List Bool
+  | [] => (state, [])
+  | line :: rest =>
+    let next := readmeScan force (located state line) rest
+    let outside := state.isNone && line.opener.isNone
+    (next.1, (outside || force line) :: next.2)
+
+-- Set all to the final scanner's isSome. Forcing every line before rendering
+-- then gives the same decisions as overriding all marks after the scan.
+theorem readme_deferred_override (lines : List Line) (force : Line → Bool)
+    (state : Option (Nat × Nat)) (all : Bool) :
+    readmeScan (fun l => all || force l) state lines =
+      (lines.foldl located state, (readmeScan force state lines).2.map (all || ·)) := by
+  induction lines generalizing state with
+  | nil => simp [readmeScan]
+  | cons line rest ih =>
+    simp only [readmeScan, List.foldl_cons, List.map_cons]
+    rw [ih (located state line)]
+    cases all <;> simp
+
 -- A selected marker consumes its classified span. All other bytes, including
 -- retained suffixes and line endings, form runs of verbatim input.
 inductive Fragment where

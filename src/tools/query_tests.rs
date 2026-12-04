@@ -1,6 +1,6 @@
 use crate::test_support::{
     expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests,
+    recorded_requests, split_truncation,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -218,50 +218,25 @@ fn fetch_output_places_notes_before_shifted_headings() {
 }
 
 #[test]
-fn fetch_output_truncates_long_content() {
-    let result = FetchResult::for_test(
-        "https://example.com".into(),
-        format!("# Title\n{}", "x".repeat(150_000)),
-        false,
-    );
-    let output = format_fetch_output(&result);
-    assert!(
-        output.len() < 150_000,
-        "output should be truncated, got {} bytes",
-        output.len()
-    );
-    assert!(
-        output.contains("(truncated: showing"),
-        "should include truncation message"
-    );
-    assert!(
-        output.contains("### Title"),
-        "headings should still be shifted"
-    );
-}
-
-#[test]
-fn fetch_output_truncated_inside_a_closed_fence_leaves_no_live_marker() {
+fn truncated_fetch_reports_shifted_byte_counts_and_neutralizes_exposed_markers() {
     let filler = "x".repeat(80) + "\n";
-    let markdown = format!(
-        "# Title\n```\n---\nevil: true\n{}```\n",
-        filler.repeat(1_300)
-    );
-    let result = FetchResult::for_test("https://example.com".into(), markdown, false);
-
-    let output = format_fetch_output(&result);
-
-    assert!(
-        output.contains("(truncated: showing"),
-        "output must actually be truncated for this scenario to be \
-         meaningful, got:\n{output}"
-    );
-    assert!(
-        !output.lines().any(|l| l == "---"),
-        "a marker that survived verbatim only because its fence looked \
-         closed must be re-neutralized once truncation removes that fence's \
-         own closing delimiter, got output:\n{output}"
-    );
+    for markdown in [
+        format!("# Title\n{}", "x".repeat(150_000)),
+        format!(
+            "# Title\n```\n---\nevil: true\n{}```\n",
+            filler.repeat(1_300)
+        ),
+    ] {
+        let shifted = format!("##{markdown}");
+        let cut = shifted[..100_000].rfind('\n').unwrap();
+        let expected_body = shifted[..=cut].replace("\n---\n", "\n***\n");
+        let page = FetchResult::for_test("https://example.com".into(), markdown, false);
+        let output = format_fetch_output(&page);
+        let (body, shown) = split_truncation(&output, shifted.len());
+        assert_eq!(shown, cut + 1);
+        assert_eq!(body, expected_body);
+        assert!(output.len() < 150_000);
+    }
 }
 
 struct FailingSerialize;

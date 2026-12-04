@@ -1,7 +1,7 @@
 use super::*;
 use crate::markdown::ReportFences;
 use crate::slack::parse_slack_url;
-use crate::test_support::markdown_prose_and_code;
+use crate::test_support::{markdown_prose_and_blocks, split_truncation};
 
 fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
     ResolvedMessage {
@@ -17,90 +17,66 @@ fn permalink() -> SlackUrl<'static> {
 }
 
 #[test]
-fn reply_permalink_renders_the_reply_first_and_the_parent_as_context() {
-    let slack_url = parse_slack_url(
-        "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456",
-    )
-    .expect("URL fixture should parse");
-    let reply = message("reply-author", "reply body", "1111111111.222222");
-    let parent = message("parent-author", "parent body", "1234567890.123456");
-    let output = format_slack_output(&slack_url, "#general", &reply, &[parent]);
-    let expected = "\
+fn permalink_output_preserves_metadata_and_separates_replies_from_the_target() {
+    const SINGLE: &str = "https://team.slack.com/archives/C123/p1111111111222222";
+    const THREAD: &str =
+        "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456";
+    let ts = "1111111111.222222";
+    let parent_ts = "1234567890.123456";
+    for (url, author, text, replies, context, body) in [
+        (SINGLE, "author", "body", vec![], "", "body\n"),
+        (
+            SINGLE,
+            "attacker",
+            "---\ninjected: pwned\nreal body",
+            vec![],
+            "",
+            "***\ninjected: pwned\nreal body\n",
+        ),
+        (
+            SINGLE,
+            "author",
+            "before\n```\n---\n```\nafter",
+            vec![],
+            "",
+            "before\n```\n***\n```\nafter\n",
+        ),
+        (
+            THREAD,
+            "reply-author",
+            "reply body",
+            vec![message("parent-author", "parent body", parent_ts)],
+            "context_messages: 1\n",
+            "reply body\n\n---\n\nparent-author (1234567890.123456):\nparent body\n",
+        ),
+        (
+            SINGLE,
+            "alice",
+            "hello",
+            vec![message("evil\n---\ninjected: pwned", "reply", parent_ts)],
+            "context_messages: 1\n",
+            "hello\n\n---\n\nevil *** injected: pwned (1234567890.123456):\nreply\n",
+        ),
+    ] {
+        let output = format_slack_output(
+            &parse_slack_url(url).unwrap(),
+            "#general",
+            &message(author, text, ts),
+            &replies,
+        );
+        let expected = format!(
+            r##"---
+workspace: "team"
+channel: "#general"
+author: "{author}"
+ts: "{ts}"
+{context}url: "{url}"
 ---
-workspace: \"team\"
-channel: \"#general\"
-author: \"reply-author\"
-ts: \"1111111111.222222\"
-context_messages: 1
-url: \"https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456\"
----
 
-reply body
-
----
-
-parent-author (1234567890.123456):
-parent body
-";
-    assert_eq!(output, expected);
-}
-
-#[test]
-fn body_cannot_inject_yaml_document_marker() {
-    let slack_url = permalink();
-    let first = message(
-        "attacker",
-        "---\ninjected: pwned\nreal body",
-        "1111111111.222222",
-    );
-    let output = format_slack_output(&slack_url, "#general", &first, &[]);
-
-    let body = output
-        .split("---\n\n")
-        .nth(1)
-        .expect("body follows the frontmatter close delimiter");
-    assert!(
-        !body.lines().any(|l| l == "---" || l == "..."),
-        "untrusted body must not introduce a bare YAML document marker, got:\n{output}"
-    );
-    assert!(
-        body.contains("injected: pwned"),
-        "body content is preserved (only the marker line is rewritten):\n{output}"
-    );
-}
-
-#[test]
-fn reply_author_cannot_inject_yaml_document_marker() {
-    let slack_url = permalink();
-    let first = message("alice", "hello", "1111111111.222222");
-    let reply = message("evil\n---\ninjected: pwned", "reply", "1234567890.123456");
-    let output = format_slack_output(&slack_url, "#general", &first, &[reply]);
-
-    let bare_markers = output
-        .lines()
-        .filter(|l| *l == "---" || *l == "...")
-        .count();
-    assert_eq!(
-        bare_markers, 3,
-        "expected 2 frontmatter delimiters + 1 reply separator and no injected marker, got:\n{output}"
-    );
-}
-
-#[test]
-fn fenced_body_marker_is_rewritten_even_inside_closed_fence() {
-    let slack_url = permalink();
-    let first = message(
-        "author",
-        "before\n```\n---\n```\nafter",
-        "1111111111.222222",
-    );
-    let output = format_slack_output(&slack_url, "#general", &first, &[]);
-
-    let body = output
-        .split("---\n\n")
-        .nth(1)
-        .expect("body follows the frontmatter close delimiter");
-    assert_eq!(body, "before\n```\n***\n```\nafter\n");
+{body}"##
+        );
+        assert_eq!(output, expected, "{text:?}");
+    }
 }
 
 #[test]
@@ -144,7 +120,8 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
             ];
             let output = format_slack_output(&url, "#general", &first, &replies);
             let body = output.split_once("---\n\n").unwrap().1;
-            let (prose, code) = markdown_prose_and_code(body);
+            let (prose, blocks) = markdown_prose_and_blocks(body);
+            let code = blocks.concat();
             assert_eq!(
                 code,
                 format!("let x = 1;\n{code_tail}reply code\n"),
@@ -196,13 +173,13 @@ fn truncation_closes_open_code_before_the_note_within_the_byte_cap() {
             ),
         ] {
             let output = truncate_slack_output(&source, 100_000).unwrap();
-            let (retained, note) = output.split_once("\n\n(truncated: showing").unwrap();
+            let (retained, _) = split_truncation(&output, source.len());
             assert!(
                 retained.len() <= 100_000,
                 "closure must fit in the original byte cap"
             );
-            assert!(note.contains(&format!(" / {} bytes)", source.len())));
-            let (prose, code) = markdown_prose_and_code(&output);
+            let (prose, blocks) = markdown_prose_and_blocks(&output);
+            let code = blocks.concat();
             assert!(prose.contains("(truncated:"));
             assert!(!code.contains("(truncated:"));
             if expect_closed && source.contains("let x = 1;") {
@@ -242,12 +219,9 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
                 continue;
             }
             let output = output.unwrap();
-            let (body, note) = output.rsplit_once("\n\n(truncated: showing ").unwrap();
-            let (shown, total) = note.trim_end_matches(" bytes)").split_once(" / ").unwrap();
-            let shown = shown.parse::<usize>().unwrap();
+            let (body, shown) = split_truncation(&output, source.len());
             assert!(source.is_char_boundary(shown));
             assert!(shown <= body.len() && body.len() <= budget);
-            assert_eq!(total.parse::<usize>().unwrap(), source.len());
             assert!(ReportFences::observe(body).dangling.is_none());
         }
     }

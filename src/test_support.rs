@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder};
 use wiremock::{MockServer, Respond, ResponseTemplate, Times};
@@ -130,19 +131,32 @@ pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) ->
     words
 }
 
-pub(crate) fn markdown_sections(output: &str) -> Vec<&str> {
-    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
-
+pub(crate) fn markdown_headings(output: &str, rank: HeadingLevel) -> Vec<&str> {
     Parser::new(output)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
-            Event::Start(Tag::Heading {
-                level: HeadingLevel::H2,
-                ..
-            }) => Some(output[range].trim_end()),
+            Event::Start(Tag::Heading { level, .. }) if level == rank => {
+                Some(output[range].trim_end())
+            }
             _ => None,
         })
         .collect()
+}
+
+#[track_caller]
+pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
+    let (body, note) = output
+        .rsplit_once("\n\n(truncated: showing ")
+        .expect("truncation note");
+    let (shown, bytes) = note
+        .strip_suffix(" bytes)")
+        .unwrap()
+        .split_once(" / ")
+        .unwrap();
+    assert_eq!(bytes, total.to_string());
+    let shown = shown.parse::<usize>().unwrap();
+    assert!(shown < total);
+    (body, shown)
 }
 
 pub(crate) fn long_fenced_blocks(
@@ -162,20 +176,19 @@ pub(crate) fn long_fenced_blocks(
     })
 }
 
-pub(crate) fn markdown_prose_and_code(markdown: &str) -> (String, String) {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    let (mut prose, mut code) = (String::new(), String::new());
-    let mut in_code = false;
+pub(crate) fn markdown_prose_and_blocks(markdown: &str) -> (String, Vec<String>) {
+    let mut prose = String::new();
+    let mut blocks = Vec::new();
+    let mut block = None;
     for event in Parser::new(markdown) {
         match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
-            Event::Text(text) if in_code => code.push_str(&text),
-            Event::Text(text) => prose.push_str(&text),
+            Event::Start(Tag::CodeBlock(_)) => block = Some(String::new()),
+            Event::End(TagEnd::CodeBlock) => blocks.push(block.take().unwrap()),
+            Event::Text(text) => block.as_mut().unwrap_or(&mut prose).push_str(&text),
             _ => {}
         }
     }
-    (prose, code)
+    (prose, blocks)
 }
 
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {

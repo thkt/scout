@@ -1,7 +1,8 @@
 use super::*;
 use crate::envelope::DegradedReason;
 use crate::github::types::{LabelInfo, LicenseInfo, UserInfo};
-use crate::test_support::{long_fenced_blocks, markdown_sections, repo_metadata};
+use crate::test_support::{long_fenced_blocks, markdown_headings, repo_metadata, split_truncation};
+use pulldown_cmark::HeadingLevel;
 
 fn sample_repo() -> RepoInfo {
     RepoInfo {
@@ -227,17 +228,6 @@ fn make_readme_bytes(n: usize) -> String {
     buf
 }
 
-fn parse_shown_bytes(output: &str) -> usize {
-    let prefix = "(truncated: showing ";
-    let pos = output.find(prefix).expect("should have truncation note");
-    output[pos + prefix.len()..]
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .expect("shown bytes should be a number")
-}
-
 #[test]
 fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
     let cap = MAX_README_BYTES;
@@ -332,6 +322,12 @@ fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
         (format!("---\n\n{padding}"), "\n***\n", true),
         ("```\nfence opens here\n---\n".into(), "\n***\n", false),
         ("```\n---\n```\n".into(), "```\n---\n```", false),
+        ("\n\n    ```\n---".into(), "    ```\n***\n\n", false),
+        (
+            "    ```\n````rs\n---\n```".into(),
+            "    ```\n````rs\n***\n```\n````\n\n",
+            false,
+        ),
     ] {
         let output = overview_with_readme(&body);
         assert!(output.contains(kept), "{body}");
@@ -380,7 +376,7 @@ const CONTAINER_FENCE_PREFIXES: [&str; 6] = [
 
 fn assert_overview_lists(output: &str, prefix: &str) {
     assert_eq!(
-        markdown_sections(output),
+        markdown_headings(output, HeadingLevel::H2),
         [
             "## Recent Issues",
             "## Recent Pull Requests",
@@ -474,15 +470,15 @@ fn truncated_fences_keep_overview_sections_independent() {
     assert!(output.contains("```\n***\n```"));
     assert!(output.ends_with("*** tail\n\n"));
     for (opening, readme, closing) in long_fenced_blocks(2500) {
+        let total = readme.len();
         report.readme = Some(readme);
         let output = report.markdown();
-        let shown = parse_shown_bytes(&output);
+        let section = output
+            .strip_suffix(&format!("\n{closing}\n\n"))
+            .unwrap_or_else(|| panic!("README must close its fence: {opening:?}"));
+        let (_, shown) = split_truncation(section, total);
         assert!(shown > 0 && shown <= MAX_README_BYTES);
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
-        assert!(
-            output.ends_with(&format!(")\n{closing}\n\n")),
-            "README must close its fence: {opening:?}"
-        );
         assert_overview_lists(&output, opening);
     }
 }

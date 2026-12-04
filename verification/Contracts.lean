@@ -491,7 +491,7 @@ theorem candidate_opener_agrees (events : List (Nat × Bool)) (opened : Bool) (p
 
 -- A returned offset comes from a real line opener, assuming any incoming open
 -- state already held a valid offset. In conservative_dangling_start, the scan
--- starts closed; each offset is zero or follows an ASCII LF.
+-- starts closed; each offset is zero or follows an ASCII CR or LF.
 theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Bool))
     (lines : ∀ e ∈ events, valid e.1) (opened : Bool) (pos : Nat)
     (initial : opened = true → valid pos) (k : Nat)
