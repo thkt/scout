@@ -13,14 +13,8 @@ theorem first_browser_in_platform_order (commands paths : List α)
       (commands.findSome? which).or (paths.findSome? installed) := by
   rw [List.findSome?_append]
   congr 1
-  · induction commands with
-    | nil => rfl
-    | cons x xs ih =>
-      simp_all [List.findSome?]
-  · induction paths with
-    | nil => rfl
-    | cons x xs ih =>
-      simp_all [List.findSome?]
+  · induction commands <;> simp_all [List.findSome?]
+  · induction paths <;> simp_all [List.findSome?]
 
 inductive Browser where
   | disabled | fails | succeeds
@@ -135,21 +129,8 @@ theorem thin_scan_agrees (limit : Nat) (events : List Bool) (n : Nat) (p : Bool)
   induction events generalizing n p with
   | nil => rfl
   | cons space rest ih =>
-    cases space
-    · simp only [eagerThin, pendingThin]
-      have next := ih (n + 1 + p.toNat) false (by omega)
-      rw [show n + p.toNat + 1 = n + 1 + p.toNat by omega]
-      have positive : n + 1 + p.toNat ≠ 0 := by omega
-      have hz : (n + 1 + p.toNat == 0) = false := beq_eq_false_iff_ne.mpr positive
-      simpa [hz] using
-        congrArg (fun b => decide (n + 1 + p.toNat < limit) && b) next
-    · cases n with
-      | zero =>
-        have hp := valid rfl
-        subst p
-        simpa [eagerThin, pendingThin] using ih 0 false (by simp)
-      | succ k =>
-        cases p <;> simpa [eagerThin, pendingThin] using ih (k + 1) true (by simp)
+    cases space <;> cases n <;> cases p <;>
+      simp_all [eagerThin, pendingThin, ← ih]
 
 theorem thin_from_empty (limit : Nat) (events : List Bool) :
     eagerThin limit 0 true events = pendingThin limit 0 false events :=
@@ -251,10 +232,8 @@ theorem trim_commutes (xs : List Token) :
     (((xs.dropWhile padding).reverse.dropWhile padding).reverse.flatMap emit) =
       ((((xs.flatMap emit).dropWhile padding).reverse.dropWhile padding).reverse) := by
   have rev (ys : List Token) :
-      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse := by
-    induction ys with
-    | nil => rfl
-    | cons h t ih => simp [List.flatMap_append, ih, oriented]
+      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse :=
+    List.reverse_flatMap.symm
   apply List.reverse_inj.mp
   rw [← rev, List.reverse_reverse, skip_padding true, rev]
   have front : (xs.dropWhile padding).flatMap emit = (xs.flatMap emit).dropWhile padding :=

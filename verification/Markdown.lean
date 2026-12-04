@@ -193,23 +193,8 @@ theorem firstGap_spec (xs : List Nat) (ordered : xs.Pairwise (· ≤ ·)) (k : N
   | nil => simp [firstGap]
   | cons w ws ih =>
     obtain ⟨after, tail⟩ := List.pairwise_cons.mp ordered
-    by_cases eq : w = k
-    · subst w
-      obtain ⟨lower, missing, covered⟩ := ih tail (k+1)
-      simp [firstGap, List.mem_cons, not_or]
-      refine ⟨by omega, ⟨by omega, missing⟩, ?_⟩
-      intro i lo hi
-      by_cases e : i = k
-      · exact Or.inl e
-      · exact Or.inr (covered i (by omega) hi)
-    · simp [firstGap, eq, List.mem_cons, not_or]
-      obtain ⟨lower, missing, covered⟩ := ih tail k
-      refine ⟨lower, ⟨?_, missing⟩, fun i lo hi => Or.inr (covered i lo hi)⟩
-      by_cases smaller : w < k
-      · omega
-      · have none : k ∉ ws := fun member => by have := after k member; omega
-        rw [absent ws k none]
-        exact Ne.symm eq
+    have next := ih tail (if w = k then k + 1 else k)
+    grind [firstGap]
 
 end Scout.Markdown.InlineCode
 
