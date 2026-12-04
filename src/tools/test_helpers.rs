@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use wiremock::MockServer;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fetch::StaticDnsResolver;
@@ -18,6 +19,20 @@ pub(super) fn cli_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Comman
     Cli::try_parse_from(once("scout").chain(args))
         .expect("valid test command")
         .command
+}
+
+pub(super) async fn expect_repo_get(
+    server: &MockServer,
+    resource: &str,
+    response: ResponseTemplate,
+) {
+    let target = format!("/repos/owner/repo/{resource}");
+    Mock::given(method("GET"))
+        .and(move |request: &wiremock::Request| request.url[url::Position::BeforePath..] == target)
+        .respond_with(response)
+        .expect(1)
+        .mount(server)
+        .await;
 }
 
 pub(super) async fn mount_repo_info(server: &MockServer) {

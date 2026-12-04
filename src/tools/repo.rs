@@ -244,25 +244,19 @@ async fn fetch_readme(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::json_ok;
-    use crate::test_support::{expect_get, get_route, recorded_requests};
-    use crate::test_support::{mock_server_or_skip, try_spawn_mock_server};
+    use crate::test_support::{
+        json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
+    };
     use crate::tools::ScoutBuilder;
-    use crate::tools::test_helpers::{cli_command, mount_repo_info, scout_with_github};
+    use crate::tools::test_helpers::{
+        cli_command, expect_repo_get, mount_repo_info, scout_with_github,
+    };
     use std::array;
-    use wiremock::matchers::{method, path_regex};
-    use wiremock::{Mock, ResponseTemplate};
+    use wiremock::ResponseTemplate;
 
     #[tokio::test]
     async fn repo_read_not_found_preserves_contract_with_bounded_candidates() {
         let server = mock_server_or_skip!("repo_read_bounded_candidates");
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/contents/"))
-            .respond_with(ResponseTemplate::new(404))
-            .expect(5)
-            .mount(&server)
-            .await;
-
         let blob = |p: &str| serde_json::json!({"path": p, "type": "blob"});
         let small = vec![
             serde_json::json!({"path": "REDME.md", "type": "tree"}),
@@ -297,14 +291,16 @@ mod tests {
             ("large", "REDME.md", large, false, None),
             ("truncated", "REDME.md", small, true, None),
         ] {
-            expect_get(
+            expect_repo_get(
                 &server,
-                format!("/repos/owner/repo/git/trees/{ref_}"),
-                1,
-                json_ok(serde_json::json!({
-                    "tree": tree,
-                    "truncated": truncated
-                })),
+                &format!("contents/{target}?ref={ref_}"),
+                ResponseTemplate::new(404),
+            )
+            .await;
+            expect_repo_get(
+                &server,
+                &format!("git/trees/{ref_}?recursive=1"),
+                json_ok(serde_json::json!({"tree": tree, "truncated": truncated})),
             )
             .await;
             let err = scout
@@ -343,29 +339,7 @@ mod tests {
     #[tokio::test]
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
         let server = mock_server_or_skip!("repo_read_skips_candidates");
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/contents/"))
-            .respond_with(ResponseTemplate::new(404))
-            .expect(1)
-            .mount(&server)
-            .await;
-        expect_get(
-            &server,
-            "/repos/owner/repo",
-            0,
-            json_ok(serde_json::json!({"default_branch": "main"})),
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/git/trees/"))
-            .respond_with(json_ok(serde_json::json!({
-                "tree": [{"path": "README.md", "type": "blob"}],
-                "truncated": false
-            })))
-            .expect(0)
-            .mount(&server)
-            .await;
-
+        expect_repo_get(&server, "contents/REDME.md", ResponseTemplate::new(404)).await;
         let mut scout = ScoutBuilder {
             github_endpoint: Some(server.uri()),
             ..ScoutBuilder::default()
@@ -378,6 +352,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.exit_code(), 66);
         assert!(err.candidates().is_empty(), "{:?}", err.candidates());
+        assert_eq!(recorded_requests(&server).await.len(), 1);
     }
 
     async fn run_overview(
@@ -387,32 +362,18 @@ mod tests {
     ) -> Option<CommandOutput> {
         let server = try_spawn_mock_server("tools::repo::overview").await?;
         mount_repo_info(&server).await;
-        let [issues, pulls, releases] = lists;
         let expected_requests = 5 + usize::from(blob.is_some());
-        for (endpoint, response) in [
-            ("readme", Some(readme)),
-            ("git/blobs/readme", blob),
-            (
-                "issues?state=open&sort=updated&direction=desc&per_page=5",
-                Some(issues),
-            ),
-            (
-                "pulls?state=open&sort=updated&direction=desc&per_page=5",
-                Some(pulls),
-            ),
-            ("releases?per_page=3", Some(releases)),
-        ] {
-            if let Some(response) = response {
-                let (section, query) = endpoint
-                    .split_once('?')
-                    .map_or((endpoint, None), |(section, q)| (section, Some(q)));
-                get_route(format!("/repos/owner/repo/{section}"))
-                    .and(move |req: &wiremock::Request| req.url.query() == query)
-                    .respond_with(response)
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            }
+        expect_repo_get(&server, "readme", readme).await;
+        if let Some(blob) = blob {
+            expect_repo_get(&server, "git/blobs/readme", blob).await;
+        }
+        let endpoints = [
+            "issues?state=open&sort=updated&direction=desc&per_page=5",
+            "pulls?state=open&sort=updated&direction=desc&per_page=5",
+            "releases?per_page=3",
+        ];
+        for (endpoint, response) in endpoints.into_iter().zip(lists) {
+            expect_repo_get(&server, endpoint, response).await;
         }
         let output = scout_with_github(&server.uri(), &server.uri())
             .run(cli_command(["repo-overview", "owner/repo"]))

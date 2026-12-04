@@ -1,7 +1,7 @@
 use super::test_helpers::*;
 use crate::test_support::{json_ok, mock_server_or_skip, recorded_requests};
+use wiremock::Mock;
 use wiremock::matchers::{method, path_regex};
-use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
 async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
@@ -19,19 +19,19 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         ("77u/QQ==", Some("utf8"), "\u{feff}A", Some("utf-8")),
     ] {
         server.reset().await;
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/contents/"))
-            .respond_with(json_ok(serde_json::json!({
-                "sha": "abc123", "content": base64
-            })))
-            .mount(&server)
-            .await;
+        expect_repo_get(
+            &server,
+            "contents/test.txt",
+            json_ok(serde_json::json!({"sha": "abc123", "content": base64})),
+        )
+        .await;
 
         let mut args = vec!["repo-read", "owner/repo", "test.txt"];
         if let Some(hint) = hint {
             args.extend(["--encoding", hint]);
         }
         let result = scout.run(cli_command(args)).await.unwrap();
+        server.verify().await;
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
         assert_eq!(
             result.markdown(),
@@ -125,11 +125,6 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 #[tokio::test]
 async fn invalid_repo_options_fail_before_any_request() {
     let server = mock_server_or_skip!("invalid_repo_options");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-
     let scout = scout_with_github("http://localhost:0", &server.uri());
     let read = |flag, value| {
         cli_command([

@@ -1,10 +1,10 @@
 use super::test_helpers::*;
 use super::*;
 use crate::test_support::{
-    expect_get, get_route, log_event, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
+    expect_get, log_event, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
 };
 use std::time::Duration;
-use wiremock::matchers::{method, query_param};
+use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
@@ -42,27 +42,18 @@ async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
 #[tracing_test::traced_test]
 async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
     let server = mock_server_or_skip!("repo_read_hint_deadline");
-    for (route, parameter, value, reply) in [
-        (
-            "/repos/owner/repo/contents/REDME.md",
-            "ref",
-            "feature",
-            ResponseTemplate::new(404),
-        ),
-        (
-            "/repos/owner/repo/git/trees/feature",
-            "recursive",
-            "1",
-            ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
-        ),
-    ] {
-        get_route(route)
-            .and(query_param(parameter, value))
-            .respond_with(reply)
-            .expect(1)
-            .mount(&server)
-            .await;
-    }
+    expect_repo_get(
+        &server,
+        "contents/REDME.md?ref=feature",
+        ResponseTemplate::new(404),
+    )
+    .await;
+    expect_repo_get(
+        &server,
+        "git/trees/feature?recursive=1",
+        ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+    )
+    .await;
     let scout = scout_with_github_timeout(&server.uri(), &server.uri(), Duration::from_millis(250));
     let cmd = cli_command(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
     let err = timeout(Duration::from_secs(2), scout.run(cmd))
