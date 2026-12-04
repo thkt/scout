@@ -154,21 +154,26 @@ fn lightpanda_delegates_dns_to_scout_and_has_an_isolated_home() {
         45123,
     );
     let cmd = cmd.as_std();
-    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert_eq!(cmd.get_program(), "/bin/lightpanda");
+    let expected = [
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--log-format",
+        "logfmt",
+        "--block-private-networks",
+        "--block-cidrs",
+        "-127.0.0.1/32",
+        "--block-urls",
+        "file:*",
+        "--http-proxy",
+        "socks5h://127.0.0.1:45123",
+    ];
     assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--http-proxy", "socks5h://127.0.0.1:45123"])
-    );
-    assert!(args.windows(2).any(|pair| pair == ["--host", "127.0.0.1"]));
-    assert!(args.windows(2).any(|pair| pair == ["--port", "0"]));
-    assert!(args.contains(&"--block-private-networks"));
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--block-cidrs", "-127.0.0.1/32"])
-    );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--block-urls", "file:*"])
+        cmd.get_args().eq(expected),
+        "unexpected Lightpanda arguments: {cmd:?}"
     );
     assert!(
         cmd.get_envs()

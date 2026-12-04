@@ -55,22 +55,18 @@ fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
         (mislabeled.as_slice(), 1),
     ] {
         for json in [false, true] {
-            let Some((proxy, _, server)) =
-                common::spawn_content_proxy(Some(b"text/plain; charset=utf-8"), body)
+            let mut cmd = common::scout_with_clean_env();
+            cmd.env("RUST_LOG", "off")
+                .args(["fetch", "http://example.com/"]);
+            if json {
+                cmd.arg("--json");
+            }
+            let Some(output) =
+                common::with_http_response(&mut cmd, Some(b"text/plain; charset=utf-8"), body)
             else {
                 return;
             };
-            let mut command = common::scout_with_clean_env();
-            command
-                .env("HTTP_PROXY", proxy)
-                .env("RUST_LOG", "off")
-                .args(["fetch", "http://example.com/"]);
-            if json {
-                command.arg("--json");
-            }
-            let output = command.output().unwrap();
             assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
-            server.join().unwrap();
             assert!(output.stderr.is_empty(), "{output:?}");
             if json {
                 let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -102,17 +98,13 @@ fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
 #[test]
 fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     let pdf = include_bytes!("fixtures/japanese.pdf");
-    let Some((proxy, _, server)) = common::spawn_content_proxy(Some(b"application/pdf"), pdf)
-    else {
+    let empty_path = tempfile::tempdir().unwrap();
+    let mut cmd = common::scout_with_clean_env();
+    cmd.env("PATH", empty_path.path())
+        .args(["--json", "fetch", "http://example.com/guide.pdf"]);
+    let Some(output) = common::with_http_response(&mut cmd, Some(b"application/pdf"), pdf) else {
         return;
     };
-    let empty_path = tempfile::tempdir().unwrap();
-    let output = common::scout_with_clean_env()
-        .env("PATH", empty_path.path())
-        .env("HTTP_PROXY", proxy)
-        .args(["--json", "fetch", "http://example.com/guide.pdf"])
-        .output()
-        .unwrap();
     let envelope = assert_exits_with(&output, 74, "IO_ERROR", "missing pdftotext");
     assert!(
         envelope["error"]["message"]
@@ -121,32 +113,37 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
             .contains("pdftotext")
     );
     assert!(output.stdout.is_empty());
-    server.join().unwrap();
 }
 
 #[test]
 fn proxied_status_selects_exit_and_json_code() {
-    for (status, exit, code) in [
-        (404, 66, "NOT_FOUND"),
-        (403, 64, "USAGE_ERROR"),
-        (400, 65, "DATA_ERROR"),
-        (503, 75, "TEMP_FAILURE"),
+    for (key, timeout, status, exit, code) in [
+        ("HTTP_PROXY", None, 404, 66, "NOT_FOUND"),
+        ("HTTP_PROXY", None, 403, 64, "USAGE_ERROR"),
+        ("HTTP_PROXY", None, 400, 65, "DATA_ERROR"),
+        ("HTTP_PROXY", None, 503, 75, "TEMP_FAILURE"),
+        ("ALL_PROXY", Some("5"), 404, 66, "NOT_FOUND"),
     ] {
-        let Some((url, count, _handle)) =
+        let Some((url, count, handle)) =
             common::spawn_mock_proxy(status, Duration::ZERO, b"upstream response body")
         else {
             return;
         };
-        let output = run_scout_fetch(&[("HTTP_PROXY", &url)]);
-        let context = format!("proxy status {status}");
+        let mut env = vec![(key, url.as_str())];
+        if let Some(timeout) = timeout {
+            env.push(("SCOUT_FETCH_TIMEOUT_SECS", timeout));
+        }
+        let output = run_scout_fetch(&env);
+        let context = format!("{key} status {status}");
         assert_exits_with(&output, exit, code, &context);
         assert_proxy_was_dialed_for_exit_code(&count, &context);
+        handle.join().unwrap();
     }
 }
 
 #[test]
 fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
-    let Some((proxy_url, connection_count, _handle)) =
+    let Some((proxy_url, connection_count, handle)) =
         common::spawn_mock_proxy(200, Duration::from_secs(2), b"too slow to matter")
     else {
         return;
@@ -164,6 +161,7 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
         "a proxy response slower than the fetch timeout",
     );
     assert_proxy_was_dialed_for_exit_code(&connection_count, "slow proxy response");
+    handle.join().unwrap();
 
     let message = envelope["error"]["message"]
         .as_str()
@@ -177,7 +175,7 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
 
 #[test]
 fn non_http_proxy_response_exits_104_unknown() {
-    let Some((proxy_url, connection_count, _handle)) = common::spawn_mock_proxy_raw_response(
+    let Some((proxy_url, connection_count, handle)) = common::spawn_mock_proxy_raw_response(
         b"not an http response at all, just garbage bytes\r\n\r\n",
     ) else {
         return;
@@ -187,6 +185,7 @@ fn non_http_proxy_response_exits_104_unknown() {
 
     assert_exits_with(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
     assert_proxy_was_dialed_for_exit_code(&connection_count, "non-HTTP proxy response");
+    handle.join().unwrap();
 }
 
 #[test]
@@ -204,17 +203,3 @@ fn unparsable_http_proxy_value_exits_74_io_error() {
 #[cfg(all(unix, feature = "js-rendering"))]
 #[path = "exit_code_contract/browser_cleanup.rs"]
 mod browser_cleanup;
-
-#[test]
-fn all_proxy_alone_routes_fetch_through_the_proxy() {
-    let Some((proxy_url, connection_count, _handle)) =
-        common::spawn_mock_proxy(404, Duration::ZERO, b"upstream response body")
-    else {
-        return;
-    };
-
-    let output = run_scout_fetch(&[("ALL_PROXY", &proxy_url), ("SCOUT_FETCH_TIMEOUT_SECS", "5")]);
-
-    assert_exits_with(&output, 66, "NOT_FOUND", "ALL_PROXY alone");
-    assert_proxy_was_dialed_for_exit_code(&connection_count, "ALL_PROXY alone");
-}

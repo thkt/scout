@@ -34,7 +34,6 @@ pub(crate) fn parse_envelope(output: &Output, context: &str) -> serde_json::Valu
         .unwrap_or_else(|e| panic!("{context} envelope must be valid JSON ({e}): {line}"))
 }
 
-// why-not: joining the returned handle hangs, because the accept loop keeps serving retries until the process exits
 pub(crate) fn spawn_mock_proxy(
     status: u16,
     delay: Duration,
@@ -46,7 +45,7 @@ pub(crate) fn spawn_mock_proxy(
     )
     .into_bytes();
     response.extend_from_slice(body);
-    serve_proxy("spawn_mock_proxy", response, delay, true)
+    serve_proxy("spawn_mock_proxy", response, delay)
 }
 
 pub(crate) fn spawn_content_proxy(
@@ -61,7 +60,7 @@ pub(crate) fn spawn_content_proxy(
     }
     response.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
     response.extend_from_slice(body);
-    serve_proxy("spawn_content_proxy", response, Duration::ZERO, false)
+    serve_proxy("spawn_content_proxy", response, Duration::ZERO)
 }
 
 pub(crate) fn fetch_response(
@@ -70,11 +69,21 @@ pub(crate) fn fetch_response(
     body: &[u8],
     flags: &[&str],
 ) -> Option<Output> {
+    with_http_response(
+        scout_with_clean_env().args(["fetch", url]).args(flags),
+        content_type,
+        body,
+    )
+}
+
+pub(crate) fn with_http_response(
+    command: &mut Command,
+    content_type: Option<&[u8]>,
+    body: &[u8],
+) -> Option<Output> {
     let (proxy, connections, server) = spawn_content_proxy(content_type, body)?;
-    let output = scout_with_clean_env()
+    let output = command
         .env("HTTP_PROXY", proxy)
-        .args(["fetch", url])
-        .args(flags)
         .output()
         .expect("scout fetch should run");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "{output:?}");
@@ -89,7 +98,6 @@ pub(crate) fn spawn_mock_proxy_raw_response(
         "spawn_mock_proxy_raw_response",
         raw_response.to_vec(),
         Duration::ZERO,
-        false,
     )
 }
 
@@ -97,7 +105,6 @@ fn serve_proxy(
     name: &str,
     response: Vec<u8>,
     delay: Duration,
-    repeat: bool,
 ) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
     let listener = loopback::bind_loopback(name)?;
     let addr = listener
@@ -106,7 +113,7 @@ fn serve_proxy(
     let count = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&count);
     let handle = thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+        if let Ok((mut stream, _)) = listener.accept() {
             counter.fetch_add(1, Ordering::SeqCst);
             let mut buf = [0; 4096];
             let _ = stream.read(&mut buf);
@@ -114,9 +121,6 @@ fn serve_proxy(
                 thread::sleep(delay);
             }
             let _ = stream.write_all(&response);
-            if !repeat {
-                break;
-            }
         }
     });
     Some((format!("http://{addr}"), count, handle))

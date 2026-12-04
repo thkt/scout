@@ -15,10 +15,6 @@ const RICH_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body 
     enough to clear the thin-body and thin-extract thresholds so that only the explicit \
     rendering request reaches the browser.</p></body></html>";
 
-fn resolver_answering_a_private_address() -> Arc<dyn DnsResolver> {
-    Arc::new(StaticDnsResolver::single("10.0.0.1"))
-}
-
 #[tokio::test]
 #[ignore = "requires Lightpanda and access to example.com"]
 async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endpoint() {
@@ -52,49 +48,45 @@ async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endp
 
 #[tokio::test]
 #[ignore = "requires Lightpanda"]
-async fn js_flag_with_a_failed_render_returns_browser_failed() {
-    let Some(result) = fetch_via_proxy(
-        RICH_ARTICLE,
-        "http://example.com/",
-        resolver_answering_a_private_address(),
-        PageOptions {
-            js: true,
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        return;
-    };
-    let error = result.expect_err("--js must not fall back to the downloaded HTML");
-    assert_matches!(
-        error,
-        FetchError::BrowserFailed(_),
-        "expected BrowserFailed, got {error:?}"
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires Lightpanda"]
 #[tracing_test::traced_test]
-async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
-    let Some(result) = fetch_via_proxy(
-        SCRIPT_SHELL,
-        "http://example.com/",
-        resolver_answering_a_private_address(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
-    let page = result.expect("a failed automatic render must not fail the fetch");
-    assert!(
-        page.markdown().contains("Loading shell"),
-        "the downloaded shell must be returned: {:?}",
-        page.markdown()
-    );
-    assert!(logs_contain("JS rendering failed, using original HTML"));
+async fn failed_render_uses_the_original_only_for_automatic_rendering() {
+    for (body, js, fallback) in [
+        (RICH_ARTICLE, true, None),
+        (
+            SCRIPT_SHELL,
+            false,
+            Some(("Loading shell", "JS rendering failed, using original HTML")),
+        ),
+        (
+            THIN_ARTICLE,
+            false,
+            Some((
+                "Brief note.",
+                "JS rendering fallback failed, using original extraction",
+            )),
+        ),
+    ] {
+        if let Some((_, warning)) = fallback {
+            assert!(!logs_contain(warning));
+        }
+        let opts = PageOptions {
+            js,
+            ..Default::default()
+        };
+        let resolver = Arc::new(StaticDnsResolver::single("10.0.0.1"));
+        let Some(result) = fetch_via_proxy(body, "http://example.com/", resolver, opts).await
+        else {
+            continue;
+        };
+        match fallback {
+            Some((kept, warning)) => {
+                let page = result.expect("automatic rendering must recover");
+                assert!(page.markdown().contains(kept), "{}", page.markdown());
+                assert!(logs_contain(warning));
+            }
+            None => assert_matches!(result, Err(FetchError::BrowserFailed(_))),
+        }
+    }
 }
 
 #[tokio::test]
@@ -117,29 +109,4 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
         page.markdown()
     );
     assert!(!page.markdown().contains("Brief note."));
-}
-
-#[tokio::test]
-#[ignore = "requires Lightpanda"]
-#[tracing_test::traced_test]
-async fn thin_page_with_a_failed_render_returns_the_original_extraction() {
-    let Some(result) = fetch_via_proxy(
-        THIN_ARTICLE,
-        "http://example.com/",
-        resolver_answering_a_private_address(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
-    let page = result.expect("a failed fallback render must not fail the fetch");
-    assert!(
-        page.markdown().contains("Brief note."),
-        "the original extraction must be returned: {:?}",
-        page.markdown()
-    );
-    assert!(logs_contain(
-        "JS rendering fallback failed, using original extraction"
-    ));
 }
