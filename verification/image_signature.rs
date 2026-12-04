@@ -5,6 +5,24 @@ mod image_format;
 use image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 
 #[kani::proof]
+#[kani::unwind(12)]
+fn mime_lookup_agrees_with_the_case_folded_wire_names() {
+    let bytes: [u8; 10] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len() && bytes.is_ascii());
+    let mime = std::str::from_utf8(&bytes[..len]).unwrap();
+    let lowercase = bytes.map(|byte| byte.to_ascii_lowercase());
+    let expected = match &lowercase[..len] {
+        b"image/png" => Some(ImageFormat::Png),
+        b"image/jpeg" | b"image/jpg" => Some(ImageFormat::Jpeg),
+        b"image/gif" => Some(ImageFormat::Gif),
+        b"image/webp" => Some(ImageFormat::Webp),
+        _ => None,
+    };
+    assert_eq!(ImageFormat::from_mime(mime), expected);
+}
+
+#[kani::proof]
 #[kani::unwind(13)]
 fn signature_matches_each_declared_format() {
     let bytes: [u8; 12] = kani::any();

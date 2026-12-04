@@ -53,7 +53,7 @@ fn raw_extraction_end_to_end_does_not_leak_script_content_into_the_body() {
          <p>Visible text</p>\
          <script>var rawPathSecret = 'do-not-show';</script>\
          </body></html>";
-    let raw_article = super::super::extractor::extract_raw(html);
+    let raw_article = super::super::extractor::extract_article(html, "https://example.com", true);
 
     assert_eq!(
         convert(&raw_article).markdown(),
@@ -98,7 +98,7 @@ fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
 #[test]
 fn script_content_is_dropped_when_readability_falls_back_to_raw_html() {
     let html = "<script>SCRIPTMARKER</script>";
-    let article = extract_article(html, "https://example.com");
+    let article = extract_article(html, "https://example.com", false);
     assert_eq!(
         article.extraction,
         Extraction::RawFallback,

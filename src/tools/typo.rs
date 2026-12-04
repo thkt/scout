@@ -1,3 +1,5 @@
+use std::collections::BinaryHeap;
+
 use tokio::task::yield_now;
 
 const MAX_PATH_CHARS: usize = 512;
@@ -12,27 +14,28 @@ async fn osa_distance_chars(a: &[char], b: &[char]) -> usize {
         return m.max(n);
     }
 
-    let mut rows = [vec![0; n + 1], (0..=n).collect(), vec![0; n + 1]];
+    let mut columns: Vec<_> = (0..=n).map(|j| [0, j, 0]).collect();
+    let mut rows = [0, 1, 2];
     for i in 1..=m {
         if i % DP_ROWS_PER_YIELD == 0 {
             yield_now().await;
         }
-        let [older, previous, current] = &mut rows;
-        current[0] = i;
+        let [older, previous, current] = rows;
+        columns[0][current] = i;
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            current[j] = (previous[j] + 1)
-                .min(current[j - 1] + 1)
-                .min(previous[j - 1] + cost);
+            columns[j][current] = (columns[j][previous] + 1)
+                .min(columns[j - 1][current] + 1)
+                .min(columns[j - 1][previous] + cost);
 
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                current[j] = current[j].min(older[j - 2] + 1);
+                columns[j][current] = columns[j][current].min(columns[j - 2][older] + 1);
             }
         }
         rows.rotate_left(1);
     }
 
-    rows[1][n]
+    columns[n][rows[1]]
 }
 
 pub(super) async fn closest_matches<'a>(
@@ -46,9 +49,9 @@ pub(super) async fn closest_matches<'a>(
         return Vec::new();
     }
     let mut remaining_cells = MAX_DISTANCE_CELLS;
-    let mut scored = Vec::new();
-    for c in pool {
-        let candidate: Vec<char> = c.chars().take(MAX_PATH_CHARS + 1).collect();
+    let mut closest = BinaryHeap::new();
+    for (index, path) in pool.into_iter().enumerate() {
+        let candidate: Vec<char> = path.chars().take(MAX_PATH_CHARS + 1).collect();
         if candidate.len() > MAX_PATH_CHARS {
             return Vec::new();
         }
@@ -60,16 +63,18 @@ pub(super) async fn closest_matches<'a>(
             remaining_cells = remaining;
             let distance = osa_distance_chars(&target, &candidate).await;
             if distance <= max_distance {
-                scored.push((distance, c));
+                closest.push((distance, index, path));
+                if closest.len() > top_n {
+                    closest.pop();
+                }
             }
         }
         yield_now().await;
     }
-    scored.sort_by_key(|(d, _)| *d);
-    scored
+    closest
+        .into_sorted_vec()
         .into_iter()
-        .take(top_n)
-        .map(|(_, c)| c.to_owned())
+        .map(|(_, _, path)| path.to_owned())
         .collect()
 }
 
@@ -78,7 +83,29 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::iter::repeat_n;
+    use std::task::Poll;
     use tokio::time::{advance, timeout};
+
+    #[tokio::test]
+    async fn scoring_yields_once_per_sixteen_nonempty_rows() {
+        for rows in [0, 1, 15, 16, 17, 32, 33, MAX_PATH_CHARS] {
+            for width in [0, 1, 3] {
+                let a = vec!['猫'; rows];
+                let b = vec!['猫'; width];
+                let score = osa_distance_chars(&a, &b);
+                tokio::pin!(score);
+                let mut pending = 0;
+                loop {
+                    if let Poll::Ready(distance) = futures_util::poll!(score.as_mut()) {
+                        assert_eq!(distance, rows.abs_diff(width));
+                        break;
+                    }
+                    pending += 1;
+                }
+                assert_eq!(pending, if width == 0 { 0 } else { rows / 16 });
+            }
+        }
+    }
 
     #[tokio::test]
     async fn long_path_pool_stops_at_work_limit() {
@@ -193,6 +220,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn top_n_matches_a_stable_full_sort() {
+        let options = [("cut", 1), ("cat", 0), ("bat", 1), ("dog", 3)];
+        for first in options {
+            for second in options {
+                for third in options {
+                    let pool = [first, second, third];
+                    for threshold in [0, 1, 3] {
+                        let mut sorted = pool;
+                        sorted.sort_by_key(|&(_, distance)| distance);
+                        for n in 0..=4 {
+                            let expected: Vec<_> = sorted
+                                .iter()
+                                .filter(|&&(_, distance)| distance <= threshold)
+                                .take(n)
+                                .map(|&(path, _)| path)
+                                .collect();
+                            assert_eq!(
+                                closest_matches("cat", pool.map(|(p, _)| p), threshold, n).await,
+                                expected
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn closest_matches_empty_pool_returns_empty() {
         let pool: Vec<&str> = vec![];
         let matches = closest_matches("REDAME.md", pool, 3, 3).await;
@@ -236,8 +291,6 @@ mod tests {
 
     #[tokio::test]
     async fn length_rejected_entries_still_yield_to_the_scheduler() {
-        use std::task::Poll;
-
         let matching = closest_matches("", repeat_n("long", 2), 3, 3);
         tokio::pin!(matching);
         assert_eq!(futures_util::poll!(matching.as_mut()), Poll::Pending);
@@ -246,7 +299,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn timeout_interrupts_matching_in_progress() {
-        use std::task::Poll;
         use std::time::Duration;
 
         let target = "a".repeat(400);

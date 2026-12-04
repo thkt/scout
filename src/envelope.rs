@@ -21,16 +21,18 @@ pub(crate) enum DegradedReason {
     DecodeUncertain,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Degradation {
     notes: Vec<String>,
-    reasons: Vec<DegradedReason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    degraded_reasons: Vec<DegradedReason>,
 }
 
 impl Degradation {
     pub(crate) fn push(&mut self, message: String, reason: DegradedReason) {
         self.notes.push(message);
-        self.reasons.push(reason);
+        self.degraded_reasons.push(reason);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -43,15 +45,19 @@ impl Degradation {
 
     #[cfg(test)]
     pub(crate) fn into_parts(self) -> (Vec<String>, Vec<DegradedReason>) {
-        (self.notes, self.reasons)
+        (self.notes, self.degraded_reasons)
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct CommandOutput {
+    #[serde(skip)]
     markdown: String,
-    envelope: SuccessEnvelope,
+    data: serde_json::Value,
+    degraded: bool,
+    #[serde(flatten)]
+    degradation: Degradation,
 }
 
 impl CommandOutput {
@@ -66,21 +72,20 @@ impl CommandOutput {
     ) -> Self {
         Self {
             markdown,
-            envelope: SuccessEnvelope {
-                data,
-                degraded: !degradation.is_empty(),
-                notes: degradation.notes,
-                degraded_reasons: degradation.reasons,
-            },
+            data,
+            degraded: !degradation.is_empty(),
+            degradation,
         }
     }
 
-    pub(crate) fn into_markdown(self) -> String {
-        self.markdown
-    }
-
-    pub(crate) fn into_envelope(self) -> SuccessEnvelope {
-        self.envelope
+    pub(crate) fn render(mut self, json_mode: bool) -> String {
+        if json_mode {
+            // Release the alternate rendering before allocating the JSON string.
+            self.markdown = String::new();
+            to_json_line(&self)
+        } else {
+            self.markdown
+        }
     }
 }
 
@@ -91,11 +96,11 @@ impl CommandOutput {
     }
 
     pub(crate) fn data(&self) -> &serde_json::Value {
-        &self.envelope.data
+        &self.data
     }
 
     pub(crate) fn degraded_reasons(&self) -> &[DegradedReason] {
-        &self.envelope.degraded_reasons
+        &self.degradation.degraded_reasons
     }
 }
 
@@ -126,34 +131,8 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(Clone))]
-pub(crate) struct SuccessEnvelope {
-    data: serde_json::Value,
-    degraded: bool,
-    notes: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    degraded_reasons: Vec<DegradedReason>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ErrorEnvelope<'a> {
-    pub(crate) error: ErrorPayload<'a>,
-}
-
 pub(crate) fn to_json_line<T: Serialize>(envelope: &T) -> String {
     serde_json::to_string(envelope).expect("envelope is Serialize")
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ErrorPayload<'a> {
-    pub(crate) code: ErrorCode,
-    pub(crate) message: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next_step: Option<&'a str>,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    pub(crate) candidates: &'a [String],
-    pub(crate) retryable: bool,
 }
 
 #[cfg(test)]

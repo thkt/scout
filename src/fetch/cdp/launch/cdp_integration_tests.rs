@@ -118,7 +118,7 @@ async fn chromium_renders_the_page_and_removes_its_profile_dir() {
     let recording = tempdir().expect("profile recorder");
     let profile_record = recording.path().join("profile");
     let wrapper = recording.path().join("chromium");
-    let browser = resolve_browser_binary().expect("requires chromium");
+    let browser = binary::resolve_browser_binary().expect("requires chromium");
     let browser = browser.to_string_lossy().replace('\'', "'\\''");
     let record = profile_record.to_string_lossy().replace('\'', "'\\''");
     fs::write(

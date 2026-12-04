@@ -9,6 +9,7 @@ repository = "https://github.com/thkt/scout"
 
 [dependencies]
 base64 = "0.23"
+bytes = "1"
 chardetng = "1"
 clap = { version = "4", features = ["derive"] }
 dom_query = { version = "0.30", default-features = false }

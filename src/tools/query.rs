@@ -7,7 +7,6 @@ use tracing::{info, warn};
 
 use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
-use crate::fetch::converter::PageDegradation;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelClient, ParallelError};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
@@ -57,13 +56,12 @@ impl Scout {
         let parallel = self
             .parallel
             .get_or_try_init(|| async {
-                let key = self.secret_source.fetch(Credential::Parallel).await?;
-                let client = ParallelClient::from_secret(
-                    self.search_http.clone(),
-                    self.config.max_retries,
-                    key,
-                    self.clock,
-                )?;
+                let key = self
+                    .secrets
+                    .fetch(Credential::Parallel)
+                    .await?
+                    .ok_or(ParallelError::ApiKeyNotSet)?;
+                let client = ParallelClient::new(self.search_http.clone(), key, self.config.retry);
                 #[cfg(test)]
                 let client = match &self.parallel_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
@@ -149,15 +147,7 @@ impl Scout {
         let data = to_data_value(&result, "fetch result")?;
         let mut degradation = Degradation::default();
         for page_degradation in result.degradations() {
-            let note = match page_degradation {
-                PageDegradation::RawFallback => {
-                    "Readability extraction failed; raw page conversion was used instead."
-                }
-                PageDegradation::DecodeUncertain => {
-                    "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source."
-                }
-            };
-            degradation.push(String::from(note), page_degradation.reason());
+            degradation.push(page_degradation.fetch_note.into(), page_degradation.reason);
         }
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }
@@ -188,12 +178,12 @@ impl Scout {
         write_yaml_str_whole(&mut markdown, "content_type", content_type);
         let _ = writeln!(markdown, "bytes: {}", image.bytes.len());
         markdown.push_str("---\n");
-        let data = serde_json::json!({
-            "path": path,
-            "url": image.url,
-            "content_type": content_type,
-            "bytes": image.bytes.len(),
-        });
+        let data = serde_json::Value::from_iter([
+            ("path", serde_json::Value::String(path)),
+            ("url", image.url.into()),
+            ("content_type", content_type.into()),
+            ("bytes", image.bytes.len().into()),
+        ]);
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -213,30 +203,29 @@ impl Scout {
         })
     }
 
-    async fn fetch_slack(&self, slack_url: SlackUrl) -> Result<CommandOutput, ScoutError> {
+    async fn fetch_slack(&self, slack_url: SlackUrl<'_>) -> Result<CommandOutput, ScoutError> {
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack)");
-        let slack_fetch = async {
-            let client = self.slack().await?;
-            Ok::<_, ScoutError>(client.fetch_message(&slack_url).await)
+        let fetch_failed = |error: SlackError| {
+            warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), %error, "slack fetch failed");
+            ScoutError::from(error)
         };
-        let slack_timeout = self.config.slack_timeout;
-        let outcome = timeout(slack_timeout, slack_fetch)
-            .await
-            .unwrap_or_else(|_| {
-                warn!(
-                    workspace = %slack_url.workspace(),
-                    channel = %slack_url.channel(),
-                    timeout_secs = slack_timeout.as_secs(),
-                    "slack fetch timed out"
-                );
-                Ok(Err(SlackError::Timeout(format!(
-                    "no response within {}s",
-                    slack_timeout.as_secs()
-                ))))
-            })?
-            .inspect_err(|e| {
-                warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), error = %e, "slack fetch failed");
-            })?;
+        let fetch = async {
+            let client = self.slack().await?;
+            client.fetch_message(&slack_url).await.map_err(fetch_failed)
+        };
+        let budget = self.config.slack_timeout;
+        let outcome = timeout(budget, fetch).await.map_err(|_| {
+            let seconds = budget.as_secs();
+            warn!(
+                workspace = %slack_url.workspace(),
+                channel = %slack_url.channel(),
+                timeout_secs = seconds,
+                "slack fetch timed out"
+            );
+            fetch_failed(SlackError::Timeout(format!(
+                "no response within {seconds}s"
+            )))
+        })??;
         info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack) complete");
 
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
@@ -254,7 +243,7 @@ impl Scout {
         }
 
         let data = serde_json::json!({
-            "url": slack_url.raw_url(),
+            "url": slack_url.raw_url,
             "markdown": markdown,
         });
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
@@ -262,19 +251,19 @@ impl Scout {
 
     pub(super) async fn research(
         &self,
-        params: ResearchParams,
+        ResearchParams { search, depth }: ResearchParams,
         selected: &mut Option<Provider>,
     ) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
+        let [query] = input::resolve([(search.query, "query", QUERY)]).await?;
 
-        info!(query = %query, depth = params.depth, "research");
+        info!(query = %query, depth, "research");
 
-        let client = self.search_client(params.provider).await?;
+        let client = self.search_client(search.provider).await?;
         *selected = Some(client.provider());
-        let report = match client.lookup(&query, params.lang).await {
+        let report = match client.lookup(&query, search.lang).await {
             Ok(results) => {
                 results
-                    .fetch_pages(&self.fetcher, params.depth, FETCH_TIMEOUT)
+                    .fetch_pages(&self.fetcher, depth, FETCH_TIMEOUT)
                     .await
             }
             Err(e) if e.retryable() => {

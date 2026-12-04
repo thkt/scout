@@ -53,4 +53,69 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
+-- A rank identifies an occurrence in the selected prefix, even for equal URLs.
+-- A completion writes its own rank. Its outcome includes both page errors and timeouts.
+def fillSlots (outcome : Fin n → α) (slots : Fin n → Option α) :
+    List (Fin n) → Fin n → Option α
+  | [] => slots
+  | i :: rest => fillSlots outcome (fun j => if j = i then some (outcome i) else slots j) rest
+
+theorem slot_after_completions (outcome : Fin n → α) (slots : Fin n → Option α)
+    (order : List (Fin n)) (j : Fin n) :
+    fillSlots outcome slots order j = if j ∈ order then some (outcome j) else slots j := by
+  induction order generalizing slots with
+  | nil => simp [fillSlots]
+  | cons i rest ih =>
+    rw [fillSlots, ih]
+    by_cases h : j ∈ rest <;> by_cases e : j = i <;> simp_all
+
+theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
+    (completed : ∀ j, j ∈ order) (j : Fin n) :
+    fillSlots outcome (fun _ => none) order j = some (outcome j) := by
+  simp [slot_after_completions, completed]
+
 end Scout.Search
+
+namespace Scout.Search.PageNotes
+
+inductive Reason where
+  | raw | uncertain
+  deriving DecidableEq, BEq
+
+structure Page where
+  url : String
+  raw : Bool
+  uncertain : Bool
+
+def applies (p : Page) : Reason → Bool
+  | .raw => p.raw
+  | .uncertain => p.uncertain
+
+def records (p : Page) := [Reason.raw, Reason.uncertain].filter (applies p)
+
+theorem page_order (p : Page) :
+    records p = (if p.raw then [.raw] else []) ++ (if p.uncertain then [.uncertain] else []) := by
+  obtain ⟨url, raw, uncertain⟩ := p
+  cases raw <;> cases uncertain <;> rfl
+
+-- Looking up a predicate directly must give the same URL list as first
+-- constructing each page's records and looking for the current reason.
+theorem same_group (pages : List Page) (reason : Reason) :
+    (pages.filter (fun p => applies p reason)).map Page.url =
+      (pages.filter (fun p => (records p).contains reason)).map Page.url := by
+  have membership (p : Page) : applies p reason = (records p).contains reason := by
+    obtain ⟨url, raw, uncertain⟩ := p
+    cases raw <;> cases uncertain <;> cases reason <;> rfl
+  simp only [membership]
+
+-- Each reason contributes one note if its matching URL group has a head.
+-- Failed fetches precede these notes. A search failure has its own warning.
+theorem provider_prefix (searchFailed : Bool) (failed : List α) (groups : List (List β)) :
+    (!searchFailed && !(failed.isEmpty && (groups.filter (fun g => !g.isEmpty)).isEmpty)) =
+      (!searchFailed && (!failed.isEmpty || groups.any (fun g => g.head?.isSome))) := by
+  induction groups with
+  | nil => cases searchFailed <;> cases failed <;> rfl
+  | cons g gs ih =>
+    cases g <;> simp_all
+
+end Scout.Search.PageNotes

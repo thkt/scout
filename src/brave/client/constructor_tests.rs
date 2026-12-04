@@ -1,19 +1,7 @@
-use std::assert_matches;
-
 use super::*;
 use crate::test_support::{test_client, try_spawn_mock_server};
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, ResponseTemplate};
-
-#[test]
-fn missing_brave_key_is_api_key_not_set() {
-    let result = BraveClient::from_secret(test_client(), DEFAULT_MAX_RETRIES, None, Clock::System);
-    assert_matches!(
-        result,
-        Err(BraveError::ApiKeyNotSet),
-        "expected ApiKeyNotSet, got: {result:?}"
-    );
-}
 
 #[tokio::test]
 async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
@@ -31,9 +19,11 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
         .mount(&server)
         .await;
 
-    let client =
-        BraveClient::from_secret(test_client(), 0, Redacted::new("real-key"), Clock::System)
-            .expect("expected Ok(client) from valid key");
+    let client = BraveClient::new(
+        test_client(),
+        Redacted::new("real-key").unwrap(),
+        RetryPolicy::new(0, Clock::System),
+    );
     let debug = format!("{client:?}");
     assert!(
         debug.contains(API_BASE),
@@ -42,6 +32,13 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
     assert!(
         !debug.contains("real-key"),
         "debug output must not reveal the key, got: {debug}"
+    );
+
+    assert_eq!(
+        debug,
+        format!(
+            r#"BraveClient {{ base_url: "{API_BASE}", max_retries: 0, api_key: "<redacted>", .. }}"#
+        )
     );
 
     let results = client
@@ -54,7 +51,12 @@ async fn client_from_resolved_key_sends_it_and_targets_brave_api() {
 
 #[test]
 fn production_base_url_is_https() {
-    let url = api_base();
+    let url = BraveClient::new(
+        test_client(),
+        Redacted::new("test").unwrap(),
+        RetryPolicy::new(0, Clock::System),
+    )
+    .base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.as_str(), API_BASE);
 }

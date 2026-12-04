@@ -38,6 +38,16 @@ theorem slack_closed_body_fits (budget endPos width : Nat)
     (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
     endPos + 1 + width + 1 ≤ budget := by omega
 
+-- The parser saw a nonempty opening fence, so the retained prefix cannot
+-- be empty. Both fee comparisons then admit exactly the same prefix.
+theorem slack_prefix_budget (budget endPos start width : Nat)
+    (bounded : endPos ≤ budget) (opened : start < endPos) :
+    endPos ≤ budget - (width + 2) ↔ width + 2 ≤ budget - endPos := by omega
+
+-- Without the opener precondition, saturating subtraction would admit an
+-- empty prefix even when the closing marker itself cannot fit.
+example : 0 ≤ 1 - (3 + 2 : Nat) ∧ ¬ (3 + 2 ≤ 1 - (0 : Nat)) := by decide
+
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
 -- ends at positive byte offset n+1. The old Option<String> tracks any edit.
 def copiedThrough (initial : Nat) : List (Option Nat) → Nat
@@ -86,14 +96,10 @@ theorem xhtml_after_closing_slash (tail : List UInt8) :
 
 -- Classification::from_reqwest follows a finite Error::source chain. Each
 -- element records whether the cause downcasts to std::io::Error.
-def ioCause : List Bool → Bool
-  | [] => false
-  | head :: tail => if head then true else ioCause tail
+def ioCause (causes : List Bool) := causes.any id
 
 theorem decode_io_iff (causes : List Bool) : ioCause causes = true ↔ true ∈ causes := by
-  induction causes with
-  | nil => simp [ioCause]
-  | cons c cs ih => cases c <;> simp [ioCause, ih]
+  simp [ioCause]
 
 inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
 
@@ -119,7 +125,7 @@ theorem transport_exit_contract (timeout connect decode : Bool) (causes : List B
   cases timeout <;> cases connect <;> cases decode <;> cases e : ioCause causes <;>
     simp_all [networkKind]
 
--- retry_with_rate_limit: count attempts assuming the operation and any intervening sleep complete.
+-- RetryPolicy::run: count attempts assuming the operation and any intervening sleep complete.
 def attempts (again : Nat → Bool) : Nat → Nat
   | 0 => 1
   | n + 1 => if again n then 1 + attempts again n else 1
@@ -167,8 +173,8 @@ def browserSites (early raw thin : Bool) :=
 theorem at_most_one_render (early raw thin : Bool) : browserSites early raw thin ≤ 1 := by
   cases early <;> cases raw <;> cases thin <;> decide
 
--- fetch_pages collects one outcome per attempted source before sorting by its unique
--- input index. The list models a completed collection, including failed fetches.
+-- fetch_pages fills one slot per attempted source. The list models a completed
+-- collection in input order, including failed fetches.
 theorem research_accounts_for_each (outcomes : List Bool) :
     (outcomes.filter id).length + (outcomes.filter (! ·)).length = outcomes.length := by
   induction outcomes with
@@ -336,6 +342,12 @@ theorem tree_selection (xs : List α) (blob path glob : α → Bool) :
     Selection (fun x => blob x && path x && glob x) xs (((xs.filter blob).filter path).filter glob) := by
   simpa [Bool.and_comm, Bool.and_left_comm, Bool.and_assoc] using
     filter_selection xs (fun x => blob x && path x && glob x)
+
+-- In-place Vec::retain visits entries in order with the combined predicate.
+theorem tree_retain_agrees (xs : List α) (blob path glob : α → Bool) :
+    xs.filter (fun x => blob x && path x && glob x) =
+      (((xs.filter blob).filter path).filter glob) := by
+  simp [Bool.and_comm, Bool.and_left_comm]
 
 -- research: sources paired with completed outcomes in input-rank order.
 -- Only the top depth are attempted. Repeated sources retain their occurrences.
@@ -549,20 +561,36 @@ example : searchResults none = searchResults (some []) := rfl
 theorem search_retains_in_order (web) :
     Selection cleanUrl (web.getD []) (searchResults web) := filter_selection _ _
 
+private theorem retained_row {web url} (h : url ∈ searchResults web) : url ≠ [] ∧ 10 ∉ url := by
+  have guard := (List.mem_filter.mp h).2
+  simp [cleanUrl] at guard
+  exact ⟨guard.1.1, guard.2⟩
+
 theorem search_lines_roundtrip (web) (nonempty : searchResults web ≠ []) :
     (([10] : List UInt8).intercalate (searchResults web)).splitOn 10 = searchResults web := by
   apply List.splitOn_intercalate 10 _ nonempty
-  intro url h
-  have clean := (List.mem_filter.mp h).2
-  simpa [cleanUrl] using (show url.contains 10 = false from by
-    simp_all [cleanUrl])
+  exact fun _ h => (retained_row h).2
 
-theorem retained_urls_nonempty (web) : [] ∉ searchResults web := by
-  simp [searchResults, cleanUrl]
+theorem retained_urls_nonempty (web) : [] ∉ searchResults web := fun h => (retained_row h).1 rfl
 
--- write_output only appends a line terminator when the payload needs one.
-def stdoutBytes (payload : List UInt8) : List UInt8 :=
-  if payload.isEmpty || payload.getLast? == some 10 then payload else payload ++ [10]
+namespace Cli
+
+-- Successful writes of all chunks, before interpreting an I/O failure.
+def stdoutWrites (body : List UInt8) : List (List UInt8) :=
+  match body.getLast? with
+  | none => []
+  | some last => if last = 10 then [body] else [body, [10]]
+
+theorem stdout_framing_idempotent (body : List UInt8) :
+    (stdoutWrites (stdoutWrites body).flatten).flatten = (stdoutWrites body).flatten := by
+  cases h : body.getLast? with
+  | none => simp [stdoutWrites, h]
+  | some last =>
+    by_cases newline : last = 10 <;> simp [stdoutWrites, h, newline]
+
+end Cli
+
+def stdoutBytes (payload : List UInt8) : List UInt8 := (Cli.stdoutWrites payload).flatten
 
 -- The last retained URL is nonempty and LF-free, so its joined payload is
 -- also nonempty and does not already end in LF.
@@ -589,19 +617,11 @@ theorem search_stdout_roundtrip (web) :
   cases rows : searchResults web with
   | nil => rfl
   | cons u us =>
-    have clean : ∀ r ∈ u :: us, r ≠ [] ∧ 10 ∉ r := by
-      intro r hr
-      rw [← rows] at hr
-      have guard := (List.mem_filter.mp hr).2
-      simp [cleanUrl] at guard
-      exact ⟨guard.1.1, guard.2⟩
-    obtain ⟨x, last, ne⟩ := joined_last u us clean
-    have notEmpty : ([10] : List UInt8).intercalate (u :: us) ≠ [] := by
-      intro nilPayload
-      simp [nilPayload] at last
+    obtain ⟨x, last, ne⟩ := joined_last u us fun _ h =>
+      retained_row (web := web) (by rwa [rows])
     have split := search_lines_roundtrip web (by simp [rows])
     rw [rows] at split
-    simp [stdoutBytes, notEmpty, last, ne, List.splitOn_append_cons_self, split]
+    simp [stdoutBytes, Cli.stdoutWrites, last, ne, List.splitOn_append_cons_self, split]
     exact List.dropLast_concat (l₁ := u :: us) (b := [])
 
 -- normalization is one input character to one output character. The byte
@@ -744,6 +764,24 @@ def emitted (inside : Bool) : List Symbol → List Symbol
     let (next, keep) := step inside x
     if keep then x :: emitted next xs else emitted next xs
 
+-- Shared scanner with script/style suppression disabled. Byte offsets come
+-- from the caller; only the presence of the latest opener matters here.
+def sharedVisible (start : Option Nat) : List (Nat × Symbol) → List Symbol
+  | [] => []
+  | (offset, x) :: xs =>
+    match x with
+    | .lt => sharedVisible (some (offset + 1)) xs
+    | .gt => if start.isSome then sharedVisible none xs else .gt :: sharedVisible none xs
+    | _ => if start.isSome then sharedVisible start xs else x :: sharedVisible start xs
+
+theorem shared_visible_extract (xs : List (Nat × Symbol)) (start : Option Nat) :
+    (sharedVisible start xs).filter (· != .space) = emitted start.isSome (xs.map Prod.snd) := by
+  induction xs generalizing start with
+  | nil => rfl
+  | cons head xs ih =>
+    obtain ⟨offset, x⟩ := head
+    cases start <;> cases x <;> simp [sharedVisible, emitted, step, ih]
+
 -- Previous loop, with k+1 characters still needed. The counter advanced
 -- only on the emitting branch and returned immediately at the threshold.
 def oldThin (inside : Bool) (k : Nat) : List Symbol → Bool
@@ -794,8 +832,8 @@ theorem stdin_probe_exact (cap : Nat) (bytes : List UInt8) :
   · simp [stdinProbe, h, List.take_of_length_le (by omega : bytes.length ≤ cap+1)] <;> omega
   · simp [stdinProbe, h, Nat.min_eq_left (by omega : cap+1 ≤ bytes.length)]
 
--- Source ranks come from enumerate; each completed future keeps its own rank.
--- sort_unstable_by_key supplies a sorted permutation. No sort stability is needed.
+-- Reference behavior of the former rank sort. A sorted permutation with
+-- unique input ranks reproduces the original order, independent of stability.
 theorem research_restores_order (expected actual : List (Nat × α))
     (same : actual.Perm expected)
     (sorted : actual.Pairwise (fun a b => a.1 ≤ b.1))
@@ -952,10 +990,8 @@ theorem command_returns_iff (saved checks interceptions value) :
 -- Secrets are abstract opaque values. Each entry is the result *after*
 -- Redacted::new rejects missing/blank values and trims the rest. The fallback
 -- decision here is its resulting value, not a claim the command was executed.
-def firstSecret (fallback : Option α) : List (Option α) → Option α
-  | [] => fallback
-  | some value :: _ => some value
-  | none :: rest => firstSecret fallback rest
+def firstSecret (fallback : Option α) (values : List (Option α)) :=
+  (values.findSome? id).or fallback
 
 theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
     firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by
@@ -965,7 +1001,7 @@ theorem credentials_exhausted (blank : Nat) (fallback : Option α) :
     firstSecret fallback (List.replicate blank none) = fallback := by
   induction blank <;> simp_all [List.replicate_succ, firstSecret]
 
--- SuccessEnvelope sets degraded from notes and omits the reasons field exactly
+-- CommandOutput sets degraded from notes and omits the reasons field exactly
 -- when empty. Compose both decisions with the separate append-only trace proof.
 theorem degraded_wire_agrees {events : List (α × β)} {notes reasons}
     (h : NotePushes events notes reasons) :

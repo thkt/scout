@@ -7,9 +7,9 @@ fn complete_output_serializes_with_empty_notes() {
         CommandOutput::ok("md".into(), data.clone()),
         CommandOutput::with_degradation("md".into(), data.clone(), Degradation::default()),
     ] {
-        assert_eq!(output.clone().into_markdown(), "md");
+        assert_eq!(output.clone().render(false), "md");
         assert_eq!(
-            to_json_line(&output.into_envelope()),
+            output.render(true),
             r#"{"data":{"markdown":"a\nb"},"degraded":false,"notes":[]}"#
         );
     }
@@ -22,7 +22,7 @@ fn partial_output_preserves_ordered_notes_and_reasons() {
     degradation.push("second".into(), DegradedReason::PullsFetchFailed);
     let output = CommandOutput::with_degradation("md".into(), serde_json::Value::Null, degradation);
     assert_eq!(
-        to_json_line(&output.into_envelope()),
+        output.render(true),
         r#"{"data":null,"degraded":true,"notes":["first","second"],"degraded_reasons":["ISSUES_FETCH_FAILED","PULLS_FETCH_FAILED"]}"#
     );
 }

@@ -131,6 +131,38 @@ fn overview_list_rows_show_draft_author_labels_and_prerelease() {
 }
 
 #[test]
+fn issue_labels_match_escaping_the_joined_suffix() {
+    for names in [
+        vec![],
+        vec![""],
+        vec!["", ""],
+        vec!["A|B", "&amp;", "猫\n()", "&#", "12;"],
+    ] {
+        let labels = names
+            .iter()
+            .map(|name| LabelInfo {
+                name: (*name).into(),
+            })
+            .collect();
+        let issue = IssueInfo {
+            labels,
+            ..issue(1, "title", "https://github.com/o/r/issues/1")
+        };
+        let mut row = String::new();
+        write_issue(&mut row, &issue);
+        let suffix = if names.is_empty() {
+            String::new()
+        } else {
+            escape_md_inline(&format!(" ({})", names.join(", ")))
+        };
+        assert_eq!(
+            row,
+            format!("[#1](https://github.com/o/r/issues/1) title{suffix}")
+        );
+    }
+}
+
+#[test]
 fn release_without_a_visible_name_uses_its_tag_only_in_markdown() {
     let mut report = overview_with_lists();
     for (name, label) in [

@@ -12,12 +12,7 @@ use std::thread::JoinHandle;
 
 #[tokio::test]
 async fn blocks_ssrf_to_localhost() {
-    let fetcher = Fetcher::new(
-        no_redirect_client(),
-        real_resolver(),
-        EgressMode::Direct,
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), EgressMode::Direct);
     let result = fetcher
         .page("http://127.0.0.1/secret", PageOptions::default())
         .await;
@@ -27,12 +22,7 @@ async fn blocks_ssrf_to_localhost() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
-    let fetcher = Fetcher::new(
-        no_redirect_client(),
-        real_resolver(),
-        EgressMode::Direct,
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), EgressMode::Direct);
     let result = fetcher
         .page(
             "http://user:supersecret@127.0.0.1/private",
@@ -63,18 +53,13 @@ async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
 async fn a_domain_resolving_public_at_preflight_and_private_at_connect_is_blocked_at_connect() {
     let client = test_client_builder()
         .redirect(Policy::none())
-        .dns_resolver(Arc::new(SsrfResolver::new(StaticDnsResolver::single(
+        .dns_resolver(Arc::new(SsrfResolver(Arc::new(StaticDnsResolver::single(
             "10.0.0.1",
-        ))))
+        )))))
         .build()
         .unwrap();
     let preflight: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::public());
-    let fetcher = Fetcher::new(
-        client,
-        preflight,
-        EgressMode::Direct,
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(client, preflight, EgressMode::Direct);
     let result = fetcher
         .page("http://rebind.example.com/", PageOptions::default())
         .await;
@@ -91,12 +76,7 @@ async fn a_domain_resolving_public_at_preflight_and_private_at_connect_is_blocke
 #[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
 async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
-    let fetcher = Fetcher::new(
-        no_redirect_client(),
-        real_resolver(),
-        EgressMode::Direct,
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), EgressMode::Direct);
     let opts = PageOptions {
         js: true,
         ..Default::default()
@@ -134,7 +114,6 @@ async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_d
         client,
         resolver_that_fails_if_consulted,
         EgressMode::Proxied(proxy_url.clone()),
-        watch::channel(false).0,
     );
     let result = fetcher
         .page("http://example.com/page", PageOptions::default())
@@ -185,12 +164,7 @@ async fn fetch_article_via_proxy(
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
         .unwrap();
-    let fetcher = Fetcher::new(
-        client,
-        real_resolver(),
-        EgressMode::Proxied(proxy_url),
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(client, real_resolver(), EgressMode::Proxied(proxy_url));
     let opts = configure_opts(PageOptions::default());
     let result = fetcher.page("http://example.com/article", opts).await;
     Some((result, handle))
@@ -307,7 +281,6 @@ async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked
         no_redirect_client(),
         Arc::new(TokioDnsResolver),
         EgressMode::Proxied(unreachable_proxy.to_owned()),
-        watch::channel(false).0,
     );
     let result = fetcher
         .page("http://127.0.0.1/secret", PageOptions::default())

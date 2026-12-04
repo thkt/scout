@@ -1,10 +1,11 @@
 use std::fmt::{self, Write};
+use std::ops::RangeInclusive;
 
 use globset::{Glob, GlobMatcher};
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use percent_encoding::{AsciiSet, CONTROLS, PercentEncode, utf8_percent_encode};
 
 use super::GitHubError;
-use super::types::{EntryType, TreeEntry};
+use super::types::{EntryType, TreeResponse};
 
 const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -20,8 +21,8 @@ const PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'=')
     .add(b'\\');
 
-pub(super) fn encode_path(s: &str) -> String {
-    utf8_percent_encode(s, PATH_ENCODE_SET).to_string()
+pub(super) fn encode_path(s: &str) -> PercentEncode<'_> {
+    utf8_percent_encode(s, PATH_ENCODE_SET)
 }
 
 fn is_valid_github_name(s: &str) -> bool {
@@ -71,20 +72,20 @@ pub(crate) fn parse_repo(repository: &str) -> Result<RepoRef<'_>, GitHubError> {
     Ok(RepoRef { owner, name })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct GitRef(String);
 
 impl GitRef {
-    pub(crate) fn parse(ref_: &str) -> Result<Self, GitHubError> {
+    pub(crate) fn parse(ref_: String) -> Result<Self, GitHubError> {
         if ref_.is_empty()
             || ref_.contains(['\0', '\n', '\r', ' ', '~', '^', ':', '\\', '*', '?', '['])
             || ref_.contains("..")
             || ref_.ends_with('.')
             || ref_.ends_with(".lock")
         {
-            return Err(GitHubError::InvalidRef(ref_.to_owned()));
+            return Err(GitHubError::InvalidRef(ref_));
         }
-        Ok(Self(ref_.to_owned()))
+        Ok(Self(ref_))
     }
 
     pub(super) fn from_api(ref_: String) -> Self {
@@ -96,10 +97,10 @@ impl GitRef {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RepoPath(String);
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RepoPath<'a>(&'a str);
 
-impl RepoPath {
+impl<'a> RepoPath<'a> {
     pub(crate) fn accepts(path: &str) -> bool {
         !path.is_empty()
             && !path.starts_with('/')
@@ -107,43 +108,39 @@ impl RepoPath {
             && !path.split('/').any(|s| s == "..")
     }
 
-    pub(crate) fn parse(path: &str) -> Result<Self, GitHubError> {
+    pub(crate) fn parse(path: &'a str) -> Result<Self, GitHubError> {
         if Self::accepts(path) {
-            Ok(Self(path.to_owned()))
+            Ok(Self(path))
         } else {
             Err(GitHubError::InvalidPath(path.to_owned()))
         }
     }
 
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
+    pub(crate) fn as_str(self) -> &'a str {
+        self.0
     }
 }
 
-pub(crate) fn parse_line_range(range: &str) -> Result<(usize, Option<usize>), GitHubError> {
+pub(crate) fn parse_line_range(range: &str) -> Result<RangeInclusive<usize>, GitHubError> {
     let range = range.trim();
     let err = || GitHubError::InvalidLineRange(range.to_owned());
 
-    let (start, end) = match range.split_once('-') {
-        Some((start, end)) => (start.trim(), end.trim()),
-        None if !range.is_empty() => ("1", range),
-        None => return Err(err()),
+    let number = |value: &str| value.trim().parse::<usize>().map_err(|_| err());
+    let bounds = match range.split_once('-') {
+        None => 1..=number(range)?,
+        Some((start, end)) if end.trim().is_empty() => number(start)?..=usize::MAX,
+        Some((start, end)) => number(start)?..=number(end)?,
     };
-    let start = start.parse().map_err(|_| err())?;
-    let end = if end.is_empty() {
-        None
-    } else {
-        Some(end.parse().map_err(|_| err())?)
-    };
-    if start == 0 || end.is_some_and(|end| end < start) {
+    if *bounds.start() == 0 || bounds.is_empty() {
         return Err(err());
     }
-    Ok((start, end))
+    Ok(bounds)
 }
 
-pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) -> (usize, String) {
+pub(crate) fn apply_line_range(content: &str, range: RangeInclusive<usize>) -> (usize, String) {
     let lines = content.lines();
     let total = lines.clone().count();
+    let (start, end) = range.into_inner();
     let start_idx = start.saturating_sub(1);
     if start_idx >= total {
         return (
@@ -153,7 +150,7 @@ pub(crate) fn apply_line_range(content: &str, start: usize, end: Option<usize>) 
     }
     let width = total.to_string().len().max(5);
     let mut numbered = String::new();
-    for (i, line) in lines.take(end.unwrap_or(total)).enumerate().skip(start_idx) {
+    for (i, line) in lines.take(end).enumerate().skip(start_idx) {
         let separator = if i == start_idx { "" } else { "\n" };
         let _ = write!(numbered, "{separator}{:>width$}\t{line}", i + 1);
     }
@@ -166,24 +163,22 @@ pub(crate) fn parse_pattern(pattern: &str) -> Result<GlobMatcher, GitHubError> {
         .map_err(|e| GitHubError::InvalidPattern(e.to_string()))
 }
 
-pub(crate) fn filter_tree_entries<'a>(
-    entries: &'a [TreeEntry],
-    path: Option<&RepoPath>,
-    matcher: Option<&GlobMatcher>,
-) -> Vec<&'a TreeEntry> {
-    let path = path.map(RepoPath::as_str);
-    entries
-        .iter()
-        .filter(|e| e.entry_type == EntryType::Blob)
-        .filter(|e| {
-            path.is_none_or(|prefix| {
-                e.path.strip_prefix(prefix).is_some_and(|rest| {
-                    rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')
+impl TreeResponse {
+    pub(crate) fn retain_files(
+        &mut self,
+        path: Option<RepoPath<'_>>,
+        matcher: Option<&GlobMatcher>,
+    ) {
+        self.tree.retain(|entry| {
+            entry.entry_type == EntryType::Blob
+                && path.is_none_or(|RepoPath(prefix)| {
+                    entry.path.strip_prefix(prefix).is_some_and(|rest| {
+                        rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')
+                    })
                 })
-            })
-        })
-        .filter(|e| matcher.is_none_or(|m| m.is_match(&e.path)))
-        .collect()
+                && matcher.is_none_or(|m| m.is_match(&entry.path))
+        });
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +189,6 @@ mod path_encoding_tests {
 
     #[test]
     fn encode_path_leaves_colons_for_github_to_read() {
-        assert_eq!(encode_path("refs/heads/a:b"), "refs/heads/a:b");
+        assert_eq!(encode_path("refs/heads/a:b").to_string(), "refs/heads/a:b");
     }
 }

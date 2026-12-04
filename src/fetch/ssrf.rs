@@ -1,17 +1,19 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::pin::Pin;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use tokio::net::lookup_host;
 use tokio::time::timeout;
 use tracing::warn;
 
 use super::FetchError;
+use ip::is_private_ip;
+
+mod ip;
 
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -39,8 +41,33 @@ pub(crate) fn detect_egress_mode(mut lookup: impl FnMut(&str) -> Option<String>)
     EgressMode::Direct
 }
 
-type DnsLookupFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + 'a>>;
+#[cfg(any(test, feature = "js-rendering"))]
+pub(super) async fn check_browser_request(url: &str, resolver: &dyn DnsResolver) -> bool {
+    let check_url = if url.starts_with("http://") || url.starts_with("https://") {
+        Cow::Borrowed(url)
+    } else if let Some(rest) = url.strip_prefix("ws://") {
+        Cow::Owned(format!("http://{rest}"))
+    } else if let Some(rest) = url.strip_prefix("wss://") {
+        Cow::Owned(format!("https://{rest}"))
+    } else if url.starts_with("data:")
+        || url.starts_with("about:")
+        || url.starts_with("chrome:")
+        || url.starts_with("blob:")
+    {
+        return true;
+    } else {
+        warn!(target: "scout::fetch::cdp::launch", url = %RedactedLogUrl(url), "SSRF: blocked browser subrequest with unrecognized scheme");
+        return false;
+    };
+    ssrf_check(&check_url, resolver, &EgressMode::Direct)
+        .await
+        .is_ok()
+}
+
+#[cfg(test)]
+mod browser_request_tests;
+
+type DnsLookupFuture<'a> = BoxFuture<'a, Result<Vec<IpAddr>, FetchError>>;
 
 pub(crate) trait DnsResolver: Send + Sync {
     fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_>;
@@ -65,14 +92,18 @@ fn redact_url_credentials(raw: &str) -> Cow<'_, str> {
     if !raw.contains('@') {
         return Cow::Borrowed(raw);
     }
-    let Ok(mut parsed) = url::Url::parse(raw) else {
+    let Ok(parsed) = url::Url::parse(raw) else {
         return Cow::Borrowed("[redacted-url]");
     };
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        if parsed.set_username("").is_err() || parsed.set_password(None).is_err() {
+        if parsed.host_str().is_none_or(str::is_empty) || parsed.scheme() == "file" {
             return Cow::Borrowed("[redacted-url]");
         }
-        return Cow::Owned(parsed.to_string());
+        let userinfo = parsed[..url::Position::BeforeUsername].len()
+            ..parsed[..url::Position::BeforeHost].len();
+        let mut safe = String::from(parsed);
+        safe.replace_range(userinfo, "");
+        return Cow::Owned(safe);
     }
     Cow::Borrowed(raw)
 }
@@ -97,8 +128,8 @@ impl ValidatedUrl {
         &self.0
     }
 
-    pub(super) fn join(&self, relative: &str) -> Result<url::Url, url::ParseError> {
-        self.0.join(relative)
+    pub(super) fn into_string(self) -> String {
+        self.0.into()
     }
 
     #[cfg(test)]
@@ -112,18 +143,11 @@ pub(super) async fn ssrf_check(
     resolver: &dyn DnsResolver,
     mode: &EgressMode,
 ) -> Result<ValidatedUrl, FetchError> {
-    let parsed = validate_url_sync(raw).map_err(|e| {
-        if matches!(e, FetchError::InternalHost) {
-            warn!(url = %redact_url_credentials(raw), "blocked fetch to internal/private host");
-        }
-        e
-    })?;
+    let parsed = validate_url_sync(raw)?;
 
-    if matches!(mode, EgressMode::Proxied(_)) {
-        return Ok(ValidatedUrl(parsed));
-    }
-
-    if let Some(url::Host::Domain(domain)) = parsed.host() {
+    if matches!(mode, EgressMode::Direct)
+        && let Some(url::Host::Domain(domain)) = parsed.host()
+    {
         let port = parsed
             .port()
             .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
@@ -155,6 +179,7 @@ fn validate_url_sync(raw: &str) -> Result<url::Url, FetchError> {
         _ => return Err(FetchError::InvalidScheme),
     }
     if is_blocked_host(&parsed) {
+        warn!(url = %redact_url_credentials(raw), "blocked fetch to internal/private host");
         return Err(FetchError::InternalHost);
     }
     Ok(parsed)
@@ -177,80 +202,23 @@ fn is_blocked_host(parsed: &url::Url) -> bool {
     }
 }
 
-fn is_cgn(v4: Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
-}
-
-fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.octets()[0] == 0
-                || v4.is_broadcast()
-                || is_cgn(v4)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unicast_link_local()
-                || v6.is_unique_local()
-                || v6
-                    .to_ipv4()
-                    .or_else(|| ipv4_behind_nat64_or_6to4(v6))
-                    .is_some_and(|v4| is_private_ip(IpAddr::V4(v4)))
-        }
-    }
-}
-
-// source: https://www.rfc-editor.org/rfc/rfc6052#section-2.1
-// source: https://www.rfc-editor.org/rfc/rfc8215#section-1
-// source: https://www.rfc-editor.org/rfc/rfc3056#section-2
-fn ipv4_behind_nat64_or_6to4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    let segments = v6.segments();
-    let (high, low) = match segments {
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x64, 0xff9b, 1, _, _, _, high, low] => {
-            (high, low)
-        }
-        [0x2002, high, low, ..] => (high, low),
-        _ => return None,
-    };
-    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
-}
-
 const PORT_REQWEST_REPLACES: u16 = 0;
 
-pub(crate) struct SsrfResolver {
-    inner: Arc<dyn DnsResolver>,
-}
-
-impl SsrfResolver {
-    pub(crate) fn new(inner: impl DnsResolver + 'static) -> Self {
-        Self {
-            inner: Arc::new(inner),
-        }
-    }
-}
+pub(crate) struct SsrfResolver(pub(crate) Arc<dyn DnsResolver>);
 
 impl Resolve for SsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let inner = self.inner.clone();
+        let inner = self.0.clone();
         Box::pin(async move {
             let host = name.as_str();
             let ips = inner.lookup(host, PORT_REQWEST_REPLACES).await?;
             if let Some(ip) = first_blocked_ip("connect", host, &ips) {
                 return Err(format!("blocked connect to private IP {ip}").into());
             }
-            let addrs: Addrs = Box::new(
-                ips.into_iter()
-                    .map(|ip| SocketAddr::new(ip, PORT_REQWEST_REPLACES))
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            );
-            Ok(addrs)
+            let addrs = ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, PORT_REQWEST_REPLACES));
+            Ok(Box::new(addrs) as Addrs)
         })
     }
 }

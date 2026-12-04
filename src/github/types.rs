@@ -64,7 +64,7 @@ pub(super) enum ContentsPayload {
     Directory(
         #[expect(
             dead_code,
-            reason = "the array shape is the whole signal; its entries are repo-tree's job"
+            reason = "after a file fails to decode, only the array shape matters"
         )]
         Vec<IgnoredAny>,
     ),
@@ -119,6 +119,24 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn non_blob_tree_entries_are_validated_before_selection() {
+        for row in [
+            r#"{"type":"tree","size":0}"#,
+            r#"{"path":"dir","type":"tree","size":"0"}"#,
+            r#"{"path":1,"type":"future-kind"}"#,
+        ] {
+            let body = format!(r#"{{"tree":[{row}],"truncated":true}}"#);
+            assert!(
+                serde_json::from_str::<TreeResponse>(&body).is_err(),
+                "{row}"
+            );
+        }
+        let body = r#"{"tree":[{"path":"dir","type":"future-kind"}],"truncated":true}"#;
+        let response: TreeResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(response.tree[0].entry_type, EntryType::Other);
+    }
 
     #[test]
     fn issue_filter_reads_only_the_presence_of_a_nonnull_pull_request_marker() {
@@ -183,6 +201,44 @@ mod tests {
                 "neither shape must fail to decode rather than pass as a directory: {body}"
             );
         }
+    }
+
+    #[test]
+    fn blob_and_contents_have_different_required_fields() {
+        let content_only = r#"{"content":"aGk="}"#;
+        let sha_only = r#"{"sha":"abc"}"#;
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(content_only),
+            Err(_)
+        );
+        assert_eq!(
+            serde_json::from_str::<BlobResponse>(content_only)
+                .unwrap()
+                .content,
+            "aGk="
+        );
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(sha_only),
+            Ok(ContentsPayload::File(_))
+        );
+        assert!(serde_json::from_str::<BlobResponse>(sha_only).is_err());
+    }
+
+    #[test]
+    fn positional_arrays_matching_file_fields_win_before_directory_fallback() {
+        let positional = r#"["sha","aGk="]"#;
+        assert_matches!(
+            serde_json::from_str::<ContentsPayload>(positional),
+            Ok(ContentsPayload::File(file)) if file.sha == "sha" && file.content.as_deref() == Some("aGk=")
+        );
+        assert_matches!(
+            serde_json::from_str::<ContentsResponse>(positional),
+            Ok(file) if file.sha == "sha"
+        );
+        assert_matches!(
+            serde_json::from_str::<BlobResponse>(r#"["aGk="]"#),
+            Ok(blob) if blob.content == "aGk="
+        );
     }
 
     #[test]

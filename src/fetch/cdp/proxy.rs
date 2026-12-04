@@ -78,43 +78,38 @@ fn dial_candidates(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
     candidates
 }
 
+async fn read_bytes<const N: usize>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    stream.read_exact(&mut bytes).await?;
+    Ok(bytes)
+}
+
 async fn read_request<S>(stream: &mut S) -> io::Result<Option<(Target, u16)>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut head = [0u8; 2];
-    stream.read_exact(&mut head).await?;
-    if head[0] != SOCKS5_VERSION {
+    let [version, count] = read_bytes(stream).await?;
+    if version != SOCKS5_VERSION {
         return Ok(None);
     }
-    let mut methods = vec![0u8; usize::from(head[1])];
+    let mut methods = vec![0u8; usize::from(count)];
     stream.read_exact(&mut methods).await?;
     stream.write_all(&[SOCKS5_VERSION, METHOD_NO_AUTH]).await?;
 
-    let mut req = [0u8; 4];
-    stream.read_exact(&mut req).await?;
-    if req[0] != SOCKS5_VERSION {
+    let [version, command, _, address_type] = read_bytes(stream).await?;
+    if version != SOCKS5_VERSION {
         return Ok(None);
     }
-    if req[1] != CMD_CONNECT {
+    if command != CMD_CONNECT {
         send_reply(stream, REP_CMD_NOT_SUPPORTED).await?;
         return Ok(None);
     }
-    let target = match req[3] {
-        ATYP_IPV4 => {
-            let mut a = [0u8; 4];
-            stream.read_exact(&mut a).await?;
-            Target::Ip(IpAddr::from(a))
-        }
-        ATYP_IPV6 => {
-            let mut a = [0u8; 16];
-            stream.read_exact(&mut a).await?;
-            Target::Ip(IpAddr::from(a))
-        }
+    let target = match address_type {
+        ATYP_IPV4 => Target::Ip(IpAddr::from(read_bytes::<4>(stream).await?)),
+        ATYP_IPV6 => Target::Ip(IpAddr::from(read_bytes::<16>(stream).await?)),
         ATYP_DOMAIN => {
-            let mut len = [0u8; 1];
-            stream.read_exact(&mut len).await?;
-            let mut name = vec![0u8; usize::from(len[0])];
+            let [len] = read_bytes(stream).await?;
+            let mut name = vec![0u8; usize::from(len)];
             stream.read_exact(&mut name).await?;
             Target::Domain(String::from_utf8_lossy_owned(name))
         }
@@ -123,9 +118,7 @@ where
             return Ok(None);
         }
     };
-    let mut port_buf = [0u8; 2];
-    stream.read_exact(&mut port_buf).await?;
-    let port = u16::from_be_bytes(port_buf);
+    let port = u16::from_be_bytes(read_bytes(stream).await?);
     Ok(Some((target, port)))
 }
 

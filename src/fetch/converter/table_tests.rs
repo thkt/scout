@@ -225,3 +225,12 @@ fn a_rowless_table_has_no_gfm_table_node() {
             .any(|event| matches!(event, Event::Start(Tag::Table(_))))
     );
 }
+
+#[test]
+fn nested_table_rows_are_rendered_only_inside_their_own_cell() {
+    let output = render_table(
+        "<table><tr><td>OUTER<table><tr><th>INNER</th></tr></table></td></tr></table>",
+    );
+    assert_eq!(output.matches("INNER").count(), 1, "{output}");
+    assert_eq!(output.matches("OUTER").count(), 1, "{output}");
+}

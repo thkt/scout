@@ -5,9 +5,10 @@ use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
 use crate::github::format::Overview;
+use crate::github::types::{IssueInfo, PullInfo, ReleaseInfo};
 use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
 
-use super::errors::OverviewList;
+use super::errors::overview_items;
 use super::params::{FILE_PATH, OWNER_REPO, RepoOverviewParams, RepoReadParams, RepoTreeParams};
 use super::{Scout, ScoutError, input, typo};
 
@@ -23,7 +24,7 @@ impl Scout {
         info!(repository = %repository, "repo_tree");
 
         let path = params.path.as_deref().map(RepoPath::parse).transpose()?;
-        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let ref_ = params.ref_.map(GitRef::parse).transpose()?;
         let matcher = params
             .pattern
             .as_deref()
@@ -32,22 +33,20 @@ impl Scout {
 
         let github = self.github().await;
 
-        let ref_ = github.resolve_ref(repo, ref_.as_ref()).await?;
+        let (ref_, mut tree) = github.get_tree(repo, ref_).await.map_err(|(_, e)| e)?;
 
-        let tree = github.get_tree(repo, &ref_).await?;
+        tree.retain_files(path, matcher.as_ref());
 
-        let filtered = github::filter_tree_entries(&tree.tree, path.as_ref(), matcher.as_ref());
-
-        let markdown = github::format::format_tree(repo, ref_.as_str(), &filtered, tree.truncated);
+        let markdown = tree.markdown(repo, ref_.as_str());
         let data = serde_json::json!({
             "owner": repo.owner(),
             "repo": repo.name(),
             "ref": ref_.as_str(),
-            "entries": filtered,
+            "entries": tree.tree,
             "truncated": tree.truncated,
         });
 
-        info!(files = filtered.len(), "repo_tree complete");
+        info!(files = tree.tree.len(), "repo_tree complete");
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -67,7 +66,7 @@ impl Scout {
         info!(repository = %repository, path = %path, "repo_read");
 
         let path = RepoPath::parse(&path)?;
-        let ref_ = params.ref_.as_deref().map(GitRef::parse).transpose()?;
+        let ref_ = params.ref_.map(GitRef::parse).transpose()?;
         let line_range = params
             .lines
             .as_deref()
@@ -81,7 +80,7 @@ impl Scout {
 
         let github = self.github().await;
 
-        let contents = match github.get_contents(repo, &path, ref_.as_ref()).await {
+        let contents = match github.get_contents(repo, path, ref_.as_ref()).await {
             Ok(c) => c,
             Err(github::GitHubError::NotFound(_)) => {
                 let err = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
@@ -90,8 +89,7 @@ impl Scout {
                 }
                 // If the outer deadline drops this lookup, run still owns the confirmed 404.
                 *missing = Some(err);
-                let candidates =
-                    collect_path_candidates(github, repo, ref_.as_ref(), path.as_str()).await;
+                let candidates = collect_path_candidates(github, repo, ref_, path.as_str()).await;
                 return Err(missing
                     .take()
                     .expect("missing path recorded before lookup")
@@ -101,9 +99,9 @@ impl Scout {
         };
 
         let encoded = github.file_body(repo, contents).await?;
-        let decode_result = github::decode_content(&encoded, hint)?;
-        let (start, end) = line_range.unwrap_or((1, None));
-        let (total, content) = github::apply_line_range(&decode_result.text, start, end);
+        let decode_result = github::decode_content(encoded, hint)?;
+        let (total, content) =
+            github::apply_line_range(&decode_result.text, line_range.unwrap_or(1..=usize::MAX));
 
         let markdown = github::format::format_file_content(
             path.as_str(),
@@ -111,12 +109,12 @@ impl Scout {
             &content,
             decode_result.encoding_label.as_deref(),
         );
-        let data = serde_json::json!({
-            "path": path.as_str(),
-            "total_lines": total,
-            "content": content,
-            "encoding": decode_result.encoding_label,
-        });
+        let data = serde_json::Value::from_iter([
+            ("path", path.as_str().into()),
+            ("total_lines", total.into()),
+            ("content", serde_json::Value::String(content)),
+            ("encoding", decode_result.encoding_label.into()),
+        ]);
 
         info!(path = %path.as_str(), lines = total, "repo_read complete");
         Ok(CommandOutput::ok(markdown, data))
@@ -139,16 +137,16 @@ impl Scout {
         let mut degradation = Degradation::default();
         let (readme, issues, pulls, releases) = tokio::join!(
             fetch_readme(github, repo, &mut degradation),
-            github.get_issues(repo),
-            github.get_pulls(repo),
-            github.get_releases(repo),
+            github.overview_list::<IssueInfo>(repo),
+            github.overview_list::<PullInfo>(repo),
+            github.overview_list::<ReleaseInfo>(repo),
         );
         let overview = Overview {
             repository,
             readme,
-            issues: OverviewList::Issues.items(issues, &mut degradation),
-            pulls: OverviewList::Pulls.items(pulls, &mut degradation),
-            releases: OverviewList::Releases.items(releases, &mut degradation),
+            issues: overview_items(issues, &mut degradation),
+            pulls: overview_items(pulls, &mut degradation),
+            releases: overview_items(releases, &mut degradation),
             degradation,
         };
         let markdown = overview.markdown();
@@ -177,21 +175,14 @@ const MAX_CANDIDATE_TREE_ENTRIES: usize = 4_096;
 async fn collect_path_candidates(
     github: &GitHubClient,
     repo: RepoRef<'_>,
-    ref_: Option<&GitRef>,
+    ref_: Option<GitRef>,
     target: &str,
 ) -> Vec<String> {
     let fut = async {
-        let resolved_ref = match github.resolve_ref(repo, ref_).await {
-            Ok(r) => r,
-            Err(e) => {
-                warn!(%e, "candidate fetch: get_repo failed");
-                return Vec::new();
-            }
-        };
-        let tree = match github.get_tree(repo, &resolved_ref).await {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(%e, "candidate fetch: get_tree failed");
+        let tree = match github.get_tree(repo, ref_).await {
+            Ok((_, tree)) => tree,
+            Err((operation, e)) => {
+                warn!(%e, "candidate fetch: {operation} failed");
                 return Vec::new();
             }
         };
@@ -238,7 +229,7 @@ async fn fetch_readme(
             );
         }
     };
-    match github::decode_content(&encoded, None) {
+    match github::decode_content(encoded, None) {
         Ok(result) => (!result.text.is_empty()).then_some(result.text),
         Err(e) => {
             warn!(%e, "failed to decode README");
@@ -337,8 +328,7 @@ mod tests {
             if let Some(candidates) = candidates {
                 expected["error"]["candidates"] = serde_json::json!(candidates);
             }
-            let actual: serde_json::Value =
-                serde_json::from_str(&crate::render_json_error(&err)).unwrap();
+            let actual: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
             assert_eq!(actual, expected, "{ref_}");
             assert_eq!(
                 err.to_string(),
@@ -480,7 +470,7 @@ mod tests {
                 return;
             };
             let markdown = output.markdown().to_owned();
-            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            let wire = serde_json::to_value(output).unwrap();
             let (notes, reasons): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
             let healthy = notes.is_empty();
             assert_eq!(wire["degraded"], !healthy);
@@ -542,7 +532,7 @@ mod tests {
                         .ends_with(&format!("## README\n\n{text}\n\n"))
                 );
             }
-            let wire = serde_json::to_value(output.into_envelope()).unwrap();
+            let wire = serde_json::to_value(output).unwrap();
             assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
             assert_eq!(wire["degraded"], expected.is_some());
             if let Some((note, reason)) = expected {

@@ -1,4 +1,5 @@
 mod agent_search;
+#[cfg(any(test, feature = "js-rendering"))]
 mod cdp;
 pub(crate) mod converter;
 mod download;
@@ -7,10 +8,8 @@ mod image_format;
 mod rendering_heuristics;
 mod ssrf;
 
-pub(crate) use cdp::BROWSER_CLOSE_TIMEOUT;
 #[cfg(all(test, feature = "js-rendering"))]
-pub(crate) use cdp::CDP_TIMEOUT;
-use ssrf::ssrf_check;
+pub(crate) use cdp::launch::CDP_TIMEOUT;
 pub(crate) use ssrf::{
     DnsResolver, EgressMode, RedactedLogUrl, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
@@ -25,15 +24,15 @@ use reqwest::Client;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 #[cfg(feature = "js-rendering")]
-use cdp::fetch_with_cdp;
+use cdp::launch::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
-use download::{DownloadedPage, PageFormat, download, download_image};
-use extractor::{extract_article, extract_raw};
+use download::{DecodedBody, PageFormat};
+use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
 use rendering_heuristics::{is_js_dependent, is_thin_extract};
@@ -52,6 +51,8 @@ pub(crate) struct Fetcher {
     // why-not: a Notify loses a shutdown sent before a fetch subscribes; watch keeps the last value
     cancel: watch::Sender<bool>,
 }
+
+pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
 
@@ -104,6 +105,7 @@ pub(crate) enum FetchError {
     #[error("browser not available: {0}")]
     BrowserNotFound(String),
 
+    #[cfg(any(test, feature = "js-rendering"))]
     #[error("browser rendering failed: {0}")]
     BrowserFailed(String),
 }
@@ -131,87 +133,79 @@ impl fmt::Display for DeclaredType {
     }
 }
 
-impl FetchError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for FetchError {
+    fn classify(&self) -> Classification {
+        let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
         match self {
-            Self::BrowserNotFound(_) => Classification::new(ErrorCode::UsageError),
-            Self::InvalidScheme => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must use http:// or https://"),
-            Self::InvalidUrl(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must include scheme and host"),
-            Self::InternalHost => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must point to an external host (private IPs are blocked)"),
+            Self::BrowserNotFound(_) => Classification::from(ErrorCode::UsageError),
+            Self::InvalidScheme => data_error("URL must use http:// or https://"),
+            Self::InvalidUrl(_) => data_error("URL must include scheme and host"),
+            Self::InternalHost => {
+                data_error("URL must point to an external host (private IPs are blocked)")
+            }
             Self::UnsupportedContentType(mime) if ImageFormat::from_mime(mime).is_some() => {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("pass --output <path> (without --js) to save this image")
+                data_error("pass --output <path> (without --js) to save this image")
             }
-            Self::UnsupportedContentType(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL must serve HTML or text content"),
-            Self::NotAnImage(DeclaredType::Missing | DeclaredType::NotAscii) => {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("remove --output to fetch this URL as text")
-            }
+            Self::UnsupportedContentType(_) => data_error("URL must serve HTML or text content"),
             Self::NotAnImage(DeclaredType::Media(mime))
-                if PageFormat::from_content_type(mime).is_ok() =>
+                if PageFormat::from_content_type(mime).is_err() =>
             {
-                Classification::new(ErrorCode::DataError)
-                    .with_hint("remove --output to fetch this URL as text")
+                data_error("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only")
             }
-            Self::NotAnImage(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only"),
-            Self::ImageSignatureMismatch(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("the server sent content that does not match its Content-Type"),
-            Self::ImageWithJs => Classification::new(ErrorCode::DataError)
-                .with_hint("remove --js; an image is saved as the server sent it"),
-            Self::RedirectMissingLocation => Classification::new(ErrorCode::DataError),
-            Self::TooLarge => {
-                Classification::new(ErrorCode::DataError).with_hint("fetch a smaller resource")
+            Self::NotAnImage(_) => data_error("remove --output to fetch this URL as text"),
+            Self::ImageSignatureMismatch(_) => {
+                data_error("the server sent content that does not match its Content-Type")
             }
-            Self::TooManyRedirects(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("URL has too many redirects; check for a redirect loop"),
+            Self::ImageWithJs => data_error("remove --js; an image is saved as the server sent it"),
+            Self::RedirectMissingLocation => Classification::from(ErrorCode::DataError),
+            Self::TooLarge => data_error("fetch a smaller resource"),
+            Self::TooManyRedirects(_) => {
+                data_error("URL has too many redirects; check for a redirect loop")
+            }
             Self::Status(code @ (401 | 403)) => Classification::from_http_status(*code)
                 .with_hint("URL requires authentication that scout does not support"),
             Self::Status(code @ 404) => Classification::from_http_status(*code)
                 .with_hint("Check that the URL is correct and the resource exists"),
             Self::Status(code) => Classification::from_http_status(*code),
             Self::Timeout(_) => Classification::timeout_retry(),
-            Self::DnsResolution(_) => Classification::new(ErrorCode::TempFailure)
+            Self::DnsResolution(_) => Classification::from(ErrorCode::TempFailure)
                 .with_hint("Check the URL's domain name and your DNS resolver"),
             Self::Http(re) => Classification::from_reqwest(re),
-            Self::BrowserFailed(_) => Classification::new(ErrorCode::IoError),
+            #[cfg(any(test, feature = "js-rendering"))]
+            Self::BrowserFailed(_) => Classification::from(ErrorCode::IoError),
         }
     }
 }
 
 impl Fetcher {
-    pub(crate) fn new(
-        client: Client,
-        dns: Arc<dyn DnsResolver>,
-        egress: EgressMode,
-        cancel: watch::Sender<bool>,
-    ) -> Self {
+    #[cfg(test)]
+    pub(crate) fn set_test_overrides(&mut self, dns: Arc<dyn DnsResolver>, client: Option<Client>) {
+        self.dns = dns;
+        if let Some(client) = client {
+            self.client = client;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_client(&self) -> &Client {
+        &self.client
+    }
+
+    pub(crate) fn new(client: Client, dns: Arc<dyn DnsResolver>, egress: EgressMode) -> Self {
         Self {
             client,
             dns,
             egress,
-            cancel,
+            cancel: watch::channel(false).0,
         }
     }
 
-    pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
-        self.cancel.clone()
+    pub(crate) fn cancel_handle(&self) -> &watch::Sender<bool> {
+        &self.cancel
     }
 
     pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {
-        let validated = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
-        download_image(
-            &self.client,
-            &validated,
-            self.dns.as_ref(),
-            &self.egress,
-            js,
-        )
-        .await
+        self.download(url).await?.image(js).await
     }
 
     pub(crate) async fn page(
@@ -226,36 +220,19 @@ impl Fetcher {
             ));
         }
 
-        let egress = &self.egress;
-        let validated = ssrf_check(url, self.dns.as_ref(), egress).await?;
-
-        let DownloadedPage {
-            url: final_url,
+        let (final_url, format, body) = self.download(url).await?.page().await?;
+        let DecodedBody {
             text: html,
-            decode_uncertain,
-            format,
-        } = download(
-            &self.client,
-            &validated,
-            FETCH_MAX_REDIRECTS,
-            self.dns.as_ref(),
-            egress,
-        )
-        .await?;
+            uncertain: decode_uncertain,
+        } = body;
         if format == PageFormat::SourceText && !opts.js {
             return Ok(plain_text_result(
                 &html,
-                final_url.as_str().to_owned(),
+                final_url.into_string(),
                 decode_uncertain,
             ));
         }
-        let extract = |html: &str| {
-            if opts.raw {
-                extract_raw(html)
-            } else {
-                extract_article(html, final_url.as_str())
-            }
-        };
+        let extract = |html: &str| extract_article(html, final_url.as_str(), opts.raw);
         let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
             None
@@ -283,15 +260,14 @@ impl Fetcher {
             match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
                 Ok(rendered) => {
                     decode_uncertain = false;
-                    if article.is_some() {
+                    if let Some(article) = &mut article {
                         // Post-extraction fallback replaces the article only. Endpoint
                         // discovery below still reads the downloaded document.
-                        let rendered_article = extract(&rendered);
+                        *article = extract(&rendered);
                         debug!(
-                            still_thin = is_thin_extract(&rendered_article),
+                            still_thin = is_thin_extract(article),
                             "JS rendering fallback succeeded (post-extraction)"
                         );
-                        article = Some(rendered_article);
                     } else {
                         info!("JS rendering succeeded via CDP");
                         html = rendered;
@@ -321,7 +297,7 @@ impl Fetcher {
         Ok(to_fetch_result(
             &article,
             endpoint.as_deref(),
-            final_url.as_str().to_owned(),
+            final_url.into_string(),
             decode_uncertain,
         ))
     }

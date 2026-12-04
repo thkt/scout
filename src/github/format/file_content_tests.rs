@@ -104,3 +104,15 @@ fn file_content_header_has_no_encoding_label_when_none_is_given() {
         "should not contain encoding label"
     );
 }
+
+#[test]
+fn fenced_file_preserves_content_and_trailing_line_endings() {
+    for (body, fence) in [("", "```"), ("猫\n", "```"), ("\r\n```\n", "````")] {
+        for (encoding, note) in [(None, ""), (Some("utf-8"), " [encoding: utf-8]")] {
+            assert_eq!(
+                format_file_content("a.rs", 2, body, encoding),
+                format!("a.rs (2 lines){note}\n\n{fence}rust\n{body}\n{fence}")
+            );
+        }
+    }
+}

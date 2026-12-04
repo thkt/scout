@@ -1,5 +1,6 @@
 use std::assert_matches;
 use std::io::Write;
+use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
@@ -18,16 +19,19 @@ fn public_resolver() -> ssrf::StaticDnsResolver {
     ssrf::StaticDnsResolver::single("8.8.8.8")
 }
 
-async fn download_default(uri: &str, path: &str) -> Result<DownloadedPage, FetchError> {
-    let client = no_redirect_client();
-    download(
-        &client,
-        &validated(&format!("{uri}{path}")),
-        FETCH_MAX_REDIRECTS,
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
-    )
-    .await
+fn fetcher(resolver: ssrf::StaticDnsResolver, mode: ssrf::EgressMode) -> Fetcher {
+    Fetcher::new(no_redirect_client(), Arc::new(resolver), mode)
+}
+
+async fn download_default(
+    uri: &str,
+    path: &str,
+) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
+    fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .await?
+        .page()
+        .await
 }
 
 #[tokio::test]
@@ -43,10 +47,10 @@ async fn a_successful_html_response_returns_its_url_and_text() {
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/page").await.unwrap();
+    let (url, _, body) = download_default(&server.uri(), "/page").await.unwrap();
 
-    assert!(page.url.as_str().contains("/page"));
-    assert!(page.text.contains("hello"));
+    assert!(url.as_str().contains("/page"));
+    assert!(body.text.contains("hello"));
 }
 
 #[tokio::test]
@@ -68,9 +72,9 @@ async fn charset_inside_a_quoted_parameter_does_not_change_the_page_text() {
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/quoted").await.unwrap();
-    assert_eq!(page.text, "£");
-    assert!(!page.decode_uncertain);
+    let (_, _, body) = download_default(&server.uri(), "/quoted").await.unwrap();
+    assert_eq!(body.text, "£");
+    assert!(!body.uncertain);
 }
 
 #[tokio::test]
@@ -92,14 +96,11 @@ async fn windows_1252_body_labeled_utf8_returns_lossy_text_flagged_decode_uncert
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/mojibake").await.unwrap();
+    let (_, _, body) = download_default(&server.uri(), "/mojibake").await.unwrap();
 
+    assert!(body.uncertain, "undecodable body must set decode_uncertain");
     assert!(
-        page.decode_uncertain,
-        "undecodable body must set decode_uncertain"
-    );
-    assert!(
-        !page.text.is_empty(),
+        !body.text.is_empty(),
         "a best-effort body must still be returned"
     );
 }
@@ -122,16 +123,16 @@ async fn shift_jis_body_labeled_utf8_is_recovered_without_flagging_decode_uncert
         .mount(&server)
         .await;
 
-    let page = download_default(&server.uri(), "/sjis").await.unwrap();
+    let (_, _, body) = download_default(&server.uri(), "/sjis").await.unwrap();
 
     assert!(
-        !page.decode_uncertain,
+        !body.uncertain,
         "recovered multi-byte body must not be flagged uncertain"
     );
     assert!(
-        page.text.contains("日本語の本文"),
+        body.text.contains("日本語の本文"),
         "recovered text should be present, got: {}",
-        page.text
+        body.text
     );
 }
 
@@ -239,15 +240,12 @@ async fn redirect_to_a_domain_resolving_to_a_private_ip_is_blocked() {
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
-        FETCH_MAX_REDIRECTS,
-        &private_resolver,
-        &ssrf::EgressMode::Direct,
-    )
-    .await;
+    let result = fetcher(private_resolver, ssrf::EgressMode::Direct)
+        .follow_redirects(
+            validated(&format!("{}/redir", server.uri())),
+            FETCH_MAX_REDIRECTS,
+        )
+        .await;
     assert_matches!(
         result,
         Err(FetchError::InternalHost),
@@ -263,27 +261,44 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     };
     Mock::given(method("GET"))
         .and(path("/redir"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "https://example.com/next"),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            "https://EXAMPLE.com:443/base/../next?q=one#section",
+        ))
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
     let max_redirects = 0;
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
-        max_redirects,
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
-    )
-    .await;
+    let result = fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
     assert!(logs_contain("redirect_chain_length"));
     assert!(logs_contain("max_redirects"));
     assert!(logs_contain("final_url"));
+    assert!(logs_contain("https://example.com/next?q=one#section"));
+
+    let empty_dns = fetcher(
+        ssrf::StaticDnsResolver(Vec::new()),
+        ssrf::EgressMode::Direct,
+    )
+    .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+    .await;
+    assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))
+        if detail == "DNS lookup for example.com returned no addresses");
+
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/redir"))
+        .respond_with(ResponseTemplate::new(302))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let missing_location = fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{}/redir", server.uri())), max_redirects)
+        .await;
+    assert_matches!(missing_location, Err(FetchError::RedirectMissingLocation));
 }
 
 #[tokio::test]
@@ -329,8 +344,8 @@ async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
             )
             .mount(&server)
             .await;
-        let page = download_default(&server.uri(), route).await.unwrap();
-        assert_eq!(page.text, html, "{coding}");
+        let (_, _, body) = download_default(&server.uri(), route).await.unwrap();
+        assert_eq!(body.text, html, "{coding}");
     }
 }
 
@@ -347,13 +362,13 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
         .mount(&server)
         .await;
 
-    let client = no_redirect_client();
-    let result = download(
-        &client,
-        &validated(&format!("{}/redir", server.uri())),
+    let result = fetcher(
+        public_resolver(),
+        ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
+    )
+    .follow_redirects(
+        validated(&format!("{}/redir", server.uri())),
         FETCH_MAX_REDIRECTS,
-        &public_resolver(),
-        &ssrf::EgressMode::Proxied("http://proxy.example:8080".to_owned()),
     )
     .await;
     assert_matches!(
@@ -364,14 +379,11 @@ async fn proxied_mode_blocks_a_redirect_hop_whose_location_is_a_literal_private_
 }
 
 async fn download_image_default(uri: &str, path: &str) -> Result<DownloadedImage, FetchError> {
-    download_image(
-        &no_redirect_client(),
-        &validated(&format!("{uri}{path}")),
-        &public_resolver(),
-        &ssrf::EgressMode::Direct,
-        false,
-    )
-    .await
+    fetcher(public_resolver(), ssrf::EgressMode::Direct)
+        .follow_redirects(validated(&format!("{uri}{path}")), FETCH_MAX_REDIRECTS)
+        .await?
+        .image(false)
+        .await
 }
 
 #[tokio::test]

@@ -13,13 +13,11 @@ pub(crate) enum ImageFormat {
 
 impl ImageFormat {
     pub(super) fn from_mime(mime: &str) -> Option<Self> {
-        match mime.to_ascii_lowercase().as_str() {
-            "image/png" => Some(Self::Png),
-            "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
-            "image/gif" => Some(Self::Gif),
-            "image/webp" => Some(Self::Webp),
-            _ => None,
+        if mime.eq_ignore_ascii_case("image/jpg") {
+            return Some(Self::Jpeg);
         }
+        IntoIterator::into_iter([Self::Png, Self::Jpeg, Self::Gif, Self::Webp])
+            .find(|format| mime.eq_ignore_ascii_case(format.mime()))
     }
 
     pub(crate) fn mime(self) -> &'static str {

@@ -1,15 +1,17 @@
 use std::time::Duration;
 
+use bytes::Bytes;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 use crate::search::Lang;
 use crate::search::{SearchResult, is_search_url_line};
 use crate::secret_source::SecretLookupError;
@@ -42,20 +44,20 @@ impl From<reqwest::Error> for ParallelError {
     }
 }
 
-impl ParallelError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for ParallelError {
+    fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
-            Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
+            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify PARALLEL_API_KEY (environment variable or macOS Keychain item) at https://platform.parallel.ai/",
             ),
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Http(status) => Classification::from_http_status(*status),
             Self::Network(error) => Classification::from_reqwest(error),
-            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::new(ErrorCode::Internal),
+            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::from(ErrorCode::Internal),
         }
     }
 }
@@ -76,24 +78,17 @@ pub(crate) struct ParallelClient {
     http: Client,
     api_key: Redacted,
     endpoint: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl ParallelClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        max_retries: u32,
-        api_key: Option<Redacted>,
-        clock: Clock,
-    ) -> Result<Self, ParallelError> {
-        Ok(Self {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
             http,
-            api_key: api_key.ok_or(ParallelError::ApiKeyNotSet)?,
+            api_key,
             endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
-            max_retries,
-            clock,
-        })
+            retry,
+        }
     }
 
     #[cfg(test)]
@@ -113,13 +108,8 @@ impl ParallelClient {
             Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
             Lang::Auto => {}
         }
-        let body = payload.to_string();
-        let response = retry_with_rate_limit(
-            || self.send_request(&body),
-            self.max_retries,
-            ParallelError::classify,
-        )
-        .await?;
+        let body = Bytes::from(payload.to_string());
+        let response = self.retry.run(|| self.send_request(body.clone())).await?;
         Ok(response
             .results
             .into_iter()
@@ -132,13 +122,13 @@ impl ParallelClient {
             .collect())
     }
 
-    async fn send_request(&self, body: &str) -> Result<SearchResponse, ParallelError> {
+    async fn send_request(&self, body: Bytes) -> Result<SearchResponse, ParallelError> {
         let response = self
             .http
             .post(self.endpoint.clone())
             .header("x-api-key", self.api_key.expose())
             .header("Content-Type", "application/json")
-            .body(body.to_owned())
+            .body(body)
             .timeout(Duration::from_secs(20))
             .send()
             .await?;
@@ -147,17 +137,14 @@ impl ParallelClient {
             401 | 403 => return Err(ParallelError::Unauthorized),
             429 => {
                 return Err(ParallelError::RateLimited {
-                    retry_after: parse_retry_after(response.headers(), self.clock),
+                    retry_after: parse_retry_after(response.headers(), self.retry.clock),
                 });
             }
             status => return Err(ParallelError::Http(status)),
         }
-        let bytes = read_body_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || ParallelError::ResponseTooLarge,
-            ParallelError::from,
-        )
+        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
+            ParallelError::ResponseTooLarge
+        })
         .await?;
         Ok(serde_json::from_slice(&bytes)?)
     }

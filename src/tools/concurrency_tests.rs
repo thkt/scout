@@ -49,10 +49,7 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
     assert!(result.markdown().contains("channel: \"#general\""));
     assert!(result.markdown().contains("author: \"Alice\""));
     assert!(result.markdown().contains("Hello @Alice"));
-    assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded"],
-        false
-    );
+    assert_eq!(serde_json::to_value(result).unwrap()["degraded"], false);
 }
 
 #[tokio::test]
@@ -159,10 +156,12 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
         .build();
     let result = scout
         .run(Command::Research(ResearchParams {
-            provider: None,
-            query: Some("Primary sources".into()),
             depth: 4,
-            lang: Lang::En,
+            search: SearchParams {
+                provider: None,
+                query: Some("Primary sources".into()),
+                lang: Lang::En,
+            },
         }))
         .await
         .unwrap();
@@ -203,7 +202,7 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert!(result.markdown().contains("First primary source"));
     assert!(result.markdown().contains("Second primary source"));
     assert_eq!(
-        serde_json::to_value(result.into_envelope()).unwrap()["degraded_reasons"],
+        serde_json::to_value(result).unwrap()["degraded_reasons"],
         json!(["URL_FETCH_FAILED", "URL_FETCH_FAILED"])
     );
 }
@@ -255,10 +254,12 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         .with_dns(Arc::new(PageLookups(started)))
         .build();
     let research = scout.run(Command::Research(ResearchParams {
-        provider: None,
-        query: Some("capacity".into()),
         depth: 6,
-        lang: Lang::Auto,
+        search: SearchParams {
+            provider: None,
+            query: Some("capacity".into()),
+            lang: Lang::Auto,
+        },
     }));
     let releases = async {
         let mut pending = Vec::new();

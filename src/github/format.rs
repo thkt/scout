@@ -1,10 +1,10 @@
 use std::fmt::Write;
 
 use super::RepoRef;
-use super::types::{IssueInfo, PullInfo, ReleaseInfo, RepoInfo, TreeEntry, UserInfo};
+use super::types::{IssueInfo, PullInfo, ReleaseInfo, RepoInfo, TreeResponse, UserInfo};
 use crate::envelope::Degradation;
 use crate::markdown::{
-    escape_md_inline, fence_delimiter, line_bounded_prefix, md_link, shift_headings,
+    escape_md_inline, fence_delimiter, fenced, line_bounded_prefix, md_link, shift_headings,
     truncation_note,
 };
 use crate::yaml::{ReportBody, finish_report_body};
@@ -12,42 +12,21 @@ use crate::yaml::{ReportBody, finish_report_body};
 const MAX_README_BYTES: usize = 24_000;
 const ISO_DATE_LEN: usize = "YYYY-MM-DD".len();
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "sizes come from the GitHub API and stay far below 2^53 bytes"
-)]
-fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
-fn lang_for_path(path: &str) -> &'static str {
+fn lang_for_path(path: &str) -> &str {
     let ext = path.rsplit_once('.').map_or_default(|(_, e)| e);
     match ext {
         "rs" => "rust",
         "ts" => "typescript",
-        "tsx" => "tsx",
         "js" => "javascript",
-        "jsx" => "jsx",
         "py" => "python",
         "rb" => "ruby",
-        "go" => "go",
-        "java" => "java",
-        "c" | "h" => "c",
-        "cpp" | "hpp" => "cpp",
+        "h" => "c",
+        "hpp" => "cpp",
         "md" => "markdown",
-        "json" => "json",
-        "yaml" | "yml" => "yaml",
-        "toml" => "toml",
-        "sh" | "bash" => "bash",
-        "sql" => "sql",
-        "html" => "html",
-        "css" => "css",
+        "yml" => "yaml",
+        "sh" => "bash",
+        "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "json" | "yaml" | "toml" | "bash" | "sql"
+        | "html" | "css" => ext,
         _ => "",
     }
 }
@@ -58,40 +37,44 @@ pub(crate) fn format_file_content(
     content: &str,
     encoding: Option<&str>,
 ) -> String {
-    let lang = lang_for_path(path);
-    let fence = fence_delimiter(content);
-    let header = match encoding {
-        Some(enc) => format!("{path} ({total} lines) [encoding: {enc}]"),
-        None => format!("{path} ({total} lines)"),
-    };
-    format!("{header}\n\n{fence}{lang}\n{content}\n{fence}")
+    let block = fenced(content, lang_for_path(path));
+    let header = format_args!("{path} ({total} lines)");
+    match encoding {
+        Some(enc) => format!("{header} [encoding: {enc}]\n\n{block}"),
+        None => format!("{header}\n\n{block}"),
+    }
 }
 
-pub(crate) fn format_tree(
-    repo: RepoRef<'_>,
-    ref_: &str,
-    entries: &[&TreeEntry],
-    truncated: bool,
-) -> String {
-    let mut out = format!("{repo} (ref: {ref_})\n");
-    let _ = write!(out, "files: {}", entries.len());
-    if truncated {
-        out.push_str(" (tree truncated by GitHub — repository exceeds API limits)");
-    }
-    out.push_str("\n\n");
-
-    let mut paths = String::new();
-    for entry in entries {
-        paths.push_str(&entry.path);
-        if let Some(size) = entry.size {
-            let _ = write!(paths, " ({})", format_size(size));
+impl TreeResponse {
+    pub(crate) fn markdown(&self, repo: RepoRef<'_>, ref_: &str) -> String {
+        let mut out = format!("{repo} (ref: {ref_})\n");
+        let _ = write!(out, "files: {}", self.tree.len());
+        if self.truncated {
+            out.push_str(" (tree truncated by GitHub — repository exceeds API limits)");
         }
-        paths.push('\n');
-    }
-    let fence = fence_delimiter(&paths);
-    let _ = write!(out, "{fence}\n{paths}{fence}\n");
+        out.push_str("\n\n");
 
-    out
+        let fence = fence_delimiter(self.tree.iter().map(|entry| entry.path.as_str()));
+        let _ = writeln!(out, "{fence}");
+        for entry in &self.tree {
+            out.push_str(&entry.path);
+            if let Some(bytes) = entry.size {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "preserve the rounded binary-unit display for all wire sizes"
+                )]
+                let _ = match bytes {
+                    0..1024 => write!(out, " ({bytes} B)"),
+                    1024..1_048_576 => write!(out, " ({:.1} KB)", bytes as f64 / 1024.0),
+                    _ => write!(out, " ({:.1} MB)", bytes as f64 / 1_048_576.0),
+                };
+            }
+            out.push('\n');
+        }
+        let _ = writeln!(out, "{fence}");
+
+        out
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -158,6 +141,7 @@ fn format_readme_section(readme: Option<&str>, out: &mut String) {
     let mut body = shift_headings(shown, 2);
     if shown.len() < content.len() {
         let note = truncation_note(shown.len(), content.len());
+        let body = body.to_mut();
         body.push_str(if body.ends_with('\n') {
             &note[1..]
         } else {
@@ -181,57 +165,35 @@ fn format_list<T>(out: &mut String, heading: &str, items: &[T], write_row: fn(&m
     out.push('\n');
 }
 
-fn write_numbered_item(
-    out: &mut String,
-    number: u64,
-    url: &str,
-    title: &str,
-    suffix: &str,
-    user: Option<&UserInfo>,
-) {
+fn write_numbered_title(out: &mut String, number: u64, url: &str, title: &str) {
     let link = md_link(&format!("#{number}"), url);
-    let title = escape_md_inline(title);
-    let _ = write!(out, "{link} {title}{suffix}");
+    let _ = write!(out, "{link} {}", escape_md_inline(title));
+}
+
+fn write_author(out: &mut String, user: Option<&UserInfo>) {
     if let Some(user) = user {
         let _ = write!(out, " — @{}", escape_md_inline(&user.login));
     }
 }
 
 fn write_issue(out: &mut String, issue: &IssueInfo) {
-    let labels = if issue.labels.is_empty() {
-        String::new()
-    } else {
-        let names: Vec<_> = issue
-            .labels
-            .iter()
-            .map(|label| label.name.as_str())
-            .collect();
-        escape_md_inline(&format!(" ({})", names.join(", ")))
-    };
-    write_numbered_item(
-        out,
-        issue.number,
-        &issue.html_url,
-        &issue.title,
-        &labels,
-        issue.user.as_ref(),
-    );
+    write_numbered_title(out, issue.number, &issue.html_url, &issue.title);
+    if let Some((first, rest)) = issue.labels.split_first() {
+        let _ = write!(out, r" \({}", escape_md_inline(&first.name));
+        for label in rest {
+            let _ = write!(out, ", {}", escape_md_inline(&label.name));
+        }
+        out.push_str(r"\)");
+    }
+    write_author(out, issue.user.as_ref());
 }
 
 fn write_pull(out: &mut String, pr: &PullInfo) {
-    let draft = if pr.draft.unwrap_or(false) {
-        " [draft]"
-    } else {
-        ""
-    };
-    write_numbered_item(
-        out,
-        pr.number,
-        &pr.html_url,
-        &pr.title,
-        draft,
-        pr.user.as_ref(),
-    );
+    write_numbered_title(out, pr.number, &pr.html_url, &pr.title);
+    if pr.draft.unwrap_or(false) {
+        out.push_str(" [draft]");
+    }
+    write_author(out, pr.user.as_ref());
 }
 
 fn write_release(out: &mut String, release: &ReleaseInfo) {

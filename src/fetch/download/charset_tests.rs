@@ -46,7 +46,7 @@ fn clean_labeled_or_recovered_body() {
         (escape_text.as_bytes(), None, escape_text),
     ];
     for &(bytes, label, expected) in cases {
-        let decoded = decode_body(bytes, label);
+        let decoded = decode_body(bytes.to_vec(), label);
         assert_eq!(decoded.text, expected, "{label:?}");
         assert!(!decoded.uncertain, "{label:?}");
     }
@@ -59,8 +59,18 @@ fn failed_detection_returns_lossy_utf8_and_marks_uncertainty() {
         b"valid prefix text that is mostly fine \xff and a valid suffix",
     ];
     for bytes in cases {
-        let decoded = decode_body(bytes, Some("utf-8"));
+        let decoded = decode_body(bytes.to_vec(), Some("utf-8"));
         assert!(decoded.uncertain);
         assert_eq!(decoded.text, String::from_utf8_lossy(bytes));
     }
+}
+
+#[test]
+fn tightly_sized_utf8_body_transfers_its_allocation() {
+    let input = "雪�".repeat(175_000).into_bytes();
+    assert_eq!(input.len(), input.capacity());
+    let pointer = input.as_ptr();
+    let body = decode_body(input, None);
+    assert_eq!(body.text.as_ptr(), pointer);
+    assert!(!body.uncertain);
 }

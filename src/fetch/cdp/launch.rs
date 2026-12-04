@@ -1,125 +1,64 @@
-use std::borrow::Cow;
-#[cfg(feature = "js-rendering")]
 use std::future::Future;
-#[cfg(feature = "js-rendering")]
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-#[cfg(feature = "js-rendering")]
+use std::mem::DropGuard;
+use std::path::Path;
 use std::process::ExitStatus;
-#[cfg(feature = "js-rendering")]
+use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "js-rendering")]
 use rustix::io::Errno;
-#[cfg(feature = "js-rendering")]
 use rustix::process::{Pid, Signal, kill_process_group};
-#[cfg(feature = "js-rendering")]
 use tempfile::{Builder, TempDir};
-#[cfg(feature = "js-rendering")]
 use tokio::io::{AsyncBufRead, BufReader};
-#[cfg(feature = "js-rendering")]
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
-#[cfg(feature = "js-rendering")]
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tracing::warn;
 
-use super::BrowserError;
-use crate::fetch::ssrf::{self, RedactedLogUrl};
+use super::{BrowserError, binary, connection, proxy};
+use crate::fetch::BROWSER_CLOSE_TIMEOUT;
+use crate::fetch::ssrf::{self, ValidatedUrl};
 
-#[cfg(feature = "js-rendering")]
-pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
-    #[cfg(target_os = "macos")]
-    let path_commands: &[&str] = &["chromium"];
-    #[cfg(not(target_os = "macos"))]
-    let path_commands: &[&str] = &[
-        "google-chrome-stable",
-        "google-chrome",
-        "chromium-browser",
-        "chromium",
-    ];
+fn chromium_command(browser: &Path, profile: &Path, proxy_port: u16) -> TokioCommand {
+    use std::process::Stdio;
 
-    #[cfg(target_os = "macos")]
-    let known_paths: &[&Path] = &[
-        Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        Path::new("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let known_paths: &[&Path] = &[];
-
-    resolve_browser_binary_from(path_commands, known_paths)
+    let mut cmd = TokioCommand::new(browser);
+    cmd.arg("--remote-debugging-port=0")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args([
+            "--headless=new",
+            "--disable-webrtc",
+            "--disable-background-networking",
+            "--disable-features=DnsOverHttps",
+            "--disable-domain-reliability",
+            "--no-pings",
+            "--disable-extensions",
+            "--no-first-run",
+            "--disable-default-apps",
+        ])
+        .arg(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"))
+        // source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
+        .args(["--proxy-bypass-list=<-loopback>", "--disable-quic"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    cmd
 }
 
-// source: https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md
-#[cfg(feature = "js-rendering")]
-const PROXY_LOOPBACK_AND_LINK_LOCAL_TOO: &str = "--proxy-bypass-list=<-loopback>";
-
-#[cfg(feature = "js-rendering")]
-const KEEP_ALL_EGRESS_ON_PROXIED_TCP: &str = "--disable-quic";
-
-#[cfg(feature = "js-rendering")]
-fn proxy_server_resolving_hosts_at_the_proxy(proxy_port: u16) -> String {
-    format!("--proxy-server=socks5://127.0.0.1:{proxy_port}")
-}
-
-#[cfg(feature = "js-rendering")]
-fn build_launch_args(proxy_port: u16) -> Vec<String> {
-    vec![
-        "--headless=new".to_owned(),
-        "--disable-webrtc".to_owned(),
-        "--disable-background-networking".to_owned(),
-        "--disable-features=DnsOverHttps".to_owned(),
-        "--disable-domain-reliability".to_owned(),
-        "--no-pings".to_owned(),
-        "--disable-extensions".to_owned(),
-        "--no-first-run".to_owned(),
-        "--disable-default-apps".to_owned(),
-        proxy_server_resolving_hosts_at_the_proxy(proxy_port),
-        PROXY_LOOPBACK_AND_LINK_LOCAL_TOO.to_owned(),
-        KEEP_ALL_EGRESS_ON_PROXIED_TCP.to_owned(),
-    ]
-}
-
-#[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
-pub(super) async fn check_browser_request(url: &str, resolver: &dyn ssrf::DnsResolver) -> bool {
-    let check_url = if url.starts_with("http://") || url.starts_with("https://") {
-        Cow::Borrowed(url)
-    } else if let Some(rest) = url.strip_prefix("ws://") {
-        Cow::Owned(format!("http://{rest}"))
-    } else if let Some(rest) = url.strip_prefix("wss://") {
-        Cow::Owned(format!("https://{rest}"))
-    } else if url.starts_with("data:")
-        || url.starts_with("about:")
-        || url.starts_with("chrome:")
-        || url.starts_with("blob:")
-    {
-        return true;
-    } else {
-        warn!(url = %RedactedLogUrl(url), "SSRF: blocked browser subrequest with unrecognized scheme");
-        return false;
-    };
-    ssrf::ssrf_check(&check_url, resolver, &ssrf::EgressMode::Direct)
-        .await
-        .is_ok()
-}
-
-#[cfg(feature = "js-rendering")]
 const PGROUP_SIGTERM_GRACE: Duration = Duration::from_millis(50);
 
-#[cfg(feature = "js-rendering")]
 const CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[cfg(feature = "js-rendering")]
-pub(super) struct ChromiumProcess {
+struct ChromiumProcess {
     child: TokioChild,
     pgid: Pid,
     group_armed: bool,
     _profile: TempDir,
 }
 
-#[cfg(feature = "js-rendering")]
 impl ChromiumProcess {
-    pub(super) async fn reap(&mut self) {
+    async fn reap(&mut self) {
         reap_group(
             self.pgid,
             &mut self.group_armed,
@@ -128,13 +67,8 @@ impl ChromiumProcess {
         )
         .await;
     }
-
-    fn kill_group(&mut self) {
-        kill_group_with(self.pgid, &mut self.group_armed, kill_process_group);
-    }
 }
 
-#[cfg(feature = "js-rendering")]
 async fn reap_group(
     pgid: Pid,
     armed: &mut bool,
@@ -148,7 +82,7 @@ async fn reap_group(
                 warn!(error = %e, pgid = %pgid, "killpg SIGTERM failed");
             }
             sleep(PGROUP_SIGTERM_GRACE).await;
-            kill_group_with(pgid, armed, signal);
+            *armed = kill_needs_retry(pgid, signal);
         }
     }
     match timeout(CHILD_EXIT_TIMEOUT, wait).await {
@@ -160,51 +94,33 @@ async fn reap_group(
     }
 }
 
-#[cfg(feature = "js-rendering")]
-fn kill_group_with(
-    pgid: Pid,
-    armed: &mut bool,
-    mut signal: impl FnMut(Pid, Signal) -> Result<(), Errno>,
-) {
+fn kill_needs_retry(pgid: Pid, signal: impl FnOnce(Pid, Signal) -> Result<(), Errno>) -> bool {
     match signal(pgid, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => *armed = false,
-        Err(e) => warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed"),
-    }
-}
-
-#[cfg(feature = "js-rendering")]
-impl Drop for ChromiumProcess {
-    fn drop(&mut self) {
-        if self.group_armed {
-            self.kill_group();
+        Ok(()) | Err(Errno::SRCH) => false,
+        Err(e) => {
+            warn!(error = %e, pgid = %pgid, "killpg SIGKILL failed");
+            true
         }
     }
 }
 
-#[cfg(feature = "js-rendering")]
-pub(super) fn spawn_chromium_pgroup(
+impl Drop for ChromiumProcess {
+    fn drop(&mut self) {
+        if self.group_armed {
+            kill_needs_retry(self.pgid, kill_process_group);
+        }
+    }
+}
+
+fn spawn_chromium_pgroup(
     browser_path: &Path,
     proxy_port: u16,
 ) -> Result<(ChromiumProcess, BufReader<ChildStderr>), BrowserError> {
-    use std::process::Stdio;
-
     let user_data_dir = Builder::new()
         .prefix("scout-chromium-")
         .tempdir()
         .map_err(|e| BrowserError::ProcessFailed(format!("create chromium profile dir: {e}")))?;
-    let mut cmd = TokioCommand::new(browser_path);
-    cmd.arg("--remote-debugging-port=0")
-        .arg(format!(
-            "--user-data-dir={}",
-            user_data_dir.path().display()
-        ))
-        .args(build_launch_args(proxy_port))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-
-    let child = cmd
+    let child = chromium_command(browser_path, user_data_dir.path(), proxy_port)
         .spawn()
         .map_err(|e| BrowserError::ProcessFailed(format!("spawn chromium: {e}")))?;
     let pid = child
@@ -229,7 +145,6 @@ pub(super) fn spawn_chromium_pgroup(
     Ok((process, BufReader::new(stderr)))
 }
 
-#[cfg(feature = "js-rendering")]
 pub(super) async fn parse_ws_url_from_lines<R>(reader: R) -> Result<String, BrowserError>
 where
     R: AsyncBufRead + Unpin,
@@ -254,34 +169,68 @@ where
     ))
 }
 
-#[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
-fn resolve_browser_binary_from(
-    path_commands: &[&str],
-    known_paths: &[&Path],
-) -> Result<PathBuf, BrowserError> {
-    for cmd in path_commands {
-        if let Ok(output) = Command::new("which").arg(cmd).output()
-            && output.status.success()
-        {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            return Ok(PathBuf::from(path));
-        }
-    }
+pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
-    for path in known_paths {
-        if path.exists() {
-            return Ok(path.to_path_buf());
-        }
-    }
+pub(in crate::fetch) async fn fetch_with_cdp(
+    url: &ValidatedUrl,
+    resolver: Arc<dyn ssrf::DnsResolver>,
+    cancel: &watch::Sender<bool>,
+) -> Result<String, BrowserError> {
+    let browser_path = binary::resolve_browser_binary()?;
+    fetch_with_cdp_with(url, &browser_path, resolver, cancel).await
+}
 
-    Err(BrowserError::NotFound)
+async fn fetch_with_cdp_with(
+    url: &ValidatedUrl,
+    browser_path: &Path,
+    resolver: Arc<dyn ssrf::DnsResolver>,
+    cancel: &watch::Sender<bool>,
+) -> Result<String, BrowserError> {
+    let (proxy_port, proxy_task) =
+        proxy::spawn_ssrf_proxy(Arc::clone(&resolver), cancel.subscribe())
+            .await
+            .map_err(|e| BrowserError::ProcessFailed(format!("spawn SSRF proxy: {e}")))?;
+
+    let _abort_proxy_after_chromium_drops = DropGuard::new(proxy_task, |task| task.abort());
+
+    let (mut process, reader) = spawn_chromium_pgroup(browser_path, proxy_port)?;
+
+    let mut connection = connection::Connection::from_announcement(reader, resolver).await;
+    let mut rx;
+    let result = match connection {
+        Err(error) => Err(error),
+        Ok(ref mut browser) => {
+            rx = cancel.subscribe();
+            let result = tokio::select! {
+                biased;
+                _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
+                r = timeout(CDP_TIMEOUT, browser.navigate(url)) => {
+                    r.unwrap_or(Err(BrowserError::TimedOut))
+                }
+            };
+
+            match timeout(BROWSER_CLOSE_TIMEOUT, browser.close()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    warn!(target: "scout::fetch::cdp", error = ?e, "CDP browser.close() returned error")
+                }
+                Err(_) => warn!(
+                    target: "scout::fetch::cdp",
+                    timeout_secs = BROWSER_CLOSE_TIMEOUT.as_secs(),
+                    "CDP browser.close() exceeded timeout; falling back to process group cleanup"
+                ),
+            }
+            result
+        }
+    };
+    process.reap().await;
+
+    result
 }
 
 #[cfg(test)]
-mod browser_binary_tests;
+mod cdp_integration_tests;
 #[cfg(test)]
-mod browser_request_tests;
-#[cfg(all(test, feature = "js-rendering"))]
 mod cdp_launch_tests;
-#[cfg(all(test, feature = "js-rendering"))]
+#[cfg(test)]
 mod ws_url_parse_tests;

@@ -1,4 +1,4 @@
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 mod client;
@@ -6,9 +6,7 @@ pub(crate) use client::{SlackClient, TOKEN_VAR};
 
 mod format;
 pub(crate) use format::truncate_slack_output;
-pub(in crate::slack) use format::{
-    Message, ResolvedMessage, format_slack_output, resolve_messages,
-};
+pub(in crate::slack) use format::{Message, ResolvedMessage, format_slack_output};
 
 mod mention;
 pub(in crate::slack) use mention::{mention_ids, resolved_display_name, substitute_mentions};
@@ -49,13 +47,13 @@ impl From<reqwest::Error> for SlackError {
     }
 }
 
-impl SlackError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for SlackError {
+    fn classify(&self) -> Classification {
         match self {
-            Self::TokenNotSet => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::TokenNotSet => Classification::from(ErrorCode::UsageError).with_hint(
                 "Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a \"$USER\" -U -w",
             ),
-            Self::TokenWrongType => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::TokenWrongType => Classification::from(ErrorCode::UsageError).with_hint(
                 "Replace SLACK_TOKEN (env var, or the macOS Keychain item of that service name) with a User OAuth token (xoxp-…)",
             ),
             // source: https://docs.slack.dev/reference/methods/conversations.replies
@@ -73,31 +71,31 @@ impl SlackError {
                 | "team_access_not_granted"
                 | "token_expired"
                 | "token_revoked"
-                | "two_factor_setup_required" => Classification::new(ErrorCode::UsageError),
-                "invalid_arguments" => Classification::new(ErrorCode::DataError),
+                | "two_factor_setup_required" => Classification::from(ErrorCode::UsageError),
+                "invalid_arguments" => Classification::from(ErrorCode::DataError),
                 "channel_not_found" | "message_not_found" | "thread_not_found" => {
-                    Classification::new(ErrorCode::NotFound)
+                    Classification::from(ErrorCode::NotFound)
                 }
                 s if s.starts_with("message ") && s.contains("not found") => {
-                    Classification::new(ErrorCode::NotFound)
+                    Classification::from(ErrorCode::NotFound)
                 }
                 "internal_error" | "service_unavailable" | "fatal_error" | "team_added_to_org" => {
                     Classification::transient_retry()
                 }
-                "org_login_required" => Classification::new(ErrorCode::TempFailure)
+                "org_login_required" => Classification::from(ErrorCode::TempFailure)
                     .with_hint("Retry after the workspace's Enterprise migration completes"),
-                "invalid_cursor" => Classification::new(ErrorCode::TempFailure)
+                "invalid_cursor" => Classification::from(ErrorCode::TempFailure)
                     .with_hint("Re-run to restart thread paging from the first page"),
                 "invalid_arg_name" | "deprecated_endpoint" | "method_deprecated" => {
-                    Classification::new(ErrorCode::Internal)
+                    Classification::from(ErrorCode::Internal)
                 }
-                _ => Classification::new(ErrorCode::Unknown),
+                _ => Classification::from(ErrorCode::Unknown),
             },
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Server(_) => Classification::transient_retry(),
             Self::Network(re) => Classification::from_reqwest(re),
             Self::Timeout(_) => Classification::timeout_retry(),
-            Self::Decode(_) => Classification::new(ErrorCode::Internal),
+            Self::Decode(_) => Classification::from(ErrorCode::Internal),
         }
     }
 }

@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::fmt;
+use std::iter::repeat_n;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -79,63 +81,90 @@ pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
         .map(<[u8]>::len)
 }
 
-pub(crate) fn fence_delimiter(content: &str) -> String {
-    let longest = backtick_runs(content).max().unwrap_or(0);
+/// A non-backtick separator keeps runs in adjacent parts independent.
+pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let longest = parts.into_iter().flat_map(backtick_runs).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }
 
-pub(crate) fn track_fence(fence: &mut Option<(char, usize)>, line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if let Some(open) = *fence {
-        if closes_fence(line, open) {
+pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl fmt::Display + 'a {
+    let fence = fence_delimiter([content]);
+    fmt::from_fn(move |f| write!(f, "{fence}{language}\n{content}\n{fence}"))
+}
+
+type LocatedFence = (usize, char, usize);
+
+pub(crate) fn track_fence(fence: &mut Option<LocatedFence>, offset: usize, line: &str) -> bool {
+    if let Some((_, marker, width)) = *fence {
+        if closes_fence(line, (marker, width)) {
             *fence = None;
         }
         true
     } else {
-        *fence = fence_marker(trimmed);
+        *fence = fence_marker(line.trim_start()).map(|(marker, width)| (offset, marker, width));
         fence.is_some()
     }
+}
+
+fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
+    let mut depth = 0;
+    parser.into_offset_iter().map(move |(event, range)| {
+        if matches!(event, Event::End(_)) {
+            depth -= 1;
+        }
+        let parent_depth = depth;
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
+        (parent_depth, event, range)
+    })
 }
 
 #[derive(Default)]
 pub(crate) struct ReportFences {
     closing_tabs: Vec<Range<usize>>,
-    pub(crate) dangling: Option<(usize, char, usize)>,
+    pub(crate) dangling: Option<LocatedFence>,
 }
 
 impl ReportFences {
+    pub(crate) fn close_dangling(&self, out: &mut String) {
+        if let Some((_, marker, width)) = self.dangling {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.extend(repeat_n(marker, width));
+        }
+    }
+
     pub(crate) fn observe(body: &str) -> Self {
         let parsed = report_parser_input(body);
         let mut fences = Self::default();
-        let mut depth = 0;
-        for (event, range) in Parser::new(&parsed).into_offset_iter() {
-            match event {
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
-                    depth += 1;
-                    let block = &parsed[range.clone()];
-                    let Some((marker, width)) = fence_marker(block) else {
-                        break;
-                    };
-                    let closing_line = block
-                        .split_once('\n')
-                        .and_then(|(_, rest)| rest.lines().last())
-                        .filter(|line| closes_fence(line, (marker, width)));
-                    let Some(line) = closing_line else {
-                        let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                        fences.dangling = Some((start, marker, width));
-                        break;
-                    };
-                    let end = range.end
-                        - usize::from(block.ends_with('\n'))
-                        - usize::from(block.ends_with("\r\n"));
-                    let close = end - line.len()..end;
-                    if body[close.clone()].contains('\t') {
-                        fences.closing_tabs.push(close);
-                    }
+        for (depth, event, range) in events_with_depth(Parser::new(&parsed)) {
+            if depth == 0
+                && matches!(
+                    event,
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                )
+            {
+                let block = &parsed[range.clone()];
+                let Some((marker, width)) = fence_marker(block) else {
+                    break;
+                };
+                let closing_line = block
+                    .split_once('\n')
+                    .and_then(|(_, rest)| rest.lines().last())
+                    .filter(|line| closes_fence(line, (marker, width)));
+                let Some(line) = closing_line else {
+                    let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
+                    fences.dangling = Some((start, marker, width));
+                    break;
+                };
+                let close = parsed
+                    .substr_range(line)
+                    .expect("closing line belongs to parser input");
+                if let Some(first_tab) = body[close].find('\t') {
+                    fences.closing_tabs.push(close.start + first_tab..close.end);
                 }
-                Event::Start(_) => depth += 1,
-                Event::End(_) => depth -= 1,
-                _ => {}
             }
         }
         fences
@@ -147,11 +176,7 @@ impl ReportFences {
         }
         let mut bytes = body.into_owned().into_bytes();
         for close in &self.closing_tabs {
-            for byte in &mut bytes[close.clone()] {
-                if *byte == b'\t' {
-                    *byte = b' ';
-                }
-            }
+            bytes[close.clone()].fill(b' ');
         }
         Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
     }
@@ -171,15 +196,15 @@ fn report_parser_input(body: &str) -> Cow<'_, str> {
     if !body.contains(['\r', '\t']) {
         return Cow::Borrowed(body);
     }
-    let mut bytes = normalize_lone_cr(body).into_owned().into_bytes();
+    let mut bytes = body.as_bytes().to_vec();
     let mut trailing = true;
-    for byte in bytes.iter_mut().rev() {
+    for (offset, byte) in bytes.iter_mut().enumerate().rev() {
         match *byte {
-            b'\n' | b'\r' => trailing = true,
+            b'\r' if body.as_bytes().get(offset + 1) != Some(&b'\n') => *byte = b'\n',
             b'\t' if trailing => *byte = b' ',
-            b' ' => {}
-            _ => trailing = false,
+            _ => {}
         }
+        trailing = matches!(*byte, b'\r' | b'\n') || (trailing && *byte == b' ');
     }
     Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
 }
@@ -199,54 +224,39 @@ fn closes_fence(line: &str, (marker, width): (char, usize)) -> bool {
     line.len() - trimmed.len() <= 3 && run.len() >= width && run.chars().all(|c| c == marker)
 }
 
-pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
+pub(crate) fn shift_headings(markdown: &str, levels: usize) -> Cow<'_, str> {
     if levels == 0 {
-        return markdown.to_owned();
+        return Cow::Borrowed(markdown);
     }
     let parsed = report_parser_input(markdown);
     let mut lines = parsed.split_inclusive('\n');
-    let mut body_start = 0;
-    if let Some(first) = lines.next()
-        && first.trim_end_matches(['\r', '\n']) == "---"
+    let marker = |line: &str| line.trim_end_matches(['\r', '\n']) == "---";
+    let body_start = if lines.next().is_some_and(marker)
+        && let Some(close) = lines.find(|line| marker(line))
     {
-        let mut offset = first.len();
-        for line in lines {
-            offset += line.len();
-            if line.trim_end_matches(['\r', '\n']) == "---" {
-                body_start = offset;
-                break;
-            }
-        }
-    }
-    let mut out = String::with_capacity(markdown.len());
+        parsed
+            .substr_range(close)
+            .expect("line belongs to parser input")
+            .end
+    } else {
+        0
+    };
+    let mut edited = None;
     let mut copied = 0;
-    let mut depth = 0;
     let mut hard_break = false;
-    for (event, range) in
-        Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES).into_offset_iter()
-    {
+    let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
+    for (depth, event, range) in events_with_depth(parser) {
         match event {
-            Event::Start(_) => {
-                if depth == 0 {
-                    hard_break = false;
-                }
-                depth += 1;
-            }
+            Event::Start(_) if depth == 0 => hard_break = false,
             Event::HardBreak => hard_break = true,
-            Event::End(end_tag) => {
-                depth -= 1;
-                let TagEnd::Heading(level) = end_tag else {
-                    continue;
-                };
-                if depth != 0 || hard_break {
-                    continue;
-                }
+            Event::End(TagEnd::Heading(level)) if depth == 0 && !hard_break => {
                 let start = body_start + range.start;
                 let end = body_start + range.end;
                 let heading = parsed[start..end].trim_end_matches(['\r', '\n']);
                 let rank = level as usize;
                 let hashes = &"######"[..rank.saturating_add(levels).min(6)];
                 let setext = heading.rsplit_once('\n').map(|(title, _)| title);
+                let out = edited.get_or_insert_with(|| String::with_capacity(markdown.len()));
                 out.push_str(&markdown[copied..start]);
                 out.push_str(hashes);
                 if let Some(title) = setext {
@@ -269,8 +279,11 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> String {
             _ => {}
         }
     }
+    let Some(mut out) = edited else {
+        return Cow::Borrowed(markdown);
+    };
     out.push_str(&markdown[copied..]);
-    out
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -278,12 +291,61 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+
+    #[test]
+    fn parser_normalization_preserves_offsets_across_mixed_line_endings() {
+        fn compare(input: &mut String, remaining: usize) {
+            let line_endings = normalize_lone_cr(input);
+            let mut expected = String::new();
+            for line in line_endings.split_inclusive(['\r', '\n']) {
+                let body = line.trim_end_matches(['\r', '\n']);
+                let prefix = body.trim_end_matches([' ', '\t']);
+                expected.push_str(prefix);
+                expected.push_str(&body[prefix.len()..].replace('\t', " "));
+                expected.push_str(&line[body.len()..]);
+            }
+            let actual = report_parser_input(input);
+            assert_eq!(actual, expected, "{input:?}");
+            assert_eq!(actual.len(), input.len());
+            if remaining > 0 {
+                for c in ['猫', ' ', '\t', '\r', '\n'] {
+                    input.push(c);
+                    compare(input, remaining - 1);
+                    input.pop();
+                }
+            }
+        }
+        compare(&mut String::new(), 6);
+    }
     use crate::yaml::{ReportBody, finish_report_body};
 
     #[test]
     fn lone_cr_edits_keep_source_offsets_and_only_copy_when_needed() {
         assert_matches!(normalize_lone_cr("猫\r\n犬"), Cow::Borrowed(_));
         assert_eq!(normalize_lone_cr("猫\r\r\n犬\r"), "猫\n\r\n犬\n");
+    }
+
+    #[test]
+    fn closing_fence_padding_is_the_only_range_filled() {
+        for newline in ["\n", "\r\n", "\r"] {
+            for indent in ["", " ", "   "] {
+                for marker in ["```", "~~~~"] {
+                    for mask in 0..32 {
+                        let pad: String = (0..5)
+                            .map(|bit| if mask & (1 << bit) == 0 { ' ' } else { '\t' })
+                            .collect();
+                        let before =
+                            format!("猫\t{newline}{marker}{newline}犬\t{newline}{indent}{marker}");
+                        let after = format!("{newline}終\t");
+                        let body = format!("{before}{pad}{after}");
+                        let actual = ReportFences::observe(&body)
+                            .normalize_closing_tabs(Cow::Borrowed(&body));
+                        assert_eq!(actual, format!("{before}     {after}"));
+                        assert_eq!(matches!(actual, Cow::Borrowed(_)), mask == 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -335,6 +397,20 @@ mod tests {
     }
 
     #[test]
+    fn report_fence_offsets_follow_heading_edits_and_the_final_cut() {
+        let source = "# 猫\n\n```\n---\n```\nend";
+        assert!(ReportFences::observe(source).dangling.is_none());
+        let shifted = shift_headings(source, 2);
+        let cut = &shifted[..shifted.rfind("```").unwrap()];
+        let expected_start = source.find("```").unwrap() + 2;
+        assert_eq!(
+            ReportFences::observe(cut).dangling,
+            Some((expected_start, '`', 3))
+        );
+        assert!(ReportFences::observe(&shifted).dangling.is_none());
+    }
+
+    #[test]
     fn shift_headings_preserves_markdown_structure() {
         for (input, levels, expected) in [
             (
@@ -376,6 +452,13 @@ mod tests {
                 "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n### Heading",
             ),
             ("---\n\n# Heading", 2, "---\n\n### Heading"),
+            ("---\r\n# 猫\r\n---", 2, "---\r\n# 猫\r\n---"),
+            ("---\r# 猫\r---\r# H", 1, "---\r# 猫\r---\r## H"),
+            (
+                "> # inner\n\na  \nb\n---\n\n# root",
+                1,
+                "> # inner\n\na  \nb\n---\n\n## root",
+            ),
             (
                 "##### H5\n###### H6\n# H1",
                 2,
@@ -406,7 +489,9 @@ mod tests {
             ("> quote\n---", 2),
             ("| a | b |\n|---|---|", 2),
         ] {
-            assert_eq!(shift_headings(input, levels), input, "{input:?}");
+            let shifted = shift_headings(input, levels);
+            assert_matches!(shifted, Cow::Borrowed(_));
+            assert_eq!(shifted, input, "{input:?}");
         }
     }
 
@@ -538,8 +623,8 @@ mod tests {
 
     #[test]
     fn fence_width_and_opening_marker() {
-        assert_eq!(fence_delimiter("some ```` text"), "`````");
-        assert_eq!(fence_delimiter("plain content, no backticks here"), "```");
+        assert_eq!(fence_delimiter(["some ```` text"]), "`````");
+        assert_eq!(fence_delimiter(["plain content, no backticks here"]), "```");
         assert_eq!(fence_marker("```"), Some(('`', 3)));
         assert_eq!(fence_marker("``"), None);
         assert_eq!(fence_marker("~~~"), Some(('~', 3)));

@@ -57,7 +57,7 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
         for decode_uncertain in [false, true] {
             let article = ExtractedArticle {
                 extraction,
-                ..article("<p>x</p>")
+                ..article("<h1>x</h1>")
             };
             let result = to_fetch_result(
                 &article,
@@ -70,6 +70,7 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
                 extraction == Extraction::RawFallback
             );
             assert_eq!(result.decode_uncertain(), decode_uncertain);
+            assert!(result.with_heading_offset(2).ends_with("### x"));
         }
     }
 }
@@ -85,7 +86,7 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     };
 
     let result = convert(&article);
-    let cut = truncate_and_reneutralize(result.markdown(), MAX_PAGE_BYTES);
+    let cut = truncate_and_reneutralize(result.markdown().into(), MAX_PAGE_BYTES);
     let delimiters = cut.lines().filter(|l| *l == "---").count();
 
     assert_eq!(
@@ -172,4 +173,28 @@ fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {
     );
     assert_eq!(markdown.lines().filter(|line| *line == "---").count(), 2);
     assert!(body.contains("Body text"));
+}
+
+#[test]
+fn plain_text_has_no_html_extraction_or_heading_shift() {
+    for uncertain in [false, true] {
+        let result = plain_text_result("# Heading", "https://example.com".into(), uncertain);
+        assert!(
+            matches!(result.with_heading_offset(2), Cow::Borrowed(text) if text == result.markdown())
+        );
+        let reasons: Vec<_> = result.degradations().map(|item| item.reason).collect();
+        assert_eq!(
+            reasons,
+            uncertain
+                .then_some(DegradedReason::DecodeUncertain)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "url":"https://example.com", "markdown":"---\n---\n\n# Heading"
+            })
+        );
+    }
 }

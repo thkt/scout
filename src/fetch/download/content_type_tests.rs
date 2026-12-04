@@ -1,5 +1,3 @@
-use std::assert_matches;
-
 use super::*;
 
 #[test]
@@ -41,10 +39,8 @@ fn non_textual_media_types_including_image_xml_are_rejected_with_their_original_
         "Application/Pdf",
         "APPLICATION/JSON",
     ] {
-        assert_matches!(
-            PageFormat::from_content_type(header),
-            Err(FetchError::UnsupportedContentType(mime)) if mime == header,
-            "expected rejection of {header} with its original spelling"
-        );
+        for value in [header.to_owned(), format!(" {header} ; charset=utf-8")] {
+            assert_eq!(PageFormat::from_content_type(&value), Err(header));
+        }
     }
 }

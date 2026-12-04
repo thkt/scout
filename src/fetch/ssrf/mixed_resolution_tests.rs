@@ -22,7 +22,7 @@ async fn preflight_refuses_a_host_whose_answers_mix_public_and_private_addresses
 
 #[tokio::test]
 async fn connect_refuses_a_host_whose_answers_mix_public_and_private_addresses() {
-    let resolver = SsrfResolver::new(public_and_private());
+    let resolver = SsrfResolver(Arc::new(public_and_private()));
     let name = "rebind.example".parse::<Name>().unwrap();
     assert!(resolver.resolve(name).await.is_err());
 }

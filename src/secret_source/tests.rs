@@ -261,6 +261,37 @@ async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence()
 }
 
 #[tokio::test]
+async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_absence() {
+    for provider in [GitHub, Slack] {
+        let token = resolve(
+            provider,
+            |_| None,
+            true,
+            |_| {
+                let mut child = output(0, "", "").unwrap();
+                child.stdout = b" \xffx\n".into();
+                ready(Ok(child))
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(token.expose(), "�x");
+        let result = resolve(provider, |_| None, true, |_| ready(output(44, "", ""))).await;
+        match provider {
+            GitHub => assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .ends_with("credential command exited with code 44")
+            ),
+            Slack => assert!(result.unwrap().is_none()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
 async fn search_keychain_reports_absent_only_when_the_item_is_missing() {
     for (provider, key) in [(Parallel, PARALLEL_KEY), (Brave, KEY)] {
         let missing = resolve(provider, |_| None, true, |_| ready(output(44, "", ""))).await;

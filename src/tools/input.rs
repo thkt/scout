@@ -25,32 +25,17 @@ async fn read_args<const N: usize>(
     terminal: bool,
     stdin: impl Read + Send + 'static,
 ) -> Result<[String; N], ScoutError> {
-    let buffer = if args.iter().any(|(value, _, _)| match value.as_deref() {
-        Some("-") => true,
-        None => !terminal,
-        Some(_) => false,
-    }) {
+    let needs_stdin = args
+        .iter()
+        .any(|(value, _, _)| value.as_deref().map_or(!terminal, |arg| arg == "-"));
+    let mut remaining = Some(if needs_stdin {
         // why-not: spawn_blocking; runtime shutdown waits for its blocking workers, so a stalled stdin read would outlive deadlines and signals
         let (sender, receiver) = oneshot::channel();
         let read_error = |e| ScoutError::user_error(format!("failed to read stdin: {e}"));
         thread::Builder::new()
             .name("scout-stdin".into())
             .spawn(move || {
-                let mut bytes = Vec::new();
-                let result = stdin
-                    .take((MAX_STDIN_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .and_then(|_| {
-                        if bytes.len() > MAX_STDIN_BYTES {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "stdin exceeds the 1 MiB (1,048,576 bytes) limit",
-                            ));
-                        }
-                        String::from_utf8(bytes)
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-                    });
-                let _ = sender.send(result);
+                let _ = sender.send(read_stdin(stdin));
             })
             .map_err(read_error)?;
         timeout(STDIN_READ_TIMEOUT, receiver)
@@ -70,41 +55,49 @@ async fn read_args<const N: usize>(
             .map_err(read_error)?
     } else {
         String::new()
-    };
+    });
 
-    let mut remaining = Some(buffer.trim());
     let mut resolved = [const { String::new() }; N];
     for ((value, label, value_name), slot) in args.into_iter().zip(&mut resolved) {
         let dash = value.is_some();
-        if let Some(arg) = value
-            && arg != "-"
-        {
+        if let Some(arg) = value.filter(|arg| arg != "-") {
             *slot = arg;
             continue;
         }
-        let Some(text) = remaining.take() else {
-            let message = if dash {
-                format!("stdin already read — cannot use `-` for {label}")
-            } else {
-                format!(
-                    "no {label} provided. Pass <{value_name}> as an argument (stdin was already read by the previous argument)"
-                )
-            };
-            return Err(ScoutError::user_error(message));
+        let guidance = format_args!(
+            "Pass <{value_name}>, pipe it via stdin, or use `-` to read stdin interactively"
+        );
+        let message = match remaining.take() {
+            None if dash => format!("stdin already read — cannot use `-` for {label}"),
+            None => format!(
+                "no {label} provided. Pass <{value_name}> as an argument (stdin was already read by the previous argument)"
+            ),
+            Some(_) if terminal && !dash => format!("missing {label}. {guidance}"),
+            Some(text) => {
+                *slot = crate::into_trimmed(text).into_string();
+                if !slot.is_empty() {
+                    continue;
+                }
+                format!("no {label} provided. {guidance}")
+            }
         };
-        let reason = if terminal && !dash {
-            format!("missing {label}")
-        } else if text.is_empty() {
-            format!("no {label} provided")
-        } else {
-            slot.push_str(text);
-            continue;
-        };
-        return Err(ScoutError::user_error(format!(
-            "{reason}. Pass <{value_name}>, pipe it via stdin, or use `-` to read stdin interactively"
-        )));
+        return Err(ScoutError::user_error(message));
     }
     Ok(resolved)
+}
+
+fn read_stdin(stdin: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    stdin
+        .take((MAX_STDIN_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_STDIN_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stdin exceeds the 1 MiB (1,048,576 bytes) limit",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]
@@ -175,6 +168,13 @@ mod tests {
         for (value, terminal, bytes, expected) in [
             (Some(" from_arg "), false, &[0xff][..], Ok(" from_arg ")),
             (None, false, b"  facebook/react\n", Ok("facebook/react")),
+            (None, false, "\u{3000}猫 文\u{a0}".as_bytes(), Ok("猫 文")),
+            (
+                None,
+                false,
+                "\u{2002}\u{a0}".as_bytes(),
+                Err("no query provided"),
+            ),
             (Some("-"), true, b"from_stdin", Ok("from_stdin")),
             (None, true, &[0xff], Err("missing query")),
             (None, false, b"   ", Err("no query provided")),
@@ -206,6 +206,28 @@ mod tests {
             let error = read_args([query(None)], false, bytes).await.unwrap_err();
             assert_eq!(error.to_string(), format!("failed to read stdin: {detail}"));
         }
+    }
+
+    #[tokio::test]
+    async fn read_errors_precede_positional_errors_and_the_size_limit_precedes_utf8() {
+        let args = || [query(None), (Some("-".into()), "path", FILE_PATH)];
+        for (bytes, message) in [
+            (
+                vec![0xff],
+                "failed to read stdin: invalid utf-8 sequence of 1 bytes from index 0",
+            ),
+            (
+                vec![0xff; MAX_STDIN_BYTES + 1],
+                "failed to read stdin: stdin exceeds the 1 MiB (1,048,576 bytes) limit",
+            ),
+        ] {
+            let error = read_args(args(), true, io::Cursor::new(bytes))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+        let error = read_args(args(), true, &b"value"[..]).await.unwrap_err();
+        assert_eq!(error.to_string(), format!("missing query. {GUIDANCE}"));
     }
 
     #[tokio::test]

@@ -39,14 +39,25 @@ fn decoding_priority_and_metadata() {
             None,
         ),
     ] {
-        let result =
-            decode_bytes(bytes, hint.map(|label| EncodingHint::parse(label).unwrap())).unwrap();
+        let result = decode_bytes(
+            bytes.to_vec(),
+            hint.map(|label| EncodingHint::parse(label).unwrap()),
+        )
+        .unwrap();
         assert_eq!(
             (result.text.as_str(), result.encoding_label.as_deref()),
             (text, encoding_label),
             "{bytes:?} {hint:?}"
         );
     }
+}
+
+#[test]
+fn explicit_file_label_wins_over_a_conflicting_bom() {
+    let hint = EncodingHint::parse("UtF8").unwrap();
+    let error = decode_bytes(b"\xfe\xff\0A".to_vec(), Some(hint)).unwrap_err();
+    assert_matches!(error, GitHubError::NonUtf8(message) if message ==
+        "Could not decode content as 'UtF8'. Retry with --encoding <label>.");
 }
 
 #[test]
@@ -66,7 +77,7 @@ fn rejection_and_retry_guidance() {
     ];
     for &(bytes, hint, required) in cases {
         let parsed = hint.map(|label| EncodingHint::parse(label).unwrap());
-        let Err(GitHubError::NonUtf8(message)) = decode_bytes(bytes, parsed) else {
+        let Err(GitHubError::NonUtf8(message)) = decode_bytes(bytes.to_vec(), parsed) else {
             panic!("expected NonUtf8 for {bytes:?}, {hint:?}");
         };
         for part in required {
@@ -89,7 +100,7 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
         encoding_rs::SHIFT_JIS
     );
 
-    let Err(GitHubError::NonUtf8(message)) = decode_bytes(&damaged, None) else {
+    let Err(GitHubError::NonUtf8(message)) = decode_bytes(damaged, None) else {
         panic!("expected corrupt Shift_JIS to fail");
     };
     assert!(!message.contains("Retry with"), "{message}");
@@ -98,15 +109,33 @@ fn failed_trusted_guess_is_not_a_retry_candidate() {
 
 #[test]
 fn content_decodes_from_plain_and_line_wrapped_base64() {
-    for encoded in ["aGVsbG8gd29ybGQ=", "aGVs\nbG8g\nd29y\nbGQ=\n"] {
-        assert_eq!(decode_content(encoded, None).unwrap().text, "hello world");
+    for encoded in [
+        "aGVsbG8gd29ybGQ=",
+        "aGVs\nbG8g\nd29y\nbGQ=\n",
+        "aGVs\u{a0}bG8g\u{2003}d29y\tbGQ=",
+    ] {
+        assert_eq!(
+            decode_content(encoded.into(), None).unwrap().text,
+            "hello world"
+        );
     }
 }
 
 #[test]
 fn invalid_base64_returns_decode_error() {
     assert_matches!(
-        decode_content("!!!not-base64!!!", None),
+        decode_content("!!!not-base64!!!".into(), None),
         Err(GitHubError::Decode(_))
     );
+}
+
+#[test]
+fn detected_and_explicit_utf8_reuse_the_decoded_file_buffer() {
+    for hint in [None, Some(EncodingHint::parse("utf-8").unwrap())] {
+        let input = "雪�".repeat(175_000).into_bytes();
+        let pointer = input.as_ptr();
+        let decoded = decode_bytes(input, hint).unwrap();
+        assert_eq!(decoded.text.as_ptr(), pointer);
+        assert_eq!(decoded.encoding_label.as_deref(), hint.map(|_| "utf-8"));
+    }
 }

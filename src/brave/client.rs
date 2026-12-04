@@ -5,13 +5,13 @@ use reqwest::{Client, Url};
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped, read_error_text};
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 use crate::search::Lang;
 use crate::secret_source::SecretLookupError;
 
@@ -58,21 +58,21 @@ impl From<reqwest::Error> for BraveError {
     }
 }
 
-impl BraveError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for BraveError {
+    fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::new(ErrorCode::IoError),
-            Self::ApiKeyNotSet => Classification::new(ErrorCode::UsageError)
+            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
+            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError)
                 .with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::new(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
             Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
             Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
             Self::Network(re) => Classification::from_reqwest(re),
-            Self::ParseJson(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
+            Self::ParseJson(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
         }
     }
 }
@@ -81,46 +81,36 @@ pub(crate) struct BraveClient {
     http: Client,
     api_key: Redacted,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl fmt::Debug for BraveClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BraveClient")
             .field("base_url", &self.base_url.as_str())
-            .field("max_retries", &self.max_retries)
+            .field("max_retries", &self.retry.max_retries)
             .field("api_key", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
 
 impl BraveClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        max_retries: u32,
-        api_key: Option<Redacted>,
-        clock: Clock,
-    ) -> Result<Self, BraveError> {
-        let api_key = api_key.ok_or(BraveError::ApiKeyNotSet)?;
-        Ok(Self {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
             http,
             api_key,
-            base_url: api_base(),
-            max_retries,
-            clock,
-        })
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
+            retry,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str) -> Self {
-        Self::from_secret(
+        Self::new(
             http,
-            DEFAULT_MAX_RETRIES,
-            Redacted::new("test-key"),
-            Clock::System,
+            Redacted::new("test-key").unwrap(),
+            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
         )
-        .expect("valid test credential")
         .at_base_url(base_url)
     }
 
@@ -146,13 +136,10 @@ impl BraveClient {
             .send()
             .await?;
 
-        let response = classify_response(response, self.clock).await?;
-        let bytes = read_body_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || BraveError::ResponseTooLarge,
-            BraveError::from,
-        )
+        let response = classify_response(response, self.retry.clock).await?;
+        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
+            BraveError::ResponseTooLarge
+        })
         .await?;
         let parsed: WebSearchResponse = serde_json::from_slice(&bytes).inspect_err(|e| {
             warn!(query_len, error = %e, "Brave search response parse failed");
@@ -166,10 +153,6 @@ impl BraveClient {
         );
         Ok(parsed)
     }
-}
-
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
@@ -223,12 +206,7 @@ impl BraveClient {
         query: &str,
         lang: Lang,
     ) -> Result<Vec<SearchResult>, BraveError> {
-        let response = retry_with_rate_limit(
-            || self.send_request(query, lang),
-            self.max_retries,
-            BraveError::classify,
-        )
-        .await?;
+        let response = self.retry.run(|| self.send_request(query, lang)).await?;
         Ok(response.into_results())
     }
 }

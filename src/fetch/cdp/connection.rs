@@ -9,24 +9,27 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use tokio::io::AsyncBufRead;
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
 
 use super::BrowserError;
-use super::launch::check_browser_request;
-use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl};
+use super::launch::{CDP_TIMEOUT, parse_ws_url_from_lines};
+use crate::fetch::ssrf::{DnsResolver, RedactedLogUrl, ValidatedUrl, check_browser_request};
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Debug))]
 #[serde(untagged)]
 enum Envelope {
     Reply(Reply),
-    Event(EventEnvelope),
+    #[serde(deserialize_with = "decode_event")]
+    Event(Option<String>, Event),
 }
 
 #[derive(Deserialize)]
@@ -81,19 +84,7 @@ fn take_ready_reply(
     checks: usize,
     interceptions: usize,
 ) -> Option<Value> {
-    if checks == 0 && interceptions == 0 {
-        saved.take()
-    } else {
-        None
-    }
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Debug))]
-#[serde(try_from = "WireEvent")]
-struct EventEnvelope {
-    session_id: Option<String>,
-    event: Event,
+    saved.take_if(|_| checks == 0 && interceptions == 0)
 }
 
 #[derive(Deserialize)]
@@ -113,21 +104,16 @@ enum Event {
     Other,
 }
 
-impl TryFrom<WireEvent> for EventEnvelope {
-    type Error = serde_json::Error;
-
-    fn try_from(wire: WireEvent) -> Result<Self, Self::Error> {
-        let event = match wire.method.as_str() {
-            "Fetch.requestPaused" => Event::Paused(serde_json::from_value(wire.params)?),
-            "Page.lifecycleEvent" => Event::Lifecycle(serde_json::from_value(wire.params)?),
-            "Inspector.detached" | "Inspector.targetCrashed" => Event::Detached,
-            _ => Event::Other,
-        };
-        Ok(Self {
-            session_id: wire.session_id,
-            event,
-        })
-    }
+fn decode_event<'de, D: Deserializer<'de>>(input: D) -> Result<(Option<String>, Event), D::Error> {
+    use serde::de::Error;
+    let wire = WireEvent::deserialize(input)?;
+    let event = match wire.method.as_str() {
+        "Fetch.requestPaused" => serde_json::from_value(wire.params).map(Event::Paused),
+        "Page.lifecycleEvent" => serde_json::from_value(wire.params).map(Event::Lifecycle),
+        "Inspector.detached" | "Inspector.targetCrashed" => Ok(Event::Detached),
+        _ => Ok(Event::Other),
+    };
+    Ok((wire.session_id, event.map_err(D::Error::custom)?))
 }
 
 #[derive(Deserialize)]
@@ -197,8 +183,7 @@ const MAX_CONCURRENT_CHECKS: usize = 5;
 
 struct CheckedRequest {
     request_id: String,
-    url: String,
-    allowed: bool,
+    blocked_url: Option<String>,
 }
 
 pub(super) struct Connection {
@@ -212,10 +197,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub(super) async fn connect(
-        url: &str,
+    pub(super) async fn from_announcement(
+        reader: impl AsyncBufRead + Unpin,
         resolver: Arc<dyn DnsResolver>,
     ) -> Result<Self, BrowserError> {
+        let url = timeout(CDP_TIMEOUT, parse_ws_url_from_lines(reader))
+            .await
+            .map_err(|_| BrowserError::TimedOut)??;
         let (socket, _) = connect_async(url)
             .await
             .map_err(|error| failed(format!("browser connect: {error}")))?;
@@ -242,18 +230,13 @@ impl Connection {
             )
             .await?;
         self.session = Some(attached.session_id);
-        self.command::<Value>("Page.enable", json!({}), true)
-            .await?;
-        self.command::<Value>(
-            "Page.setLifecycleEventsEnabled",
-            json!({"enabled": true}),
-            true,
-        )
-        .await?;
-        self.command::<Value>(
+        let mut enable =
+            async |method, params| self.command::<IgnoredAny>(method, params, true).await;
+        enable("Page.enable", json!({})).await?;
+        enable("Page.setLifecycleEventsEnabled", json!({"enabled": true})).await?;
+        enable(
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
-            true,
         )
         .await?;
         self.loads.clear();
@@ -271,8 +254,7 @@ impl Connection {
             .ok_or_else(|| failed("CDP navigation reply missing loaderId"))?;
         let this_navigation_loaded = (navigation.frame_id, loader);
         while !self.loads.contains(&this_navigation_loaded) {
-            let message = self.receive().await?;
-            self.process(&message).await?;
+            self.receive_and_dispatch().await?;
         }
         let document: Document = self
             .command("DOM.getDocument", json!({"depth": 0}), true)
@@ -334,7 +316,6 @@ impl Connection {
         page: bool,
     ) -> Result<T, BrowserError> {
         let id = self.send(method, params, page).await?;
-        let expected_session = if page { self.session.clone() } else { None };
         let mut reply = None;
         loop {
             if let Some(reply) =
@@ -343,17 +324,15 @@ impl Connection {
                 return serde_json::from_value(reply)
                     .map_err(|error| failed(format!("CDP {method} reply: {error}")));
             }
-            let message = self.receive().await?;
-            self.process(&message).await?;
-            let Envelope::Reply(message) = message else {
-                continue;
-            };
-            message.save_for_command(id, expected_session.as_deref(), method, &mut reply)?;
+            if let Some(message) = self.receive_and_dispatch().await? {
+                let session = self.session.as_deref().filter(|_| page);
+                message.save_for_command(id, session, method, &mut reply)?;
+            }
         }
     }
 
-    async fn receive(&mut self) -> Result<Envelope, BrowserError> {
-        loop {
+    async fn receive_and_dispatch(&mut self) -> Result<Option<Reply>, BrowserError> {
+        let envelope = loop {
             let message = tokio::select! {
                 Some(checked) = self.checks.next() => {
                     self.complete_check(checked).await?;
@@ -363,8 +342,8 @@ impl Connection {
             };
             match message {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(&text)
-                        .map_err(|error| failed(format!("CDP invalid message: {error}")));
+                    break serde_json::from_str(&text)
+                        .map_err(|error| failed(format!("CDP invalid message: {error}")))?;
                 }
                 Some(Ok(Message::Ping(payload))) => {
                     self.socket
@@ -377,61 +356,55 @@ impl Connection {
                 Some(Ok(_)) => return Err(failed("CDP expected a text message")),
                 Some(Err(error)) => return Err(failed(format!("CDP receive: {error}"))),
             }
-        }
-    }
-
-    async fn process(&mut self, message: &Envelope) -> Result<(), BrowserError> {
-        let message = match message {
-            Envelope::Reply(reply) => {
-                return reply
-                    .process_interception(self.session.as_deref(), &mut self.interceptions);
-            }
-            Envelope::Event(event) => event,
         };
-        if message.session_id != self.session || self.session.is_none() {
-            return Ok(());
+        let (session, event) = match envelope {
+            Envelope::Reply(reply) => {
+                reply.process_interception(self.session.as_deref(), &mut self.interceptions)?;
+                return Ok(Some(reply));
+            }
+            Envelope::Event(session, event) => (session, event),
+        };
+        if session != self.session || self.session.is_none() {
+            return Ok(None);
         }
-        match &message.event {
+        match event {
             Event::Paused(event) => {
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
                     let checked = self.checks.next().await.expect("checks are non-empty");
                     self.complete_check(checked).await?;
                 }
                 let resolver = Arc::clone(&self.resolver);
-                let request_id = event.request_id.clone();
-                let url = event.request.url.clone();
                 self.checks.push(Box::pin(async move {
-                    let allowed = check_browser_request(&url, resolver.as_ref()).await;
+                    let allowed =
+                        check_browser_request(&event.request.url, resolver.as_ref()).await;
                     CheckedRequest {
-                        request_id,
-                        url,
-                        allowed,
+                        request_id: event.request_id,
+                        blocked_url: (!allowed).then_some(event.request.url),
                     }
                 }));
             }
             Event::Lifecycle(event) if event.name == "load" => {
-                self.loads
-                    .insert((event.frame_id.clone(), event.loader_id.clone()));
+                self.loads.insert((event.frame_id, event.loader_id));
             }
             Event::Detached => {
                 return Err(failed("CDP page disconnected"));
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     async fn complete_check(&mut self, checked: CheckedRequest) -> Result<(), BrowserError> {
-        let (method, params) = if checked.allowed {
-            (
-                "Fetch.continueRequest",
-                json!({"requestId": checked.request_id}),
-            )
-        } else {
-            warn!(blocked_url = %RedactedLogUrl(&checked.url), "SSRF: blocked browser subrequest");
+        let (method, params) = if let Some(url) = checked.blocked_url {
+            warn!(blocked_url = %RedactedLogUrl(&url), "SSRF: blocked browser subrequest");
             (
                 "Fetch.failRequest",
                 json!({"requestId": checked.request_id, "errorReason": "BlockedByClient"}),
+            )
+        } else {
+            (
+                "Fetch.continueRequest",
+                json!({"requestId": checked.request_id}),
             )
         };
         let id = self.send(method, params, true).await?;

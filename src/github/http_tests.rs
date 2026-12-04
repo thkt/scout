@@ -1,3 +1,4 @@
+use crate::classify::Classify;
 use std::assert_matches;
 use std::sync::atomic::Ordering;
 
@@ -34,7 +35,7 @@ async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
     let err = client
         .get_contents(
             parse_repo("owner/repo").unwrap(),
-            &RepoPath::parse("src").unwrap(),
+            RepoPath::parse("src").unwrap(),
             None,
         )
         .await
@@ -69,6 +70,13 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
         (403, &[(REMAINING, "50"), (RETRY, "7")], 1000, Some(7), 2),
         (403, &[(REMAINING, "0"), (RESET, "1060")], 1000, Some(60), 2),
         (429, &[(RESET, "100")], 200, Some(0), 2),
+        (
+            429,
+            &[(RESET, "18446744073709551615")],
+            u64::MAX,
+            Some(0),
+            2,
+        ),
         (429, &[(RETRY, "30")], 1000, Some(30), 2),
         (429, &[(RETRY, "303")], 1000, Some(303), 1),
         (429, &[(RETRY, "2"), (RESET, "1009")], 1000, Some(2), 2),
@@ -103,7 +111,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
         mount_get(&server, "/repos/owner/repo", response).await;
         let mut client =
             GitHubClient::with_base_url(test_client(), &server.uri(), Clock::Fixed(now));
-        client.max_retries = 1;
+        client.retry.max_retries = 1;
         let err = client
             .get_json::<RepoInfo>("/repos/owner/repo")
             .await
@@ -265,18 +273,32 @@ fn error_message_is_the_json_message_field_or_the_plain_body() {
         "Not Found"
     );
     assert_eq!(extract_error_message("plain text"), "plain text");
+    let long = "猫".repeat(201);
+    assert_eq!(extract_error_message(&long), "猫".repeat(200));
+    assert_eq!(
+        extract_error_message(&serde_json::json!({"message": long}).to_string()),
+        long
+    );
+    for body in [r#"["message"]"#, r#"{"message":false}"#, "null"] {
+        assert_eq!(extract_error_message(body), body);
+    }
+    assert_eq!(
+        extract_error_message(r#"{"message":"first","message":"last"}"#),
+        "last"
+    );
 }
 
 #[test]
 fn production_base_url_is_https() {
-    let url = api_base();
+    let url =
+        GitHubClient::from_secret(test_client(), None, RetryPolicy::new(0, Clock::System)).base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("api.github.com"));
 }
 
 #[test]
 fn request_url_appends_path_and_query_to_the_base() {
-    let base = api_base();
+    let base = Url::parse(API_BASE).unwrap();
     let path = encode_path("dir/a b#c%.rs");
     let ref_ = encode_path("feature/x y#%+é@[];=&\\");
     assert_eq!(
@@ -304,4 +326,81 @@ fn request_url_appends_path_and_query_to_the_base() {
         request_url(&test_base, "/repos/o/r").as_str(),
         "http://127.0.0.1:1234/repos/o/r"
     );
+}
+
+#[test]
+fn github_path_extension_preserves_base_fragment_and_replaces_query() {
+    let base = Url::parse("https://example.org/v3///?stale=1#part").unwrap();
+    for (input, wire) in [
+        ("A%2FB/雪", "A%252FB/%E9%9B%AA"),
+        ("dir/file name", "dir/file%20name"),
+        ("x+y&z", "x%2By%26z"),
+    ] {
+        let encoded = encode_path(input);
+        let path = format!("/repos/o/r/contents/{encoded}");
+        assert_eq!(
+            request_url(&base, &path).as_str(),
+            format!("https://example.org/v3{path}#part")
+        );
+        assert_eq!(
+            request_url(&base, &format!("{path}?ref={encoded}")).as_str(),
+            format!("https://example.org/v3/repos/o/r/contents/{wire}?ref={wire}#part")
+        );
+        assert_ne!(base.join(&path).unwrap(), request_url(&base, &path));
+    }
+}
+
+#[tokio::test]
+async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
+    let Some(server) = try_spawn_mock_server("github::tree_metadata").await else {
+        return;
+    };
+    let client = client_at(&server);
+    for metadata in [
+        r#"{"default_branch":"main"}"#,
+        r#"{"full_name":"o/r","html_url":"u","default_branch":"main","stargazers_count":0,"forks_count":0,"open_issues_count":0,"topics":[1]}"#,
+        r#"["main"]"#,
+    ] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/repos/o/r",
+            ResponseTemplate::new(200).set_body_string(metadata),
+        )
+        .await;
+        let (stage, error) = client
+            .get_tree(parse_repo("o/r").unwrap(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(stage, "get_repo");
+        assert_eq!(error.classify().kind, ErrorCode::Internal);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    let metadata = r#"["o/r",null,"url","main",null,0,0,0,[],null]"#;
+    for explicit in [false, true] {
+        server.reset().await;
+        mount_get(
+            &server,
+            "/repos/o/r",
+            ResponseTemplate::new(200).set_body_string(metadata),
+        )
+        .await;
+        mount_get(
+            &server,
+            "/repos/o/r/git/trees/main",
+            ResponseTemplate::new(200).set_body_string(r#"{"truncated":false,"tree":[]}"#),
+        )
+        .await;
+        let requested = explicit.then(|| GitRef::parse("main".into()).unwrap());
+        let (resolved, _) = client
+            .get_tree(parse_repo("o/r").unwrap(), requested)
+            .await
+            .unwrap();
+        assert_eq!(resolved.as_str(), "main");
+        let requests = server.received_requests().await.unwrap();
+        let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
+        let expected = ["/repos/o/r", "/repos/o/r/git/trees/main"];
+        assert_eq!(paths, &expected[usize::from(explicit)..]);
+    }
 }

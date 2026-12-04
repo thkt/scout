@@ -4,28 +4,29 @@ use futures_util::stream::{self, StreamExt};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
+#[cfg(test)]
 use crate::clock::Clock;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 
-use super::{
-    Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids,
-    resolve_messages,
-};
+use super::{Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids};
 
-struct FetchedThread {
-    messages: Vec<Message>,
-    is_thread: bool,
-    truncated: Option<Truncation>,
+#[cfg_attr(test, derive(Debug, PartialEq))]
+enum MessageSource {
+    History,
+    Replies,
+    TruncatedReplies(Truncation),
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Truncation {
     PageCap,
     MissingCursor,
@@ -69,8 +70,7 @@ pub(crate) struct SlackClient {
     http: Client,
     token: Redacted,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 const API_BASE: &str = "https://slack.com/api";
@@ -90,9 +90,8 @@ const SLACK_MAX_USER_LOOKUPS: usize = 50;
 impl SlackClient {
     pub(crate) fn from_secret(
         http: Client,
-        max_retries: u32,
         token: Option<Redacted>,
-        clock: Clock,
+        retry: RetryPolicy,
     ) -> Result<Self, SlackError> {
         let token = token.ok_or(SlackError::TokenNotSet)?;
         if !token.expose().starts_with(USER_TOKEN_PREFIX) {
@@ -101,17 +100,20 @@ impl SlackClient {
         Ok(Self {
             http,
             token,
-            base_url: api_base(),
-            max_retries,
-            clock,
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
+            retry,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
-        Self::from_secret(http, DEFAULT_MAX_RETRIES, Redacted::new("xoxp-test"), clock)
-            .expect("valid test credential")
-            .at_base_url(base_url)
+        Self::from_secret(
+            http,
+            Redacted::new("xoxp-test"),
+            RetryPolicy::new(DEFAULT_MAX_RETRIES, clock),
+        )
+        .expect("valid test credential")
+        .at_base_url(base_url)
     }
 
     #[cfg(test)]
@@ -125,12 +127,7 @@ impl SlackClient {
         method: &str,
         params: &[(&str, &str)],
     ) -> Result<T, SlackError> {
-        retry_with_rate_limit(
-            || self.api_get_once(method, params),
-            self.max_retries,
-            SlackError::classify,
-        )
-        .await
+        self.retry.run(|| self.api_get_once(method, params)).await
     }
 
     async fn api_get_once<T: DeserializeOwned>(
@@ -145,7 +142,7 @@ impl SlackClient {
             .send()
             .await?;
 
-        let retry_after = parse_retry_after(resp.headers(), self.clock);
+        let retry_after = parse_retry_after(resp.headers(), self.retry.clock);
         let rate_limited = || {
             warn!(retry_after_secs = retry_after, "Slack API rate limited");
             SlackError::RateLimited { retry_after }
@@ -160,40 +157,25 @@ impl SlackClient {
             return Err(SlackError::Server(status));
         }
 
-        let bytes = read_body_capped(
-            resp,
-            MAX_API_RESPONSE_BYTES,
-            || {
-                SlackError::Decode(format!(
-                    "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
-                ))
-            },
-            SlackError::from,
-        )
+        let bytes = read_body_capped(resp, MAX_API_RESPONSE_BYTES, || {
+            SlackError::Decode(format!(
+                "response too large (>{MAX_API_RESPONSE_BYTES} bytes)"
+            ))
+        })
         .await?;
-        let body: serde_json::Value =
+        let mut body: Value =
             serde_json::from_slice(&bytes).map_err(|e| SlackError::Decode(e.to_string()))?;
-
-        if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-            let Some(error) = body.get("error").and_then(|v| v.as_str()) else {
-                return Err(SlackError::Decode(
-                    "Slack response had `ok: false` without an `error` field".into(),
-                ));
-            };
-            if error == "ratelimited" {
-                return Err(rate_limited());
-            }
-            return Err(SlackError::Api {
-                error: error.to_owned(),
-            });
+        if body.get("ok").and_then(Value::as_bool) == Some(true) {
+            return serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()));
         }
-
-        serde_json::from_value(body).map_err(|e| SlackError::Decode(e.to_string()))
+        match body.get_mut("error").map(Value::take) {
+            Some(Value::String(error)) if error == "ratelimited" => Err(rate_limited()),
+            Some(Value::String(error)) => Err(SlackError::Api { error }),
+            _ => Err(SlackError::Decode(
+                "Slack response had `ok: false` without an `error` field".into(),
+            )),
+        }
     }
-}
-
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
 }
 
 fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
@@ -202,8 +184,8 @@ fn method_url(base_url: &Url, method: &str, params: &[(&str, &str)]) -> Url {
         "{}/{method}",
         base_url.path().trim_end_matches('/')
     ));
-    for (k, v) in params {
-        url.query_pairs_mut().append_pair(k, v);
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params);
     }
     url
 }
@@ -216,30 +198,6 @@ struct ChannelBody {
 #[derive(Deserialize)]
 struct ChannelInfo {
     name: Option<String>,
-}
-
-impl SlackClient {
-    async fn resolve_channel(&self, id: &str) -> (String, bool) {
-        match self
-            .api_get_once::<ChannelBody>("conversations.info", &[("channel", id)])
-            .await
-        {
-            Ok(b) => (
-                b.channel
-                    .and_then(|c| c.name)
-                    .map(|n| format!("#{n}"))
-                    .unwrap_or_else(|| {
-                        warn!(channel_id = %id, "channel name missing in response, using raw ID");
-                        id.to_owned()
-                    }),
-                false,
-            ),
-            Err(e) => {
-                warn!(channel_id = %id, error = %e, "channel resolution failed, using raw ID");
-                (id.to_owned(), true)
-            }
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -258,30 +216,46 @@ struct Profile {
     display_name: Option<String>,
 }
 
+enum NameLookup {
+    Channel,
+    User,
+}
+
 impl SlackClient {
-    async fn fetch_user_name(&self, id: &str) -> (String, bool) {
-        match self
-            .api_get_once::<UserBody>("users.info", &[("user", id)])
-            .await
-        {
-            Ok(b) => (
-                b.user
-                    .and_then(|u| {
+    async fn resolve_name(&self, lookup: NameLookup, id: &str) -> (String, bool) {
+        let result = match lookup {
+            NameLookup::Channel => self
+                .api_get_once::<ChannelBody>("conversations.info", &[("channel", id)])
+                .await
+                .map(|b| b.channel.and_then(|c| c.name).map(|n| format!("#{n}"))),
+            NameLookup::User => self
+                .api_get_once::<UserBody>("users.info", &[("user", id)])
+                .await
+                .map(|b| {
+                    b.user.and_then(|u| {
                         u.profile
                             .and_then(|p| p.display_name.filter(|n| !n.is_empty()))
                             .or(u.real_name)
                     })
-                    .unwrap_or_else(|| {
-                        warn!(user_id = %id, "user name missing in response, using raw ID");
-                        id.to_owned()
-                    }),
-                false,
-            ),
-            Err(e) => {
-                warn!(user_id = %id, error = %e, "user resolution failed, using raw ID");
-                (id.to_owned(), true)
+                }),
+        };
+        let failed = result.is_err();
+        match (lookup, result) {
+            (_, Ok(Some(name))) => return (name, false),
+            (NameLookup::Channel, Ok(None)) => {
+                warn!(channel_id = %id, "channel name missing in response, using raw ID")
+            }
+            (NameLookup::User, Ok(None)) => {
+                warn!(user_id = %id, "user name missing in response, using raw ID")
+            }
+            (NameLookup::Channel, Err(e)) => {
+                warn!(channel_id = %id, error = %e, "channel resolution failed, using raw ID")
+            }
+            (NameLookup::User, Err(e)) => {
+                warn!(user_id = %id, error = %e, "user resolution failed, using raw ID")
             }
         }
+        (id.to_owned(), failed)
     }
 }
 
@@ -304,11 +278,22 @@ impl SlackClient {
         &self,
         channel: &str,
         ts: &str,
-    ) -> Result<(Vec<Message>, Option<Truncation>), SlackError> {
+    ) -> Result<(Vec<Message>, MessageSource), SlackError> {
         let mut messages = Vec::new();
         let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..SLACK_MAX_REPLY_PAGES {
+        let mut remaining = SLACK_MAX_REPLY_PAGES;
+        let source = loop {
+            if remaining == 0 {
+                warn!(
+                    channel = %channel,
+                    ts = %ts,
+                    max_pages = SLACK_MAX_REPLY_PAGES,
+                    "conversations.replies hit the page cap, thread truncated"
+                );
+                break MessageSource::TruncatedReplies(Truncation::PageCap);
+            }
+            remaining -= 1;
             let mut params = vec![
                 ("channel", channel),
                 ("ts", ts),
@@ -319,13 +304,12 @@ impl SlackClient {
             }
             let body: MessagesBody = self.api_get("conversations.replies", &params).await?;
             for msg in body.messages {
-                match &msg.ts {
-                    Some(t) if !seen_ts.insert(t.clone()) => continue,
-                    _ => messages.push(msg),
+                if msg.ts.as_ref().is_none_or(|ts| seen_ts.insert(ts.clone())) {
+                    messages.push(msg);
                 }
             }
             if !body.has_more {
-                return Ok((messages, None));
+                break MessageSource::Replies;
             }
             cursor = body
                 .response_metadata
@@ -337,19 +321,16 @@ impl SlackClient {
                     ts = %ts,
                     "conversations.replies advertised more replies without a cursor, thread truncated"
                 );
-                return Ok((messages, Some(Truncation::MissingCursor)));
+                break MessageSource::TruncatedReplies(Truncation::MissingCursor);
             }
-        }
-        warn!(
-            channel = %channel,
-            ts = %ts,
-            max_pages = SLACK_MAX_REPLY_PAGES,
-            "conversations.replies hit the page cap, thread truncated"
-        );
-        Ok((messages, Some(Truncation::PageCap)))
+        };
+        Ok((messages, source))
     }
 
-    async fn fetch_thread(&self, slack_url: &SlackUrl) -> Result<FetchedThread, SlackError> {
+    async fn fetch_thread(
+        &self,
+        slack_url: &SlackUrl<'_>,
+    ) -> Result<(Vec<Message>, MessageSource), SlackError> {
         let ch = &slack_url.channel;
         let thread_ts = if let Some(ts) = &slack_url.thread_ts {
             ts
@@ -369,68 +350,58 @@ impl SlackClient {
                 m.ts.as_deref() == Some(slack_url.ts.as_str()) && m.reply_count.unwrap_or(0) > 0
             });
             if !target_has_replies {
-                return Ok(FetchedThread {
-                    messages: history.messages,
-                    is_thread: false,
-                    truncated: None,
-                });
+                return Ok((history.messages, MessageSource::History));
             }
             &slack_url.ts
         };
-        let (messages, truncated) = self.fetch_replies(ch, thread_ts).await?;
-        Ok(FetchedThread {
-            messages,
-            is_thread: true,
-            truncated,
-        })
+        self.fetch_replies(ch, thread_ts).await
     }
 
-    async fn resolve_thread(&self, slack_url: &SlackUrl) -> Result<ResolvedThread, SlackError> {
-        let fetched = self.fetch_thread(slack_url).await?;
-        let target_index = fetched
-            .messages
+    async fn resolve_thread(&self, slack_url: &SlackUrl<'_>) -> Result<ResolvedThread, SlackError> {
+        let (messages, source) = self.fetch_thread(slack_url).await?;
+        let target_index = messages
             .iter()
             .position(|message| message.ts.as_deref() == Some(&slack_url.ts))
             .ok_or_else(|| SlackError::Api {
-                error: match fetched.truncated {
-                    Some(truncation) => truncation.not_found_error(&slack_url.ts),
-                    None if fetched.messages.is_empty() => "message not found".into(),
-                    None => format!("message {} not found in thread", slack_url.ts),
+                error: match source {
+                    MessageSource::TruncatedReplies(truncation) => {
+                        truncation.not_found_error(&slack_url.ts)
+                    }
+                    _ if messages.is_empty() => "message not found".into(),
+                    _ => format!("message {} not found in thread", slack_url.ts),
                 },
             })?;
 
         let mut seen = HashSet::new();
-        let messages = &fetched.messages;
         let authors = messages.iter().filter_map(|m| m.user.as_deref());
         let mentions = messages.iter().flat_map(|m| mention_ids(&m.text));
-        let mut user_ids: Vec<_> = authors
+        let user_ids: Vec<_> = authors
             .chain(mentions)
-            .filter(|id| seen.insert(*id))
+            .filter(|id| seen.insert(*id) && seen.len() <= SLACK_MAX_USER_LOOKUPS)
             .collect();
 
         let mut degradation = Degradation::default();
-        if let Some(truncation) = fetched.truncated {
+        if let MessageSource::TruncatedReplies(truncation) = source {
             degradation.push(
                 truncation.note().into(),
                 DegradedReason::SlackThreadTruncated,
             );
         }
-        if user_ids.len() > SLACK_MAX_USER_LOOKUPS {
+        if seen.len() > SLACK_MAX_USER_LOOKUPS {
             degradation.push(
                 "User lookups were capped, so some authors and mentions show raw IDs.".into(),
                 DegradedReason::SlackUsersCapped,
             );
             warn!(
-                distinct_users = user_ids.len(),
+                distinct_users = seen.len(),
                 cap = SLACK_MAX_USER_LOOKUPS,
                 "too many distinct user IDs; capping users.info lookups, excess IDs render as raw IDs (authors kept first)"
             );
-            user_ids.truncate(SLACK_MAX_USER_LOOKUPS);
         }
 
         let mut user_lookup_failed = false;
         let users = stream::iter(user_ids)
-            .map(|id| async move { (id, self.fetch_user_name(id).await) })
+            .map(|id| async move { (id, self.resolve_name(NameLookup::User, id).await) })
             .buffer_unordered(SLACK_USERS_CONCURRENCY)
             .map(|(id, (name, failed))| {
                 user_lookup_failed |= failed;
@@ -438,9 +409,12 @@ impl SlackClient {
             })
             .collect()
             .await;
-        let mut resolved = resolve_messages(&fetched.messages, &users);
+        let mut resolved: Vec<_> = messages
+            .into_iter()
+            .map(|msg| msg.resolve(&users))
+            .collect();
         let target = resolved.remove(target_index);
-        if !fetched.is_thread {
+        if matches!(source, MessageSource::History) {
             resolved.clear();
         }
         Ok(ResolvedThread {
@@ -453,11 +427,13 @@ impl SlackClient {
 
     pub(crate) async fn fetch_message(
         &self,
-        slack_url: &SlackUrl,
+        slack_url: &SlackUrl<'_>,
     ) -> Result<SlackFetchOutcome, SlackError> {
         let (thread, (channel_name, channel_failed)) =
             tokio::try_join!(self.resolve_thread(slack_url), async {
-                Ok(self.resolve_channel(&slack_url.channel).await)
+                Ok(self
+                    .resolve_name(NameLookup::Channel, &slack_url.channel)
+                    .await)
             },)?;
         let output = format_slack_output(slack_url, &channel_name, &thread.target, &thread.replies);
         info!(
@@ -494,6 +470,7 @@ mod constructor_tests;
 mod http_tests;
 #[cfg(test)]
 mod target_validation_tests {
+    use crate::classify::Classify;
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, ResponseTemplate};
@@ -537,7 +514,7 @@ mod target_validation_tests {
             channel: "C1".into(),
             ts: "1000.000002".into(),
             thread_ts: None,
-            raw_url: "https://acme.slack.com/archives/C1/p1000000002".into(),
+            raw_url: "https://acme.slack.com/archives/C1/p1000000002",
         };
 
         let err = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)

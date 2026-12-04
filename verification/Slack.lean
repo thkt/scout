@@ -55,3 +55,129 @@ example : (if ([] : List (Option Nat)).isEmpty then Target.emptyHistory
            else target [] 1 (some .missingCursor)) ≠ target [] 1 (some .missingCursor) := by decide
 
 end Scout.Slack
+
+namespace Scout.Slack.Mentions
+
+-- A token carries its byte offset. The lexer recognizes the two-byte opener
+-- "<@", the one-byte closer ">", and other text. No delimiter overlaps another.
+inductive Token where
+  | opener (offset : Nat)
+  | closer (offset : Nat)
+  | text
+
+def scan (start : Option Nat) : List Token → List (Nat × Nat)
+  | [] => []
+  | .text :: ts => scan start ts
+  | .opener p :: ts => scan (start.or (some p)) ts
+  | .closer p :: ts => (start.map (fun s => (s, p))).toList ++ scan none ts
+
+-- The split iterator sees zero or more closed chunks and an unterminated tail.
+-- Inside a chunk only opener positions matter. none stands for other text.
+def tokens (xs : List (Option Nat)) :=
+  xs.map fun x => x.elim Token.text Token.opener
+
+theorem scan_chunk (xs : List (Option Nat)) (start : Option Nat) (rest : List Token) :
+    scan start (tokens xs ++ rest) = scan (start.or (xs.findSome? id)) rest := by
+  induction xs generalizing start with
+  | nil => cases start <;> rfl
+  | cons x xs ih =>
+    unfold tokens at ih
+    cases x <;> cases start <;> simp [tokens, scan, List.findSome?, ih, Option.or]
+
+structure Chunk where
+  body : List (Option Nat)
+  closeAt : Nat
+
+def flatten (chunks : List Chunk) (tail : List (Option Nat)) : List Token :=
+  chunks.flatMap (fun c => tokens c.body ++ [.closer c.closeAt]) ++ tokens tail
+
+def spans (chunks : List Chunk) : List (Nat × Nat) :=
+  chunks.filterMap fun c => (c.body.findSome? id).map (fun s => (s, c.closeAt))
+
+theorem split_preserves_spans (chunks : List Chunk) (tail : List (Option Nat)) :
+    scan none (flatten chunks tail) = spans chunks := by
+  induction chunks with
+  | nil =>
+    change scan none (tokens tail) = []
+    simpa [scan] using scan_chunk tail none []
+  | cons c cs ih =>
+    change scan none ((tokens c.body ++ [.closer c.closeAt] ++ _) ++ _) = _
+    simp only [List.append_assoc]
+    rw [scan_chunk]
+    change scan (c.body.findSome? id) (.closer c.closeAt :: flatten cs tail) = spans (c :: cs)
+    rw [scan, ih]
+    simp only [spans, List.filterMap_cons]
+    cases c.body.findSome? id <;> rfl
+
+end Scout.Slack.Mentions
+
+namespace Scout.Slack
+
+-- Each newly inserted ID gets its rank in the authors-then-mentions stream.
+-- Duplicates never reach this selection. We keep scanning after the cap so
+-- the warning can report the full number of distinct IDs.
+def withinCap (cap rank : Nat) : List α → List α
+  | [] => []
+  | x :: xs =>
+    let rest := withinCap cap (rank + 1) xs
+    if rank < cap then x :: rest else rest
+
+theorem lookup_prefix (cap rank : Nat) (ids : List α) :
+    withinCap cap rank ids = ids.take (cap - rank) := by
+  induction ids generalizing rank with
+  | nil => simp [withinCap]
+  | cons x xs ih =>
+    simp only [withinCap, ih]
+    by_cases h : rank < cap
+    · have slots : cap - rank = (cap - (rank + 1)) + 1 := by omega
+      simp [h, slots]
+    · have empty : cap - rank = 0 := by omega
+      have later : cap - (rank + 1) = 0 := by omega
+      simp [h, empty, later]
+
+end Scout.Slack
+
+namespace Scout.Slack.Pagination
+
+inductive Stop where
+  | complete | missingCursor | apiError
+
+-- A page returns none only if it asks for another page with a usable cursor.
+-- In the output, none means the budget ran out before a terminal observation.
+def readPages : Nat → Nat → (Nat → Option Stop) → Nat × Option Stop
+  | 0, _, _ => (0, none)
+  | fuel + 1, page, observe =>
+    match observe page with
+    | some stop => (1, some stop)
+    | none =>
+      let rest := readPages fuel (page + 1) observe
+      (rest.1 + 1, rest.2)
+
+theorem budget_and_first_stop (fuel page : Nat) (observe : Nat → Option Stop) :
+    (readPages fuel page observe).1 ≤ fuel ∧
+    (readPages fuel page observe).2 = (List.range' page fuel).findSome? observe := by
+  induction fuel generalizing page with
+  | zero => simp [readPages, List.range']
+  | succ fuel ih =>
+    have next := ih (page + 1)
+    cases h : observe page <;> simp_all [readPages, List.range']
+
+end Scout.Slack.Pagination
+
+namespace Scout.Slack.Envelope
+
+-- project returns some value for every occurrence of the selected key,
+-- including JSON null. Only a different key maps to none.
+def observe (project : β → Option α) (prior : Option α) (fields : List β) : Option α :=
+  fields.foldl (fun last field => (project field).or last) prior
+
+theorem last_key_wins (project : β → Option α) (prior : Option α) (fields : List β) :
+    observe project prior fields = (fields.reverse.findSome? project).or prior := by
+  induction fields generalizing prior with
+  | nil => simp [observe]
+  | cons field fields ih =>
+    change observe project ((project field).or prior) fields = _
+    rw [ih, List.reverse_cons, List.findSome?_append]
+    cases fields.reverse.findSome? project <;> cases h : project field <;> simp [List.findSome?, h, Option.or]
+
+end Scout.Slack.Envelope

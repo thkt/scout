@@ -1,5 +1,7 @@
+use std::borrow::Cow;
+
 use super::MAX_GITHUB_RESPONSE_BYTES;
-use crate::classify::Classification;
+use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,39 +57,39 @@ impl From<reqwest::Error> for GitHubError {
     }
 }
 
-impl GitHubError {
-    pub(crate) fn classify(&self) -> Classification {
+impl Classify for GitHubError {
+    fn classify(&self) -> Classification {
+        let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
         match self {
-            Self::Forbidden(_) => Classification::new(ErrorCode::UsageError)
+            Self::Forbidden(_) => Classification::from(ErrorCode::UsageError)
                 .with_hint("Check that your GITHUB_TOKEN has the required scopes"),
-            Self::Api { code: 401, .. } => Classification::new(ErrorCode::UsageError)
+            Self::Api { code: 401, .. } => Classification::from(ErrorCode::UsageError)
                 .with_hint("Set GITHUB_TOKEN or run `gh auth login` to authenticate"),
-            Self::InvalidRepo(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use 'owner/repo' format, e.g., 'facebook/react'"),
-            Self::InvalidRef(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use a branch name, tag, or commit SHA"),
-            Self::InvalidPath(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use a path within the repository"),
-            Self::PathIsDirectory(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use `scout repo-tree` to list a directory, or pass a file path"),
-            Self::InvalidLineRange(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use format like '1-80', '50-', or '100' (first N lines)"),
-            Self::InvalidPattern(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Use a glob pattern like '*.rs' or '*.{ts,tsx}'"),
-            Self::NonUtf8(_) => Classification::new(ErrorCode::DataError)
-                .with_hint("Pass --encoding to decode non-UTF-8 files (e.g., shift_jis)"),
-            Self::NotFound(_) => Classification::new(ErrorCode::NotFound)
+            Self::InvalidRepo(_) => data_error("Use 'owner/repo' format, e.g., 'facebook/react'"),
+            Self::InvalidRef(_) => data_error("Use a branch name, tag, or commit SHA"),
+            Self::InvalidPath(_) => data_error("Use a path within the repository"),
+            Self::PathIsDirectory(_) => {
+                data_error("Use `scout repo-tree` to list a directory, or pass a file path")
+            }
+            Self::InvalidLineRange(_) => {
+                data_error("Use format like '1-80', '50-', or '100' (first N lines)")
+            }
+            Self::InvalidPattern(_) => data_error("Use a glob pattern like '*.rs' or '*.{ts,tsx}'"),
+            Self::NonUtf8(_) => {
+                data_error("Pass --encoding to decode non-UTF-8 files (e.g., shift_jis)")
+            }
+            Self::NotFound(_) => Classification::from(ErrorCode::NotFound)
                 .with_hint("Check that the repository or path exists, and that you have access"),
-            Self::RateLimited { retry_after } => Classification::new(ErrorCode::TempFailure)
+            Self::RateLimited { retry_after } => Classification::from(ErrorCode::TempFailure)
                 .with_retry_after(*retry_after)
                 .with_hint(match retry_after {
-                    Some(secs) => format!(
+                    Some(secs) => Cow::Owned(format!(
                         "Retry after {secs} seconds, or set GITHUB_TOKEN to increase rate limit"
-                    ),
-                    None => "Set GITHUB_TOKEN to increase rate limit".to_owned(),
+                    )),
+                    None => Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"),
                 }),
             Self::Network(re) => Classification::from_reqwest(re),
-            Self::Decode(_) | Self::ResponseTooLarge => Classification::new(ErrorCode::Internal),
+            Self::Decode(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
             Self::Api { code, .. } => Classification::from_http_status(*code),
         }
     }

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::iter::repeat_n;
 
 use serde::Deserialize;
 use tracing::{debug, warn};
@@ -24,36 +23,26 @@ pub(in crate::slack) struct ResolvedMessage {
     pub(in crate::slack) ts: String,
 }
 
-pub(in crate::slack) fn resolve_messages(
-    messages: &[Message],
-    users: &HashMap<String, String>,
-) -> Vec<ResolvedMessage> {
-    let mut resolved = Vec::with_capacity(messages.len());
-    for msg in messages {
-        let author = match &msg.user {
-            Some(uid) => resolved_display_name(users, uid)
-                .map(str::to_owned)
-                .unwrap_or_else(|| uid.clone()),
+impl Message {
+    pub(in crate::slack) fn resolve(self, users: &HashMap<String, String>) -> ResolvedMessage {
+        let author = match self.user {
+            Some(uid) => resolved_display_name(users, &uid).map_or(uid, str::to_owned),
             None => {
                 debug!("msg.user is None, falling back to \"(no author)\"");
                 "(no author)".into()
             }
         };
-        let text = substitute_mentions(&msg.text, users);
-        let ts = match &msg.ts {
-            Some(t) => t.clone(),
-            None => {
-                warn!("msg.ts is None, falling back to empty string");
-                String::new()
-            }
-        };
-        resolved.push(ResolvedMessage { author, text, ts });
+        let text = substitute_mentions(self.text, users);
+        let ts = self.ts.unwrap_or_else(|| {
+            warn!("msg.ts is None, falling back to empty string");
+            String::new()
+        });
+        ResolvedMessage { author, text, ts }
     }
-    resolved
 }
 
 pub(in crate::slack) fn format_slack_output(
-    slack_url: &SlackUrl,
+    slack_url: &SlackUrl<'_>,
     channel_name: &str,
     first: &ResolvedMessage,
     replies: &[ResolvedMessage],
@@ -66,23 +55,21 @@ pub(in crate::slack) fn format_slack_output(
     if !replies.is_empty() {
         let _ = writeln!(out, "context_messages: {}", replies.len());
     }
-    write_yaml_str(&mut out, "url", &slack_url.raw_url);
+    write_yaml_str(&mut out, "url", slack_url.raw_url);
     out.push_str("---\n\n");
 
     out.push_str(&finish_message(&first.text));
 
     for msg in replies {
-        let ts_suffix = if msg.ts.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", reply_label(&msg.ts))
-        };
-        out.push_str(&format!(
-            "\n\n---\n\n{}{}:\n{}",
-            reply_label(&msg.author),
-            ts_suffix,
-            finish_message(&msg.text)
-        ));
+        out.push_str("\n\n---\n\n");
+        push_reply_label(&mut out, &msg.author);
+        if !msg.ts.is_empty() {
+            out.push_str(" (");
+            push_reply_label(&mut out, &msg.ts);
+            out.push(')');
+        }
+        out.push_str(":\n");
+        out.push_str(&finish_message(&msg.text));
     }
 
     if !out.ends_with('\n') {
@@ -97,17 +84,11 @@ fn finish_message(text: &str) -> String {
     let mut out = neutralize_yaml_markers(&text);
     let fences = ReportFences::observe(&out);
     out = fences.normalize_closing_tabs(out.into()).into_owned();
-    if let Some((_, marker, width)) = fences.dangling {
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.extend(repeat_n(marker, width));
-    }
+    fences.close_dangling(&mut out);
     out
 }
 
-fn reply_label(text: &str) -> String {
-    let mut out = String::new();
+fn push_reply_label(out: &mut String, text: &str) {
     for c in neutralize_yaml_markers(text).chars() {
         match c {
             '\n' | '\r' => out.push(' '),
@@ -118,7 +99,6 @@ fn reply_label(text: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
 pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<String> {
@@ -131,19 +111,19 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
         let Some((start, _, width)) = fences.dangling else {
             break fences;
         };
-        let overhead = width.saturating_add(2);
-        if overhead <= max_bytes.saturating_sub(end) {
+        let prefix_budget = max_bytes.saturating_sub(width + 2);
+        if end <= prefix_budget {
             break fences;
         }
-        let reduced = line_bounded_prefix(source, max_bytes.saturating_sub(overhead)).len();
+        let reduced = line_bounded_prefix(source, prefix_budget).len();
         end = start.max(reduced);
     };
     let mut out = fences
         .normalize_closing_tabs(normalize_lone_cr(&source[..end]))
         .into_owned();
-    if let Some((_, marker, width)) = fences.dangling {
+    if fences.dangling.is_some() {
         out.push('\n');
-        out.extend(repeat_n(marker, width));
+        fences.close_dangling(&mut out);
         out.push('\n');
     }
     out.push_str(&truncation_note(end, source.len()));

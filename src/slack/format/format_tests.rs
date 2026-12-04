@@ -10,7 +10,7 @@ fn message(author: &str, text: &str, ts: &str) -> ResolvedMessage {
     }
 }
 
-fn permalink() -> SlackUrl {
+fn permalink() -> SlackUrl<'static> {
     parse_slack_url("https://team.slack.com/archives/C123/p1111111111222222")
         .expect("URL fixture should parse")
 }
@@ -346,6 +346,7 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
         "a\npartial",
         "文\n~~~\n🦀\n~~~\nend",
         "```\r\nx\r\n```\t\nlast",
+        "猫\r~~~\r文\r~~~\r\n````````````\n🦀\nmore",
     ] {
         for budget in 0..=source.len() + 1 {
             let output = truncate_slack_output(source, budget);
@@ -363,4 +364,19 @@ fn every_small_cut_reports_a_valid_source_prefix_and_budgets_the_close() {
             assert!(ReportFences::observe(body).dangling.is_none());
         }
     }
+}
+
+#[test]
+fn reply_separators_and_optional_timestamp_are_byte_exact() {
+    let url = permalink();
+    let first = message("parent", "first", "1");
+    let replies = [
+        message("名\r---", "", ""),
+        message("two", "last\n", "2\n...`~"),
+    ];
+    let out = format_slack_output(&url, "#general", &first, &replies);
+    assert_eq!(
+        out.split_once("---\n\n").unwrap().1,
+        "first\n\n---\n\n名 ***:\n\n\n---\n\ntwo (2 ...\\`\\~):\nlast\n"
+    );
 }

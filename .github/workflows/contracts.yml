@@ -3,10 +3,10 @@ name: Formal contracts
 on:
   push:
     branches: [main]
-    paths: ['verification/**', 'src/fetch/cdp/proxy/transport.rs', 'src/fetch/cdp/proxy/transport/budget.rs', 'src/body_limit.rs', 'src/body_limit/chunk.rs', 'src/fetch/image_format.rs', 'src/fetch/download.rs', 'src/retry.rs', 'src/retry/delay.rs', '.github/workflows/contracts.yml']
+    paths: ['verification/**', 'src/fetch/cdp/proxy/transport.rs', 'src/fetch/cdp/proxy/transport/budget.rs', 'src/body_limit.rs', 'src/body_limit/chunk.rs', 'src/fetch/image_format.rs', 'src/fetch/ssrf/ip.rs', 'src/fetch/download.rs', 'src/retry.rs', 'src/retry/delay.rs', '.github/workflows/contracts.yml']
   pull_request:
     branches: [main]
-    paths: ['verification/**', 'src/fetch/cdp/proxy/transport.rs', 'src/fetch/cdp/proxy/transport/budget.rs', 'src/body_limit.rs', 'src/body_limit/chunk.rs', 'src/fetch/image_format.rs', 'src/fetch/download.rs', 'src/retry.rs', 'src/retry/delay.rs', '.github/workflows/contracts.yml']
+    paths: ['verification/**', 'src/fetch/cdp/proxy/transport.rs', 'src/fetch/cdp/proxy/transport/budget.rs', 'src/body_limit.rs', 'src/body_limit/chunk.rs', 'src/fetch/image_format.rs', 'src/fetch/ssrf/ip.rs', 'src/fetch/download.rs', 'src/retry.rs', 'src/retry/delay.rs', '.github/workflows/contracts.yml']
 
 permissions:
   contents: read
@@ -37,5 +37,6 @@ jobs:
           cargo kani setup
           kani verification/retry_delay.rs --output-format terse
           kani verification/image_signature.rs --output-format terse
+          kani verification/ip_policy.rs --output-format terse
           kani verification/body_chunk.rs --output-format terse
           kani verification/dial_budget.rs --output-format terse

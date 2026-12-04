@@ -46,6 +46,7 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
     let err = ScoutError::from(github::GitHubError::RateLimited {
         retry_after: Some(42),
     });
+    assert!(matches!(err.next_step, Some(Cow::Owned(_))));
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
     assert!(
         err.next_step().is_some_and(|h| h.contains("42 seconds")),
@@ -58,7 +59,10 @@ fn github_rate_limited_with_retry_after_embeds_duration() {
 fn github_rate_limited_without_retry_after_suggests_token() {
     let err = ScoutError::from(github::GitHubError::RateLimited { retry_after: None });
     assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert!(err.next_step().is_some_and(|h| h.contains("GITHUB_TOKEN")));
+    assert!(matches!(
+        err.next_step,
+        Some(Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"))
+    ));
 }
 
 #[test]
@@ -139,13 +143,42 @@ fn github_401_carries_an_authentication_hint() {
 }
 
 #[test]
+fn json_diagnostics_preserve_wire_field_order_for_each_optional_field() {
+    for hint in [None, Some("help")] {
+        for candidates in [vec![], vec!["猫".to_owned()]] {
+            for code in [ErrorCode::UsageError, ErrorCode::Timeout] {
+                let mut class = Classification::from(code);
+                if let Some(hint) = hint {
+                    class = class.with_hint(hint);
+                }
+                let error = ScoutError::new(class, "oops").with_candidates(candidates.clone());
+                let step = hint.map_or("", |_| r#","next_step":"help""#);
+                let paths = if candidates.is_empty() {
+                    ""
+                } else {
+                    r#","candidates":["猫"]"#
+                };
+                let code_json = serde_json::to_string(&code).unwrap();
+                assert_eq!(
+                    error.json_line(),
+                    format!(
+                        r#"{{"error":{{"code":{code_json},"message":"oops"{step}{paths},"retryable":{}}}}}"#,
+                        code.is_retryable()
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
-    let usage = ScoutError::from_classification(
-        Classification::new(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
+    let usage = ScoutError::new(
+        Classification::from(ErrorCode::UsageError).with_hint("Pass <QUERY>"),
         "did you mean",
     )
     .with_candidates(vec!["query".into(), "queries".into()]);
-    let line = crate::render_json_error(&usage);
+    let line = usage.json_line();
     for field in [
         r#""code":"USAGE_ERROR""#,
         r#""next_step":"Pass <QUERY>""#,
@@ -154,7 +187,7 @@ fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
         assert!(line.contains(field), "{line}");
     }
     for message in ["Missing query", "invalid"] {
-        let line = crate::render_json_error(&ScoutError::user_error(message));
+        let line = ScoutError::user_error(message).json_line();
         assert!(line.starts_with(r#"{"error":"#), "{line}");
         assert!(line.contains(r#""code":"USAGE_ERROR""#), "{line}");
         assert!(
@@ -182,7 +215,7 @@ fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
             }}),
         ),
     ] {
-        let line = crate::render_json_error(&err);
+        let line = err.json_line();
         assert!(line.starts_with(r#"{"error":"#), "{line}");
         assert!(!line.contains(['\r', '\n']), "{line}");
         if err.error_kind() == ErrorCode::Internal {

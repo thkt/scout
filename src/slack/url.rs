@@ -1,13 +1,13 @@
-#[derive(Debug, Clone)]
-pub(crate) struct SlackUrl {
+#[derive(Debug)]
+pub(crate) struct SlackUrl<'a> {
     pub(in crate::slack) workspace: String,
     pub(in crate::slack) channel: String,
     pub(in crate::slack) ts: String,
     pub(in crate::slack) thread_ts: Option<String>,
-    pub(in crate::slack) raw_url: String,
+    pub(crate) raw_url: &'a str,
 }
 
-impl SlackUrl {
+impl SlackUrl<'_> {
     pub(crate) fn workspace(&self) -> &str {
         &self.workspace
     }
@@ -15,13 +15,9 @@ impl SlackUrl {
     pub(crate) fn channel(&self) -> &str {
         &self.channel
     }
-
-    pub(crate) fn raw_url(&self) -> &str {
-        &self.raw_url
-    }
 }
 
-pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
+pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl<'_>> {
     let parsed = url::Url::parse(url).ok()?;
     let workspace = parsed.host_str()?.strip_suffix(".slack.com")?;
     if workspace.is_empty() || !matches!(parsed.scheme(), "http" | "https") {
@@ -51,7 +47,7 @@ pub(crate) fn parse_slack_url(url: &str) -> Option<SlackUrl> {
         channel: channel.to_owned(),
         ts,
         thread_ts,
-        raw_url: url.to_owned(),
+        raw_url: url,
     })
 }
 

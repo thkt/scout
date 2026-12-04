@@ -199,7 +199,7 @@ async fn malformed_json_returns_and_logs_the_parse_error() {
 
 #[test]
 fn request_url_carries_the_form_encoded_query_and_language_on_the_production_base() {
-    let base = api_base();
+    let base = Url::parse(API_BASE).unwrap();
     assert_eq!(
         build_url(&base, "a b&c/d=é+?#", Lang::Ja).as_str(),
         "https://api.search.brave.com/res/v1/web/search?q=a+b%26c%2Fd%3D%C3%A9%2B%3F%23&search_lang=ja"

@@ -28,7 +28,7 @@ use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use envelope::{CommandOutput, ErrorEnvelope, ErrorPayload, to_json_line};
+use envelope::CommandOutput;
 use signals::{InterruptSignal, wait_for_signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -40,28 +40,28 @@ const SUBPROCESS_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration =
     fetch::BROWSER_CLOSE_TIMEOUT.saturating_add(SUBPROCESS_CLEANUP_GRACE);
 
-fn write_output<W: Write>(w: &mut W, output: &str) -> io::Result<()> {
-    if output.is_empty() {
-        return Ok(());
+fn into_trimmed(value: String) -> Box<str> {
+    let trimmed = value.trim();
+    if trimmed.len() == value.len() {
+        value.into_boxed_str()
+    } else {
+        trimmed.into()
     }
-    w.write_all(output.as_bytes())?;
-    if !output.ends_with('\n') {
-        w.write_all(b"\n")?;
-    }
-    Ok(())
 }
 
 fn init_tracing() {
     let rust_log = env::var("RUST_LOG").unwrap_or_default();
-    let directives: Vec<&str> = rust_log
-        .split(',')
-        .map(str::trim)
-        .filter(|directive| !directive.is_empty())
-        .collect();
+    let directives = rust_log.split(',').map(str::trim).filter(|s| !s.is_empty());
+    let has_scout_level = directives.clone().any(sets_scout_level);
+    let normalized = if rust_log.contains(char::is_whitespace) {
+        directives.collect::<Vec<_>>().join(",")
+    } else {
+        rust_log
+    };
     let mut filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::ERROR.into())
-        .parse_lossy(directives.join(","));
-    if !directives.iter().copied().any(sets_scout_level) {
+        .parse_lossy(normalized);
+    if !has_scout_level {
         filter = filter.add_directive("scout=info".parse().expect("static directive is valid"));
     }
     let colour = stderr().is_terminal() && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
@@ -73,13 +73,11 @@ fn init_tracing() {
 }
 
 fn sets_scout_level(directive: &str) -> bool {
-    if directive.parse::<Directive>().is_err() {
-        return false;
-    }
-    match directive.split_once('=') {
-        Some((target, _)) => "scout".starts_with(target),
-        None => directive.parse::<LevelFilter>().is_ok() || "scout".starts_with(directive),
-    }
+    let target = directive
+        .split_once('=')
+        .map_or(directive, |(target, _)| target);
+    ("scout".starts_with(target) || directive.parse::<LevelFilter>().is_ok())
+        && directive.parse::<Directive>().is_ok()
 }
 
 async fn drive<C, S>(
@@ -95,7 +93,8 @@ where
     tokio::select! {
         res = &mut cmd_fut => res,
         sig = signal_fut => {
-            tracing::info!(signal = %sig, "interrupted, draining for graceful close");
+            let (name, _) = sig.diagnostic();
+            tracing::info!(signal = %name, "interrupted, draining for graceful close");
             cancel.send_replace(true);
             if timeout(SHUTDOWN_DRAIN_TIMEOUT, &mut cmd_fut).await.is_err() {
                 tracing::warn!(
@@ -122,19 +121,22 @@ pub async fn run() -> ExitCode {
         Err(e) => return emit_error(&e, json_mode),
     };
     let cancel = scout.cancel_handle();
-    match drive(scout.run(cli.command), wait_for_signal(), &cancel).await {
+    match drive(scout.run(cli.command), wait_for_signal(), cancel).await {
         Ok(output) => emit_success(output, json_mode, &mut stdout().lock()),
         Err(e) => emit_error(&e, json_mode),
     }
 }
 
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
-    let rendered = if json_mode {
-        to_json_line(&output.into_envelope())
-    } else {
-        output.into_markdown()
+    let rendered = output.render(json_mode);
+    let result = match rendered.as_bytes() {
+        [] => Ok(()),
+        bytes @ [.., b'\n'] => writer.write_all(bytes),
+        bytes => writer
+            .write_all(bytes)
+            .and_then(|()| writer.write_all(b"\n")),
     };
-    stdout_exit(write_output(writer, &rendered), json_mode)
+    stdout_exit(result, json_mode)
 }
 
 fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
@@ -145,21 +147,9 @@ fn stdout_exit(result: io::Result<()>, json_mode: bool) -> ExitCode {
     }
 }
 
-fn render_json_error(err: &ScoutError) -> String {
-    to_json_line(&ErrorEnvelope {
-        error: ErrorPayload {
-            code: err.error_kind(),
-            message: err.message(),
-            next_step: err.next_step(),
-            candidates: err.candidates(),
-            retryable: err.retryable(),
-        },
-    })
-}
-
 fn diagnostic_line(err: &ScoutError, json_mode: bool) -> String {
     if json_mode {
-        render_json_error(err)
+        err.json_line()
     } else {
         format!("error: {err}")
     }
@@ -181,7 +171,7 @@ mod tests {
 
     use super::{
         CommandOutput, InterruptSignal, ScoutError, diagnostic_line, drive, emit_success,
-        init_tracing, sets_scout_level, write_output,
+        init_tracing, sets_scout_level,
     };
 
     #[tokio::test(start_paused = true)]
@@ -213,6 +203,21 @@ mod tests {
             *rx.borrow(),
             "cancel handle must be notified so CDP can close gracefully"
         );
+    }
+
+    #[test]
+    fn trimmed_input_reuses_exact_storage_and_releases_excess_capacity() {
+        let large = "x".repeat(1_048_576).into_boxed_str().into_string();
+        let address = large.as_ptr();
+        let trimmed = super::into_trimmed(large);
+        assert_eq!(trimmed.as_ptr(), address);
+        assert_eq!(trimmed.len(), 1_048_576);
+
+        let mut padded = String::with_capacity(1_048_576);
+        padded.push_str("　猫　");
+        let small = super::into_trimmed(padded).into_string();
+        assert_eq!(small, "猫");
+        assert_eq!(small.capacity(), small.len());
     }
 
     #[tokio::test]
@@ -270,49 +275,62 @@ mod tests {
     #[test]
     fn write_output_writes_no_line_for_empty_output() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "").unwrap();
+        let output = CommandOutput::ok("".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert!(buf.is_empty());
     }
 
     #[test]
     fn write_output_appends_newline_when_missing() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "hello").unwrap();
+        let output = CommandOutput::ok("hello".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert_eq!(&buf, b"hello\n");
     }
 
     #[test]
     fn write_output_preserves_existing_newline() {
         let mut buf = Vec::new();
-        write_output(&mut buf, "hello\n").unwrap();
+        let output = CommandOutput::ok("hello\n".into(), serde_json::Value::Null);
+        assert_eq!(emit_success(output, false, &mut buf), ExitCode::SUCCESS);
         assert_eq!(&buf, b"hello\n");
     }
 
     #[test]
     fn emit_success_preserves_write_failure_exit_codes() {
-        struct FailingWriter(io::ErrorKind);
+        struct FailingWriter {
+            remaining: usize,
+            kind: io::ErrorKind,
+        }
         impl Write for FailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                Err(io::Error::from(self.0))
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(io::Error::from(self.kind));
+                }
+                let count = self.remaining.min(buf.len());
+                self.remaining -= count;
+                Ok(count)
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
         for json_mode in [false, true] {
-            for (kind, expected) in [
-                (io::ErrorKind::BrokenPipe, ExitCode::SUCCESS),
-                (io::ErrorKind::StorageFull, ExitCode::from(74)),
-            ] {
-                let output = CommandOutput::ok(
-                    String::from("hello"),
-                    serde_json::json!({"markdown": "hello"}),
-                );
-                assert_eq!(
-                    emit_success(output, json_mode, &mut FailingWriter(kind)),
-                    expected,
-                    "incorrect exit code for {kind:?} with json_mode={json_mode}"
-                );
+            let output =
+                CommandOutput::ok("hello".into(), serde_json::json!({"markdown": "hello"}));
+            let body_len = output.clone().render(json_mode).len();
+            for remaining in [0, 2, body_len] {
+                for (kind, expected) in [
+                    (io::ErrorKind::BrokenPipe, ExitCode::SUCCESS),
+                    (io::ErrorKind::StorageFull, ExitCode::from(74)),
+                ] {
+                    let mut writer = FailingWriter { remaining, kind };
+                    assert_eq!(
+                        emit_success(output.clone(), json_mode, &mut writer),
+                        expected,
+                        "failure after {remaining} bytes, {kind:?}, json_mode={json_mode}"
+                    );
+                }
             }
         }
     }

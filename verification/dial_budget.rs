@@ -10,10 +10,7 @@ fn dial_attempt_stays_within_remaining_time() {
     let index: usize = kani::any();
     kani::assume(index < count);
 
-    let secs: u64 = kani::any();
-    let nanos: u32 = kani::any();
-    kani::assume(nanos < 1_000_000_000);
-    let remaining = Duration::new(secs, nanos);
+    let remaining: Duration = kani::any();
     kani::assume(remaining <= budget::UPSTREAM_DIAL_TIMEOUT);
     let attempt = budget::dial_budget(count, index, remaining);
     assert!(attempt <= remaining);

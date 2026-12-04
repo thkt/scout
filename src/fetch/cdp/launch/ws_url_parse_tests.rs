@@ -33,3 +33,32 @@ async fn eof_without_a_browser_url_and_a_failed_stderr_read_are_distinct_errors(
         assert!(error.to_string().contains(message), "{error}");
     }
 }
+
+#[tokio::test]
+async fn rightmost_announcement_and_first_terminal_line_determine_the_result() {
+    let candidate = "ws://local/devtools/browser/x";
+    let accepted = format!("noise listening on bad listening on {candidate}  \r\n");
+    let rejected = format!("listening on {candidate} listening on bad\n");
+    let leading_space = format!("listening on  {candidate}\n");
+    let final_line = format!("listening on {candidate}");
+    for (stderr, expected) in [
+        ([accepted.as_bytes(), b"\xff"].concat(), Some(candidate)),
+        (
+            [rejected.as_bytes(), final_line.as_bytes()].concat(),
+            Some(candidate),
+        ),
+        (rejected.into_bytes(), None),
+        (leading_space.into_bytes(), None),
+    ] {
+        let result = parse_ws_url_from_lines(stderr.as_slice()).await;
+        match expected {
+            Some(url) => assert_eq!(result.unwrap(), url),
+            None => assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("exited before announcing")
+            ),
+        }
+    }
+}

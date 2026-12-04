@@ -8,6 +8,18 @@ use crate::test_support::{
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
+#[derive(Debug, PartialEq)]
+enum BodyError {
+    TooLarge,
+    Network,
+}
+
+impl From<reqwest::Error> for BodyError {
+    fn from(_: reqwest::Error) -> Self {
+        Self::Network
+    }
+}
+
 #[tokio::test]
 async fn declared_and_streamed_sizes_enforce_the_same_cap() {
     const CAP: usize = 16;
@@ -19,11 +31,11 @@ async fn declared_and_streamed_sizes_enforce_the_same_cap() {
         let Some((url, handle)) = server else { return };
         let response = test_client().get(url).send().await.unwrap();
         assert_eq!(response.content_length(), declared);
-        let result = read_body_capped(response, CAP, || "too_large", |_| "network").await;
+        let result = read_body_capped(response, CAP, || BodyError::TooLarge).await;
         join_server_thread(handle);
         assert_eq!(
             result,
-            Err("too_large"),
+            Err(BodyError::TooLarge),
             "{declared:?}: the declared-length server sends no body, so reading it would fail as network"
         );
     }
@@ -42,8 +54,8 @@ async fn body_of_exactly_cap_bytes_returns_in_full() {
 
     let resp = test_client().get(server.uri()).send().await.expect("send");
 
-    let result: Result<Vec<u8>, &str> =
-        read_body_capped(resp, CAP, || "too_large", |_e| "network").await;
+    let result: Result<Vec<u8>, BodyError> =
+        read_body_capped(resp, CAP, || BodyError::TooLarge).await;
 
     assert_eq!(
         result,
@@ -112,11 +124,11 @@ async fn bytes_already_read_count_toward_the_download_limit() {
             b"head".to_vec(),
             Ok([b"head".as_slice(), &[b'x'; CAP - 4]].concat()),
         ),
-        (b"head!".to_vec(), Err("too_large")),
+        (b"head!".to_vec(), Err(BodyError::TooLarge)),
     ] {
         let resp = test_client().get(server.uri()).send().await.expect("send");
-        let result: Result<Vec<u8>, &str> =
-            read_rest_capped(resp, head, None, CAP, || "too_large", |_e| "network").await;
+        let result: Result<Vec<u8>, BodyError> =
+            read_rest_capped(resp, head, None, CAP, || BodyError::TooLarge).await;
         assert_eq!(result, expected);
     }
 }
@@ -129,16 +141,30 @@ async fn bytes_already_read_over_the_limit_are_rejected_without_reading_more() {
     };
     let resp = test_client().get(&url).send().await.expect("send");
 
-    let result: Result<Vec<u8>, &str> = read_rest_capped(
-        resp,
-        vec![b'x'; CAP + 1],
-        None,
-        CAP,
-        || "too_large",
-        |_e| "network",
-    )
-    .await;
+    let result: Result<Vec<u8>, BodyError> =
+        read_rest_capped(resp, vec![b'x'; CAP + 1], None, CAP, || BodyError::TooLarge).await;
 
-    assert_eq!(result, Err("too_large"));
+    assert_eq!(result, Err(BodyError::TooLarge));
     join_server_thread(handle);
+}
+
+#[tokio::test]
+async fn diagnostic_prefix_finishes_before_a_missing_chunk_terminator() {
+    use crate::test_support::spawn_accept_loop;
+    use std::io::Write;
+
+    let Some((url, _, server)) = spawn_accept_loop("incomplete chunk", 2, |stream| {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+    }) else {
+        return;
+    };
+    let client = no_redirect_client();
+    let diagnostic = client.get(&url).send().await.unwrap();
+    assert_eq!(read_body_snippet(diagnostic, 5).await.unwrap(), b"hello");
+    let success = client.get(url).send().await.unwrap();
+    assert_eq!(
+        read_body_capped(success, 5, || BodyError::TooLarge).await,
+        Err(BodyError::Network)
+    );
+    join_server_thread(server);
 }

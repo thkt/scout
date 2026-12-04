@@ -27,10 +27,12 @@ async fn research_budget_runs_out_while_the_brave_key_lookup_hangs() {
         .with_research_timeout(BUDGET)
         .build();
     let run = scout.run(Command::Research(ResearchParams {
-        provider: Some(Provider::Brave),
-        query: Some("rust".into()),
         depth: 1,
-        lang: Lang::Auto,
+        search: SearchParams {
+            provider: Some(Provider::Brave),
+            query: Some("rust".into()),
+            lang: Lang::Auto,
+        },
     }));
     let err = timeout(HANG_GUARD, run)
         .await

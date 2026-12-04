@@ -78,6 +78,18 @@ example : (['a', 'b'] : List Char).flatMap escape =
   have zero : escape (Char.ofNat 0) = [] := by decide
   simp [List.flatMap_cons, zero]
 
+-- Neither budget follows from the other at the production ratio.
+set_option maxRecDepth 4096 in
+theorem discarded_nuls_still_use_source_budget :
+    let xs := List.replicate 451 (Char.ofNat 0)
+    field xs 450 900 = ellipsis ∧ field xs 451 900 = [] := by decide
+
+set_option maxRecDepth 4096 in
+theorem controls_can_exceed_encoded_budget :
+    let xs := List.replicate 226 (Char.ofNat 1)
+    (sourcePrefix xs 450 900).length = 225 ∧
+    (sourcePrefix xs 450 904).length = 226 := by decide
+
 end Scout.YamlScalar
 
 namespace Scout.YamlMarkers
@@ -96,5 +108,56 @@ theorem crlf_empty_chunk_preserves (state : Option Nat)
   cases state with
   | none => rfl
   | some w => simpa [emptyChunk] using (show ¬ w ≤ 0 from by have := opened w rfl; omega)
+
+-- The lexer supplies the line's byte offset, its candidate opening marker
+-- and whether it closes the currently open marker. A Nat stands for a
+-- marker together with its width. When inside a fence, an opener is ignored.
+structure Line where
+  offset : Nat
+  opener : Option Nat
+  closes : Bool
+
+def separate (state : Option Nat × Nat) (line : Line) : Option Nat × Nat :=
+  match state.1 with
+  | none => (line.opener, line.offset)
+  | some marker => (if line.closes then none else some marker, state.2)
+
+def located (state : Option (Nat × Nat)) (line : Line) : Option (Nat × Nat) :=
+  match state with
+  | none => line.opener.map (line.offset, ·)
+  | some openFence => if line.closes then none else some openFence
+
+def pack (state : Option Nat × Nat) := state.1.map (state.2, ·)
+
+theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
+    pack (lines.foldl separate state) = lines.foldl located (pack state) := by
+  induction lines generalizing state with
+  | nil => rfl
+  | cons line rest ih =>
+    simp only [List.foldl_cons, ih]
+    obtain ⟨marker, start⟩ := state
+    cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
+
+-- A selected marker consumes its classified span. All other bytes, including
+-- retained suffixes and line endings, form runs of verbatim input.
+inductive Fragment where
+  | copy (bytes : List UInt8)
+  | marker
+
+def perFragment : Fragment → List UInt8
+  | .copy bytes => bytes
+  | .marker => [42, 42, 42]
+
+def flushGaps (pending : List UInt8) : List Fragment → List UInt8
+  | [] => pending
+  | .copy bytes :: rest => flushGaps (pending ++ bytes) rest
+  | .marker :: rest => pending ++ [42, 42, 42] ++ flushGaps [] rest
+
+theorem flush_gaps_agrees (fragments : List Fragment) (pending : List UInt8) :
+    flushGaps pending fragments = pending ++ fragments.flatMap perFragment := by
+  induction fragments generalizing pending with
+  | nil => simp [flushGaps]
+  | cons f rest ih =>
+    cases f <;> simp [flushGaps, perFragment, ih, List.append_assoc]
 
 end Scout.YamlMarkers

@@ -80,6 +80,21 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_uses_the_first_element_even_when_content_is_missing() {
+        let valid = meta(TEMPLATE, "GET");
+        for name in ["AgEnT:MeThOd", "agent&#58;endpoint"] {
+            for (wrapper, expected) in [
+                ("<meta name='NAME'>", None),
+                ("<template><meta name='NAME'></template>", Some(TEMPLATE)),
+                ("<svg><meta name='NAME'></meta></svg>", None),
+            ] {
+                let head = format!("{}{valid}", wrapper.replace("NAME", name));
+                assert_eq!(announced(&head).as_deref(), expected, "{head}");
+            }
+        }
+    }
+
+    #[test]
     fn endpoint_prefilter_covers_the_html_tokenizers_character_references() {
         assert!(!may_contain_endpoint_name(
             "<meta charset=utf-8><p>Tom &amp; Jerry</p>"

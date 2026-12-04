@@ -1,25 +1,30 @@
-use crate::parallel::ParallelError;
-
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use serde::Serialize;
 use tracing::warn;
 
+#[cfg(test)]
 use crate::brave::client::BraveError;
-use crate::classify::Classification;
-use crate::envelope::{Degradation, DegradedReason, ErrorCode};
+use crate::classify::{Classification, Classify};
+use crate::envelope::{Degradation, ErrorCode, to_json_line};
+#[cfg(test)]
 use crate::fetch::FetchError;
 use crate::github;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
+#[cfg(test)]
 use crate::slack::SlackError;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(crate) struct ScoutError {
+    code: ErrorCode,
     message: String,
-    kind: ErrorCode,
-    next_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_step: Option<Cow<'static, str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<String>,
 }
 
@@ -39,11 +44,12 @@ impl fmt::Display for ScoutError {
 impl Error for ScoutError {}
 
 impl ScoutError {
-    fn new(kind: ErrorCode, msg: impl Into<String>) -> Self {
+    fn new(class: impl Into<Classification>, msg: impl Into<String>) -> Self {
+        let class = class.into();
         Self {
             message: msg.into(),
-            kind,
-            next_step: None,
+            code: class.kind,
+            next_step: class.next_step,
             candidates: Vec::new(),
         }
     }
@@ -53,8 +59,8 @@ impl ScoutError {
     }
 
     pub(super) fn missing_search_keys() -> Self {
-        Self::from_classification(
-            Classification::new(ErrorCode::UsageError).with_hint(
+        Self::new(
+            Classification::from(ErrorCode::UsageError).with_hint(
                 "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
             ),
             "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
@@ -69,28 +75,14 @@ impl ScoutError {
         Self::new(ErrorCode::Internal, msg)
     }
 
-    pub(super) fn timeout(label: &str, budget: Duration) -> Self {
-        Self::new(
-            ErrorCode::Timeout,
-            format!("{label} timed out after {}s", budget.as_secs()),
-        )
-    }
-
-    pub(super) fn search_timeout(
-        label: &str,
-        budget: Duration,
-        selected: Option<Provider>,
-    ) -> Self {
-        match selected {
-            Some(provider) => Self::timeout(&format!("{provider} {label}"), budget),
-            None => Self::timeout(label, budget),
-        }
-    }
-
-    fn from_classification(c: Classification, msg: impl Into<String>) -> Self {
-        let mut err = Self::new(c.kind, msg);
-        err.next_step = c.next_step;
-        err
+    pub(super) fn timeout(label: &str, budget: Duration, selected: Option<Provider>) -> Self {
+        let seconds = budget.as_secs();
+        let timeout = format_args!("{label} timed out after {seconds}s");
+        let message = match selected {
+            Some(provider) => format!("{provider} {timeout}"),
+            None => timeout.to_string(),
+        };
+        Self::new(ErrorCode::Timeout, message)
     }
 
     pub(super) fn with_candidates(mut self, candidates: Vec<String>) -> Self {
@@ -99,25 +91,44 @@ impl ScoutError {
     }
 
     pub(crate) fn exit_code(&self) -> u8 {
-        self.kind.exit_code()
+        self.code.exit_code()
     }
 
     pub(crate) fn retryable(&self) -> bool {
-        self.kind.is_retryable()
+        self.code.is_retryable()
     }
 
+    pub(crate) fn json_line(&self) -> String {
+        #[derive(Serialize)]
+        enum Envelope<'a> {
+            #[serde(rename = "error")]
+            Error {
+                #[serde(flatten)]
+                details: &'a ScoutError,
+                retryable: bool,
+            },
+        }
+        to_json_line(&Envelope::Error {
+            details: self,
+            retryable: self.retryable(),
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn error_kind(&self) -> ErrorCode {
-        self.kind
+        self.code
     }
 
     pub(crate) fn message(&self) -> &str {
         &self.message
     }
 
+    #[cfg(test)]
     pub(crate) fn next_step(&self) -> Option<&str> {
         self.next_step.as_deref()
     }
 
+    #[cfg(test)]
     pub(crate) fn candidates(&self) -> &[String] {
         &self.candidates
     }
@@ -125,68 +136,26 @@ impl ScoutError {
 
 impl From<InterruptSignal> for ScoutError {
     fn from(signal: InterruptSignal) -> Self {
-        let code = match signal {
-            InterruptSignal::Sigint => ErrorCode::InterruptedSigint,
-            #[cfg(unix)]
-            InterruptSignal::Sigterm => ErrorCode::InterruptedSigterm,
-        };
-        Self::new(code, format!("interrupted ({signal})"))
+        let (name, code) = signal.diagnostic();
+        Self::new(code, format!("interrupted ({name})"))
     }
 }
 
-impl From<github::GitHubError> for ScoutError {
-    fn from(e: github::GitHubError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
+impl<E: Classify> From<E> for ScoutError {
+    fn from(error: E) -> Self {
+        Self::new(error.classify(), error.to_string())
     }
 }
 
-impl From<FetchError> for ScoutError {
-    fn from(e: FetchError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<SlackError> for ScoutError {
-    fn from(e: SlackError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<ParallelError> for ScoutError {
-    fn from(e: ParallelError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-impl From<BraveError> for ScoutError {
-    fn from(e: BraveError) -> Self {
-        Self::from_classification(e.classify(), e.to_string())
-    }
-}
-
-pub(super) enum OverviewList {
-    Issues,
-    Pulls,
-    Releases,
-}
-
-impl OverviewList {
-    pub(super) fn items<T>(
-        self,
-        result: Result<Vec<T>, github::GitHubError>,
-        degradation: &mut Degradation,
-    ) -> Vec<T> {
-        result.unwrap_or_else(|e| {
-            let (label, reason) = match self {
-                Self::Issues => ("issues", DegradedReason::IssuesFetchFailed),
-                Self::Pulls => ("pull requests", DegradedReason::PullsFetchFailed),
-                Self::Releases => ("releases", DegradedReason::ReleasesFetchFailed),
-            };
-            warn!(%e, "failed to fetch {}", label);
-            degradation.push(format!("Could not fetch {label}"), reason);
-            Vec::new()
-        })
-    }
+pub(super) fn overview_items<T: github::OverviewItem>(
+    result: Result<Vec<T>, github::GitHubError>,
+    degradation: &mut Degradation,
+) -> Vec<T> {
+    result.unwrap_or_else(|e| {
+        warn!(%e, "failed to fetch {}", T::LABEL);
+        degradation.push(format!("Could not fetch {}", T::LABEL), T::FAILURE);
+        Vec::new()
+    })
 }
 
 #[cfg(test)]

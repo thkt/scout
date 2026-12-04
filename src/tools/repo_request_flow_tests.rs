@@ -50,6 +50,7 @@ async fn repo_read_exits_124_when_github_answers_after_the_timeout() {
 }
 
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
     let Some(server) = try_spawn_mock_server("repo_read_hint_deadline").await else {
         return;
@@ -91,6 +92,8 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     assert_eq!(err.exit_code(), 66);
     assert_eq!(err.message(), "Not found: REDME.md");
     assert!(err.candidates().is_empty());
+    assert!(logs_contain("command timed out"));
+    assert!(logs_contain("repo-read"));
     server.verify().await;
 }
 
@@ -183,7 +186,7 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         .expect("independent requests must progress together")
         .unwrap();
         assert!(result.markdown().contains("README body"));
-        let wire = serde_json::to_value(result.into_envelope()).unwrap();
+        let wire = serde_json::to_value(result).unwrap();
         assert_eq!(wire["degraded"], false);
         assert_eq!(wire["data"]["readme"], "README body");
         for field in ["issues", "pulls", "releases"] {

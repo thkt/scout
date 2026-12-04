@@ -13,9 +13,7 @@ pub(crate) struct FetchResult {
     url: String,
     markdown: String,
     #[serde(skip_serializing)]
-    is_plain_text: bool,
-    #[serde(skip_serializing)]
-    used_raw_fallback: bool,
+    html_extraction: Option<Extraction>,
     #[serde(skip_serializing)]
     decode_uncertain: bool,
 }
@@ -30,16 +28,14 @@ impl FetchResult {
     }
 
     pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
-        if self.is_plain_text {
-            Cow::Borrowed(self.markdown())
-        } else {
-            Cow::Owned(shift_headings(self.markdown(), offset))
-        }
+        let levels = self.html_extraction.map_or(0, |_| offset);
+        shift_headings(self.markdown(), levels)
     }
 
     #[cfg(test)]
     pub(crate) fn used_raw_fallback(&self) -> bool {
-        self.used_raw_fallback
+        self.degradations()
+            .any(|record| record.reason == DegradedReason::ReadabilityFallback)
     }
 
     #[cfg(test)]
@@ -47,21 +43,13 @@ impl FetchResult {
         self.decode_uncertain
     }
 
-    pub(crate) fn degradations(&self) -> impl Iterator<Item = PageDegradation> + '_ {
-        PageDegradation::ORDER
-            .into_iter()
-            .filter(|degradation| match degradation {
-                PageDegradation::RawFallback => self.used_raw_fallback,
-                PageDegradation::DecodeUncertain => self.decode_uncertain,
-            })
+    pub(crate) fn degradations(&self) -> impl Iterator<Item = &'static PageDegradation> {
+        PAGE_DEGRADATIONS.iter().filter(|d| (d.applies_to)(self))
     }
 
     pub(crate) fn push_markdown_notes(&self, out: &mut String) {
         for degradation in self.degradations() {
-            out.push_str(match degradation {
-                PageDegradation::RawFallback => RAW_FALLBACK_NOTE,
-                PageDegradation::DecodeUncertain => DECODE_UNCERTAIN_NOTE,
-            });
+            out.push_str(degradation.markdown);
         }
     }
 
@@ -70,8 +58,11 @@ impl FetchResult {
         Self {
             url,
             markdown,
-            is_plain_text: false,
-            used_raw_fallback,
+            html_extraction: Some(if used_raw_fallback {
+                Extraction::RawFallback
+            } else {
+                Extraction::Readability
+            }),
             decode_uncertain: false,
         }
     }
@@ -83,27 +74,33 @@ impl FetchResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PageDegradation {
-    RawFallback,
-    DecodeUncertain,
+pub(crate) struct PageDegradation {
+    pub(crate) reason: DegradedReason,
+    pub(crate) applies_to: fn(&FetchResult) -> bool,
+    markdown: &'static str,
+    pub(crate) fetch_note: &'static str,
+    pub(crate) research_url_prefix: &'static str,
+    pub(crate) research_url_suffix: &'static str,
 }
 
-impl PageDegradation {
-    pub(crate) const ORDER: [Self; 2] = [Self::RawFallback, Self::DecodeUncertain];
-
-    pub(crate) fn reason(self) -> DegradedReason {
-        match self {
-            Self::RawFallback => DegradedReason::ReadabilityFallback,
-            Self::DecodeUncertain => DegradedReason::DecodeUncertain,
-        }
-    }
-}
-
-const RAW_FALLBACK_NOTE: &str =
-    "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
-
-const DECODE_UNCERTAIN_NOTE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 2] = [
+    PageDegradation {
+        reason: DegradedReason::ReadabilityFallback,
+        applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
+        markdown: "> Note: Readability extraction failed. Showing raw page conversion.\n\n",
+        fetch_note: "Readability extraction failed; raw page conversion was used instead.",
+        research_url_prefix: "Readability extraction failed for: ",
+        research_url_suffix: "",
+    },
+    PageDegradation {
+        reason: DegradedReason::DecodeUncertain,
+        applies_to: |page| page.decode_uncertain,
+        markdown: "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n",
+        fetch_note: "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source.",
+        research_url_prefix: "Character encoding could not be determined for: ",
+        research_url_suffix: ". The body is a best-effort decode and may be garbled.",
+    },
+];
 
 pub(super) fn to_fetch_result(
     article: &ExtractedArticle,
@@ -136,8 +133,7 @@ pub(super) fn to_fetch_result(
     FetchResult {
         url,
         markdown: format_body(&fields, &html::markdown(&document)),
-        is_plain_text: false,
-        used_raw_fallback: article.extraction == Extraction::RawFallback,
+        html_extraction: Some(article.extraction),
         decode_uncertain,
     }
 }
@@ -146,8 +142,7 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
     FetchResult {
         url,
         markdown: format_body("", text),
-        is_plain_text: true,
-        used_raw_fallback: false,
+        html_extraction: None,
         decode_uncertain,
     }
 }

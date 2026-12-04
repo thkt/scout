@@ -18,35 +18,31 @@ pub(super) enum Extraction {
     RawFallback,
 }
 
-pub(super) fn extract_article(html: &str, url: &str) -> ExtractedArticle {
-    let config = Config {
-        keep_classes: true,
-        ..Config::default()
-    };
-    match Readability::new(html, Some(url), Some(config)).and_then(|mut reader| reader.parse()) {
-        Ok(article) => {
-            let title = (!article.title.is_empty()).then(|| article.title.to_string());
-
-            ExtractedArticle {
-                title,
-                byline: article.byline.map(|b| b.to_string()),
-                published_time: article.published_time.map(|t| t.to_string()),
-                content_html: article.content.to_string(),
-                extraction: Extraction::Readability,
+pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArticle {
+    let extraction = if raw {
+        Extraction::RawRequested
+    } else {
+        let config = Config {
+            keep_classes: true,
+            ..Config::default()
+        };
+        match Readability::new(html, Some(url), Some(config)).and_then(|mut reader| reader.parse())
+        {
+            Ok(article) => {
+                return ExtractedArticle {
+                    title: (!article.title.is_empty()).then_some(article.title),
+                    byline: article.byline,
+                    published_time: article.published_time,
+                    content_html: article.content.to_string(),
+                    extraction: Extraction::Readability,
+                };
+            }
+            Err(e) => {
+                warn!(url = %RedactedLogUrl(url), error = %e, "readability failed, using raw fallback")
             }
         }
-        Err(e) => {
-            warn!(url = %RedactedLogUrl(url), error = %e, "readability failed, using raw fallback");
-            make_raw(html, Extraction::RawFallback)
-        }
-    }
-}
-
-pub(super) fn extract_raw(html: &str) -> ExtractedArticle {
-    make_raw(html, Extraction::RawRequested)
-}
-
-fn make_raw(html: &str, extraction: Extraction) -> ExtractedArticle {
+        Extraction::RawFallback
+    };
     ExtractedArticle {
         title: None,
         byline: None,
@@ -88,7 +84,7 @@ mod tests {
 
     #[test]
     fn extracts_article_content() {
-        let result = extract_article(BLOG_HTML, "https://example.com");
+        let result = extract_article(BLOG_HTML, "https://example.com", false);
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
@@ -109,7 +105,7 @@ mod tests {
 
     #[test]
     fn raw_mode_returns_full_html() {
-        let result = extract_raw(BLOG_HTML);
+        let result = extract_article(BLOG_HTML, "https://example.com", true);
 
         assert_eq!(result.extraction, Extraction::RawRequested);
         assert_eq!(result.content_html, BLOG_HTML);
@@ -118,7 +114,7 @@ mod tests {
     #[test]
     fn uses_parsed_result_for_minimal_html() {
         let minimal = "<html><body><p>hi</p></body></html>";
-        let result = extract_article(minimal, "https://example.com");
+        let result = extract_article(minimal, "https://example.com", false);
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert!(result.content_html.contains("hi"));
@@ -127,7 +123,7 @@ mod tests {
     #[test]
     fn extracts_title_from_minimal_html() {
         let html = "<html><head><title>Minimal Page</title></head><body><p>hi</p></body></html>";
-        let result = extract_article(html, "https://example.com");
+        let result = extract_article(html, "https://example.com", false);
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title, Some("Minimal Page".to_owned()));
@@ -140,6 +136,7 @@ mod tests {
         let result = extract_article(
             html_readability_cannot_parse,
             "https://user:s3cret@example.com/page",
+            false,
         );
 
         assert_eq!(result.extraction, Extraction::RawFallback);
@@ -162,7 +159,7 @@ mod tests {
     fn parse_failure_on_non_empty_html_falls_back_with_the_content_intact() {
         let html = "<script>SCRIPTMARKER</script>";
 
-        let result = extract_article(html, "https://example.com");
+        let result = extract_article(html, "https://example.com", false);
 
         assert_eq!(
             result.extraction,
@@ -179,7 +176,7 @@ mod tests {
     fn relative_document_url_falls_back_at_init() {
         let html = "<article><p>body</p></article>";
 
-        let result = extract_article(html, "/relative");
+        let result = extract_article(html, "/relative", false);
 
         assert_eq!(
             result.extraction,

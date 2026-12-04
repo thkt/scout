@@ -60,3 +60,20 @@ fn pre_download_check_rejects_paths_that_cannot_be_created() {
     ensure_new_file_can_be_created(&dir.path().join("new.png")).unwrap();
     ensure_new_file_can_be_created(Path::new("bare-name.png")).unwrap();
 }
+
+#[test]
+fn output_file_is_opened_for_writing_only() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    save_new_file_with(&path, |file| {
+        assert!(file.read(&mut [0]).is_err());
+        io::Write::write_all(file, b"image")
+    })
+    .unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"image");
+
+    let mut read_write = fs::File::create_new(dir.path().join("read-write")).unwrap();
+    assert_eq!(read_write.read(&mut [0]).unwrap(), 0);
+}

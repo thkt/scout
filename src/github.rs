@@ -4,23 +4,26 @@ pub(crate) mod format;
 mod helpers;
 pub(crate) mod types;
 
+use std::fmt::Write;
+
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
 use crate::body_limit::{read_body_capped, read_error_text};
+#[cfg(test)]
 use crate::clock::Clock;
+use crate::envelope::DegradedReason;
 use crate::redacted::Redacted;
 #[cfg(test)]
 use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{parse_retry_after, retry_with_rate_limit};
+use crate::retry::{RetryPolicy, parse_retry_after};
 
 pub(crate) use encoding::{EncodingHint, decode_content};
 use helpers::encode_path;
 pub(crate) use helpers::{
-    GitRef, RepoPath, RepoRef, apply_line_range, filter_tree_entries, parse_line_range,
-    parse_pattern, parse_repo,
+    GitRef, RepoPath, RepoRef, apply_line_range, parse_line_range, parse_pattern, parse_repo,
 };
 use types::{
     BlobResponse, ContentsPayload, ContentsResponse, IssueInfo, PullInfo, ReleaseInfo, RepoInfo,
@@ -38,17 +41,11 @@ pub(crate) struct GitHubClient {
     http: Client,
     token: Option<Redacted>,
     base_url: Url,
-    max_retries: u32,
-    clock: Clock,
+    retry: RetryPolicy,
 }
 
 impl GitHubClient {
-    pub(crate) fn from_secret(
-        http: Client,
-        max_retries: u32,
-        token: Option<Redacted>,
-        clock: Clock,
-    ) -> Self {
+    pub(crate) fn from_secret(http: Client, token: Option<Redacted>, retry: RetryPolicy) -> Self {
         if token.is_some() {
             debug!("GitHub token configured");
         } else {
@@ -59,15 +56,15 @@ impl GitHubClient {
         Self {
             http,
             token,
-            base_url: api_base(),
-            max_retries,
-            clock,
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
+            retry,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
-        Self::from_secret(http, DEFAULT_MAX_RETRIES, None, clock).at_base_url(base_url)
+        Self::from_secret(http, None, RetryPolicy::new(DEFAULT_MAX_RETRIES, clock))
+            .at_base_url(base_url)
     }
 
     #[cfg(test)]
@@ -89,12 +86,7 @@ impl GitHubClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
-        retry_with_rate_limit(
-            || self.get_json_once(path),
-            self.max_retries,
-            GitHubError::classify,
-        )
-        .await
+        self.retry.run(|| self.get_json_once(path)).await
     }
 
     async fn get_json_once<T: DeserializeOwned>(&self, path: &str) -> Result<T, GitHubError> {
@@ -104,12 +96,9 @@ impl GitHubClient {
         debug!(path, status = %status, "github API response");
 
         if status.is_success() {
-            let bytes = read_body_capped(
-                response,
-                MAX_GITHUB_RESPONSE_BYTES,
-                || GitHubError::ResponseTooLarge,
-                GitHubError::from,
-            )
+            let bytes = read_body_capped(response, MAX_GITHUB_RESPONSE_BYTES, || {
+                GitHubError::ResponseTooLarge
+            })
             .await?;
             return serde_json::from_slice(&bytes).map_err(|e| GitHubError::Decode(e.to_string()));
         }
@@ -118,11 +107,13 @@ impl GitHubClient {
         }
         if status == 403 || status == 429 {
             let headers = response.headers();
-            let retry_after = parse_retry_after(headers, self.clock);
+            let retry_after = parse_retry_after(headers, self.retry.clock);
             let quota_exhausted = header_number(headers, "x-ratelimit-remaining").unwrap_or(0) == 0;
             if status == 429 || retry_after.is_some() || quota_exhausted {
-                let retry_after =
-                    retry_after.or_else(|| secs_until_ratelimit_reset(headers, self.clock));
+                let retry_after = retry_after.or_else(|| {
+                    header_number(headers, "x-ratelimit-reset")
+                        .map(|reset| self.retry.clock.seconds_until(reset))
+                });
                 if status == 429 {
                     warn!(retry_after_secs = retry_after, "GitHub API rate limited");
                 } else {
@@ -157,39 +148,38 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}")).await
     }
 
-    pub(crate) async fn resolve_ref(
-        &self,
-        repo: RepoRef<'_>,
-        ref_: Option<&GitRef>,
-    ) -> Result<GitRef, GitHubError> {
-        match ref_ {
-            Some(r) => Ok(r.clone()),
-            None => Ok(GitRef::from_api(self.get_repo(repo).await?.default_branch)),
-        }
-    }
-
     pub(crate) async fn get_tree(
         &self,
         repo: RepoRef<'_>,
-        ref_: &GitRef,
-    ) -> Result<TreeResponse, GitHubError> {
-        let ref_ = encode_path(ref_.as_str());
-        self.get_json(&format!("/repos/{repo}/git/trees/{ref_}?recursive=1"))
+        ref_: Option<GitRef>,
+    ) -> Result<(GitRef, TreeResponse), (&'static str, GitHubError)> {
+        let resolved = match ref_ {
+            Some(r) => r,
+            None => {
+                let info = self.get_repo(repo).await.map_err(|e| ("get_repo", e))?;
+                GitRef::from_api(info.default_branch)
+            }
+        };
+        let encoded = encode_path(resolved.as_str());
+        let tree = self
+            .get_json(&format!("/repos/{repo}/git/trees/{encoded}?recursive=1"))
             .await
+            .map_err(|e| ("get_tree", e))?;
+        Ok((resolved, tree))
     }
 
     pub(crate) async fn get_contents(
         &self,
         repo: RepoRef<'_>,
-        path: &RepoPath,
+        path: RepoPath<'_>,
         ref_: Option<&GitRef>,
     ) -> Result<ContentsResponse, GitHubError> {
         let encoded = encode_path(path.as_str());
-        let query = ref_.map_or_default(|r| format!("?ref={}", encode_path(r.as_str())));
-        match self
-            .get_json(&format!("/repos/{repo}/contents/{encoded}{query}"))
-            .await?
-        {
+        let mut endpoint = format!("/repos/{repo}/contents/{encoded}");
+        if let Some(r) = ref_ {
+            let _ = write!(endpoint, "?ref={}", encode_path(r.as_str()));
+        }
+        match self.get_json(&endpoint).await? {
             ContentsPayload::File(contents) => Ok(contents),
             ContentsPayload::Directory(_) => {
                 Err(GitHubError::PathIsDirectory(path.as_str().to_owned()))
@@ -203,15 +193,11 @@ impl GitHubClient {
         contents: ContentsResponse,
     ) -> Result<String, GitHubError> {
         // source: https://docs.github.com/en/rest/repos/contents#get-repository-content
-        match contents.content.filter(|c| !c.is_empty()) {
-            Some(encoded) => Ok(encoded),
-            None => Ok(self.get_blob(repo, &contents.sha).await?.content),
+        if let Some(encoded) = contents.content.filter(|c| !c.is_empty()) {
+            return Ok(encoded);
         }
-    }
-
-    async fn get_blob(&self, repo: RepoRef<'_>, sha: &str) -> Result<BlobResponse, GitHubError> {
-        self.get_json(&format!("/repos/{repo}/git/blobs/{sha}"))
-            .await
+        let path = format!("/repos/{repo}/git/blobs/{}", contents.sha);
+        Ok(self.get_json::<BlobResponse>(&path).await?.content)
     }
 
     pub(crate) async fn get_readme(
@@ -221,39 +207,42 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}/readme")).await
     }
 
-    pub(crate) async fn get_issues(
+    pub(crate) async fn overview_list<T: OverviewItem>(
         &self,
         repo: RepoRef<'_>,
-    ) -> Result<Vec<IssueInfo>, GitHubError> {
-        let issues: Vec<IssueInfo> = self
-            .get_json(&format!(
-                "/repos/{repo}/issues?state=open&sort=updated&direction=desc&per_page=5"
-            ))
-            .await?;
-        Ok(issues
-            .into_iter()
-            .filter(|issue| issue.pull_request.is_none())
-            .collect())
-    }
-
-    pub(crate) async fn get_pulls(&self, repo: RepoRef<'_>) -> Result<Vec<PullInfo>, GitHubError> {
-        self.get_json(&format!(
-            "/repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=5"
-        ))
-        .await
-    }
-
-    pub(crate) async fn get_releases(
-        &self,
-        repo: RepoRef<'_>,
-    ) -> Result<Vec<ReleaseInfo>, GitHubError> {
-        self.get_json(&format!("/repos/{repo}/releases?per_page=3"))
-            .await
+    ) -> Result<Vec<T>, GitHubError> {
+        let mut items: Vec<T> = self.get_json(&format!("/repos/{repo}/{}", T::PATH)).await?;
+        T::filter(&mut items);
+        Ok(items)
     }
 }
 
-fn api_base() -> Url {
-    Url::parse(API_BASE).expect("API_BASE is a valid URL literal")
+pub(crate) trait OverviewItem: DeserializeOwned {
+    const PATH: &'static str;
+    const LABEL: &'static str;
+    const FAILURE: DegradedReason;
+    fn filter(_items: &mut Vec<Self>) {}
+}
+
+impl OverviewItem for IssueInfo {
+    const PATH: &'static str = "issues?state=open&sort=updated&direction=desc&per_page=5";
+    const LABEL: &'static str = "issues";
+    const FAILURE: DegradedReason = DegradedReason::IssuesFetchFailed;
+    fn filter(items: &mut Vec<Self>) {
+        items.retain(|issue| issue.pull_request.is_none());
+    }
+}
+
+impl OverviewItem for PullInfo {
+    const PATH: &'static str = "pulls?state=open&sort=updated&direction=desc&per_page=5";
+    const LABEL: &'static str = "pull requests";
+    const FAILURE: DegradedReason = DegradedReason::PullsFetchFailed;
+}
+
+impl OverviewItem for ReleaseInfo {
+    const PATH: &'static str = "releases?per_page=3";
+    const LABEL: &'static str = "releases";
+    const FAILURE: DegradedReason = DegradedReason::ReleasesFetchFailed;
 }
 
 fn request_url(base_url: &Url, path_and_query: &str) -> Url {
@@ -267,22 +256,20 @@ fn request_url(base_url: &Url, path_and_query: &str) -> Url {
 }
 
 fn extract_error_message(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .inspect_err(
-            |e| debug!(error = %e, "GitHub error body is not JSON, falling back to truncated text"),
-        )
-        .ok()
-        .and_then(|v| v["message"].as_str().map(String::from))
-        .unwrap_or_else(|| body.chars().take(ERROR_BODY_PREVIEW_CHARS).collect())
+    use serde_json::Value;
+    let parsed = serde_json::from_str::<Value>(body).inspect_err(
+        |e| debug!(error = %e, "GitHub error body is not JSON, falling back to truncated text"),
+    );
+    if let Ok(Value::Object(mut fields)) = parsed
+        && let Some(Value::String(message)) = fields.remove("message")
+    {
+        return message;
+    }
+    body.chars().take(ERROR_BODY_PREVIEW_CHARS).collect()
 }
 
 fn header_number(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.parse().ok()
-}
-
-fn secs_until_ratelimit_reset(headers: &HeaderMap, clock: Clock) -> Option<u64> {
-    let reset_ts = header_number(headers, "x-ratelimit-reset")?;
-    Some(reset_ts.saturating_sub(clock.now_secs()))
 }
 
 #[cfg(test)]

@@ -3,28 +3,17 @@ mod table;
 mod tests;
 pub(super) mod xhtml;
 
-use dom_query::{Document, NodeRef};
+use dom_query::{Document, NodeData, NodeRef};
 use html5ever::tendril::TendrilSink;
-use html5ever::tree_builder::TreeBuilderOpts;
-use html5ever::{ParseOpts, parse_document};
+use html5ever::{ParseOpts, QualName, parse_document};
+use std::fmt::Write;
+use std::iter::repeat_n;
 
-use crate::markdown::{
-    backtick_runs, escape_md_inline, fence_delimiter, starts_character_reference,
-};
+use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
 pub(super) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
-    parse_document(
-        Document::default(),
-        ParseOpts {
-            tree_builder: TreeBuilderOpts {
-                scripting_enabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .one(&*source)
+    parse_document(Document::default(), ParseOpts::default()).one(&*source)
 }
 
 pub(super) fn markdown(document: &Document) -> String {
@@ -48,57 +37,42 @@ pub(super) fn document_title(document: &Document) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
-fn tag(node: NodeRef<'_>) -> String {
-    node.node_name().map_or_default(|name| name.to_string())
-}
-
-fn suppressed(node: NodeRef<'_>) -> bool {
-    match tag(node).as_str() {
-        name if xhtml::RAW_TEXT_TAGS.contains(&name) => true,
-        "desc" => node
-            .qual_name_ref()
-            .is_some_and(|name| &*name.ns == "http://www.w3.org/2000/svg"),
-        _ => false,
-    }
+fn suppressed(name: &QualName) -> bool {
+    xhtml::RAW_TEXT_TAGS.contains(&name.local.as_ref())
+        || (&*name.local == "desc" && &*name.ns == "http://www.w3.org/2000/svg")
 }
 
 fn children(node: NodeRef<'_>, preformatted: bool) -> String {
     let mut out = String::new();
     for child in node.children_it(false) {
-        let addition = render(child, preformatted);
-        if preformatted && child.is_text() {
-            out.push_str(&addition);
-            continue;
-        }
-        let trailing = out.len() - out.trim_end_matches('\n').len();
-        let leading = addition.len() - addition.trim_start_matches('\n').len();
-        let excess = (trailing + leading).saturating_sub(2);
-        let from_out = excess.min(trailing);
-        out.truncate(out.len() - from_out);
-        let addition = &addition[excess - from_out..];
-        if (out.is_empty() || out.ends_with([' ', '\n'])) && addition.starts_with(' ') {
-            out.push_str(addition.trim_start_matches(' '));
+        let addition = if child.is_text() {
+            let text = child.text();
+            if preformatted {
+                out.push_str(&text);
+                continue;
+            }
+            escape_text(&text)
         } else {
-            out.push_str(addition);
+            render_element(child, preformatted)
+        };
+        let leading = addition.len() - addition.trim_start_matches('\n').len();
+        let end = out.trim_end_matches('\n').len() + 2usize.saturating_sub(leading);
+        out.truncate(end);
+        let mut addition = &addition[leading.saturating_sub(2)..];
+        if out.is_empty() || out.ends_with([' ', '\n']) {
+            addition = addition.trim_start_matches(' ');
         }
+        out.push_str(addition);
     }
     out
 }
 
-fn render(node: NodeRef<'_>, preformatted: bool) -> String {
-    if node.is_text() {
-        let text = node.text();
-        return if preformatted {
-            text.to_string()
-        } else {
-            escape_text(&collapse(&text))
-        };
-    }
-    if !node.is_element() || suppressed(node) {
+fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
+    let Some(name) = node.qual_name_ref().filter(|name| !suppressed(name)) else {
         return String::new();
-    }
-    let name = tag(node);
-    match name.as_str() {
+    };
+    let name = name.local.as_ref();
+    match name {
         "pre" => render_pre(node),
         "span" => render_span(node, preformatted),
         "table" => table::render(node),
@@ -108,20 +82,13 @@ fn render(node: NodeRef<'_>, preformatted: bool) -> String {
             let Some(src) = node.attr("src") else {
                 return String::new();
             };
-            let alt = node
-                .attr("alt")
-                .map_or_default(|alt| escape_text(&collapse(&alt)));
-            format!("![{alt}]({}{})", destination(&src), normalize_title(node))
+            let alt = node.attr("alt").map_or_default(|alt| escape_text(&alt));
+            format!("![{alt}]({})", link_target(&src, Some(node)))
         }
         "ul" | "ol" => render_list(node),
         "blockquote" => {
             let content = children(node, preformatted);
-            let lines = trim(&content)
-                .lines()
-                .map(|line| format!("> {line}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            block(&lines)
+            block_parts(trim(&content).lines().map(|line| format!("> {line}")), "\n")
         }
         "br" => "  \n".into(),
         "hr" => block("* * *"),
@@ -147,28 +114,23 @@ const MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH: [char; 6] = ['\n', '\r', '[', ']', '<
 
 fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
     if node
-        .ancestors(None)
-        .into_iter()
-        .any(|ancestor| tag(ancestor) == "pre")
+        .ancestors_it(None)
+        .any(|ancestor| ancestor.has_name("pre"))
     {
         return children(node, preformatted);
     }
-    let attrs = node.attrs();
-    let parts = node.children();
-    if attrs.len() == 1
-        && parts.len() == 1
-        && parts[0].is_text()
-        && let Some(class) = node.attr("class")
+    if let Some(element) = node.element_ref()
+        && let [class] = element.attrs.as_slice()
+        && &*class.name.local == "class"
+        && let Some((_, delimiter)) = [("math math-inline", "$"), ("math math-display", "$$")]
+            .into_iter()
+            .find(|(name, _)| *name == class.value.as_ref())
+        && let Some(child) = node.first_child()
+        && child.next_sibling().is_none()
+        && child.is_text()
     {
-        let delimiter = match class.as_ref() {
-            "math math-inline" => Some("$"),
-            "math math-display" => Some("$$"),
-            _ => None,
-        };
-        let text = parts[0].text();
-        if let Some(delimiter) = delimiter
-            && !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH)
-        {
+        let text = child.text();
+        if !text.contains(MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH) {
             return format!("{delimiter}{text}{delimiter}");
         }
     }
@@ -186,76 +148,69 @@ fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
     if inner.is_empty() {
         return content;
     }
-    let leading = content.len() - content.trim_start_matches([' ', '\n', '\t', '\r']).len();
-    let trailing = content.trim_end_matches([' ', '\n', '\t', '\r']).len();
-    format!(
-        "{}{marker}{inner}{marker}{}",
-        &content[..leading],
-        &content[trailing..]
-    )
+    let range = content
+        .substr_range(inner)
+        .expect("trim returns a subslice");
+    let mut content = content;
+    content.insert_str(range.end, marker);
+    content.insert_str(range.start, marker);
+    content
 }
 
 fn raw_text(node: NodeRef<'_>) -> String {
-    if suppressed(node) {
-        return String::new();
+    fn write(node: NodeRef<'_>, out: &mut String) {
+        node.query(|tree_node| match &tree_node.data {
+            NodeData::Text { contents } => out.push_str(contents),
+            NodeData::Element(e) if suppressed(&e.name) => {}
+            NodeData::Element(e) if &*e.name.local == "br" => out.push('\n'),
+            _ => node.children_it(false).for_each(|child| write(child, out)),
+        });
     }
-    if node.is_text() {
-        return node.text().to_string();
-    }
-    if tag(node) == "br" {
-        return "\n".into();
-    }
-    node.children_it(false).map(raw_text).collect()
+    let mut out = String::new();
+    write(node, &mut out);
+    out
 }
 
 fn render_pre(node: NodeRef<'_>) -> String {
     if node
-        .ancestors(None)
-        .into_iter()
-        .any(|ancestor| matches!(tag(ancestor).as_str(), "td" | "th"))
+        .ancestors_it(None)
+        .any(|ancestor| ancestor.has_name("td") || ancestor.has_name("th"))
     {
         return inline_code(raw_text(node).trim_matches('\n'), false);
     }
-    if !node.children_it(false).any(|child| tag(child) == "code") {
-        return block(&fenced(children(node, true).trim_matches('\n'), ""));
+    if !node.children_it(false).any(|child| child.has_name("code")) {
+        let content = children(node, true);
+        let code = fenced(content.trim_matches('\n'), "");
+        return format!("\n\n{code}\n\n");
     }
-    let parts: Vec<String> = node
-        .children_it(false)
-        .map(|child| {
-            if tag(child) != "code" {
-                return escape_text(trim(&collapse(&raw_text(child))));
-            }
+    let parts = node.children_it(false).map(|child| {
+        if child.has_name("code") {
             let classes = child.attr("class").or_else(|| node.attr("class"));
             let language = classes.as_deref().and_then(|classes| {
                 classes
                     .split(' ')
                     .find_map(|class| class.strip_prefix("language-"))
             });
-            fenced(
-                children(child, true).trim_suffix('\n'),
-                language.unwrap_or_default(),
-            )
-        })
-        .filter(|part| !part.is_empty())
-        .collect();
-    block(&parts.join("\n\n"))
-}
-
-fn fenced(content: &str, language: &str) -> String {
-    let fence = fence_delimiter(content);
-    format!("{fence}{language}\n{content}\n{fence}")
+            let content = children(child, true);
+            fenced(content.trim_suffix('\n'), language.unwrap_or_default()).to_string()
+        } else {
+            escape_text(raw_text(child).trim_ascii())
+        }
+    });
+    block_parts(parts, "\n\n")
 }
 
 fn inline_code(content: &str, ordinary_inline: bool) -> String {
-    let runs: Vec<_> = backtick_runs(content).collect();
-    let longest = runs.iter().copied().max().unwrap_or(0);
+    let runs = backtick_runs(content);
     let edge_backtick = content.starts_with('`') || content.ends_with('`');
     let length = if ordinary_inline && !edge_backtick {
-        (1..=longest + 1)
-            .find(|length| !runs.contains(length))
-            .unwrap()
+        let mut widths: Vec<_> = runs.collect();
+        widths.sort_unstable();
+        widths
+            .into_iter()
+            .fold(1, |next, w| next + usize::from(w == next))
     } else {
-        longest + 1
+        runs.max().unwrap_or(0) + 1
     };
     let delimiter = "`".repeat(length);
     let boundary_spaces = ordinary_inline
@@ -291,87 +246,81 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
             format!("{label} ({}){trailing}", escape_md_inline(&inert))
         };
     }
-    let title = if empty {
-        normalize_title(node)
-    } else {
-        String::new()
-    };
-    format!("[{label}]({}{title}){trailing}", destination(&href))
+    let target = link_target(&href, empty.then_some(node));
+    format!("[{label}]({target}){trailing}")
 }
 
 fn non_http_scheme_href(href: &str) -> Option<String> {
-    let cleaned: String = href
+    let (prefix, _) = href.split_once(':')?;
+    let visible = |c: &char| !c.is_ascii_control() && *c != ' ';
+    let scheme = prefix
         .chars()
-        .filter(|ch| !ch.is_ascii_whitespace() && !ch.is_ascii_control())
-        .collect();
-    let scheme = &cleaned[..cleaned.find(':')?];
-    let named = scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'));
-    let http = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-    (named && !http).then_some(cleaned)
+        .filter(visible)
+        .map(|c| c.to_ascii_lowercase());
+    let mut name = scheme.clone();
+    let named = name.next()?.is_ascii_lowercase()
+        && name.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let http = scheme.clone().eq("http".chars()) || scheme.eq("https".chars());
+    (named && !http).then(|| href.chars().filter(visible).collect())
 }
 
-fn normalize_title(node: NodeRef<'_>) -> String {
-    let Some(title) = node.attr("title") else {
-        return String::new();
-    };
-    let escaped = title
-        .split(['\n', '\r'])
-        .map(trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('\\', "\\\\")
-        .replace('&', "\\&")
-        .replace('"', "\\\"");
-    format!(" \"{escaped}\"")
-}
-
-fn destination(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('&', "\\&")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
-        .replace('<', "%3C")
-        .replace('>', "%3E")
-        .replace(['\n', '\r'], "");
-    if escaped.contains(' ') {
-        format!("<{escaped}>")
-    } else {
-        escaped
+fn link_target(value: &str, titled: Option<NodeRef<'_>>) -> String {
+    let mut target = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '&' | '(' | ')' => {
+                target.push('\\');
+                target.push(ch);
+            }
+            '<' => target.push_str("%3C"),
+            '>' => target.push_str("%3E"),
+            '\n' | '\r' => {}
+            _ => target.push(ch),
+        }
     }
+    if target.contains(' ') {
+        target.insert(0, '<');
+        target.push('>');
+    }
+    if let Some(title) = titled.and_then(|node| node.attr("title")) {
+        let escaped = title
+            .split(['\n', '\r'])
+            .map(trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('\\', "\\\\")
+            .replace('&', "\\&")
+            .replace('"', "\\\"");
+        let _ = write!(target, " \"{escaped}\"");
+    }
+    target
 }
 
 fn render_list(node: NodeRef<'_>) -> String {
-    let ordered = tag(node) == "ol";
+    let ordered = node.has_name("ol");
     let start = node
         .attr("start")
         .and_then(|start| start.parse::<usize>().ok())
         .unwrap_or(1);
     let mut out = String::new();
-    let mut index = start;
-    for child in node.children_it(false) {
-        if tag(child) != "li" {
-            continue;
-        }
-        let marker = if ordered {
-            format!("{index}.  ")
+    let items = node.children_it(false).filter(|child| child.has_name("li"));
+    for (offset, child) in items.enumerate() {
+        let before = out.len();
+        if ordered {
+            let _ = write!(out, "{}.  ", start.saturating_add(offset));
         } else {
-            "*   ".into()
-        };
+            out.push_str("*   ");
+        }
+        let indent = out.len() - before;
         let content = children(child, false);
         let loose = content.ends_with("\n\n");
         let content = trim(&content);
-        let indent = " ".repeat(marker.len());
-        out.push_str(&marker);
         for (line_index, line) in content.lines().enumerate() {
             if line_index > 0 {
                 out.push('\n');
                 if !line.is_empty() {
-                    out.push_str(&indent);
+                    out.extend(repeat_n(' ', indent));
                 }
             }
             out.push_str(line.trim_end_matches([' ', '\t', '\r']));
@@ -380,9 +329,8 @@ fn render_list(node: NodeRef<'_>) -> String {
         if loose {
             out.push('\n');
         }
-        index = index.saturating_add(1);
     }
-    if node.parent().is_some_and(|parent| tag(parent) == "li") {
+    if node.parent().is_some_and(|parent| parent.has_name("li")) {
         format!("\n{}\n", out.trim_end_matches('\n'))
     } else {
         block(out.trim_end_matches('\n'))
@@ -393,37 +341,45 @@ fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\n', '\r', '\t'])
 }
 fn block(value: &str) -> String {
-    if value.is_empty() {
-        String::new()
-    } else {
-        format!("\n\n{value}\n\n")
-    }
+    block_parts([value].into_iter(), "")
 }
 
-fn collapse(text: &str) -> String {
+fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) -> String {
     let mut out = String::new();
-    for ch in text.chars() {
-        if !ch.is_ascii_whitespace() {
-            out.push(ch);
-        } else if !out.ends_with(' ') {
-            out.push(' ');
-        }
+    for part in parts.filter(|p| !p.as_ref().is_empty()) {
+        out.push_str(if out.is_empty() { "\n\n" } else { separator });
+        out.push_str(part.as_ref());
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
     }
     out
 }
 
 fn escape_text(text: &str) -> String {
     let mut out = String::new();
-    let indent = text.len() - text.trim_start_matches(' ').len();
-    let body = &text[indent..];
+    let body = text.trim_ascii_start();
+    let indent = text.len() - body.len();
+    let starts_with_space = |suffix: &str| {
+        suffix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_whitespace)
+    };
     let leading = match body.chars().next() {
         Some('=' | '~' | '>') => true,
-        Some('-' | '+') => body.as_bytes().get(1) == Some(&b' '),
-        Some('#') => body.trim_start_matches('#').starts_with(' '),
+        Some('-' | '+') => starts_with_space(&body[1..]),
+        Some('#') => starts_with_space(body.trim_start_matches('#')),
         _ => false,
     };
     let ordered = indent + body.bytes().take_while(u8::is_ascii_digit).count();
     for (offset, ch) in text.char_indices() {
+        if ch.is_ascii_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
         if leading && offset == indent {
             out.push('\\');
         }
@@ -438,7 +394,7 @@ fn escape_text(text: &str) -> String {
             || (ordered > indent
                 && offset == ordered
                 && ch == '.'
-                && text.as_bytes().get(offset + 1) == Some(&b' '))
+                && starts_with_space(&text[offset + 1..]))
         {
             out.push('\\');
         }

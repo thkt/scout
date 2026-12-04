@@ -53,10 +53,11 @@ fn repo_is_rejected_when_empty_incomplete_or_unsafe() {
 
 #[test]
 fn branch_like_ref_is_accepted() {
-    assert_eq!(
-        GitRef::parse("feature/my-branch").unwrap().as_str(),
-        "feature/my-branch"
-    );
+    let input = String::from("feature/my-branch");
+    let storage = input.as_ptr();
+    let parsed = GitRef::parse(input).unwrap();
+    assert_eq!(parsed.as_str(), "feature/my-branch");
+    assert_eq!(parsed.as_str().as_ptr(), storage);
 }
 
 #[test]
@@ -77,9 +78,11 @@ fn ref_violating_check_ref_format_is_rejected() {
         "branch.",
         "refs/heads/main.lock",
     ] {
+        let owned = input.to_owned();
+        let storage = owned.as_ptr();
         assert_matches!(
-            GitRef::parse(input),
-            Err(GitHubError::InvalidRef(ref r)) if r == input,
+            GitRef::parse(owned),
+            Err(GitHubError::InvalidRef(ref r)) if r == input && r.as_ptr() == storage,
             "should reject ref: {input}"
         );
     }
@@ -93,8 +96,8 @@ fn relative_repo_paths_are_accepted() {
         "path/to/file..name",
     ] {
         assert_eq!(
-            RepoPath::parse(input).map(|p| p.as_str().to_owned()).ok(),
-            Some(input.to_owned()),
+            RepoPath::parse(input).map(RepoPath::as_str).ok(),
+            Some(input),
             "should accept path: {input}"
         );
     }
@@ -119,37 +122,78 @@ fn absolute_and_traversal_repo_paths_are_rejected() {
 
 #[test]
 fn path_encoding_percent_encodes_reserved_characters() {
-    assert_eq!(encode_path("main?recursive=0"), "main%3Frecursive%3D0");
-    assert_eq!(encode_path("ref#frag"), "ref%23frag");
-    assert_eq!(encode_path("a b"), "a%20b");
-    assert_eq!(encode_path("a\\..\\b"), "a%5C..%5Cb");
-    assert_eq!(encode_path("100%"), "100%25");
-    assert_eq!(encode_path("a&b"), "a%26b");
-    assert!(encode_path("ref+1").contains("%2B"));
-    assert!(encode_path("a@b").contains("%40"));
-    assert!(encode_path("a[0]").contains("%5B"));
-    assert!(encode_path("a;b").contains("%3B"));
+    assert_eq!(
+        encode_path("main?recursive=0").to_string(),
+        "main%3Frecursive%3D0"
+    );
+    assert_eq!(encode_path("ref#frag").to_string(), "ref%23frag");
+    assert_eq!(encode_path("a b").to_string(), "a%20b");
+    assert_eq!(encode_path("a\\..\\b").to_string(), "a%5C..%5Cb");
+    assert_eq!(encode_path("100%").to_string(), "100%25");
+    assert_eq!(encode_path("a&b").to_string(), "a%26b");
+    assert!(encode_path("ref+1").to_string().contains("%2B"));
+    assert!(encode_path("a@b").to_string().contains("%40"));
+    assert!(encode_path("a[0]").to_string().contains("%5B"));
+    assert!(encode_path("a;b").to_string().contains("%3B"));
 }
 
 #[test]
 fn encode_path_preserves_slashes_and_encodes_non_ascii() {
-    assert_eq!(encode_path("feature/my-branch"), "feature/my-branch");
-    let encoded = encode_path("docs/日本語.md");
+    assert_eq!(
+        encode_path("feature/my-branch").to_string(),
+        "feature/my-branch"
+    );
+    let encoded = encode_path("docs/日本語.md").to_string();
     assert!(encoded.starts_with("docs/"));
     assert!(!encoded.contains("日本語"));
 }
 
 #[test]
 fn line_range_accepts_range_open_ended_and_first_n_forms() {
-    assert_eq!(parse_line_range("1-80").unwrap(), (1, Some(80)));
-    assert_eq!(parse_line_range("50-").unwrap(), (50, None));
-    assert_eq!(parse_line_range("100").unwrap(), (1, Some(100)));
+    assert_eq!(parse_line_range("1-80").unwrap(), 1..=80);
+    assert_eq!(parse_line_range("50-").unwrap(), 50..=usize::MAX);
+    assert_eq!(parse_line_range("100").unwrap(), 1..=100);
 }
 
 #[test]
 fn line_range_rejects_zero_start_inverted_bounds_and_zero_count() {
     for input in ["0", "80-1", "0-10"] {
         assert!(parse_line_range(input).is_err(), "should reject: {input}");
+    }
+}
+
+#[test]
+fn open_and_maximum_line_endpoints_select_the_same_bytes() {
+    let max = usize::MAX.to_string();
+    let content = "猫\r\n\r\nlast line";
+    for (open, explicit, expected) in [
+        (
+            "2-",
+            format!("2-{max}"),
+            "    2\t\n    3\tlast line".to_owned(),
+        ),
+        (
+            "\u{3000}+1 -  ",
+            max.clone(),
+            "    1\t猫\n    2\t\n    3\tlast line".into(),
+        ),
+        (
+            &format!("{max}-"),
+            format!("{max}-{max}"),
+            format!("(file has 3 lines, requested start at {max})"),
+        ),
+    ] {
+        for input in [open, explicit.as_str()] {
+            let (total, numbered) = apply_line_range(content, parse_line_range(input).unwrap());
+            assert_eq!(total, 3);
+            assert_eq!(numbered, expected, "{input}");
+        }
+    }
+    for invalid in ["", " -2 ", "1-2-3", "０", &format!("{max}0-")] {
+        assert_matches!(
+            parse_line_range(invalid),
+            Err(GitHubError::InvalidLineRange(value)) if value == invalid.trim()
+        );
     }
 }
 
@@ -165,35 +209,37 @@ fn numbered_range_and_total() {
         (4, Some(1), ""),
         (8, None, "(file has 5 lines, requested start at 8)"),
     ] {
-        let (total, text) = apply_line_range(content, start, end);
+        let (total, text) = apply_line_range(content, start..=end.unwrap_or(usize::MAX));
         assert_eq!((total, text.as_str()), (5, expected), "{start} {end:?}");
     }
 }
 
 #[test]
 fn numbered_rows_share_the_width_of_the_largest_line_number() {
-    let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999, Some(100_001));
+    let (total, text) = apply_line_range(&"x\n".repeat(100_001), 99_999..=100_001);
     assert_eq!(total, 100_001);
     assert_eq!(text, " 99999\tx\n100000\tx\n100001\tx");
 }
 
 #[test]
 fn filter_tree_paths_and_types() {
-    let entries = [
-        ("src", "tree"),
-        ("src/main.rs", "blob"),
-        ("src/lib.ts", "blob"),
-        ("src/lib.rs", "blob"),
-        ("src2/other.rs", "blob"),
-        ("src-old/legacy.rs", "blob"),
-        ("README.md", "blob"),
-        ("README.md.bak", "blob"),
-        ("submodule", "commit"),
-        ("src/main.rs", "blob"),
-    ]
-    .map(|(path, kind)| {
-        serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
-    });
+    let entries = || {
+        [
+            ("src", "tree"),
+            ("src/main.rs", "blob"),
+            ("src/lib.ts", "blob"),
+            ("src/lib.rs", "blob"),
+            ("src2/other.rs", "blob"),
+            ("src-old/legacy.rs", "blob"),
+            ("README.md", "blob"),
+            ("README.md.bak", "blob"),
+            ("submodule", "commit"),
+            ("src/main.rs", "blob"),
+        ]
+        .map(|(path, kind)| {
+            serde_json::from_value(serde_json::json!({"path": path, "type": kind})).unwrap()
+        })
+    };
     let src = ["src/main.rs", "src/lib.ts", "src/lib.rs", "src/main.rs"];
     let cases: &[(Option<&str>, Option<&str>, &[&str])] = &[
         (
@@ -239,8 +285,13 @@ fn filter_tree_paths_and_types() {
     for &(path, glob, expected) in cases {
         let path = path.map(|p| RepoPath::parse(p).unwrap());
         let matcher = glob.map(|p| parse_pattern(p).unwrap());
-        let filtered = filter_tree_entries(&entries, path.as_ref(), matcher.as_ref());
-        let paths: Vec<_> = filtered.iter().map(|e| e.path.as_str()).collect();
+        let mut response = TreeResponse {
+            tree: Vec::from(entries()),
+            truncated: true,
+        };
+        response.retain_files(path, matcher.as_ref());
+        assert!(response.truncated);
+        let paths: Vec<_> = response.tree.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, expected, "{path:?} {glob:?}");
     }
 }

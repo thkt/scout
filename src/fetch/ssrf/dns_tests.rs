@@ -45,7 +45,7 @@ async fn domain_resolving_to_no_addresses_fails_closed() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn connect_time_resolution_to_a_private_ip_is_blocked_with_a_warning() {
-    let resolver = SsrfResolver::new(StaticDnsResolver::single("10.0.0.1"));
+    let resolver = SsrfResolver(Arc::new(StaticDnsResolver::single("10.0.0.1")));
     let name = "evil.com".parse::<Name>().unwrap();
     let result = resolver.resolve(name).await;
     assert!(
@@ -56,20 +56,21 @@ async fn connect_time_resolution_to_a_private_ip_is_blocked_with_a_warning() {
 }
 
 #[tokio::test]
-async fn connect_time_resolution_to_a_public_ip_returns_that_address() {
-    let resolver = SsrfResolver::new(StaticDnsResolver::single("8.8.8.8"));
-    let name = "example.com".parse::<Name>().unwrap();
-    let addrs: Vec<_> = resolver
-        .resolve(name)
-        .await
-        .expect("public IP allowed")
-        .collect();
-    assert!(
-        addrs
-            .iter()
-            .any(|a| a.ip() == "8.8.8.8".parse::<IpAddr>().unwrap()),
-        "resolved public IP must be returned, got: {addrs:?}"
-    );
+async fn connect_time_resolution_preserves_public_address_order_and_duplicates() {
+    for labels in [
+        &[][..],
+        &["8.8.8.8"][..],
+        &["2606:4700:4700::1111", "8.8.8.8", "2606:4700:4700::1111"][..],
+    ] {
+        let ips: Vec<IpAddr> = labels.iter().map(|s| s.parse().unwrap()).collect();
+        let expected: Vec<_> = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
+        let resolver = SsrfResolver(Arc::new(StaticDnsResolver(ips)));
+        let addrs = resolver
+            .resolve("example.com".parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(addrs.collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
@@ -120,4 +121,86 @@ fn url_with_an_at_sign_in_the_path_is_returned_verbatim() {
         Cow::Borrowed(s) if s == url,
         "URL without userinfo must be returned verbatim"
     );
+}
+
+#[tokio::test]
+async fn request_and_output_use_the_admitted_url_serialization() {
+    use crate::test_support::test_client;
+    let client = test_client();
+    let resolver = StaticDnsResolver::public();
+    for raw in [
+        "HTTPS://EXAMPLE.COM:443/",
+        "https://example.com/é?a=%2f#part",
+        "http://example.com/a/../b?q=hello world",
+    ] {
+        let url = ssrf_check(raw, &resolver, &EgressMode::Direct)
+            .await
+            .unwrap();
+        let old = client.get(url.as_str()).build().unwrap();
+        let request = client.get(url.as_url().clone()).build().unwrap();
+        assert_eq!(request.url(), old.url());
+        let storage = url.as_str().as_ptr();
+        let final_url = url.into_string();
+        assert_eq!(final_url, old.url().as_str());
+        assert_eq!(final_url.as_ptr(), storage);
+    }
+}
+
+#[test]
+fn removing_the_authority_userinfo_matches_url_setters() {
+    for scheme in ["https", "HTTP", "ftp", "custom", "file"] {
+        for userinfo in ["", "@", "u@", ":pw@", "u:%2F@", "名:abc@@"] {
+            for host in ["", "example.com", "例.test", "[::1]:81"] {
+                for rest in ["", "/a/../b?q=@#port", "/雪?name=%40"] {
+                    let raw = format!("{scheme}://{userinfo}{host}{rest}");
+                    let expected = if !raw.contains('@') {
+                        raw.clone()
+                    } else {
+                        match url::Url::parse(&raw) {
+                            Err(_) => "[redacted-url]".into(),
+                            Ok(u) if u.username().is_empty() && u.password().is_none() => {
+                                raw.clone()
+                            }
+                            Ok(mut u) => {
+                                if u.set_username("").is_err() || u.set_password(None).is_err() {
+                                    "[redacted-url]".into()
+                                } else {
+                                    u.into()
+                                }
+                            }
+                        }
+                    };
+                    assert_eq!(redact_url_credentials(&raw), expected, "{raw}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn sharing_the_resolver_still_obtains_a_fresh_answer_at_connect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Sequence(AtomicUsize);
+
+    impl DnsResolver for Sequence {
+        fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_> {
+            assert_eq!(host, "example.com");
+            let call = self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(port, [443, PORT_REQWEST_REPLACES][call]);
+            let ip = ["8.8.8.8", "1.1.1.1"][call].parse().unwrap();
+            Box::pin(async move { Ok(vec![ip]) })
+        }
+    }
+
+    let dns = Arc::new(Sequence::default());
+    ssrf_check("https://example.com", &*dns, &EgressMode::Direct)
+        .await
+        .unwrap();
+    let pending = SsrfResolver(dns.clone()).resolve("example.com".parse().unwrap());
+    assert_eq!(dns.0.load(Ordering::Relaxed), 1);
+    let answers: Vec<_> = pending.await.unwrap().collect();
+    assert_eq!(answers, ["1.1.1.1:0".parse::<SocketAddr>().unwrap()]);
+    assert_eq!(dns.0.load(Ordering::Relaxed), 2);
 }

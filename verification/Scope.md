@@ -5,13 +5,13 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | Route and modules | Observable contract | Evidence and boundary |
 | --- | --- | --- |
 | search · brave, parallel, tools/query | Both providers discard empty URLs and URLs containing CR or LF. Markdown lists the remaining URLs in response order, including duplicates. JSON retains the corresponding source records. | `retained_urls_nonempty`, `search_retains_in_order`, `search_lines_roundtrip` and `search_stdout_roundtrip` cover filtering and output framing. Mock Brave responses check stdout and JSON when some or all rows are discarded ([#642](https://github.com/thkt/scout/issues/642)). |
-| research · search/engine, tools/query | Fetch at most the requested prefix. Report successes and failures in rank order within each group. A failed lookup and an empty result are distinct outcomes. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. Rust assigns unique ranks before launch. Given one outcome per request and a sorted permutation of those outcomes, `research_restores_order` recovers input order even for duplicate URLs. The five-slot concurrency test exercises refill and out-of-order completion. |
+| research · search/engine, tools/query | Fetch at most the requested prefix. Report successes and failures in rank order within each group. A failed lookup and an empty result are distinct outcomes. | `research_selection`, `research_accounts_for_each`, `research_dispatch`. Each selected occurrence owns one result slot. `all_slots_ready` in [Search.lean](Search.lean) recovers the input order after every rank completes, including duplicate URLs. `research_restores_order` establishes the same order for the former rank sort. The five-slot concurrency test exercises refill and out-of-order completion. |
 | fetch · fetch/download, extractor, converter, charset, body_limit | The capped body reader checks each chunk before appending it. Image signature detection can buffer a whole chunk before this check. Render at most once and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | [Kani chunk-size check](body_chunk.rs), `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
 | fetch --output · tools/save | A successful save creates a new file with the received image bytes. An existing file survives. Cancellation observed before the save prevents creation. | `saved_verbatim_iff`, `existing_file_preserved`, `interrupted_image_fetch_writes_no_file`. The file model assumes a single writer. A failed cleanup can leave a partial file. |
-| fetch (Slack) · slack/url, client, mention, format | Page continuation requires more results, a cursor and remaining budget. Cap the rendered thread, flag omissions, and resolve names when available. | `page_continues_iff`, `slack_closed_body_fits`, Slack HTTP and format tests. No proof of API pagination completeness or name resolution. |
-| repo-tree · github/helpers, format, tools/repo | Compile the path glob before contacting GitHub. Emit matching blobs in input order and report GitHub's truncation flag. | `tree_selection`, `tree_filters` and tree formatting tests. `invalid_repo_options_fail_before_any_request` checks that a bad pattern, range or encoding returns 65 with zero requests to a server configured to return 404. Predicate truth, tree completeness and glob library semantics are inputs. |
+| fetch (Slack) · slack/url, client, mention, format | Duplicate envelope keys take their last value. Check the final `ok` before decoding the payload. A page advertising more replies without a cursor reports the missing cursor even on the last permitted page. [Envelope and paging tests](../src/slack/client/http_tests.rs) Cap the rendered thread, flag omissions, and resolve names when available. | `page_continues_iff`, `slack_closed_body_fits`, Slack HTTP and format tests. No proof of API pagination completeness or name resolution. |
+| repo-tree · github/helpers, format, tools/repo | Compile the path glob before contacting GitHub. Without an explicit ref, validate the full metadata response before requesting the default branch tree. With a ref, request the tree directly. [Request sequence tests](../src/github/http_tests.rs) Emit matching blobs in input order and report GitHub's truncation flag. | `tree_selection`, `tree_filters` and tree formatting tests. `invalid_repo_options_fail_before_any_request` checks that a bad pattern, range or encoding returns 65 with zero requests to a server configured to return 404. Predicate truth, tree completeness and glob library semantics are inputs. |
 | repo-read · github/encoding, helpers, tools/repo, typo | Validate the encoding hint before contacting GitHub. Return the selected inclusive line interval, with its encoding label. A failed optional spelling lookup leaves the primary not-found error intact. | `repo_line_at`, `repo_window_count`, `repo_decode_agrees`, `dp_budget`. [RepoRead.lean](RepoRead.lean) proves `known_missing_survives` for every modeled event sequence and `deadline_at_each_stage` for the two active phases. The request-flow tests exercise a deadline before the file response (124) and after an observed 404 during optional tree lookup (66 with no candidates). `suggested_path_readable` proves that every hint passes the path parser, including after ranking and truncation. The 4,096-entry cap applies to the whole tree. `candidate_tree_bound` proves that selecting readable blobs leaves the matcher within the same bound. The handler tests both 4,096 and 4,097 entries containing directories. Decoding a source to its author's intended text is outside the model. |
-| repo-overview · github/format, tools/repo | Required metadata failure stops the command. Optional failures produce paired notes and reasons. Nest README headings and preserve code during the heading edit. Emit the README last. | `failed_sections`, `notes_and_reasons`, `heading_gap_preserved`; request-flow and overview formatting tests. The heading proof assumes parser-supplied disjoint edit ranges. Markdown parser tests check that the three list headings survive a truncated README comment, CR-only fence lines, and a tab after a closing fence ([#641](https://github.com/thkt/scout/issues/641)). |
+| repo-overview · github/format, tools/repo | Required metadata failure stops the command. Issue labels retain their order, including empty names, before the optional author. [Label proof](Markdown.lean) Optional failures produce paired notes and reasons. Nest README headings and preserve code during the heading edit. Emit the README last. | `failed_sections`, `notes_and_reasons`, `heading_gap_preserved`; request-flow and overview formatting tests. The heading proof assumes parser-supplied disjoint edit ranges. Markdown parser tests check that the three list headings survive a truncated README comment, CR-only fence lines, and a tab after a closing fence ([#641](https://github.com/thkt/scout/issues/641)). |
 
 ## Fetch rendering decisions
 
@@ -33,6 +33,26 @@ dispatch logic produce the same call count, page or error, source documents,
 and decode uncertainty for each combination of inputs. The model takes media
 classification, the two heuristics and the browser outcome as inputs.
 [Render.lean](Render.lean)
+
+## Browser process lifetime
+
+```mermaid
+stateDiagram-v2
+    [*] --> Endpoint: child spawned
+    Endpoint --> Connect: DevTools URL
+    Endpoint --> Reap: timeout or stderr failure
+    Connect --> Navigate: connected
+    Connect --> Reap: connection failure
+    Navigate --> Close: result, timeout or cancellation
+    Close --> Reap: close succeeds, fails or times out
+    Reap --> [*]: return saved result
+```
+
+The diagram follows the normally polled future after spawn. Dropping the
+future instead runs the process owner's drop handler. The Stateright
+`command_reply_event_orderings` test explores the separate command-reply gate
+with two interceptions. It includes a reachable counterexample to returning a
+stored successful reply immediately. An interception can still fail. [Browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs)
 
 ## Shared modules and remaining boundaries
 
@@ -72,7 +92,7 @@ The parser supplies heading ranges. The conservative YAML scan has a separate pu
 
 `Markdown.cut_prefers_complete` in [Markdown.lean](Markdown.lean) models the reverse search from the UTF-8 cut. A bare CR ends a line. A CR immediately before an LF outside the budget cannot end a complete CRLF pair. A bounded test checks the selected prefix against every legal byte cut for mixed line endings and multibyte characters. `Markdown.read_escaped` proves that decoding the formatter's escaped delimiters recovers the original bytes modulo CR/LF folding. Rust parser tests check displayed labels and destinations with backslashes or literal named and numeric character references. Research query and source fixtures retain the visible type parameters in `Vec<T>`; HTML conversion fixtures check parsed link and image attributes after the HTML and Markdown parsing stages.
 
-Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research or composing Slack messages, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks.
+Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research or composing Slack messages, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks. A backtick in an HTML language class can prevent a Markdown fence from opening even when it is wider than every body run. [Converter counterexample](../src/fetch/converter/pre_tests.rs)
 
 ## YAML field encoding
 
@@ -104,7 +124,16 @@ A quoted attribute can contain `>`. For example, an otherwise empty
 threshold because the first `>` leaves the scanner outside. This limits what
 the heuristic establishes about text a reader would see.
 
-## Rechecking the proofs
+## Rechecking tests and proofs
+
+From the repository root, run the Rust tests for both feature configurations.
+Enable loopback fixtures and include the ignored integration tests. Browser
+fixtures require Chrome or Chromium. See the [CI workflow](../.github/workflows/ci.yml) for the runner setup.
+
+```sh
+SCOUT_NETWORK_TESTS=1 cargo test --locked --no-default-features -- --include-ignored
+SCOUT_NETWORK_TESTS=1 cargo test --locked --all-features -- --include-ignored
+```
 
 With elan installed, run the same command as the Formal contracts workflow from the repository root:
 
@@ -116,7 +145,7 @@ done
 
 Each Lean file checks independently using the Lean standard library. Warnings are errors, so a placeholder proof using `sorry` fails the check.
 
-Run `kani verification/image_signature.rs` to check the production image signature detector with Kani.
+With Kani 0.68.0 installed, run `kani verification/image_signature.rs` to check the production image signature detector with Kani.
 
 Run `kani verification/body_chunk.rs` to check one append with arbitrary
 `usize` lengths. Given a body already within the cap, the production guard
@@ -129,7 +158,11 @@ For every valid address index the divisor stays nonzero,
 including when the number of remaining addresses exceeds `u32::MAX`. The
 timeout lies between `min(2 seconds, remaining)` and `remaining`.
 
-The Stateright test for CDP command replies runs with
+Run `kani verification/retry_delay.rs` for retry arithmetic and
+`kani verification/ip_policy.rs` for IPv4 and IPv6 address classification.
+The [formal contracts workflow](../.github/workflows/contracts.yml) pins the tools.
+
+The [Stateright test for CDP command replies](../src/fetch/cdp/connection/command_model.rs) runs with
 `cargo test --features js-rendering --lib command_reply_event_orderings`.
 It explores one page command and up to two paused requests. Each request can
 finish its check and receive a successful or failed interception reply. The
@@ -149,10 +182,10 @@ a possible input, without estimating how often a provider sends it.
 | --- | --- | --- |
 | All commands · stdin | `stdin_bound` limits stdin to one consumer. For completed reads, `stdin_probe_exact` preserves input through the 1 MiB cap and rejects longer input after at most one extra byte. | `read_args` applies `Read::take` before decoding or trimming. Rust tests check the byte counts and rejection before search starts ([#614](https://github.com/thkt/scout/issues/614)). Stalled and failed reads take separate paths. |
 | All commands · success JSON | `degraded_wire_agrees` proves that the flag is set and the reasons field is present exactly when at least one degradation was pushed. | Uses the append-only construction of `Degradation` and Serde's empty-vector omission rule. |
-| Service clients | `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and when fallback determines the result. [`retry_wait_bounded`](retry_delay.rs) bounds each admitted sleep at 300 seconds, including provider hints. | The credential input has already been trimmed and validated. Run `kani verification/retry_delay.rs` to verify the Rust delay calculation. A second harness checks equivalence to the previous backoff for every `u32` attempt and every sample in the original range. OS scheduling and request duration are outside these checks. |
+| Service clients | `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and when fallback determines the result. [`retry_wait_bounded`](retry_delay.rs) bounds each admitted sleep at 300 seconds, including provider hints. | The credential input has already been trimmed and validated. A second harness checks equivalence to the previous backoff for every `u32` attempt and every sample in the original range. OS scheduling and request duration are outside these checks. |
 | search and research · provider selection | An explicit choice consults only that provider. Automatic selection tries Parallel first and falls back to Brave only when the Parallel key is missing. A lookup error stops selection. | [Search.lean](Search.lean) models the choice and the providers consulted. `src/tools/provider_tests.rs` and `src/tools/budget_tests.rs` cover routing and timeouts during credential lookup, search and page fetching. |
 | fetch · charset | `Charset.quoted_separators` in [Charset.lean](Charset.lean) proves that every delimiter within a well-formed quoted parameter is suppressed and scanning resumes outside after its closing quote. An unclosed quote consumes the rest of the field. | A loopback response declares Windows-1252 inside a quoted parameter and UTF-8 outside it. The emitted `£` distinguishes the two decodings. The proof covers field boundaries, not the encoding of the response bytes. |
-| fetch · image output | [`signature_matches_each_declared_format`](image_signature.rs) verifies the detected format against the PNG, JPEG, GIF87a/GIF89a and WebP signatures for every byte prefix of length 0 through 12. `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. The later download limit is a separate check. |
+| fetch · image output | [`signature_matches_each_declared_format`](image_signature.rs) verifies the detected format against the PNG, JPEG, GIF87a/GIF89a and WebP signatures for every byte prefix of length 0 through 12. `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. At the exact cap the success reader still polls for EOF or error. The diagnostic reader returns its prefix immediately. [Stream tests](../src/body_limit/tests.rs) |
 | fetch · browser command | `unrelated_replies_preserve` shows that any sequence of other IDs/sessions preserves the stored successful reply. `command_returns_iff` characterizes release of that reply. | In `Connection::command`, both pending collections must be empty. Processing a message can still fail, as exercised by `interception_failure_is_not_hidden_by_a_ready_command_reply`. The gate proves no deadline or eventual delivery. |
 | fetch · Slack | `slack_first_payload` proves first occurrence wins for each present timestamp, for any prior seen set. `slack_untimed` proves every untimed payload survives, in order. | Covers the fetched pages together, before selecting the target. `slack_lookup_once` applies the same first-occurrence rule to authors and mentions: the capped list can go directly to concurrent lookups. `timestamp_dedup_keeps_first_payload_and_each_untimed_message` exercises both properties through rendered thread output. [Slack.lean](Slack.lean) characterizes the exact history row that permits a replies request and the precedence of found, incomplete, and absent targets. A mock returns an older parent with two replies; no replies or user lookup follows. A separate empty page advertises more replies with no cursor. The model consumes returned rows and cannot establish remote completeness. |
 | repo-tree → repo-read | `tree_rows_collision` and `listed_path_unreadable` refute unique recovery from fenced rows and universal reuse of a listed path. | Two size-less blobs with paths `["a\nb","c"]` and `["a","b\nc"]` give identical full Markdown, including the count. `RepoPath::parse` rejects the LF in the first path. Structured tree entries preserve the distinction. |

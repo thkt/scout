@@ -10,7 +10,7 @@ fn adjacent_mentions_are_each_replaced() {
     .into_iter()
     .collect();
     assert_eq!(
-        substitute_mentions("<@U001><@U002><@U003>", &cache),
+        substitute_mentions("<@U001><@U002><@U003>".into(), &cache),
         "@A@B@C"
     );
 }
@@ -19,7 +19,7 @@ fn adjacent_mentions_are_each_replaced() {
 fn unclosed_mention_is_left_as_written() {
     let cache: HashMap<String, String> = [("U001".into(), "A".into())].into_iter().collect();
     assert_eq!(
-        substitute_mentions("<@U001> then <@U002", &cache),
+        substitute_mentions("<@U001> then <@U002".into(), &cache),
         "@A then <@U002"
     );
 }
@@ -33,11 +33,14 @@ fn mentions_next_to_multibyte_text_are_replaced() {
     .into_iter()
     .collect();
     assert_eq!(
-        substitute_mentions("\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}<@UCJK>end", &cache),
+        substitute_mentions(
+            "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}<@UCJK>end".into(),
+            &cache
+        ),
         "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}@cjkend"
     );
     assert_eq!(
-        substitute_mentions("\u{1F600}<@UEMJ>\u{1F600}", &cache),
+        substitute_mentions("\u{1F600}<@UEMJ>\u{1F600}".into(), &cache),
         "\u{1F600}@emoji\u{1F600}"
     );
 }
@@ -62,6 +65,7 @@ fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
             "cc @Alice",
         ),
         (None, "cc <@U123|alice>", "cc @alice"),
+        (Some(("U123", "U123")), "cc <@U123|alice>", "cc @U123"),
         (None, "> <@U|a|b> <@open", "> @a|b <@open"),
         (None, "<@bad<@U> <@V>", "<@bad<@U> @V"),
         (None, "x <@U123|>", "x @U123"),
@@ -72,7 +76,7 @@ fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
             .map(|(id, name)| (id.to_owned(), name.to_owned()))
             .collect();
         assert_eq!(
-            substitute_mentions(text, &cache),
+            substitute_mentions(text.into(), &cache),
             expected,
             "{text} with {cached:?}"
         );
@@ -88,7 +92,7 @@ fn malformed_mention_tokens_are_left_verbatim() {
         "hi <@U123<@U456> there",
     ] {
         assert_eq!(
-            substitute_mentions(text, &cache),
+            substitute_mentions(text.into(), &cache),
             text,
             "must pass through untouched: {text}"
         );
@@ -107,7 +111,7 @@ fn mention_after_a_malformed_token_is_still_replaced() {
     cache.insert("U456".to_owned(), "Alice".to_owned());
 
     assert_eq!(
-        substitute_mentions("<@U123 bad> and <@U456>", &cache),
+        substitute_mentions("<@U123 bad> and <@U456>".into(), &cache),
         "<@U123 bad> and @Alice"
     );
 }
@@ -128,7 +132,7 @@ fn whitespace_in_mention_id_is_preserved_and_not_looked_up() {
             let malformed = format!("<@U{space}123{suffix}>");
             let text = format!("{malformed} <@U100>");
             assert_eq!(
-                substitute_mentions(&text, &cache),
+                substitute_mentions(text.clone(), &cache),
                 format!("{malformed} @Alice"),
                 "whitespace {space:?} must not become an ID"
             );
@@ -136,4 +140,13 @@ fn whitespace_in_mention_id_is_preserved_and_not_looked_up() {
             assert_eq!(ids, ["U100"], "invalid ID must not consume a lookup");
         }
     }
+}
+
+#[test]
+fn text_without_mention_openers_keeps_its_allocation() {
+    let text = "雪 > < > & @user ".repeat(512);
+    let ptr = text.as_ptr();
+    let resolved = substitute_mentions(text, &HashMap::new());
+    assert_eq!(resolved.as_ptr(), ptr);
+    assert_eq!(resolved, "雪 > < > & @user ".repeat(512));
 }

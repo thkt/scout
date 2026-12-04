@@ -69,7 +69,7 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
             .unwrap();
         assert_eq!(result.markdown(), markdown);
         assert_eq!(
-            serde_json::to_value(result.into_envelope()).unwrap(),
+            serde_json::to_value(result).unwrap(),
             json!({"data":{"query":query,"sources":sources},"degraded":false,"notes":[]})
         );
     }
@@ -157,10 +157,12 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         expect_auto_search(&server, query, response, attempts).await;
         let result = scout
             .run(Command::Research(ResearchParams {
-                provider: None,
-                query: Some(query.into()),
                 depth,
-                lang: Lang::Auto,
+                search: SearchParams {
+                    provider: None,
+                    query: Some(query.into()),
+                    lang: Lang::Auto,
+                },
             }))
             .await;
         server.verify().await;
@@ -168,8 +170,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             let err = result.unwrap_err();
             assert_eq!(err.exit_code(), 64);
             assert_eq!(err.error_kind(), ErrorCode::UsageError);
-            let error: serde_json::Value =
-                serde_json::from_str(&crate::render_json_error(&err)).unwrap();
+            let error: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
             assert_eq!(error["error"]["code"], "USAGE_ERROR");
             assert_eq!(error["error"]["retryable"], false);
             assert!(error.get("data").is_none());
@@ -382,10 +383,12 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
 
     let report = scout
         .run(Command::Research(ResearchParams {
-            provider: None,
-            query: Some("docs".into()),
             depth: 1,
-            lang: Lang::Auto,
+            search: SearchParams {
+                provider: None,
+                query: Some("docs".into()),
+                lang: Lang::Auto,
+            },
         }))
         .await
         .unwrap();
@@ -488,4 +491,34 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
 
     assert_eq!(err.message(), "Brave search timed out after 0s");
     assert_eq!(err.exit_code(), 124);
+}
+
+#[test]
+fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
+    for (raw, uncertain) in [(true, false), (false, true), (true, true)] {
+        let render = |markdown: String| {
+            let page = FetchResult::for_test("https://example.com".into(), markdown, raw)
+                .with_decode_uncertain(uncertain);
+            format_fetch_output(&page)
+        };
+        let notes = render(String::new());
+        let room = MAX_FETCH_OUTPUT_BYTES - notes.len();
+        let fill = "x".repeat(room - 1);
+        for (body, kept) in [
+            (format!("{fill}x"), format!("{fill}x")),
+            (format!("{fill}xy"), String::new()),
+            (format!("{fill}猫"), String::new()),
+            (format!("{fill}\r\nend"), String::new()),
+            (format!("{fill}\rend"), format!("{fill}\r")),
+            (format!("ok\r\n{fill}"), "ok\r\n".into()),
+        ] {
+            let total = notes.len() + body.len();
+            let mut expected = format!("{notes}{kept}");
+            if total > MAX_FETCH_OUTPUT_BYTES {
+                let shown = expected.len();
+                expected.push_str(&format!("\n\n(truncated: showing {shown} / {total} bytes)"));
+            }
+            assert_eq!(render(body), expected);
+        }
+    }
 }

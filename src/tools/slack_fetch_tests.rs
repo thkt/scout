@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::Duration;
 
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
@@ -34,7 +35,7 @@ fn assert_degradation(output: &CommandOutput, expected: &[(DegradedReason, &str)
     let (reasons, notes): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
     assert_eq!(output.degraded_reasons(), reasons);
     let markdown = output.markdown();
-    let envelope = serde_json::to_value(output.clone().into_envelope()).unwrap();
+    let envelope = serde_json::to_value(output).unwrap();
     assert_eq!(envelope["data"]["markdown"], markdown);
     assert_eq!(envelope["notes"], json!(notes));
     assert_eq!(envelope["degraded"], !expected.is_empty());
@@ -259,6 +260,7 @@ async fn thread_and_user_cap_notes_sit_between_frontmatter_and_the_first_reply()
     assert!(note < separator);
 }
 
+#[tracing_test::traced_test]
 #[tokio::test]
 async fn fetch_slack_timeout_message_states_the_timeout_once() {
     let Some(server) = try_spawn_mock_server("tools::slack_timeout").await else {
@@ -296,6 +298,55 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
         1,
         "error.message should state the timeout once, got: {message}"
     );
+    logs_assert(|lines| {
+        let warnings: Vec<_> = lines
+            .iter()
+            .filter(|line| {
+                line.contains("slack fetch timed out") || line.contains("slack fetch failed")
+            })
+            .collect();
+        if warnings.len() == 2
+            && warnings[0].contains("slack fetch timed out")
+            && warnings[1].contains("slack fetch failed")
+        {
+            Ok(())
+        } else {
+            Err(format!("unexpected timeout diagnostics: {warnings:?}"))
+        }
+    });
+}
+
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn slack_fetch_failure_warning_starts_after_client_initialization() {
+    let scout = ScoutBuilder::for_test().with_secrets(&[]).build();
+    let err = scout
+        .fetch(FetchParams::for_test(SINGLE_URL))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error_kind(), ErrorCode::UsageError);
+    assert!(!logs_contain("slack fetch failed"));
+
+    let Some(server) = try_spawn_mock_server("tools::slack_failed_fetch").await else {
+        return;
+    };
+    mount_channel_info(&server).await;
+    mount_get(
+        &server,
+        "/conversations.history",
+        ResponseTemplate::new(200).set_body_json(json!({"ok": false, "error":"channel_not_found"})),
+    )
+    .await;
+    let scout = ScoutBuilder::for_test()
+        .with_slack_endpoint(&server.uri())
+        .build();
+    let err = scout
+        .fetch(FetchParams::for_test(SINGLE_URL))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error_kind(), ErrorCode::NotFound);
+    assert!(logs_contain("slack fetch failed"));
+    assert!(!logs_contain("slack fetch timed out"));
 }
 
 #[tokio::test]

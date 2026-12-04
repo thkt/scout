@@ -36,12 +36,7 @@ async fn fetch_via_proxy(
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
         .build()
         .unwrap();
-    let fetcher = Fetcher::new(
-        client,
-        dns,
-        EgressMode::Proxied(proxy_url),
-        watch::channel(false).0,
-    );
+    let fetcher = Fetcher::new(client, dns, EgressMode::Proxied(proxy_url));
     Some((fetcher.page(url, opts).await, handle))
 }
 

@@ -13,13 +13,14 @@ mod typo;
 pub(crate) use errors::ScoutError;
 pub(crate) use params::Command;
 
+#[cfg(test)]
 use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
 use std::borrow::Cow;
 use std::future::Future;
+#[cfg(test)]
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::{OnceCell, watch};
@@ -27,12 +28,13 @@ use tokio::time::timeout;
 use tracing::warn;
 
 use crate::brave::client::{BraveClient, BraveError};
-use crate::clock::Clock;
 use crate::envelope::CommandOutput;
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
 use crate::github::GitHubClient;
-use crate::secret_source::{Credential, SecretSource};
+#[cfg(test)]
+use crate::secret_source::SecretSource;
+use crate::secret_source::{Credential, Secrets};
 use crate::slack::SlackClient;
 use crate::yaml::truncate_and_reneutralize;
 
@@ -58,37 +60,20 @@ pub(crate) struct Scout {
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
-    clock: Clock,
-    secret_source: Arc<dyn SecretSource>,
+    secrets: Secrets,
     not_found_candidates: bool,
 }
 
 impl Scout {
-    pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
-        Ok(ScoutBuilder::from_env()?
-            .with_not_found_candidates(not_found_candidates)
-            .build())
-    }
-
-    pub(crate) fn cancel_handle(&self) -> watch::Sender<bool> {
+    pub(crate) fn cancel_handle(&self) -> &watch::Sender<bool> {
         self.fetcher.cancel_handle()
     }
 
     async fn github(&self) -> &GitHubClient {
         self.github
             .get_or_init(|| async {
-                let token = self
-                    .secret_source
-                    .fetch(Credential::GitHub)
-                    .await
-                    .ok()
-                    .flatten();
-                GitHubClient::from_secret(
-                    self.http.clone(),
-                    self.config.max_retries,
-                    token,
-                    self.clock,
-                )
+                let token = self.secrets.optional_token(Credential::GitHub).await;
+                GitHubClient::from_secret(self.http.clone(), token, self.config.retry)
             })
             .await
     }
@@ -96,13 +81,12 @@ impl Scout {
     async fn brave(&self) -> Result<&BraveClient, BraveError> {
         self.brave
             .get_or_try_init(|| async {
-                let api_key = self.secret_source.fetch(Credential::Brave).await?;
-                let client = BraveClient::from_secret(
-                    self.search_http.clone(),
-                    self.config.max_retries,
-                    api_key,
-                    self.clock,
-                )?;
+                let key = self
+                    .secrets
+                    .fetch(Credential::Brave)
+                    .await?
+                    .ok_or(BraveError::ApiKeyNotSet)?;
+                let client = BraveClient::new(self.search_http.clone(), key, self.config.retry);
                 #[cfg(test)]
                 let client = match &self.brave_endpoint {
                     Some(endpoint) => client.at_base_url(endpoint),
@@ -116,39 +100,26 @@ impl Scout {
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
             .get_or_try_init(|| async {
-                let token = self
-                    .secret_source
-                    .fetch(Credential::Slack)
-                    .await
-                    .ok()
-                    .flatten();
-                SlackClient::from_secret(
-                    self.http.clone(),
-                    self.config.max_retries,
-                    token,
-                    self.clock,
-                )
-                .map_err(ScoutError::from)
+                let token = self.secrets.optional_token(Credential::Slack).await;
+                SlackClient::from_secret(self.http.clone(), token, self.config.retry)
+                    .map_err(ScoutError::from)
             })
             .await
     }
 
-    async fn with_command_timeout<F>(
+    async fn with_github_timeout(
         &self,
         label: &str,
-        budget: Duration,
-        fut: F,
-    ) -> Result<CommandOutput, ScoutError>
-    where
-        F: Future<Output = Result<CommandOutput, ScoutError>>,
-    {
+        fut: impl Future<Output = Result<CommandOutput, ScoutError>>,
+    ) -> Result<CommandOutput, ScoutError> {
+        let budget = self.config.github_timeout;
         timeout(budget, fut).await.unwrap_or_else(|_| {
             warn!(
                 command = label,
                 timeout_secs = budget.as_secs(),
                 "command timed out"
             );
-            Err(ScoutError::timeout(label, budget))
+            Err(ScoutError::timeout(label, budget, None))
         })
     }
 
@@ -159,7 +130,7 @@ impl Scout {
                 let mut selected = None;
                 timeout(budget, self.search(params, &mut selected))
                     .await
-                    .map_err(|_| ScoutError::search_timeout("search", budget, selected))?
+                    .map_err(|_| ScoutError::timeout("search", budget, selected))?
             }
             Command::Fetch(params) => self.fetch(params).await,
             Command::Research(params) => {
@@ -170,53 +141,36 @@ impl Scout {
                     .await
                     .unwrap_or_else(|_| {
                         warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
-                        Err(ScoutError::search_timeout("research", budget, selected))
+                        Err(ScoutError::timeout("research", budget, selected))
                     })
             }
             Command::RepoTree(params) => {
-                self.with_command_timeout(
-                    "repo-tree",
-                    self.config.github_timeout,
-                    self.repo_tree(params),
-                )
-                .await
+                self.with_github_timeout("repo-tree", self.repo_tree(params))
+                    .await
             }
             Command::RepoRead(params) => {
                 let mut missing = None;
-                self.with_command_timeout(
-                    "repo-read",
-                    self.config.github_timeout,
-                    self.repo_read(params, &mut missing),
-                )
-                .await
-                .map_err(|error| missing.unwrap_or(error))
+                self.with_github_timeout("repo-read", self.repo_read(params, &mut missing))
+                    .await
+                    .map_err(|error| missing.unwrap_or(error))
             }
             Command::RepoOverview(params) => {
-                self.with_command_timeout(
-                    "repo-overview",
-                    self.config.github_timeout,
-                    self.repo_overview(params),
-                )
-                .await
+                self.with_github_timeout("repo-overview", self.repo_overview(params))
+                    .await
             }
         }
     }
 }
 
 fn format_fetch_output(result: &FetchResult) -> String {
-    let body = result.with_heading_offset(2);
-    let mut output = String::new();
-    result.push_markdown_notes(&mut output);
-    if output.is_empty() {
-        output = body.into_owned();
-    } else {
-        output.push_str(&body);
+    let mut body = result.with_heading_offset(2);
+    let mut notes = String::new();
+    result.push_markdown_notes(&mut notes);
+    if !notes.is_empty() {
+        notes.push_str(&body);
+        body = Cow::Owned(notes);
     }
-
-    match truncate_and_reneutralize(&output, MAX_FETCH_OUTPUT_BYTES) {
-        Cow::Borrowed(_) => output,
-        Cow::Owned(truncated) => truncated,
-    }
+    truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
 }
 
 #[cfg(test)]
