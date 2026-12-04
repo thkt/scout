@@ -11,7 +11,7 @@ use wiremock::ResponseTemplate;
 async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
     let server = mock_server_or_skip!("github_command_deadline");
     expect_route(&server, any_path("GET"), 3, ok_after_secs(30)).await;
-    let mut scout = scout_with_github(server.uri());
+    let mut scout = scout_with_github(&server.uri());
     scout.config.github_timeout = Duration::from_millis(200);
     for args in [
         &["repo-tree", "owner/repo"][..],
@@ -35,7 +35,7 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     )
     .await;
     expect_repo_get(&server, "git/trees/feature?recursive=1", ok_after_secs(30)).await;
-    let mut scout = scout_with_github(server.uri());
+    let mut scout = scout_with_github(&server.uri());
     scout.config.github_timeout = Duration::from_millis(250);
     let read = scout.run_cli(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
     let err = timeout(Duration::from_secs(2), read)
@@ -59,7 +59,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
     )
     .await;
 
-    let s = scout_with_github(server.uri());
+    let s = scout_with_github(&server.uri());
     let err = s
         .run_cli(["repo-overview", "owner/nonexistent"])
         .await
@@ -110,7 +110,7 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         }
         let command = ["repo-overview", "owner/repo"];
         let fetch = with_routes(&routes, async |uri| {
-            scout_with_github(uri).run_cli(command).await
+            scout_with_github(&uri).run_cli(command).await
         });
         let result = timeout(Duration::from_secs(5), fetch)
             .await

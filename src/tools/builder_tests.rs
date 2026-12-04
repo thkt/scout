@@ -60,12 +60,9 @@ async fn github_rate_limit_resetting_beyond_the_retry_budget_fails_after_one_req
     )
     .await;
 
-    let scout = ScoutBuilder {
-        clock: Some(Clock::Fixed(1000)),
-        github_endpoint: Some(server.uri()),
-        ..ScoutBuilder::default()
-    }
-    .build();
+    let mut scout = ScoutBuilder::default().build();
+    scout.config.retry.clock = Clock::Fixed(1000);
+    let scout = scout.with_github_endpoint(&server.uri());
 
     let err = scout
         .run_cli(["repo-overview", "owner/repo"])
@@ -89,7 +86,7 @@ async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_tok
     )
     .await;
 
-    let scout = scout_with_slack(server.uri());
+    let scout = scout_with_slack(&server.uri());
 
     let result = scout
         .run_cli([
@@ -110,7 +107,7 @@ async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_tok
 async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting_dns() {
     let (proxy_url, _, handle) = crate::loopback_or_return!(spawn_forward_proxy(PROXIED_ARTICLE));
     let scout = ScoutBuilder {
-        egress: Some(EgressMode::Proxied(proxy_url)),
+        egress: EgressMode::Proxied(proxy_url),
         dns: Some(Arc::new(unexpected_dns)),
         ..ScoutBuilder::default()
     }
@@ -285,11 +282,11 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
         source: Some(Box::new(|key| {
             panic!("unexpected credential lookup: {key:?}")
         })),
-        egress: Some(EgressMode::Proxied(server.uri())),
-        github_endpoint: Some(server.uri()),
+        egress: EgressMode::Proxied(server.uri()),
         ..ScoutBuilder::default()
     }
-    .build();
+    .build()
+    .with_github_endpoint(&server.uri());
 
     let fetched = scout
         .run_cli(["fetch", "http://example.com/page"])

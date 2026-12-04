@@ -8,18 +8,12 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
 use tokio::sync::OnceCell;
 
-#[cfg(test)]
-use crate::clock::Clock;
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
-#[cfg(test)]
-use crate::github::GitHubClient;
 use crate::secret_source::Secrets;
 #[cfg(test)]
 use crate::secret_source::{SecretSource, fixed_secrets};
-#[cfg(test)]
-use crate::slack::SlackClient;
 #[cfg(test)]
 use crate::test_support::{real_resolver, test_client_builder};
 
@@ -34,13 +28,10 @@ const MAX_REDIRECTS: usize = 5;
 pub(super) struct ScoutBuilder {
     pub(super) fetch_http: Option<Client>,
     pub(super) dns: Option<Arc<dyn DnsResolver>>,
-    pub(super) egress: Option<EgressMode>,
+    pub(super) egress: EgressMode,
     pub(super) source: Option<SecretSource>,
-    pub(super) clock: Option<Clock>,
     pub(super) brave_endpoint: Option<String>,
     pub(super) parallel_endpoint: Option<String>,
-    pub(super) github_endpoint: Option<String>,
-    pub(super) slack_endpoint: Option<String>,
 }
 
 fn build_scout(
@@ -132,34 +123,14 @@ impl ScoutBuilder {
     }
 
     pub(super) fn build(self) -> Scout {
-        let mut scout = Self::test_scout(
-            self.egress.unwrap_or(EgressMode::Direct),
-            test_client_builder,
-        );
+        let mut scout = Self::test_scout(self.egress, test_client_builder);
         scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
         scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_secrets(&[])));
-        if let Some(clock) = self.clock {
-            scout.config.retry.clock = clock;
-        }
         if let Some(url) = self.brave_endpoint {
             scout.brave_endpoint = url.into();
         }
         if let Some(url) = self.parallel_endpoint {
             scout.parallel_endpoint = url.into();
-        }
-        if let Some(endpoint) = self.github_endpoint {
-            scout.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
-                scout.http.clone(),
-                &endpoint,
-                scout.config.retry.clock,
-            )));
-        }
-        if let Some(endpoint) = self.slack_endpoint {
-            scout.slack = OnceCell::new_with(Some(SlackClient::with_base_url(
-                scout.http.clone(),
-                &endpoint,
-                scout.config.retry.clock,
-            )));
         }
         scout
     }
@@ -196,7 +167,7 @@ mod tests {
         let server = mock_server_or_skip!("builder::fetch_override");
         expect_route(&server, any_path("GET"), 2, ResponseTemplate::new(200)).await;
         for override_first in [true, false] {
-            let egress = Some(EgressMode::Proxied(CLOSED_PROXY.into()));
+            let egress = EgressMode::Proxied(CLOSED_PROXY.into());
             let fetch_http = Some(test_client_builder().no_proxy().build().unwrap());
             let mut builder = ScoutBuilder::default();
             if override_first {

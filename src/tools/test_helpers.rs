@@ -85,28 +85,37 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
     expect_get(server, "/repos/owner/repo", 1, json_ok(repo)).await;
 }
 
-pub(super) fn scout_with_slack(endpoint: String) -> Scout {
-    ScoutBuilder {
-        slack_endpoint: Some(endpoint),
-        ..ScoutBuilder::default()
-    }
-    .build()
+pub(super) fn scout_with_slack(endpoint: &str) -> Scout {
+    let mut scout = ScoutBuilder::default().build();
+    scout.slack = OnceCell::new_with(Some(SlackClient::with_base_url(
+        scout.http.clone(),
+        endpoint,
+        scout.config.retry.clock,
+    )));
+    scout
 }
 
-pub(super) fn scout_with_github(endpoint: String) -> Scout {
-    ScoutBuilder {
-        github_endpoint: Some(endpoint),
-        ..ScoutBuilder::default()
+impl Scout {
+    pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
+        self.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
+            self.http.clone(),
+            endpoint,
+            self.config.retry.clock,
+        )));
+        self
     }
-    .build()
+}
+
+pub(super) fn scout_with_github(endpoint: &str) -> Scout {
+    ScoutBuilder::default()
+        .build()
+        .with_github_endpoint(endpoint)
 }
 
 pub(super) fn scout_with_brave(endpoint: &str) -> Scout {
-    ScoutBuilder {
-        github_endpoint: Some("http://localhost:0".into()),
-        ..ScoutBuilder::with_brave_endpoint(endpoint.into())
-    }
-    .build()
+    ScoutBuilder::with_brave_endpoint(endpoint.into())
+        .build()
+        .with_github_endpoint("http://localhost:0")
 }
 
 pub(super) async fn mount_overview(

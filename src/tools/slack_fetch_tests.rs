@@ -79,7 +79,7 @@ async fn fetch_with_response(
     body: Value,
 ) -> CommandOutput {
     mount_get(server, endpoint, json_ok(body)).await;
-    scout_with_slack(server.uri())
+    scout_with_slack(&server.uri())
         .run_cli(["fetch", url])
         .await
         .expect("the permalink resolves through the Slack API")
@@ -236,7 +236,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     )
     .await;
 
-    let mut scout = scout_with_slack(server.uri());
+    let mut scout = scout_with_slack(&server.uri());
     scout.config.slack_timeout = Duration::from_secs(1);
 
     let err = scout
@@ -288,7 +288,7 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
         json_ok(json!({"ok": false, "error":"channel_not_found"})),
     )
     .await;
-    let scout = scout_with_slack(server.uri());
+    let scout = scout_with_slack(&server.uri());
     let err = scout.run_cli(["fetch", SINGLE_URL]).await.unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::NotFound);
     assert!(logs_contain("slack fetch failed"));
@@ -349,7 +349,7 @@ async fn slack_reply_permalink_preserves_target_and_context() {
         "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
     ];
     let fetch = with_routes(routes, async |uri| {
-        scout_with_slack(uri).run_cli(command).await
+        scout_with_slack(&uri).run_cli(command).await
     });
     let result = fetch.await.unwrap();
     assert_eq!(

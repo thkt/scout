@@ -270,7 +270,7 @@ mod tests {
         let mut large = full.clone();
         large.push(serde_json::json!({"path": "last-directory", "type": "tree"}));
 
-        let scout = scout_with_github(server.uri());
+        let scout = scout_with_github(&server.uri());
         for (ref_, target, tree, truncated, candidates) in [
             (
                 "small",
@@ -308,7 +308,7 @@ mod tests {
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
         let server = mock_server_or_skip!("repo_read_skips_candidates");
         expect_repo_get(&server, "contents/REDME.md", ResponseTemplate::new(404)).await;
-        let mut scout = scout_with_github(server.uri());
+        let mut scout = scout_with_github(&server.uri());
         scout.not_found_candidates = false;
         let err = scout
             .run_cli(["repo-read", "owner/repo", "REDME.md"])
@@ -328,7 +328,7 @@ mod tests {
         let server = try_spawn_mock_server("tools::repo::overview").await?;
         let expected_requests = 5 + usize::from(blob.is_some());
         mount_overview(&server, readme, blob, lists).await;
-        let output = scout_with_github(server.uri())
+        let output = scout_with_github(&server.uri())
             .run_cli(["repo-overview", "owner/repo"])
             .await
             .unwrap();

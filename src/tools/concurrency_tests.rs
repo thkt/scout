@@ -41,7 +41,7 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
         "https://team.slack.com/archives/C123/p1111111111222222",
     ];
     let fetch = with_routes(routes, async |uri| {
-        scout_with_slack(uri).run_cli(command).await
+        scout_with_slack(&uri).run_cli(command).await
     });
     let result = timeout(Duration::from_secs(5), fetch)
         .await
@@ -71,7 +71,7 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     )
     .await;
     expect_get(&server, "/users.info", 0, ok_after_secs(30)).await;
-    let mut scout = scout_with_slack(server.uri());
+    let mut scout = scout_with_slack(&server.uri());
     scout.config.slack_timeout = Duration::from_millis(200);
     let err = scout
         .run_cli([
