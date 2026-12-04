@@ -324,6 +324,11 @@ pub(crate) async fn with_dropped_body(attempts: usize, check: impl AsyncFnOnce(S
     join_server_thread(handle);
 }
 
+pub(crate) const PROXIED_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
+        enough to clear the thin-body and thin-extract thresholds so the JS \
+        rendering fallback path is never taken in this proxied fetch test.</p>\
+        </body></html>";
+
 pub(crate) fn spawn_forward_proxy(body: &str) -> Option<loopback::CountedServer> {
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",

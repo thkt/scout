@@ -43,15 +43,6 @@ async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
         .build()
 }
 
-fn emitted(result: CommandOutput, json_mode: bool, expected: ExitCode) -> String {
-    let mut stdout = Vec::new();
-    assert_eq!(
-        crate::emit_success(result, json_mode, &mut stdout),
-        expected
-    );
-    String::from_utf8(stdout).unwrap()
-}
-
 #[tokio::test]
 async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
     let server = mock_server_or_skip!("tools::multiline_search_urls");
@@ -94,11 +85,8 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
         let result = scout.run_cli(["search", query]).await.unwrap();
         assert_eq!(result.markdown(), markdown);
         let expected = json!({"data":{"query":query,"sources":kept},"degraded":false,"notes":[]});
-        assert_eq!(serde_json::to_value(&result).unwrap(), expected);
-        let envelope: serde_json::Value =
-            serde_json::from_str(&emitted(result.clone(), true, ExitCode::SUCCESS)).unwrap();
+        let (stdout, envelope) = result.emitted_formats(ExitCode::SUCCESS);
         assert_eq!(envelope, expected);
-        let stdout = emitted(result, false, ExitCode::SUCCESS);
         assert_eq!(
             stdout,
             if markdown.is_empty() {
@@ -150,8 +138,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             ExitCode::SUCCESS
         };
         let data = json!({"query":query,"sources":[],"fetched_pages":[],"failed_urls":[]});
-        let envelope: serde_json::Value =
-            serde_json::from_str(&emitted(result.clone(), true, expected_exit)).unwrap();
+        let (stdout, envelope) = result.emitted_formats(expected_exit);
         let prefix = if status == 503 {
             let note = "Brave search failed: Brave API server error (HTTP 503)";
             assert_eq!(
@@ -164,7 +151,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             ""
         };
         assert_eq!(
-            emitted(result, false, expected_exit),
+            stdout,
             format!("{prefix}# Research: {query}\n\n## Sources\n\n(no results)\n")
         );
     }

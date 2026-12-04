@@ -189,47 +189,20 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
             .markdown()
             .contains("Fetched 2 of 4 pages. Retry the URLs below with `scout fetch`.")
     );
-    for json_mode in [false, true] {
-        let mut stdout = Vec::new();
-        assert_eq!(
-            crate::emit_success(result.clone(), json_mode, &mut stdout),
-            ExitCode::from(1)
-        );
-        if json_mode {
-            let envelope: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
-            assert_eq!(envelope["degraded"], true);
-            assert_eq!(envelope["data"]["failed_urls"].as_array().unwrap().len(), 2);
-        }
-    }
+    let (_, envelope) = result.emitted_formats(ExitCode::from(1));
     assert_eq!(
-        serde_json::to_value(result).unwrap()["degraded_reasons"],
+        envelope["degraded_reasons"],
         json!(["URL_FETCH_FAILED", "URL_FETCH_FAILED"])
     );
+    assert_eq!(envelope["degraded"], true);
+    assert_eq!(envelope["data"]["failed_urls"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn research_refills_five_slots_and_reports_failures_by_rank() {
-    use crate::fetch::{DnsResolver, FetchError};
-    use std::net::IpAddr;
-    use std::pin::Pin;
+    use crate::fetch::FetchError;
     use std::sync::Arc;
     use tokio::sync::{mpsc, oneshot};
-
-    struct PageLookups(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>);
-    impl DnsResolver for PageLookups {
-        fn lookup(
-            &self,
-            host: &str,
-            _: u16,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + '_>> {
-            let (release, wait) = oneshot::channel();
-            self.0.send((host.to_owned(), release)).unwrap();
-            Box::pin(async {
-                wait.await.unwrap();
-                Err(FetchError::DnsResolution("fixture lookup failed".into()))
-            })
-        }
-    }
 
     let server = mock_server_or_skip!("hotpaths::research_slots");
     let urls: Vec<_> = (1..=6)
@@ -241,8 +214,16 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         .collect();
     expect_get(&server, "/", 1, json_ok(json!({"web":{"results":sources}}))).await;
     let (started, mut lookups) = mpsc::unbounded_channel();
+    let dns = move |host: &str, _| {
+        let (release, wait) = oneshot::channel();
+        started.send((host.to_owned(), release)).unwrap();
+        async move {
+            wait.await.unwrap();
+            Err(FetchError::DnsResolution("fixture lookup failed".into()))
+        }
+    };
     let scout = ScoutBuilder {
-        dns: Some(Arc::new(PageLookups(started))),
+        dns: Some(Arc::new(dns)),
         ..ScoutBuilder::with_brave_endpoint(server.uri())
     }
     .build();

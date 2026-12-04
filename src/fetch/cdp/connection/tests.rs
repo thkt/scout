@@ -5,6 +5,7 @@ use std::assert_matches;
 use std::future::Future;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 use tokio::time::{advance, timeout};
 use tokio_tungstenite::accept_async;
 
@@ -288,26 +289,15 @@ async fn command_result_missing_a_required_field_is_an_error_naming_it() {
 
 #[tokio::test]
 async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
-    use crate::fetch::FetchError;
-    use std::net::IpAddr;
-    use std::pin::Pin;
-    use tokio::sync::Barrier;
-
-    struct ConcurrentDns(Barrier);
-    impl DnsResolver for ConcurrentDns {
-        fn lookup(
-            &self,
-            _: &str,
-            _: u16,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + '_>> {
-            Box::pin(async {
-                self.0.wait().await;
-                Ok(vec!["93.184.216.34".parse().unwrap()])
-            })
+    let barrier = Arc::new(Barrier::new(2));
+    let dns = move |_: &str, _| {
+        let barrier = barrier.clone();
+        async move {
+            barrier.wait().await;
+            Ok(vec!["93.184.216.34".parse().unwrap()])
         }
-    }
-
-    let (mut client, mut peer) = pair_with(Arc::new(ConcurrentDns(Barrier::new(2)))).await;
+    };
+    let (mut client, mut peer) = pair_with(Arc::new(dns)).await;
     let url = ValidatedUrl::for_test("https://example.com");
     let navigate = client.navigate(&url);
     let server = async {

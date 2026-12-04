@@ -19,7 +19,7 @@ async fn domain_resolving_to_a_public_ip_passes() {
 
 #[tokio::test]
 async fn dns_lookup_failure_returns_a_dns_resolution_error() {
-    let resolver = FailingDnsResolver("lookup failed".into());
+    let resolver = failing_dns("lookup failed");
     let result = ssrf_check("https://example.com/page", &resolver, &EgressMode::Direct).await;
     assert_matches!(result, Err(FetchError::DnsResolution(_)));
 }
@@ -161,26 +161,21 @@ fn removing_the_authority_userinfo_matches_url_setters() {
 async fn sharing_the_resolver_still_obtains_a_fresh_answer_at_connect() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[derive(Default)]
-    struct Sequence(AtomicUsize);
-
-    impl DnsResolver for Sequence {
-        fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_> {
-            assert_eq!(host, "example.com");
-            let call = self.0.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(port, [443, PORT_REQWEST_REPLACES][call]);
-            let ip = ["8.8.8.8", "1.1.1.1"][call].parse().unwrap();
-            Box::pin(async move { Ok(vec![ip]) })
-        }
-    }
-
-    let dns = Arc::new(Sequence::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let dns = Arc::new(move |host: &str, port| {
+        assert_eq!(host, "example.com");
+        let call = count.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(port, [443, PORT_REQWEST_REPLACES][call]);
+        let ip = ["8.8.8.8", "1.1.1.1"][call].parse().unwrap();
+        ready(Ok(vec![ip]))
+    });
     ssrf_check("https://example.com", &*dns, &EgressMode::Direct)
         .await
         .unwrap();
-    let pending = SsrfResolver(dns.clone()).resolve("example.com".parse().unwrap());
-    assert_eq!(dns.0.load(Ordering::Relaxed), 1);
+    let pending = SsrfResolver(dns).resolve("example.com".parse().unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     let answers: Vec<_> = pending.await.unwrap().collect();
     assert_eq!(answers, ["1.1.1.1:0".parse::<SocketAddr>().unwrap()]);
-    assert_eq!(dns.0.load(Ordering::Relaxed), 2);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

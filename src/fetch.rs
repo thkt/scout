@@ -14,7 +14,7 @@ pub(crate) use ssrf::{
     DnsResolver, EgressMode, RedactedLogUrl, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
 #[cfg(test)]
-pub(crate) use ssrf::{FailingDnsResolver, StaticDnsResolver};
+pub(crate) use ssrf::{StaticDnsResolver, failing_dns, unexpected_dns};
 
 use std::sync::Arc;
 use std::time::Duration;

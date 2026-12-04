@@ -1,7 +1,8 @@
 use super::ssrf::EgressMode;
 use super::*;
 use crate::test_support::{
-    join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy, test_client_builder,
+    PROXIED_ARTICLE, join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy,
+    test_client_builder,
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
@@ -70,18 +71,11 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
 
 #[tokio::test]
 async fn public_fetch_uses_the_forward_proxy_without_dns() {
-    let rich_body_without_script = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
-        enough to clear the thin-body and thin-extract thresholds so the JS \
-        rendering fallback path is never taken in this proxied fetch test.</p>\
-        </body></html>";
-    let dns = Arc::new(FailingDnsResolver(
-        "resolver must not be consulted in Proxied mode".to_owned(),
-    ));
     let result = crate::loopback_or_return!(
         fetch_via_proxy(
-            rich_body_without_script,
+            PROXIED_ARTICLE,
             "http://example.com/page",
-            dns,
+            Arc::new(unexpected_dns),
             PageOptions::default(),
         )
         .await

@@ -3,12 +3,12 @@ use super::*;
 use crate::classify::Classify;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::fetch::{DnsResolver, EgressMode, FailingDnsResolver, StaticDnsResolver};
+use crate::fetch::{DnsResolver, EgressMode, StaticDnsResolver, failing_dns, unexpected_dns};
 use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::test_support::{
-    expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get, recorded_requests,
-    spawn_forward_proxy, try_spawn_mock_server,
+    PROXIED_ARTICLE, expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get,
+    recorded_requests, spawn_forward_proxy, try_spawn_mock_server,
 };
 use std::array;
 use std::collections::VecDeque;
@@ -22,7 +22,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test]
 async fn public_fetch_reports_the_injected_resolvers_failure() {
     let private: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::single("10.0.0.1"));
-    let failure = Arc::new(FailingDnsResolver("simulated DNS failure".into()));
+    let failure = Arc::new(failing_dns("simulated DNS failure"));
     for (dns, kind, detail) in [
         (private, ErrorCode::DataError, "internal/private"),
         (
@@ -107,19 +107,10 @@ async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_tok
 
 #[tokio::test]
 async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting_dns() {
-    let body_without_scripts_and_long_enough_to_skip_js_fallback = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
-        enough to clear the thin-body and thin-extract thresholds so the JS \
-        rendering fallback path is never taken in this proxied fetch test.</p>\
-        </body></html>";
-    let (proxy_url, _, handle) = crate::loopback_or_return!(spawn_forward_proxy(
-        body_without_scripts_and_long_enough_to_skip_js_fallback
-    ));
-
+    let (proxy_url, _, handle) = crate::loopback_or_return!(spawn_forward_proxy(PROXIED_ARTICLE));
     let scout = ScoutBuilder {
-        egress: Some(EgressMode::Proxied(proxy_url.clone())),
-        dns: Some(Arc::new(FailingDnsResolver(
-            "resolver must not be consulted in Proxied mode".into(),
-        ))),
+        egress: Some(EgressMode::Proxied(proxy_url)),
+        dns: Some(Arc::new(unexpected_dns)),
         ..ScoutBuilder::default()
     }
     .build();

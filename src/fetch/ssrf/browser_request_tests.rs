@@ -1,81 +1,33 @@
 use super::*;
 
-fn private_dns() -> StaticDnsResolver {
-    StaticDnsResolver::single("10.0.0.1")
-}
-
 #[tokio::test]
-async fn blocks_host_resolving_to_private_ip() {
-    let resolver = private_dns();
-    assert!(
-        !check_browser_request("https://evil.example/secret", &resolver).await,
-        "must block when DNS resolves to private IP"
-    );
-}
-
-#[tokio::test]
-async fn blocks_loopback_ip_literal() {
-    let resolver = StaticDnsResolver::public();
-    assert!(
-        !check_browser_request("http://127.0.0.1/secret", &resolver).await,
-        "must block loopback IP"
-    );
-}
-
-#[tokio::test]
-async fn allows_host_resolving_to_public_ip() {
-    let resolver = StaticDnsResolver::public();
-    assert!(
-        check_browser_request("https://example.com/page", &resolver).await,
-        "must allow public URL"
-    );
-}
-
-#[tokio::test]
-async fn allows_non_network_schemes() {
-    let resolver = StaticDnsResolver::public();
-    for url in [
-        "data:text/html,<p>test</p>",
-        "about:blank",
-        "chrome://settings",
-        "blob:https://example.com/uuid",
+async fn browser_request_policy_with_public_and_private_dns_answers() {
+    let public_dns = StaticDnsResolver::public();
+    let private_dns = StaticDnsResolver::single("10.0.0.1");
+    for (url, public, private) in [
+        ("https://evil.example/secret", true, false),
+        ("http://127.0.0.1/secret", false, false),
+        ("https://example.com/page", true, false),
+        ("data:text/html,<p>test</p>", true, true),
+        ("about:blank", true, true),
+        ("chrome://settings", true, true),
+        ("blob:https://example.com/uuid", true, true),
+        ("file:///etc/passwd", false, false),
+        ("ftp://internal/data", false, false),
+        ("gopher://x", false, false),
+        ("ws://127.0.0.1:8080/ws", false, false),
+        ("wss://localhost/ws", false, false),
+        ("ws://evil.example/ws", true, false),
     ] {
-        assert!(
-            check_browser_request(url, &resolver).await,
-            "must allow non-network URL: {url}"
-        );
+        for (dns, expected, answer) in [
+            (&public_dns, public, "public"),
+            (&private_dns, private, "private"),
+        ] {
+            assert_eq!(
+                check_browser_request(url, dns).await,
+                expected,
+                "{url}, {answer} DNS"
+            );
+        }
     }
-}
-
-#[tokio::test]
-async fn blocks_unknown_schemes() {
-    let resolver = StaticDnsResolver::public();
-    for url in ["file:///etc/passwd", "ftp://internal/data", "gopher://x"] {
-        assert!(
-            !check_browser_request(url, &resolver).await,
-            "must block unknown scheme: {url}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn blocks_websocket_to_loopback_host() {
-    let resolver = StaticDnsResolver::public();
-    assert!(
-        !check_browser_request("ws://127.0.0.1:8080/ws", &resolver).await,
-        "must block ws:// to loopback"
-    );
-    assert!(
-        !check_browser_request("wss://localhost/ws", &resolver).await,
-        "must block wss:// to localhost"
-    );
-}
-
-#[tokio::test]
-async fn blocks_websocket_host_resolving_to_private_ip() {
-    let resolver = private_dns();
-    assert!(
-        !check_browser_request("ws://evil.example/ws", &resolver).await,
-        "must block ws:// when DNS resolves to private IP"
-    );
 }

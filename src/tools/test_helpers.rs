@@ -1,5 +1,6 @@
 use crate::test_support::{expect_get, json_ok, repo_metadata, test_client_builder};
 use std::net::SocketAddr;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use reqwest::redirect::Policy;
@@ -13,6 +14,19 @@ use crate::redacted::Redacted;
 use crate::secret_source::SecretLookupError;
 
 impl CommandOutput {
+    #[track_caller]
+    pub(super) fn emitted_formats(self, expected_exit: ExitCode) -> (String, serde_json::Value) {
+        let emit = |result, json_mode| {
+            let mut stdout = Vec::new();
+            let exit = crate::emit_success(result, json_mode, &mut stdout);
+            assert_eq!(exit, expected_exit, "json_mode={json_mode}: {stdout:?}");
+            stdout
+        };
+        let json = serde_json::from_slice(&emit(self.clone(), true)).unwrap();
+        assert_eq!(json, serde_json::to_value(&self).unwrap());
+        (String::from_utf8(emit(self, false)).unwrap(), json)
+    }
+
     #[track_caller]
     pub(super) fn urls(&self, field: &str) -> Vec<&str> {
         self.data()[field]
