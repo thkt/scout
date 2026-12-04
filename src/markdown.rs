@@ -45,8 +45,8 @@ fn escape_md_link(s: &str, inline: bool) -> String {
     out
 }
 
-pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
-    format!("\n\n(truncated: showing {shown} / {total} bytes)")
+pub(crate) fn truncation_note(shown: usize, total: usize) -> impl fmt::Display {
+    fmt::from_fn(move |f| write!(f, "(truncated: showing {shown} / {total} bytes)"))
 }
 
 pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
@@ -70,7 +70,10 @@ pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
     if shown.len() == s.len() {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(format!("{shown}{}", truncation_note(shown.len(), s.len())))
+    Cow::Owned(format!(
+        "{shown}\n\n{}",
+        truncation_note(shown.len(), s.len())
+    ))
 }
 
 pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {

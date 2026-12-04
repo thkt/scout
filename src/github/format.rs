@@ -139,13 +139,9 @@ fn format_readme_section(readme: Option<&str>, out: &mut String) {
     let shown = line_bounded_prefix(content, MAX_README_BYTES);
     let mut body = shift_headings(shown, 2);
     if shown.len() < content.len() {
+        let gap = if body.ends_with('\n') { "\n" } else { "\n\n" };
         let note = truncation_note(shown.len(), content.len());
-        let body = body.to_mut();
-        body.push_str(if body.ends_with('\n') {
-            &note[1..]
-        } else {
-            &note
-        });
+        let _ = write!(body.to_mut(), "{gap}{note}");
     }
     out.push_str(&finish_report_body(&body, ReportBody::Readme));
     out.push_str("\n\n");

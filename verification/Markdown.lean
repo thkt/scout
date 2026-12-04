@@ -65,6 +65,16 @@ theorem note_precedes_partial_line (fragment notes : List UInt8) (next : Option 
       exact noEnding c (by simp [member])
     simp [nearestComplete, notLF, notCR, ih _ restOk]
 
+-- README reuses a final LF as the first newline before its byte-count note.
+-- Fetch and Slack supply both LFs after their retained body.
+theorem readme_note_separator (body note : List UInt8) :
+    body ++ (if body.getLast? = some 10 then [10] else [10, 10]) ++ note =
+      body ++ (10 :: 10 :: note).drop (if body.getLast? = some 10 then 1 else 0) := by
+  split <;> simp_all
+
+-- Unconditionally adding both LFs would change a README ending in CRLF.
+example : ([13, 10] : List UInt8) ++ [10] ≠ [13, 10] ++ [10, 10] := by decide
+
 -- Model the link formatter's explicit escape alphabet. The surrounding
 -- CommonMark parser also recognizes other inline syntax; delimiter roundtrip
 -- here makes no claim about arbitrary Markdown parsing.

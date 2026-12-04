@@ -237,11 +237,11 @@ async fn fetch_readme(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::test_support::{
         json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
     };
     use crate::tools::test_helpers::{expect_repo_get, mount_overview, scout_with_github};
+    use serde_json::json;
     use std::array;
     use wiremock::ResponseTemplate;
 
@@ -340,7 +340,9 @@ mod tests {
         readme: ResponseTemplate,
         blob: Option<ResponseTemplate>,
         lists: [ResponseTemplate; 3],
-    ) -> Option<CommandOutput> {
+        text: Option<&str>,
+        failures: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Option<(String, serde_json::Value)> {
         let server = try_spawn_mock_server("tools::repo::overview").await?;
         let expected_requests = 5 + usize::from(blob.is_some());
         mount_overview(&server, readme, blob, lists).await;
@@ -349,12 +351,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(recorded_requests(&server).await.len(), expected_requests);
-        Some(output)
+        let markdown = output.markdown().to_owned();
+        let mut wire = serde_json::to_value(output).unwrap();
+        let (notes, reasons): (Vec<_>, Vec<_>) = failures.into_iter().unzip();
+        let degraded = !notes.is_empty();
+        assert_eq!(wire["degraded"], degraded);
+        assert_eq!(wire["notes"], json!(notes));
+        assert_eq!(
+            wire.get("degraded_reasons"),
+            degraded.then(|| json!(reasons)).as_ref()
+        );
+        assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
+        assert_eq!(markdown.contains("## README"), text.is_some());
+        let before = match text {
+            Some(text) => markdown
+                .strip_suffix(&format!("## README\n\n{text}\n\n"))
+                .unwrap(),
+            None => &markdown,
+        };
+        if degraded {
+            assert!(
+                before.ends_with(&format!("\n> Note: {}.\n", notes.join(". "))),
+                "{before}"
+            );
+        } else {
+            assert!(!before.contains("> Note:"));
+        }
+        Some((markdown, wire["data"].take()))
     }
 
     #[tokio::test]
     async fn repo_overview_sections_match_in_markdown_and_json() {
-        use serde_json::json;
         let real = json!({"number":1,"title":"Real issue","html_url":"https://github.com/owner/repo/issues/1","labels":[],"user":null});
         let mut issue = real.clone();
         issue["pull_request"] = json!(null);
@@ -369,57 +396,43 @@ mod tests {
             ("Could not fetch pull requests", "PULLS_FETCH_FAILED"),
             ("Could not fetch releases", "RELEASES_FETCH_FAILED"),
         ];
-        for mask in 0..16 {
-            let fails = |index: usize| mask & (1 << index) != 0;
-            let status = if fails(0) { 422 } else { 404 };
-            let lists = [&issues, &empty, &empty];
-            let lists = array::from_fn(|i| {
-                if fails(i + 1) {
-                    failure.clone()
-                } else {
-                    lists[i].clone()
-                }
-            });
-            let expected = sections
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &section)| fails(i).then_some(section));
-            let output = crate::loopback_or_return!(
-                run_overview(ResponseTemplate::new(status), None, lists).await
-            );
-            let markdown = output.markdown().to_owned();
-            let wire = serde_json::to_value(output).unwrap();
-            let (notes, reasons): (Vec<_>, Vec<_>) = expected.unzip();
-            let healthy = notes.is_empty();
-            assert_eq!(wire["degraded"], !healthy);
-            assert_eq!(wire["notes"], json!(notes));
-            assert_eq!(
-                wire.get("degraded_reasons").cloned(),
-                (!healthy).then(|| json!(reasons))
-            );
-            assert_eq!(
-                wire["data"]["issues"],
-                if fails(1) { json!([]) } else { json!([real]) }
-            );
-            assert_eq!(wire["data"]["pulls"], json!([]));
-            assert_eq!(wire["data"]["releases"], json!([]));
-            assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
-            assert_eq!(markdown.contains("Real issue"), !fails(1));
-            assert!(!markdown.contains("PR as issue") && !markdown.contains("Injected"));
-            if healthy {
-                assert!(!markdown.contains("> Note:"));
-            } else {
-                assert!(
-                    markdown.ends_with(&format!("\n> Note: {}.\n", notes.join(". "))),
-                    "{markdown}"
+        let present = json_ok(json!({"sha":"readme", "content":"UkVBRE1FIGJvZHk="}));
+        for (entry, text, readme_failed) in [
+            (ResponseTemplate::new(404), None, false),
+            (ResponseTemplate::new(422), None, true),
+            (present, Some("README body"), false),
+        ] {
+            for mask in 0..8 {
+                let failed = [readme_failed, mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+                let lists = [&issues, &empty, &empty];
+                let lists = array::from_fn(|i| {
+                    if failed[i + 1] {
+                        failure.clone()
+                    } else {
+                        lists[i].clone()
+                    }
+                });
+                let expected = sections
+                    .into_iter()
+                    .zip(failed)
+                    .filter_map(|(section, failed)| failed.then_some(section));
+                let (markdown, data) = crate::loopback_or_return!(
+                    run_overview(entry.clone(), None, lists, text, expected).await
                 );
+                assert_eq!(
+                    data["issues"],
+                    if failed[1] { json!([]) } else { json!([real]) }
+                );
+                assert_eq!(data["pulls"], json!([]));
+                assert_eq!(data["releases"], json!([]));
+                assert_eq!(markdown.contains("Real issue"), !failed[1]);
+                assert!(!markdown.contains("PR as issue") && !markdown.contains("Injected"));
             }
         }
     }
 
     #[tokio::test]
     async fn repo_overview_distinguishes_missing_empty_and_invalid_readme_bodies() {
-        use serde_json::json;
         let body = |content| json_ok(json!({"sha":"readme","content":content}));
         let decode_failure = Some(("README could not be decoded", "README_DECODE_FAILED"));
         for (entry, blob, text, expected) in [
@@ -437,25 +450,7 @@ mod tests {
             (body(Some("IA==")), None, Some(" "), None),
         ] {
             let lists = array::from_fn(|_| json_ok(json!([])));
-            let output = crate::loopback_or_return!(run_overview(entry, blob, lists).await);
-            assert_eq!(output.markdown().contains("## README"), text.is_some());
-            if let Some(text) = text {
-                assert!(
-                    output
-                        .markdown()
-                        .ends_with(&format!("## README\n\n{text}\n\n"))
-                );
-            }
-            let wire = serde_json::to_value(output).unwrap();
-            assert_eq!(wire["data"].get("readme"), Some(&json!(text)));
-            assert_eq!(wire["degraded"], expected.is_some());
-            if let Some((note, reason)) = expected {
-                assert_eq!(wire["notes"], json!([note]));
-                assert_eq!(wire["degraded_reasons"], json!([reason]));
-            } else {
-                assert_eq!(wire["notes"], json!([]));
-                assert!(wire.get("degraded_reasons").is_none());
-            }
+            crate::loopback_or_return!(run_overview(entry, blob, lists, text, expected).await);
         }
     }
 }

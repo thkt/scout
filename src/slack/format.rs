@@ -126,7 +126,7 @@ pub(crate) fn truncate_slack_output(source: &str, max_bytes: usize) -> Option<St
         fences.close_dangling(&mut out);
         out.push('\n');
     }
-    out.push_str(&truncation_note(end, source.len()));
+    let _ = write!(out, "\n\n{}", truncation_note(end, source.len()));
     Some(out)
 }
 

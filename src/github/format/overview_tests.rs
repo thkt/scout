@@ -3,13 +3,16 @@ use crate::envelope::DegradedReason;
 use crate::github::types::{LabelInfo, LicenseInfo, UserInfo};
 use crate::test_support::{long_fenced_blocks, markdown_headings, repo_metadata, split_truncation};
 use pulldown_cmark::HeadingLevel;
+use serde::de::DeserializeOwned;
+use serde_json::{from_value, json};
 
-fn sample_repo() -> RepoInfo {
-    RepoInfo {
-        full_name: "owner/repo".into(),
+fn numbered<T: DeserializeOwned>(number: u64, title: &str, url: &str) -> T {
+    from_value(json!({"number":number, "title":title, "html_url":url, "labels":[]})).unwrap()
+}
+
+fn overview() -> Overview {
+    let repository = RepoInfo {
         description: Some("A test repo".into()),
-        html_url: "https://github.com/owner/repo".into(),
-        default_branch: "main".into(),
         language: Some("Rust".into()),
         stargazers_count: 42,
         forks_count: 5,
@@ -19,33 +22,10 @@ fn sample_repo() -> RepoInfo {
             spdx_id: Some("MIT".into()),
             name: "MIT License".into(),
         }),
-    }
-}
-
-fn issue(number: u64, title: &str, url: &str) -> IssueInfo {
-    IssueInfo {
-        number,
-        title: title.into(),
-        html_url: url.into(),
-        labels: vec![],
-        user: None,
-        pull_request: None,
-    }
-}
-
-fn pull(number: u64, title: &str, url: &str) -> PullInfo {
-    PullInfo {
-        number,
-        title: title.into(),
-        html_url: url.into(),
-        draft: None,
-        user: None,
-    }
-}
-
-fn overview() -> Overview {
+        ..from_value(repo_metadata("owner/repo")).unwrap()
+    };
     Overview {
-        repository: sample_repo(),
+        repository,
         readme: None,
         issues: Vec::new(),
         pulls: Vec::new(),
@@ -95,7 +75,7 @@ fn overview_list_rows_show_draft_author_labels_and_prerelease() {
         user: Some(UserInfo {
             login: "dev".into(),
         }),
-        ..pull(10, "WIP feature", "https://github.com/o/r/pull/10")
+        ..numbered(10, "WIP feature", "https://github.com/o/r/pull/10")
     });
     assert!(report.markdown().ends_with("\n\n## Recent Pull Requests\n\n- [#10](https://github.com/o/r/pull/10) WIP feature [draft] — @dev\n\n"));
     report.pulls.clear();
@@ -115,7 +95,7 @@ fn overview_list_rows_show_draft_author_labels_and_prerelease() {
         user: Some(UserInfo {
             login: "reporter".into(),
         }),
-        ..issue(5, "Bug", "https://github.com/o/r/issues/5")
+        ..numbered(5, "Bug", "https://github.com/o/r/issues/5")
     });
     assert!(report.markdown().ends_with("\n\n## Recent Issues\n\n- [#5](https://github.com/o/r/issues/5) Bug \\(bug, urgent\\) — @reporter\n\n"));
 }
@@ -136,7 +116,7 @@ fn issue_labels_match_escaping_the_joined_suffix() {
             .collect();
         let issue = IssueInfo {
             labels,
-            ..issue(1, "title", "https://github.com/o/r/issues/1")
+            ..numbered(1, "title", "https://github.com/o/r/issues/1")
         };
         let mut row = String::new();
         write_issue(&mut row, &issue);
@@ -204,7 +184,7 @@ fn overview_escapes_pipes_in_free_text_and_table_rows() {
 #[test]
 fn link_syntax_in_issue_and_pull_titles_stays_text() {
     let mut report = overview();
-    report.issues.push(issue(
+    report.issues.push(numbered(
         1,
         "bug [click](http://evil)",
         "https://github.com/o/r/issues/1",
@@ -212,7 +192,7 @@ fn link_syntax_in_issue_and_pull_titles_stays_text() {
     let issues = report.markdown();
     assert!(issues.ends_with("\n\n## Recent Issues\n\n- [#1](https://github.com/o/r/issues/1) bug \\[click\\]\\(http://evil\\)\n\n"));
     report.issues.clear();
-    report.pulls.push(pull(
+    report.pulls.push(numbered(
         1,
         "feat | [link](http://evil)",
         "https://github.com/o/r/pull/1",
@@ -228,6 +208,30 @@ fn make_readme_bytes(n: usize) -> String {
     buf
 }
 
+#[track_caller]
+fn assert_readme_window(output: &str, source: &str, shown: Option<usize>) {
+    let (_, section) = output.split_once("## README\n\n").unwrap();
+    assert_eq!(
+        output.matches("(truncated: showing").count(),
+        usize::from(shown.is_some())
+    );
+    let body = section.strip_suffix("\n\n").unwrap();
+    if let Some(shown) = shown {
+        let kept = &source[..shown];
+        let prefix = kept.strip_suffix('\n').unwrap_or(kept);
+        assert_eq!(
+            body,
+            format!(
+                "{prefix}\n\n(truncated: showing {shown} / {} bytes)",
+                source.len()
+            )
+        );
+    } else {
+        assert_eq!(body, source);
+        assert!(!output.contains("truncated"));
+    }
+}
+
 #[test]
 fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
     let cap = MAX_README_BYTES;
@@ -240,6 +244,8 @@ fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
         (make_readme_bytes(cap + 1_000), Some(cap)),
         (no_newline.replace('\n', "\r"), Some(prefix.len())),
         (no_newline, Some(prefix.len())),
+        (format!("a\r\n{}", "x".repeat(cap)), Some(3)),
+        (format!("a\n\n{}", "x".repeat(cap)), Some(3)),
         ("A".repeat(cap + 500), Some(cap)),
         ("世".repeat(cap / 3 + 100), Some(cap / 3 * 3)),
         (
@@ -247,21 +253,7 @@ fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
             Some(cap / cjk_line.len() * cjk_line.len()),
         ),
     ] {
-        let output = overview_with_readme(&readme);
-        assert!(output.contains("## README\n\n"));
-        assert_eq!(
-            output.matches("(truncated: showing").count(),
-            usize::from(shown.is_some())
-        );
-        if let Some(shown) = shown {
-            assert!(output.contains(&format!(
-                "\n\n(truncated: showing {shown} / {} bytes)",
-                readme.len()
-            )));
-        } else {
-            assert!(output.contains(&readme));
-            assert!(!output.contains("truncated"));
-        }
+        assert_readme_window(&overview_with_readme(&readme), &readme, shown);
     }
 }
 
@@ -345,22 +337,19 @@ fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
 }
 
 fn overview_with_lists() -> Overview {
-    let issues = [issue(1, "Issue", "https://example.com/issue")];
-    let pulls = [PullInfo {
-        draft: Some(false),
-        ..pull(2, "Pull", "https://example.com/pull")
-    }];
-    let releases = [ReleaseInfo {
-        tag_name: "v1".into(),
-        name: None,
-        html_url: "https://example.com/release".into(),
-        published_at: None,
-        prerelease: false,
-    }];
     Overview {
-        issues: issues.into(),
-        pulls: pulls.into(),
-        releases: releases.into(),
+        issues: vec![numbered(1, "Issue", "https://example.com/issue")],
+        pulls: vec![PullInfo {
+            draft: Some(false),
+            ..numbered(2, "Pull", "https://example.com/pull")
+        }],
+        releases: vec![ReleaseInfo {
+            tag_name: "v1".into(),
+            name: None,
+            html_url: "https://example.com/release".into(),
+            published_at: None,
+            prerelease: false,
+        }],
         ..overview()
     }
 }
@@ -427,34 +416,11 @@ fn container_fences_keep_the_readme_separate_from_lists() {
     for prefix in CONTAINER_FENCE_PREFIXES {
         let head = format!("{prefix}\n");
         for readme in [head.clone(), format!("{head}{}", line.repeat(2500))] {
-            let truncated = readme.len() > MAX_README_BYTES;
-            let expected = if truncated {
-                let shown = head.len() + (MAX_README_BYTES - head.len()) / line.len() * line.len();
-                let kept = readme[..shown].strip_suffix('\n').unwrap();
-                format!(
-                    "{kept}\n\n(truncated: showing {shown} / {} bytes)",
-                    readme.len()
-                )
-            } else {
-                prefix.trim_end().to_owned()
-            };
+            let shown = (readme.len() > MAX_README_BYTES)
+                .then(|| head.len() + (MAX_README_BYTES - head.len()) / line.len() * line.len());
             report.readme = Some(readme);
             let output = report.markdown();
-            assert_eq!(
-                output.matches("(truncated: showing").count(),
-                usize::from(truncated)
-            );
-            let (_, section) = output.split_once("## README\n\n").unwrap();
-            let section = section.strip_suffix("\n\n").unwrap();
-            assert_eq!(
-                if truncated {
-                    section
-                } else {
-                    section.trim_end()
-                },
-                expected,
-                "{prefix:?}"
-            );
+            assert_readme_window(&output, report.readme.as_deref().unwrap(), shown);
             assert_overview_lists(&output, prefix);
         }
     }
