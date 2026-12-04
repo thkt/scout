@@ -2,7 +2,7 @@ mod common;
 #[path = "cli_integration/display.rs"]
 mod display;
 
-use common::{parse_envelope, scout};
+use common::{assert_cli_failure, scout};
 use std::process::Output;
 
 #[cfg(unix)]
@@ -79,9 +79,7 @@ fn slack_fetch_without_token_reports_usage_error() {
         ])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(64));
-    let envelope = parse_envelope(&output, "Slack token absent");
-    assert_eq!(envelope["error"]["code"], "USAGE_ERROR");
+    let envelope = assert_cli_failure(&output, 64, "USAGE_ERROR", "Slack token absent");
     assert!(
         envelope["error"]["message"]
             .as_str()
@@ -161,16 +159,8 @@ fn invalid_fetch_url_and_repository_name_report_data_errors() {
 }
 
 fn assert_cli_error(output: &Output, exit: i32, code: &str, message: &str, hint: &str) {
-    assert_eq!(output.status.code(), Some(exit), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
-        stderr.lines().filter(|line| line.starts_with('{')).count(),
-        1,
-        "{stderr}"
-    );
-    assert_eq!(
-        parse_envelope(output, message),
+        assert_cli_failure(output, exit, code, message),
         serde_json::json!({"error": {
             "code": code, "message": message, "next_step": hint, "retryable": false,
         }})
@@ -327,10 +317,7 @@ async fn stalled_stdin_counts_against_the_command_deadline() {
             .await
             .expect("the CLI should exit without EOF")
             .unwrap();
-        assert_eq!(output.status.code(), Some(124));
-        assert!(output.stdout.is_empty());
-        let envelope = parse_envelope(&output, budget);
-        assert_eq!(envelope["error"]["code"], "TIMEOUT");
+        let envelope = assert_cli_failure(&output, 124, "TIMEOUT", budget);
         assert_eq!(envelope["error"]["message"], message);
     }
 }

@@ -25,31 +25,39 @@ pub(crate) fn scout() -> Command {
 
 pub(crate) fn parse_envelope(output: &Output, context: &str) -> serde_json::Value {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.starts_with('{'))
-        .unwrap_or_else(|| {
-            panic!("{context} stderr should contain a JSON envelope line, got:\n{stderr}")
-        });
+    let mut envelopes = stderr.lines().filter(|line| line.starts_with('{'));
+    let line = envelopes
+        .next()
+        .unwrap_or_else(|| panic!("{context}: missing envelope: {stderr}"));
+    assert!(
+        envelopes.next().is_none(),
+        "{context}: multiple envelopes: {stderr}"
+    );
     serde_json::from_str(line)
         .unwrap_or_else(|e| panic!("{context} envelope must be valid JSON ({e}): {line}"))
 }
 
-pub(crate) fn spawn_mock_proxy(status: u16, delay: Duration, body: &[u8]) -> Option<CountedServer> {
-    let mut response = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(body);
-    serve_proxy("spawn_mock_proxy", response, delay)
+#[track_caller]
+pub(crate) fn assert_cli_failure(
+    output: &Output,
+    exit: i32,
+    code: &str,
+    context: &str,
+) -> serde_json::Value {
+    assert_eq!(output.status.code(), Some(exit), "{context}: {output:?}");
+    assert!(output.stdout.is_empty(), "{context}: {output:?}");
+    let envelope = parse_envelope(output, context);
+    assert_eq!(envelope["error"]["code"], code, "{context}: {envelope}");
+    envelope
 }
 
-pub(crate) fn spawn_content_proxy(
+pub(crate) fn spawn_http_proxy(
+    status: u16,
+    delay: Duration,
     content_type: Option<&[u8]>,
     body: &[u8],
 ) -> Option<CountedServer> {
-    let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
+    let mut response = format!("HTTP/1.1 {status} OK\r\n").into_bytes();
     if let Some(content_type) = content_type {
         response.extend_from_slice(b"Content-Type: ");
         response.extend_from_slice(content_type);
@@ -57,7 +65,7 @@ pub(crate) fn spawn_content_proxy(
     }
     response.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
     response.extend_from_slice(body);
-    serve_proxy("spawn_content_proxy", response, Duration::ZERO)
+    serve_proxy("spawn_http_proxy", response, delay)
 }
 
 pub(crate) fn fetch_response(
@@ -78,9 +86,21 @@ pub(crate) fn with_http_response(
     content_type: Option<&[u8]>,
     body: &[u8],
 ) -> Option<Output> {
-    let (proxy, connections, server) = spawn_content_proxy(content_type, body)?;
+    with_proxy(
+        command,
+        "HTTP_PROXY",
+        spawn_http_proxy(200, Duration::ZERO, content_type, body),
+    )
+}
+
+pub(crate) fn with_proxy(
+    command: &mut Command,
+    key: &str,
+    server: Option<CountedServer>,
+) -> Option<Output> {
+    let (proxy, connections, server) = server?;
     let output = command
-        .env("HTTP_PROXY", proxy)
+        .env(key, proxy)
         .output()
         .expect("scout fetch should run");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "{output:?}");

@@ -13,7 +13,9 @@ use rustix::process::{Pid, Signal, kill_process};
 fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
     let source_media_that_only_explicit_js_renders =
         b"<catalog><item id=\"42\">fixture</item></catalog>";
-    let Some((proxy, connections, _handle)) = common::spawn_content_proxy(
+    let Some((proxy, connections, _handle)) = common::spawn_http_proxy(
+        200,
+        Duration::ZERO,
         Some(b"application/xml"),
         source_media_that_only_explicit_js_renders,
     ) else {
