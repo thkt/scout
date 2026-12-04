@@ -41,7 +41,7 @@ async fn fetch_via_proxy(
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to example.com"]
+#[ignore = "requires Lightpanda and access to example.com"]
 async fn script_shell_page_returns_the_browser_rendered_content() {
     let Some((result, handle)) = fetch_via_proxy(
         &SCRIPT_SHELL.replace("</head>", &format!("{AGENT_METADATA}</head>")),
@@ -72,7 +72,7 @@ async fn script_shell_page_returns_the_browser_rendered_content() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 async fn js_flag_with_a_failed_render_returns_browser_failed() {
     let Some((result, handle)) = fetch_via_proxy(
         RICH_ARTICLE,
@@ -97,7 +97,7 @@ async fn js_flag_with_a_failed_render_returns_browser_failed() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 #[tracing_test::traced_test]
 async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
     let Some((result, handle)) = fetch_via_proxy(
@@ -121,7 +121,7 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to example.com"]
+#[ignore = "requires Lightpanda and access to example.com"]
 async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
     let Some((result, handle)) = fetch_via_proxy(
         &THIN_ARTICLE.replace("</head>", &format!("{AGENT_METADATA}</head>")),
@@ -151,7 +151,7 @@ async fn thin_page_returns_the_rendered_page_when_it_has_enough_text() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to captive.apple.com"]
+#[ignore = "requires Lightpanda and access to captive.apple.com"]
 async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
     let Some((result, handle)) = fetch_via_proxy(
         THIN_ARTICLE,
@@ -174,7 +174,7 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 #[tracing_test::traced_test]
 async fn thin_page_with_a_failed_render_returns_the_original_extraction() {
     let Some((result, handle)) = fetch_via_proxy(

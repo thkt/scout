@@ -13,7 +13,9 @@ brew install thkt/tap/scout
 scout repo-read thkt/scout Cargo.toml --lines 1-20
 ```
 
-macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --path .` を実行します。Chrome または Chromium で JavaScript をレンダリングするには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
+macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --path .` を実行します。JavaScript を描画するには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
+
+[Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) を別途インストールし、実行ファイルを `lightpanda` という名前で `PATH` の通ったディレクトリに置いてください。これで `scout fetch --js URL` を実行できます。別の場所に置く場合は、環境変数 `SCOUT_LIGHTPANDA` に実行ファイルのパスを指定してください。
 
 `fetch` と `research` で PDF のテキストを読むには Poppler が必要です。macOS では `brew install poppler`、Debian や Ubuntu では `apt install poppler-utils` でインストールできます。画像だけの PDF は、先に OCR でテキストに変換してください。
 

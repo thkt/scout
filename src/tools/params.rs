@@ -69,7 +69,7 @@ pub(crate) struct FetchParams {
     /// URL to fetch (must be HTTP or HTTPS)
     #[arg(value_name = URL)]
     pub(super) url: Option<String>,
-    /// Force JavaScript rendering via headless Chrome / CDP (requires the `js-rendering` build feature and Chrome/Chromium). Usually unnecessary — auto-detected for SPA pages and pages with too little extracted content.
+    /// Force JavaScript rendering with Lightpanda (install the lightpanda executable on PATH) (requires the `js-rendering` build feature). Usually unnecessary — auto-detected for SPA pages and pages with too little extracted content.
     #[arg(long)]
     pub(super) js: bool,
     /// Skip Readability extraction and convert the whole page. Script, style and other active HTML still have their content dropped.

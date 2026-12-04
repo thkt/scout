@@ -49,7 +49,7 @@ async fn accept_loop(
                 });
             }
             Err(e) => {
-                // why-not: ending the loop on one transient EMFILE fails every later chromium subrequest
+                // why-not: ending the loop on one transient EMFILE fails every later Lightpanda subrequest
                 warn!(error = %e, "SOCKS5 proxy accept failed; retrying");
                 sleep(ACCEPT_RETRY_BACKOFF).await;
             }

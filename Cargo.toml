@@ -34,7 +34,7 @@ reqwest = { version = "0.13", default-features = false, features = [
   "system-proxy",
   "zstd",
 ] }
-rustix = { version = "1", features = ["process"], optional = true }
+rustix = { version = "1", features = ["fs", "process"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = { version = "3", optional = true }

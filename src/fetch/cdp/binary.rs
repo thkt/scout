@@ -1,41 +1,27 @@
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::PathBuf;
+
+use rustix::fs::{Access, access};
 
 use super::BrowserError;
 
-#[cfg(feature = "js-rendering")]
 pub(super) fn resolve_browser_binary() -> Result<PathBuf, BrowserError> {
-    #[cfg(target_os = "macos")]
-    let candidates = [
-        "chromium",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let candidates = [
-        "google-chrome-stable",
-        "google-chrome",
-        "chromium-browser",
-        "chromium",
-    ];
-    resolve_browser_binary_from(&candidates)
+    if let Some(path) = env::var_os("SCOUT_LIGHTPANDA") {
+        return fs::canonicalize(path)
+            .map_err(|e| BrowserError::LightpandaUnavailable(e.to_string()));
+    }
+    env::var_os("PATH")
+        .and_then(|path| find_lightpanda(&path))
+        .ok_or(BrowserError::NotFound)
 }
 
-fn resolve_browser_binary_from(candidates: &[impl AsRef<Path>]) -> Result<PathBuf, BrowserError> {
-    for candidate in candidates {
-        let path = candidate.as_ref();
-        if path.is_absolute() {
-            if path.exists() {
-                return Ok(path.to_owned());
-            }
-        } else if let Ok(output) = Command::new("which").arg(path).output()
-            && output.status.success()
-        {
-            let path = String::from_utf8_lossy(&output.stdout);
-            return Ok(PathBuf::from(path.trim()));
-        }
-    }
-    Err(BrowserError::NotFound)
+fn find_lightpanda(path: &OsStr) -> Option<PathBuf> {
+    env::split_paths(path)
+        .map(|dir| dir.join("lightpanda"))
+        .find(|file| file.is_file() && access(file, Access::EXEC_OK).is_ok())
+        .and_then(|file| fs::canonicalize(file).ok())
 }
 
 #[cfg(test)]

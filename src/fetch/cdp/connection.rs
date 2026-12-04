@@ -272,33 +272,6 @@ impl Connection {
         Ok(html.outer_html)
     }
 
-    pub(super) async fn close(&mut self) -> Result<(), BrowserError> {
-        self.checks.clear();
-        self.interceptions.clear();
-        let id = self.send("Browser.close", json!({}), false).await?;
-        loop {
-            let text = match self.socket.next().await {
-                Some(Ok(Message::Text(text))) => text,
-                Some(Ok(Message::Ping(payload))) => {
-                    let _ = self.socket.send(Message::Pong(payload)).await;
-                    continue;
-                }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
-                Some(Ok(_)) => continue,
-            };
-            let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
-                continue;
-            };
-            if reply.id != id || reply.session_id.is_some() {
-                continue;
-            }
-            return match reply.error {
-                Some(error) => Err(failed(format!("CDP Browser.close: {error}"))),
-                None => Ok(()),
-            };
-        }
-    }
-
     async fn send(&mut self, method: &str, params: Value, page: bool) -> Result<u64, BrowserError> {
         self.next_id += 1;
         let mut message = json!({"id": self.next_id, "method": method, "params": params});

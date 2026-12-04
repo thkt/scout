@@ -53,8 +53,6 @@ pub(crate) struct Fetcher {
     cancel: watch::Sender<bool>,
 }
 
-pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
 
 const FETCH_MAX_REDIRECTS: usize = 5;

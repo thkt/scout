@@ -45,8 +45,7 @@ stateDiagram-v2
     Endpoint --> Reap: timeout or stderr failure
     Connect --> Navigate: connected
     Connect --> Reap: connection failure
-    Navigate --> Close: result, timeout or cancellation
-    Close --> Reap: close succeeds, fails or times out
+    Navigate --> Reap: result, timeout or cancellation
     Reap --> [*]: return saved result
 ```
 
@@ -130,7 +129,7 @@ the heuristic establishes about text a reader would see.
 
 From the repository root, run the Rust tests for both feature configurations.
 Enable loopback fixtures and include the ignored integration tests. Browser
-fixtures require Chrome or Chromium. See the [CI workflow](../.github/workflows/ci.yml) for the runner setup.
+fixtures require Lightpanda. See the [CI workflow](../.github/workflows/ci.yml) for the runner setup.
 
 ```sh
 SCOUT_NETWORK_TESTS=1 cargo test --locked --no-default-features -- --include-ignored

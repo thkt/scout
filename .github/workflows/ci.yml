@@ -64,8 +64,9 @@ jobs:
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
 
-      # --run-ignored all runs every #[ignore] test, not only the chromium-gated
-      # one, so a runner missing chromium fails here instead of skipping silently.
+      - name: Install Lightpanda for rendering tests
+        run: bash .github/scripts/install-test-lightpanda.sh
+
       - name: Test (js-rendering)
         run: cargo nextest run --features js-rendering --run-ignored all --profile ci
 
@@ -119,8 +120,9 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      # Without -- --include-ignored the chromium-gated full-tunnel path drops
-      # out of lcov.info and the diff-cover gate below stops covering it.
+      - name: Install Lightpanda for rendering tests
+        run: bash .github/scripts/install-test-lightpanda.sh
+
       - name: Generate coverage
         run: cargo llvm-cov --features js-rendering --lcov --output-path lcov.info -- --include-ignored
 

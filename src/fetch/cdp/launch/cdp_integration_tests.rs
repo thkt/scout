@@ -21,7 +21,7 @@ async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
         let completed = Cell::new(false);
         let command = async {
             let (mut process, _reader) =
-                spawn_chromium_pgroup(&browser.binary, 0).expect("fake launch");
+                spawn_browser_pgroup(&browser.binary, 0).expect("fake launch");
             rx.wait_for(|&cancelled| cancelled)
                 .await
                 .expect("cancel notification");
@@ -99,9 +99,9 @@ async fn stderr_eof_without_a_devtools_url_leaves_no_browser_group_or_profile() 
 }
 
 #[tokio::test]
-async fn nonexistent_browser_path_fails_at_chromium_spawn() {
+async fn nonexistent_browser_path_fails_at_lightpanda_spawn() {
     let (cancel, _) = watch::channel(false);
-    let bogus = Path::new("/nonexistent/scout-test-no-such-chromium");
+    let bogus = Path::new("/nonexistent/scout-test-no-such-lightpanda");
     let err = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
         false,
@@ -115,29 +115,25 @@ async fn nonexistent_browser_path_fails_at_chromium_spawn() {
         panic!("expected ProcessFailed for a nonexistent binary, got {err:?}");
     };
     assert!(
-        msg.contains("spawn chromium"),
+        msg.contains("spawn lightpanda"),
         "failure must come from spawning the injected binary, got {msg:?}"
     );
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to example.com"]
-async fn chromium_renders_the_page_and_removes_its_profile_dir() {
+#[ignore = "requires lightpanda and access to example.com"]
+async fn lightpanda_renders_the_page_and_removes_its_profile_dir() {
     let recording = tempdir().expect("profile recorder");
     let profile_record = recording.path().join("profile");
-    let wrapper = recording.path().join("chromium");
-    let browser = binary::resolve_browser_binary().expect("requires chromium");
+    let wrapper = recording.path().join("lightpanda");
+    let browser = binary::resolve_browser_binary().expect("requires lightpanda");
     let browser = browser.to_string_lossy().replace('\'', "'\\''");
     let record = profile_record.to_string_lossy().replace('\'', "'\\''");
     fs::write(
         &wrapper,
         format!(
             r#"#!/bin/sh
-for arg in "$@"; do
-    case "$arg" in
-        --user-data-dir=*) printf '%s' "${{arg#--user-data-dir=}}" > '{record}';;
-    esac
-done
+printf '%s' "$HOME" > '{record}'
 exec '{browser}' "$@"
 "#
         ),
@@ -156,21 +152,20 @@ exec '{browser}' "$@"
     .expect("fetch_with_cdp should succeed for public URL");
     assert!(
         html.contains("Example Domain"),
-        "rendered HTML should contain page content, not only the hostname that Chrome's error page also shows; got {} bytes",
+        "rendered HTML should contain page content, not only the hostname that an error page also shows; got {} bytes",
         html.len()
     );
     let profile =
-        PathBuf::from(fs::read_to_string(profile_record).expect("recorded Chrome profile"));
+        PathBuf::from(fs::read_to_string(profile_record).expect("recorded browser profile"));
     assert!(
         !profile.exists(),
-        "fetch left its chromium profile behind: {profile:?}"
+        "fetch left its lightpanda profile behind: {profile:?}"
     );
 }
 
 #[tokio::test]
 async fn unconnectable_devtools_endpoint_leaves_no_browser_group_or_profile() {
-    let browser =
-        FakeBrowser::with_devtools(false, Some("ws://127.0.0.1:0/devtools/browser/fixture"));
+    let browser = FakeBrowser::with_devtools(false, Some("127.0.0.1:1"));
     let (cancel, _rx) = watch::channel(false);
     let error = fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
@@ -180,7 +175,7 @@ async fn unconnectable_devtools_endpoint_leaves_no_browser_group_or_profile() {
         &cancel,
     )
     .await
-    .expect_err("port zero cannot serve a DevTools endpoint");
+    .expect_err("refused port cannot serve a DevTools endpoint");
     assert_matches!(
         error,
         BrowserError::ProcessFailed(ref message) if message.contains("browser connect:")
