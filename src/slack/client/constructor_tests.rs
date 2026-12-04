@@ -3,6 +3,7 @@ use crate::envelope::ErrorCode;
 use crate::test_support::{get_route, json_ok, mock_server_or_skip, test_client};
 
 use super::*;
+use serde_json::json;
 use wiremock::matchers::header;
 
 #[test]
@@ -31,7 +32,7 @@ async fn user_token_is_sent_as_bearer_authorization() {
     let server = mock_server_or_skip!("slack::constructor");
     get_route("/test.method")
         .and(header("Authorization", "Bearer xoxp-real"))
-        .respond_with(json_ok(serde_json::json!({"ok": true})))
+        .respond_with(json_ok(json!({"ok": true})))
         .expect(1)
         .mount(&server)
         .await;
@@ -43,8 +44,8 @@ async fn user_token_is_sent_as_bearer_authorization() {
     )
     .expect("expected Ok(client) from valid token")
     .at_base_url(&server.uri());
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
-    result.expect("the request carrying the resolved token must be answered");
+    let reply: Value = client.api_get_once("test.method", &[]).await.unwrap();
+    assert_eq!(reply, json!({"ok":true}));
 }
 
 #[test]

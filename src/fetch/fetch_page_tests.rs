@@ -126,7 +126,7 @@ pub(super) async fn fetch_via_proxy(
     dns: Arc<dyn DnsResolver>,
     opts: PageOptions,
 ) -> Option<Result<FetchResult, FetchError>> {
-    let (proxy_url, handle) = spawn_forward_proxy(body)?;
+    let (proxy_url, _, handle) = spawn_forward_proxy(body)?;
     let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))

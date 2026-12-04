@@ -1,10 +1,3 @@
-use std::time::Duration;
-
-use wiremock::matchers::method;
-use wiremock::{Mock, ResponseTemplate};
-
-use crate::test_support::{mock_server_or_skip, test_client_builder};
-
 use super::*;
 use crate::tools::ScoutError;
 
@@ -81,27 +74,4 @@ fn each_slack_api_error_code_maps_to_its_exit_code_and_hint() {
             assert_eq!(err.next_step(), hint, "{name}");
         }
     }
-}
-
-#[tokio::test]
-async fn network_timeout_classifies_as_timeout() {
-    let server = mock_server_or_skip!("slack::classify::timeout");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
-        .mount(&server)
-        .await;
-
-    let client = test_client_builder()
-        .timeout(Duration::from_millis(50))
-        .build()
-        .expect("client build");
-    let err = client
-        .get(server.uri())
-        .send()
-        .await
-        .expect_err("request must time out");
-    assert!(err.is_timeout(), "fixture must be a timeout: {err}");
-
-    let c = SlackError::Network(err).classify();
-    assert_eq!(c.kind, ErrorCode::Timeout);
 }

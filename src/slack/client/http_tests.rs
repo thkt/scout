@@ -41,6 +41,18 @@ fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
     }))
 }
 
+async fn expect_history(server: &MockServer, latest: &str, message: Value) {
+    get_route("/conversations.history")
+        .and(query_param("channel", "C1"))
+        .and(query_param("latest", latest))
+        .and(query_param("inclusive", "true"))
+        .and(query_param("limit", "1"))
+        .respond_with(json_ok(json!({"ok":true, "messages":[message]})))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
 async fn expect_two_reply_pages(
     server: &MockServer,
     parent_ts: &str,
@@ -70,7 +82,13 @@ async fn fetch_permalink(server: &MockServer, url: &str) -> Result<SlackFetchOut
 }
 
 async fn render_complete_thread(server: &MockServer, url: String, messages: &Value) -> String {
-    mount_get(server, "/conversations.replies", replies_page(messages, "")).await;
+    expect_get(
+        server,
+        "/conversations.replies",
+        1,
+        replies_page(messages, ""),
+    )
+    .await;
     mount_users_info_resolving(server).await;
     fetch_permalink(server, &url)
         .await
@@ -101,7 +119,7 @@ async fn rate_limit_by_429_or_ratelimited_envelope_carries_the_same_retry_hint()
         }
         mount_get(&server, "/test.method", response).await;
         let err = client
-            .api_get::<DummyBody>("test.method", &[])
+            .api_get::<Value>("test.method", &[])
             .await
             .unwrap_err();
         assert_matches!(
@@ -144,7 +162,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
         )
         .await;
         let err = client
-            .api_get::<DummyBody>("test.method", &[])
+            .api_get::<Value>("test.method", &[])
             .await
             .unwrap_err();
         assert_eq!(err.classify().kind, expected_kind, "{err:?}");
@@ -174,7 +192,7 @@ async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
     .await;
 
     let client = client_at(&server);
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
+    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
     match result {
         Err(SlackError::Decode(msg)) => assert!(
             msg.contains("too large"),
@@ -373,15 +391,6 @@ async fn timestamp_dedup_keeps_first_payload_and_each_untimed_message() {
 async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
-    mount_get(
-        &server,
-        "/conversations.history",
-        json_ok(serde_json::json!({
-            "ok": true,
-            "messages": [{"user": "U1", "text": "PARENT_BODY", "ts": parent_ts, "reply_count": 2}]
-        })),
-    )
-    .await;
     expect_two_reply_pages(
         &server,
         parent_ts,
@@ -408,6 +417,11 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
         .await
         .expect("thread spanning two pages resolves");
     let requests = recorded_requests(&server).await;
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.url.path() != "/conversations.history")
+    );
     let mut looked_up: Vec<_> = requests
         .iter()
         .filter(|r| r.url.path() == "/users.info")
@@ -556,16 +570,37 @@ async fn missing_target_reports_where_paging_stopped() {
 }
 
 #[tokio::test]
+async fn history_answering_with_an_earlier_thread_root_stops_before_replies_or_user_lookups() {
+    let server = mock_server_or_skip!("slack::history_earlier_message");
+    let target = "1000.000002";
+    expect_history(
+        &server,
+        target,
+        json!({"user":"U1", "text":"earlier", "ts":"1000.000001", "reply_count":2}),
+    )
+    .await;
+    let Err(err) = fetch_permalink(&server, &slack_url(target, None)).await else {
+        panic!("an earlier message must not stand in for the target");
+    };
+    assert_eq!(err.classify().kind, ErrorCode::NotFound);
+    assert!(err.to_string().contains(target), "{err}");
+    let requests = recorded_requests(&server).await;
+    let thread_paths: Vec<_> = requests
+        .iter()
+        .map(|r| r.url.path())
+        .filter(|p| *p != "/conversations.info")
+        .collect();
+    assert_eq!(thread_paths, ["/conversations.history"]);
+}
+
+#[tokio::test]
 async fn message_permalink_to_a_thread_root_with_replies_renders_the_replies() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
-    mount_get(
+    expect_history(
         &server,
-        "/conversations.history",
-        json_ok(serde_json::json!({
-            "ok": true,
-            "messages": [{"user": "U1", "text": "parent", "ts": parent_ts, "reply_count": 1}]
-        })),
+        parent_ts,
+        json!({"user":"U1", "text":"parent", "ts":parent_ts, "reply_count":1}),
     )
     .await;
     let out = render_complete_thread(
@@ -660,11 +695,8 @@ async fn slack_internal_error_is_retried_and_the_following_success_is_returned()
     )
     .await;
     let client = client_at(&server);
-    let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
-    assert!(
-        result.is_ok(),
-        "internal_error should retry once and return the second call's success, got: {result:?}"
-    );
+    let reply: Value = client.api_get("test.method", &[]).await.unwrap();
+    assert_eq!(reply, json!({"ok":true}));
 }
 
 #[tokio::test(start_paused = true)]
@@ -706,7 +738,7 @@ async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
         .build()
         .expect("client builds");
     let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), Clock::System);
-    let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
+    let result: Result<Value, _> = client.api_get("test.method", &[]).await;
     let err = result.expect_err("a redirect loop must not resolve to a body");
     assert_matches!(
         err,
@@ -732,7 +764,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
         return;
     };
     let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
+    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a mid-stream drop must not resolve to a body");
     assert_matches!(
         err,
@@ -750,19 +782,27 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
 #[tokio::test]
 async fn slack_request_timeout_maps_to_exit_code_124() {
     let server = mock_server_or_skip!("slack::http::read_timeout");
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(200).set_delay(Duration::from_secs(2)),
-    )
-    .await;
+    for path in ["/", "/test.method"] {
+        mount_get(
+            &server,
+            path,
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(2)),
+        )
+        .await;
+    }
 
     let http = test_client_builder()
         .timeout(Duration::from_millis(50))
         .build()
         .expect("client build");
+    let direct = http.get(server.uri()).send().await.unwrap_err();
+    assert!(direct.is_timeout(), "{direct}");
+    assert_eq!(
+        SlackError::Network(direct).classify().kind,
+        ErrorCode::Timeout
+    );
     let client = SlackClient::with_base_url(http, &server.uri(), Clock::System);
-    let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
+    let result: Result<Value, _> = client.api_get_once("test.method", &[]).await;
     let err = result.expect_err("a response slower than the client timeout must fail");
     assert_matches!(
         err,

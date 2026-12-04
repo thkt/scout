@@ -196,11 +196,10 @@ impl FinalResponse {
             if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
                 return Err(FetchError::NotAnImage(declared));
             }
-            while head.len() < LONGEST_SIGNATURE_BYTES {
-                match response.chunk().await? {
-                    Some(chunk) => head.extend_from_slice(&chunk),
-                    None => break,
-                }
+            while head.len() < LONGEST_SIGNATURE_BYTES
+                && let Some(chunk) = response.chunk().await?
+            {
+                head.extend_from_slice(&chunk);
             }
             ImageFormat::from_signature(&head).ok_or(FetchError::NotAnImage(declared))?
         };

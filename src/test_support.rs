@@ -1,8 +1,8 @@
-use std::io::{self, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
@@ -267,46 +267,30 @@ pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer>
     Some(MockServer::builder().listener(listener).start().await)
 }
 
-pub(crate) fn spawn_mid_stream_drop_server(accept_count: usize) -> Option<loopback::CountedServer> {
-    spawn_accept_loop("spawn_mid_stream_drop_server", accept_count, |stream| {
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello")
+pub(crate) fn spawn_raw_response(
+    name: &str,
+    connections: usize,
+    response: impl AsRef<[u8]> + Send + 'static,
+) -> Option<loopback::CountedServer> {
+    spawn_accept_loop(name, connections, move |stream| {
+        stream.write_all(response.as_ref())
     })
 }
 
-pub(crate) fn spawn_close_delimited_body_server(
-    body_size: usize,
-) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let (addr, _counter, handle) =
-        spawn_accept_loop("spawn_close_delimited_body_server", 1, move |stream| {
-            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")?;
-            stream.write_all(&vec![b'x'; body_size])
-        })?;
-    Some((addr, handle))
+pub(crate) fn spawn_mid_stream_drop_server(accept_count: usize) -> Option<loopback::CountedServer> {
+    spawn_raw_response(
+        "spawn_mid_stream_drop_server",
+        accept_count,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello",
+    )
 }
 
-pub(crate) fn spawn_declared_length_no_body_server(
-    declared_len: usize,
-) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let (addr, _counter, handle) =
-        spawn_accept_loop("spawn_declared_length_no_body_server", 1, move |stream| {
-            stream.write_all(
-                format!("HTTP/1.1 200 OK\r\nContent-Length: {declared_len}\r\n\r\n").as_bytes(),
-            )
-        })?;
-    Some((addr, handle))
-}
-
-pub(crate) fn spawn_forward_proxy(body: &str) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let body = body.to_owned();
-    let (addr, _counter, handle) = spawn_accept_loop("spawn_forward_proxy", 1, move |stream| {
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream.write_all(response.as_bytes())
-    })?;
-    Some((addr, handle))
+pub(crate) fn spawn_forward_proxy(body: &str) -> Option<loopback::CountedServer> {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    spawn_raw_response("spawn_forward_proxy", 1, response)
 }
 
 #[cfg(test)]

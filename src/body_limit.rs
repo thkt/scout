@@ -10,10 +10,9 @@ async fn read_body_snippet(
     limit: usize,
 ) -> Result<Vec<u8>, reqwest::Error> {
     let mut body = Vec::new();
-    while body.len() < limit {
-        let Some(chunk) = response.chunk().await? else {
-            break;
-        };
+    while body.len() < limit
+        && let Some(chunk) = response.chunk().await?
+    {
         let take = chunk.len().min(limit - body.len());
         body.extend_from_slice(&chunk[..take]);
     }

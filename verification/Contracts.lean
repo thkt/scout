@@ -401,6 +401,26 @@ theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length
     body ++ chunk.take (cap - body.length) = (body ++ chunk).take cap := by
   rw [List.take_append, List.take_of_length_le bounded]
 
+-- eof distinguishes a clean end from a transport error after the last chunk.
+def readSnippet (room : Nat) (eof : Bool) : List (List UInt8) → Option (List UInt8)
+  | [] => if room = 0 ∨ eof then some [] else none
+  | chunk :: rest => if room = 0 then some [] else
+      (chunk.take room ++ ·) <$> readSnippet (room - chunk.length) eof rest
+
+theorem snippet_before_transport_error (room : Nat) (eof : Bool) (chunks : List (List UInt8)) :
+    readSnippet room eof chunks =
+      if room ≤ chunks.flatten.length ∨ eof then some (chunks.flatten.take room) else none := by
+  induction chunks generalizing room with
+  | nil => simp [readSnippet]
+  | cons chunk rest ih =>
+    by_cases zero : room = 0
+    · simp [zero, readSnippet]
+    · have fits : room - chunk.length ≤ rest.flatten.length ↔
+          room ≤ chunk.length + rest.flatten.length := by omega
+      simp only [readSnippet, zero, ite_false, ih, fits, List.flatten_cons, List.length_append,
+        List.take_append]
+      split <;> rfl
+
 -- A post-copy check can reject an oversized accumulator. UTF-8 loss replacement
 -- can also expand a one-byte diagnostic (U+FFFD is three bytes).
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide

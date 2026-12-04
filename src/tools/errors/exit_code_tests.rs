@@ -5,6 +5,7 @@ use super::*;
 use crate::clock::Clock;
 use crate::fetch::DeclaredType;
 use crate::github::GitHubError;
+use crate::parallel::ParallelError;
 
 #[test]
 fn configuration_failures_are_usage_errors_with_exit_64() {
@@ -92,7 +93,6 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
 
 #[tokio::test]
 async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() {
-    use crate::parallel::ParallelError;
     use crate::test_support::connection_refused_error;
 
     async fn check<E: From<reqwest::Error> + Classify>(service: &str) {
@@ -155,36 +155,41 @@ async fn refused_connection_is_a_retryable_fetch_error() {
 #[tokio::test]
 async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
     use crate::test_support::mock_server_or_skip;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, ResponseTemplate};
+    use wiremock::ResponseTemplate;
 
     let server = mock_server_or_skip!("errors::unclassifiable");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
-        .mount(&server)
-        .await;
     let client = test_client();
-    let fresh_malformed_json_error = || async {
-        let err = client
-            .get(server.uri())
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap_err();
-        assert!(err.is_decode() && !err.is_timeout() && !err.is_connect());
-        err
-    };
-    check_errors(
-        ErrorCode::Unknown,
-        &[
-            FetchError::Http(fresh_malformed_json_error().await).into(),
-            GitHubError::Network(fresh_malformed_json_error().await).into(),
-            BraveError::Network(fresh_malformed_json_error().await).into(),
-            SlackError::Network(fresh_malformed_json_error().await).into(),
-        ],
-    );
+    for body in ["not json", "{not valid json"] {
+        server.reset().await;
+        expect_get(
+            &server,
+            "/",
+            5,
+            ResponseTemplate::new(200).set_body_string(body),
+        )
+        .await;
+        let decode_error = || async {
+            let response = client.get(server.uri()).send().await.unwrap();
+            let err = response.json::<serde_json::Value>().await.unwrap_err();
+            assert!(
+                err.is_decode() && !err.is_timeout() && !err.is_connect(),
+                "{err}"
+            );
+            assert_eq!(Classification::from_reqwest(&err).kind, ErrorCode::Unknown);
+            err
+        };
+        check_errors(
+            ErrorCode::Unknown,
+            &[
+                FetchError::Http(decode_error().await).into(),
+                GitHubError::Network(decode_error().await).into(),
+                BraveError::Network(decode_error().await).into(),
+                ParallelError::Network(decode_error().await).into(),
+                SlackError::Network(decode_error().await).into(),
+            ],
+        );
+        server.verify().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

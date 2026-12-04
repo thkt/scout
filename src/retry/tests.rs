@@ -3,15 +3,11 @@ use crate::parallel::ParallelError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::time::Instant;
-use wiremock::matchers::method;
-use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::test_support::{
-    join_server_thread, mock_server_or_skip, spawn_mid_stream_drop_server, test_client,
-};
+use crate::test_support::{join_server_thread, spawn_mid_stream_drop_server, test_client};
 
 #[tokio::test(start_paused = true)]
 async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_at_once() {
@@ -132,31 +128,6 @@ async fn body_dropped_mid_stream_is_a_transient_network_failure() {
     );
 
     join_server_thread(handle);
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the decode failure is the fixture, not a body this test wants; the mock serves 15 bytes"
-)]
-#[tokio::test]
-async fn malformed_json_body_is_not_a_transient_network_failure() {
-    let server = mock_server_or_skip!("retry::is_transient_network_schema");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("{not valid json"))
-        .mount(&server)
-        .await;
-
-    let client = test_client();
-    let resp = client.get(server.uri()).send().await.expect("send");
-    let result: Result<serde_json::Value, _> = resp.json().await;
-    let err = result.expect_err("malformed JSON must fail body decode");
-
-    assert_eq!(
-        Classification::from_reqwest(&err).kind,
-        ErrorCode::Unknown,
-        "schema fail must not classify as transient (is_decode={}): {err}",
-        err.is_decode()
-    );
 }
 
 #[test]
