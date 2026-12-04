@@ -1,7 +1,8 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, get_route, join_server_thread, json_ok, mock_server_or_skip, mount_get,
-    mount_users_info_resolving, spawn_mid_stream_drop_server, test_client, test_client_builder,
+    expect_get, expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip,
+    mount_get, mount_users_info_resolving, spawn_mid_stream_drop_server, test_client,
+    test_client_builder,
 };
 use std::assert_matches;
 use std::time::Duration;
@@ -659,20 +660,13 @@ async fn id_mentioned_early_and_authoring_later_is_kept_as_an_author() {
 #[tokio::test(start_paused = true)]
 async fn slack_internal_error_is_retried_and_the_following_success_is_returned() {
     let server = mock_server_or_skip!("slack::http");
-    get_route("/test.method")
-        .respond_with(json_ok(
-            serde_json::json!({"ok": false, "error": "internal_error"}),
-        ))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    mount_get(
+    expect_retry(
         &server,
-        "/test.method",
-        json_ok(serde_json::json!({"ok": true})),
+        || get_route("/test.method"),
+        json_ok(json!({"ok": false, "error": "internal_error"})),
+        json_ok(json!({"ok": true})),
     )
     .await;
-
     let client = client_at(&server);
     let result: Result<DummyBody, _> = client.api_get("test.method", &[]).await;
     assert!(

@@ -1,4 +1,4 @@
-use crate::test_support::{get_route, json_ok, mock_server_or_skip, test_client};
+use crate::test_support::{expect_retry, get_route, json_ok, mock_server_or_skip, test_client};
 use std::assert_matches;
 
 use super::*;
@@ -66,15 +66,7 @@ async fn search_retries_then_reads_the_successful_response() {
         ResponseTemplate::new(408).set_body_string("request timeout"),
     ] {
         server.reset().await;
-        Mock::given(method("GET"))
-            .respond_with(response)
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(json_ok(ok_body()))
-            .mount(&server)
-            .await;
+        expect_retry(&server, || get_route("/"), response, json_ok(ok_body())).await;
         assert_eq!(client.search("foo", Lang::Auto).await.unwrap().len(), 1);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }

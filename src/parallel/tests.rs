@@ -1,4 +1,4 @@
-use crate::test_support::{json_ok, mock_server_or_skip, test_client};
+use crate::test_support::{expect_retry, json_ok, mock_server_or_skip, test_client};
 use std::assert_matches;
 
 use wiremock::matchers::method;
@@ -36,17 +36,13 @@ async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
 #[tokio::test]
 async fn retry_replays_identical_serialized_query_and_headers() {
     let server = mock_server_or_skip!("parallel::replay");
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(json_ok(json!({"results":[]})))
-        .expect(1)
-        .mount(&server)
-        .await;
+    expect_retry(
+        &server,
+        || Mock::given(method("POST")),
+        ResponseTemplate::new(429).insert_header("Retry-After", "0"),
+        json_ok(json!({"results":[]})),
+    )
+    .await;
     client_at(&server.uri())
         .search("cat \"猫\"\n", Lang::Ja)
         .await

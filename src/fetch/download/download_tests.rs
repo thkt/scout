@@ -129,18 +129,14 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
                 .insert_header("location", "http://article.example/elsewhere"),
         ),
     ] {
-        get_route(route)
-            .and(query_param("id", "12"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(1)
-            .mount(&http)
-            .await;
-        get_route(route)
-            .and(query_param("id", "12"))
-            .respond_with(response)
-            .expect(1)
-            .mount(&https)
-            .await;
+        for (server, reply) in [(&http, ResponseTemplate::new(500)), (&https, response)] {
+            get_route(route)
+                .and(query_param("id", "12"))
+                .respond_with(reply)
+                .expect(1)
+                .mount(server)
+                .await;
+        }
         let result = fetcher
             .download(&format!("http://article.example{route}?id=12"), false)
             .await;
@@ -157,18 +153,27 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
 }
 
 #[tokio::test]
-async fn body_over_the_response_cap_is_rejected_as_too_large() {
-    let oversized = "x".repeat(MAX_RESPONSE_BYTES + 1);
+async fn oversized_page_and_png_bodies_are_rejected() {
     let server = mock_server_or_skip!("fetch::download");
-    mount_get(
-        &server,
-        "/huge",
-        ResponseTemplate::new(200).set_body_string(oversized),
-    )
-    .await;
-
-    let result = download_default(&server, "/huge").await;
-    assert_matches!(result, Err(FetchError::TooLarge));
+    let text = "x".repeat(MAX_RESPONSE_BYTES + 1);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(MAX_RESPONSE_BYTES + 1, 0);
+    for (route, body) in [
+        ("/huge", ResponseTemplate::new(200).set_body_string(text)),
+        (
+            "/huge.png",
+            ResponseTemplate::new(200).set_body_raw(png, "image/png"),
+        ),
+    ] {
+        expect_get(&server, route, 1, body).await;
+        let response = get(&server, route).await.unwrap();
+        let result = if route.ends_with(".png") {
+            response.image(false).await.map(|_| ())
+        } else {
+            response.page().await.map(|_| ())
+        };
+        assert_matches!(result, Err(FetchError::TooLarge), "{route}");
+    }
 }
 
 #[tokio::test]
@@ -242,15 +247,8 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     )
     .await;
 
-    let max_redirects = 0;
-    let result = follow(
-        &server,
-        "/redir",
-        public_resolver(),
-        ssrf::EgressMode::Direct,
-        max_redirects,
-    )
-    .await;
+    let at_cap = |resolver| follow(&server, "/redir", resolver, ssrf::EgressMode::Direct, 0);
+    let result = at_cap(public_resolver()).await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
     assert!(logs_contain("redirect cap exceeded"));
     assert!(logs_contain("redirect_chain_length"));
@@ -258,27 +256,13 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     assert!(logs_contain("final_url"));
     assert!(logs_contain("https://example.com/next?q=one#section"));
 
-    let empty_dns = follow(
-        &server,
-        "/redir",
-        ssrf::StaticDnsResolver(Vec::new()),
-        ssrf::EgressMode::Direct,
-        max_redirects,
-    )
-    .await;
+    let empty_dns = at_cap(ssrf::StaticDnsResolver(Vec::new())).await;
     assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))
         if detail == "DNS lookup for example.com returned no addresses");
 
     server.reset().await;
     expect_get(&server, "/redir", 1, ResponseTemplate::new(302)).await;
-    let missing_location = follow(
-        &server,
-        "/redir",
-        public_resolver(),
-        ssrf::EgressMode::Direct,
-        max_redirects,
-    )
-    .await;
+    let missing_location = at_cap(public_resolver()).await;
     assert_matches!(missing_location, Err(FetchError::RedirectMissingLocation));
 }
 
@@ -319,29 +303,4 @@ async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
         let (_, _, body) = download_default(&server, route).await.unwrap();
         assert_eq!(body.text, html, "{coding}");
     }
-}
-
-async fn download_image_default(
-    server: &MockServer,
-    path: &str,
-) -> Result<DownloadedImage, FetchError> {
-    get(server, path).await?.image(false).await
-}
-
-#[tokio::test]
-async fn image_body_over_the_response_cap_is_rejected_as_too_large() {
-    let mut oversized = b"\x89PNG\r\n\x1a\n".to_vec();
-    oversized.resize(MAX_RESPONSE_BYTES + 1, 0);
-    let server = mock_server_or_skip!("fetch::download");
-    mount_get(
-        &server,
-        "/huge.png",
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "image/png")
-            .set_body_bytes(oversized),
-    )
-    .await;
-
-    let result = download_image_default(&server, "/huge.png").await;
-    assert_matches!(result, Err(FetchError::TooLarge));
 }

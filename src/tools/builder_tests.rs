@@ -1,6 +1,4 @@
-use super::test_helpers::FailedLookup;
-use super::test_helpers::cli_command;
-use super::test_helpers::scout_with_slack;
+use super::test_helpers::{FailedLookup, cli_command, scout_with_slack};
 use super::*;
 use crate::classify::Classify;
 use crate::clock::Clock;
@@ -19,7 +17,7 @@ use std::ptr;
 use std::sync::Mutex;
 use tokio::task::yield_now;
 use wiremock::matchers::{header, method};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn public_fetch_reports_the_injected_resolvers_failure() {
@@ -165,6 +163,30 @@ impl SecretSource for ScriptedSource {
     }
 }
 
+fn scout_with_source(source: Arc<dyn SecretSource>) -> Scout {
+    ScoutBuilder {
+        source: Some(source),
+        ..ScoutBuilder::default()
+    }
+    .build()
+}
+
+async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<String> {
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(server)
+        .await;
+    let github = scout.github.take().unwrap().at_base_url(&server.uri());
+    let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    requests[0]
+        .headers
+        .get("authorization")
+        .map(|value| value.to_str().unwrap().to_owned())
+}
+
 #[tokio::test]
 async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_authorization_when_absent()
  {
@@ -173,11 +195,7 @@ async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_auth
         (None, None),
     ] {
         let source = ScriptedSource::new([(Credential::GitHub, value)]);
-        let mut scout = ScoutBuilder {
-            source: Some(source.clone()),
-            ..ScoutBuilder::default()
-        }
-        .build();
+        let mut scout = scout_with_source(source.clone());
         assert_eq!(source.0.lock().unwrap().len(), 1);
         let (first, second) = tokio::join!(scout.github(), scout.github());
         assert!(ptr::eq(first, second));
@@ -186,20 +204,8 @@ async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_auth
         let Some(server) = try_spawn_mock_server("github::authorization").await else {
             continue;
         };
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(404))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = scout.github.take().unwrap().at_base_url(&server.uri());
-        let _ = client.get_repo(parse_repo("owner/repo").unwrap()).await;
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1);
         assert_eq!(
-            requests[0]
-                .headers
-                .get("authorization")
-                .map(|h| h.to_str().unwrap()),
+            github_authorization(&mut scout, &server).await.as_deref(),
             expected
         );
     }
@@ -211,11 +217,7 @@ async fn overlapping_first_uses_of_brave_and_slack_share_one_client_each() {
         (Credential::Brave, Some("key-from-source")),
         (Credential::Slack, Some("xoxp-from-source")),
     ]);
-    let scout = ScoutBuilder {
-        source: Some(source.clone()),
-        ..ScoutBuilder::default()
-    }
-    .build();
+    let scout = scout_with_source(source.clone());
     assert_eq!(source.0.lock().unwrap().len(), 2);
     let (first, second) = tokio::join!(scout.brave(), scout.brave());
     let first = first.unwrap();
@@ -237,11 +239,7 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         (Credential::Slack, Some("xoxb-from-source")),
         (Credential::Slack, Some("xoxp-from-source")),
     ]);
-    let scout = ScoutBuilder {
-        source: Some(source.clone()),
-        ..ScoutBuilder::default()
-    }
-    .build();
+    let scout = scout_with_source(source.clone());
     let err = scout
         .run(cli_command(["search", "rust", "--provider", "brave"]))
         .await
@@ -317,7 +315,8 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
 async fn for_test_resolves_no_secret() {
     let scout = ScoutBuilder::default().build();
 
-    let brave = scout.brave().await.map(|_| ()).unwrap_err();
+    let brave = scout.brave().await.unwrap_err();
+    std::assert_matches!(brave, BraveError::ApiKeyNotSet);
     let slack = scout.slack().await.map(|_| ()).unwrap_err();
 
     assert_eq!(brave.classify().kind, ErrorCode::UsageError);
@@ -372,42 +371,12 @@ async fn search_mock_endpoints_are_independent_of_their_credentials() {
 #[tokio::test]
 async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fails() {
     let server = mock_server_or_skip!("builder::github_lookup_unavailable");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let mut scout = ScoutBuilder {
-        source: Some(Arc::new(FailedLookup(Credential::GitHub))),
-        ..ScoutBuilder::default()
-    }
-    .build();
+    let mut scout = scout_with_source(Arc::new(FailedLookup(Credential::GitHub)));
     scout.github().await;
-    let github = scout.github.take().unwrap().at_base_url(&server.uri());
-    let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
-    assert!(
-        !server.received_requests().await.unwrap()[0]
-            .headers
-            .contains_key("authorization")
-    );
+    assert!(github_authorization(&mut scout, &server).await.is_none());
 
-    let scout = ScoutBuilder {
-        source: Some(Arc::new(FailedLookup(Credential::Slack))),
-        ..ScoutBuilder::default()
-    }
-    .build();
+    let scout = scout_with_source(Arc::new(FailedLookup(Credential::Slack)));
     let error = scout.slack().await.map(|_| ()).unwrap_err();
     assert_eq!(error.error_kind(), ErrorCode::UsageError);
     assert!(error.message().contains("SLACK_TOKEN"));
-}
-
-#[tokio::test]
-async fn missing_brave_key_is_api_key_not_set() {
-    let scout = ScoutBuilder::default().build();
-    let result = scout.brave().await;
-    std::assert_matches!(
-        result,
-        Err(BraveError::ApiKeyNotSet),
-        "expected ApiKeyNotSet, got: {result:?}"
-    );
 }

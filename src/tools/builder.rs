@@ -172,9 +172,9 @@ impl ScoutBuilder {
 mod tests {
     use reqwest::{ClientBuilder, Proxy, StatusCode};
     use wiremock::matchers::method;
-    use wiremock::{Mock, ResponseTemplate};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::ScoutBuilder;
+    use super::{Scout, ScoutBuilder};
     use crate::fetch::EgressMode;
     use crate::test_support::{mock_server_or_skip, test_client_builder};
 
@@ -182,6 +182,17 @@ mod tests {
 
     fn builder_with_inherited_proxy() -> ClientBuilder {
         test_client_builder().proxy(Proxy::all(CLOSED_PROXY).expect("static proxy URL is valid"))
+    }
+
+    async fn fetch_status(scout: &Scout, server: &MockServer) -> StatusCode {
+        scout
+            .fetcher
+            .test_client()
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap()
+            .status()
     }
 
     #[tokio::test]
@@ -195,70 +206,43 @@ mod tests {
         for override_first in [true, false] {
             let egress = Some(EgressMode::Proxied(CLOSED_PROXY.into()));
             let fetch_http = Some(test_client_builder().no_proxy().build().unwrap());
-            let builder = if override_first {
-                let initial = ScoutBuilder {
-                    fetch_http,
-                    ..ScoutBuilder::default()
-                };
-                ScoutBuilder { egress, ..initial }
+            let mut builder = ScoutBuilder::default();
+            if override_first {
+                builder.fetch_http = fetch_http;
+                builder.egress = egress;
             } else {
-                let initial = ScoutBuilder {
-                    egress,
-                    ..ScoutBuilder::default()
-                };
-                ScoutBuilder {
-                    fetch_http,
-                    ..initial
-                }
-            };
-            let response = builder
-                .build()
-                .fetcher
-                .test_client()
-                .get(server.uri())
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
+                builder.egress = egress;
+                builder.fetch_http = fetch_http;
+            }
+            assert_eq!(
+                fetch_status(&builder.build(), &server).await,
+                StatusCode::OK
+            );
         }
     }
 
     #[tokio::test]
-    async fn direct_fetch_client_returns_redirects_unfollowed() {
-        let server = mock_server_or_skip!("builder::fetch_redirect");
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(302).insert_header("location", "/next"))
-            .mount(&server)
-            .await;
-        let scout = ScoutBuilder::test_scout(EgressMode::Direct, test_client_builder);
-        let response = scout
-            .fetcher
-            .test_client()
-            .get(server.uri())
-            .send()
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::FOUND);
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn direct_fetch_client_ignores_a_proxy_the_base_builder_carries() {
-        let server = mock_server_or_skip!("builder::direct_no_proxy");
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
-        let scout = ScoutBuilder::test_scout(EgressMode::Direct, builder_with_inherited_proxy);
-        let response = scout
-            .fetcher
-            .test_client()
-            .get(server.uri())
-            .send()
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
+    async fn direct_fetch_ignores_inherited_proxies_and_leaves_redirects_unfollowed() {
+        let server = mock_server_or_skip!("builder::direct_fetch");
+        for base in [
+            test_client_builder as fn() -> ClientBuilder,
+            builder_with_inherited_proxy,
+        ] {
+            let scout = ScoutBuilder::test_scout(EgressMode::Direct, base);
+            for expected in [StatusCode::OK, StatusCode::FOUND] {
+                server.reset().await;
+                let mut response = ResponseTemplate::new(expected.as_u16());
+                if expected.is_redirection() {
+                    response = response.insert_header("location", "/next");
+                }
+                Mock::given(method("GET"))
+                    .respond_with(response)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                assert_eq!(fetch_status(&scout, &server).await, expected);
+                server.verify().await;
+            }
+        }
     }
 }

@@ -138,6 +138,22 @@ pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
     wiremock::Mock::given(method("GET")).and(path(route))
 }
 
+pub(crate) async fn expect_retry(
+    server: &MockServer,
+    route: impl Fn() -> wiremock::MockBuilder,
+    first: ResponseTemplate,
+    second: ResponseTemplate,
+) {
+    for response in [first, second] {
+        route()
+            .respond_with(response)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+}
+
 pub(crate) async fn mount_get(
     server: &MockServer,
     path: impl Into<String>,
