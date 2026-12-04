@@ -92,9 +92,10 @@ async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_tok
     let scout = scout_with_slack(server.uri());
 
     let result = scout
-        .fetch(FetchParams::for_test(
+        .run(cli_command([
+            "fetch",
             "https://team.slack.com/archives/C123/p1773819598273499",
-        ))
+        ]))
         .await;
     let output =
         result.expect("injected slack endpoint must serve fetch_slack without SLACK_TOKEN");
@@ -127,7 +128,7 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
     .build();
 
     let result = scout
-        .fetch(FetchParams::for_test("http://example.com/page"))
+        .run(cli_command(["fetch", "http://example.com/page"]))
         .await;
     let output = result.expect("proxied fetch of a public URL should succeed");
     assert!(
@@ -294,9 +295,7 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     .build();
 
     let fetched = scout
-        .run(Command::Fetch(FetchParams::for_test(
-            "http://example.com/page",
-        )))
+        .run(cli_command(["fetch", "http://example.com/page"]))
         .await
         .expect("a non-Slack fetch must succeed without a secret");
     assert!(

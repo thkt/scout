@@ -71,18 +71,21 @@ pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
     scout_with_github(brave_uri, "http://localhost:0")
 }
 
+impl ScoutBuilder {
+    pub(super) fn with_page_client(mut self, client: reqwest::Client) -> Self {
+        self.fetch_http = Some(client);
+        self.dns = Some(Arc::new(StaticDnsResolver::public()));
+        self
+    }
+}
+
 pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
     let fetch_http = test_client_builder()
         .redirect(Policy::none())
         .resolve("scout-test.example", addr)
         .build()
         .expect("test client builds");
-    ScoutBuilder {
-        dns: Some(Arc::new(StaticDnsResolver::public())),
-        fetch_http: Some(fetch_http),
-        ..ScoutBuilder::default()
-    }
-    .build()
+    ScoutBuilder::default().with_page_client(fetch_http).build()
 }
 
 pub(super) struct FailedLookup(pub(super) Credential);

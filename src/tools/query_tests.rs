@@ -40,10 +40,9 @@ async fn expect_search_results(server: &MockServer, query: &str, rows: impl serd
 async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
     ScoutBuilder {
         brave_endpoint: Some(server.uri()),
-        fetch_http: Some(https_fixture_client(server, hosts).await),
-        dns: Some(Arc::new(StaticDnsResolver::public())),
         ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
     }
+    .with_page_client(https_fixture_client(server, hosts).await)
     .build()
 }
 
@@ -346,13 +345,8 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     let title = "---\ntitle: \"Scout Test\"\n";
     let block = format!("{title}agent:\n  endpoint: \"{endpoint}\"\n  method: \"GET\"\n---\n\n");
     for raw in [false, true] {
-        let result = scout
-            .run(Command::Fetch(FetchParams {
-                raw,
-                ..FetchParams::for_test(initial)
-            }))
-            .await
-            .unwrap();
+        let args = ["fetch", initial].into_iter().chain(raw.then_some("--raw"));
+        let result = scout.run(cli_command(args)).await.unwrap();
         let data = result.data();
         assert_eq!(data["url"], final_url);
         assert!(result.degraded_reasons().is_empty());
@@ -409,11 +403,8 @@ async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
     let addr = *server.address();
     let scout = scout_reaching(addr);
 
-    let params = super::params::FetchParams::for_test(&format!(
-        "http://scout-test.example:{}/page",
-        addr.port()
-    ));
-    let output = scout.fetch(params).await.expect("fetch should succeed");
+    let url = format!("http://scout-test.example:{}/page", addr.port());
+    let output = scout.run(cli_command(["fetch", &url])).await.unwrap();
 
     assert!(
         output

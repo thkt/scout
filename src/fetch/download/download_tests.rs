@@ -150,6 +150,21 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
             _ => assert_matches!(result, Err(FetchError::HttpsRequired)),
         }
     }
+    let route = "/at-cap";
+    expect_get(&http, route, 1, ResponseTemplate::new(500)).await;
+    expect_get(
+        &https,
+        route,
+        1,
+        ResponseTemplate::new(302).insert_header("location", "/next"),
+    )
+    .await;
+    expect_get(&https, "/next", 0, ResponseTemplate::new(200)).await;
+    let url = ValidatedUrl::for_test("http://article.example/at-cap");
+    assert_matches!(
+        fetcher.follow_redirects(url, 0, false).await,
+        Err(FetchError::TooManyRedirects(0))
+    );
 }
 
 #[tokio::test]

@@ -12,7 +12,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::test_helpers::{FailedLookup, cli_command};
 use super::{Command, ScoutBuilder};
 use crate::envelope::ErrorCode;
-use crate::fetch::StaticDnsResolver;
 use crate::secret_source::Credential;
 
 const BRAVE: (&str, &str) = ("BRAVE_SEARCH_API_KEY", "brave-mock-key");
@@ -163,12 +162,10 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                         .set_body_string("Primary source body"),
                 )
                 .await;
-                let scout = ScoutBuilder {
-                    fetch_http: Some(client.clone()),
-                    dns: Some(Arc::new(StaticDnsResolver::public())),
-                    ..servers.builder(&[BRAVE, PARALLEL])
-                }
-                .build();
+                let scout = servers
+                    .builder(&[BRAVE, PARALLEL])
+                    .with_page_client(client.clone())
+                    .build();
                 let output = scout
                     .run(command(name, Some(provider), language))
                     .await
@@ -313,12 +310,10 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
                     .mount(server)
                     .await;
             }
-            let mut scout = ScoutBuilder {
-                fetch_http: Some(client.clone()),
-                dns: Some(Arc::new(StaticDnsResolver::public())),
-                ..servers.builder(&[BRAVE, PARALLEL])
-            }
-            .build();
+            let mut scout = servers
+                .builder(&[BRAVE, PARALLEL])
+                .with_page_client(client.clone())
+                .build();
             scout.config.search_timeout = budget;
             scout.config.research_timeout = budget;
             let error = scout.run(command(name, selected, None)).await.unwrap_err();
@@ -358,12 +353,10 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             servers.respond(200, true).await;
             pages.reset().await;
             expect_get(&pages, "/first", 1, page).await;
-            let scout = ScoutBuilder {
-                fetch_http: Some(client.clone()),
-                dns: Some(Arc::new(StaticDnsResolver::public())),
-                ..servers.builder(&[BRAVE, PARALLEL])
-            }
-            .build();
+            let scout = servers
+                .builder(&[BRAVE, PARALLEL])
+                .with_page_client(client.clone())
+                .build();
             let output = scout
                 .run(command("research", selected, None))
                 .await

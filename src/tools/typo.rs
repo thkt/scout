@@ -81,6 +81,7 @@ pub(super) async fn closest_matches<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::words_over;
     use std::collections::HashSet;
     use std::iter::repeat_n;
     use std::task::Poll;
@@ -142,15 +143,7 @@ mod tests {
             }
         }
 
-        let mut words = vec![String::new()];
-        let mut longest = words.clone();
-        for _ in 0..4 {
-            longest = longest
-                .iter()
-                .flat_map(|word| ALPHABET.map(|c| format!("{word}{c}")))
-                .collect();
-            words.extend(longest.iter().cloned());
-        }
+        let words = words_over(ALPHABET, 4);
         for source in &words {
             let input: Vec<_> = source.chars().collect();
             for budget in 0..=3 {

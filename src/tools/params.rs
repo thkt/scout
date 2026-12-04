@@ -80,18 +80,6 @@ pub(crate) struct FetchParams {
     pub(super) output: Option<String>,
 }
 
-#[cfg(test)]
-impl FetchParams {
-    pub(super) fn for_test(url: &str) -> Self {
-        Self {
-            url: Some(url.to_owned()),
-            js: false,
-            raw: false,
-            output: None,
-        }
-    }
-}
-
 #[derive(Args)]
 #[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\

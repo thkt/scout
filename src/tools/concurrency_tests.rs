@@ -13,7 +13,6 @@ use wiremock::matchers::query_param;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::fetch::StaticDnsResolver;
 use crate::test_support::http_fixture::HttpFixture;
 
 #[tokio::test]
@@ -41,9 +40,10 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
     let scout = scout_with_slack(server.uri.clone());
     let result = timeout(
         Duration::from_secs(5),
-        scout.run(Command::Fetch(FetchParams::for_test(
+        scout.run(cli_command([
+            "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222",
-        ))),
+        ])),
     )
     .await
     .expect("channel lookup must overlap both history and user lookups")
@@ -81,9 +81,10 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     let mut scout = scout_with_slack(server.uri());
     scout.config.slack_timeout = Duration::from_millis(200);
     let err = scout
-        .run(Command::Fetch(FetchParams::for_test(
+        .run(cli_command([
+            "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222",
-        )))
+        ]))
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::NotFound);
@@ -139,10 +140,9 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     expect_get(&server, "/not-requested", 0, ResponseTemplate::new(200)).await;
     let scout = ScoutBuilder {
         brave_endpoint: Some(format!("{}/search", server.uri())),
-        fetch_http: Some(https_fixture_client(&server, &["articles.example"]).await),
-        dns: Some(Arc::new(StaticDnsResolver::public())),
         ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
     }
+    .with_page_client(https_fixture_client(&server, &["articles.example"]).await)
     .build();
     let result = scout
         .run(cli_command([

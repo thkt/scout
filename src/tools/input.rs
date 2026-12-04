@@ -129,29 +129,14 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_ascii_stdin_is_rejected_after_only_one_probe_byte() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        struct CountedInput {
-            bytes: io::Cursor<Vec<u8>>,
-            count: Arc<AtomicUsize>,
-        }
-
-        impl Read for CountedInput {
-            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                let count = self.bytes.read(buffer)?;
-                self.count.fetch_add(count, Ordering::SeqCst);
-                Ok(count)
-            }
-        }
+        use std::io::{Seek, Write};
 
         for size in [1_048_577, 1_048_578] {
-            let count = Arc::new(AtomicUsize::new(0));
-            let input = CountedInput {
-                bytes: io::Cursor::new(vec![b'a'; size]),
-                count: count.clone(),
-            };
-            let result = read_args([query(None)], false, input).await;
+            let mut input = tempfile::tempfile().unwrap();
+            input.write_all(&vec![b'a'; size]).unwrap();
+            input.rewind().unwrap();
+            // Cloned file handles share their read position with the stdin worker.
+            let result = read_args([query(None)], false, input.try_clone().unwrap()).await;
             assert!(
                 result.is_err(),
                 "{size} bytes must not be silently truncated"
@@ -159,7 +144,7 @@ mod tests {
             let message = result.unwrap_err().to_string().to_ascii_lowercase();
             assert!(message.contains("stdin"), "{message}");
             assert!(message.contains("1 mib"), "{message}");
-            assert_eq!(count.load(Ordering::SeqCst), 1_048_577);
+            assert_eq!(input.stream_position().unwrap(), 1_048_577);
         }
     }
 

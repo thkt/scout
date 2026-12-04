@@ -77,23 +77,19 @@ fn write_row(output: &mut String, mut cells: impl Iterator<Item = impl AsRef<str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::words_over;
 
     #[test]
     fn cell_output_matches_replace_then_trim() {
-        let alphabet = ["\r", "\n", "\t", " ", "\\", "|", "雪", "\u{a0}"];
-        for a in alphabet {
-            for b in alphabet {
-                for c in alphabet {
-                    let cell = format!("{a}{b}{c}");
-                    let old = cell
-                        .replace('\n', " ")
-                        .replace('\r', "")
-                        .replace('|', "\\|");
-                    let mut output = String::new();
-                    write_row(&mut output, [cell].into_iter(), 2);
-                    assert_eq!(output, format!("| {} |  |\n", trim(&old)));
-                }
-            }
+        let alphabet = ['\r', '\n', '\t', ' ', '\\', '|', '雪', '\u{a0}'];
+        for cell in words_over(alphabet, 3) {
+            let old = cell
+                .replace('\n', " ")
+                .replace('\r', "")
+                .replace('|', "\\|");
+            let mut output = String::new();
+            write_row(&mut output, [cell].into_iter(), 2);
+            assert_eq!(output, format!("| {} |  |\n", trim(&old)));
         }
     }
 }
