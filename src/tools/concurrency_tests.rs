@@ -170,17 +170,11 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
             ],
         ),
     ] {
-        let urls: Vec<_> = data[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["url"].as_str().unwrap())
-            .collect();
         let expected: Vec<_> = paths
             .iter()
             .map(|path| format!("https://articles.example/{path}"))
             .collect();
-        assert_eq!(urls, expected, "{field}");
+        assert_eq!(result.urls(field), expected, "{field}");
     }
     assert!(
         result
@@ -279,11 +273,5 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
     .await
     .expect("five initial lookups must start and the fifth must release a slot");
     let result = result.unwrap();
-    let failures: Vec<_> = result.data()["failed_urls"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["url"].as_str().unwrap())
-        .collect();
-    assert_eq!(failures, urls);
+    assert_eq!(result.urls("failed_urls"), urls);
 }

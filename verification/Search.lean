@@ -108,6 +108,15 @@ theorem shared_destination (prior : List Bool) (slugOnly direct : Bool) :
       prior.any (destinationMatches slugOnly direct) := by
   cases slugOnly <;> cases direct <;> cases prior <;> simp [destinationMatches] <;> rfl
 
+-- A retained row cannot change a previous destination flag. If either row was
+-- direct, the shared destination would already have rejected the new row.
+theorem retained_destination_keeps_first (prior : Option Bool) (slugOnly direct : Bool)
+    (kept : prior.any (destinationMatches slugOnly direct) = false) :
+    (prior.getD false || direct) = prior.getD direct := by
+  cases prior with
+  | none => simp
+  | some p => cases slugOnly <;> cases direct <;> cases p <;> simp_all [destinationMatches]
+
 -- Three same-slug sources share a destination and have no canonical links.
 -- Two redirects can each match the direct source without matching each other.
 theorem slug_match_nontransitive : let same := destinationMatches true

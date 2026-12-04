@@ -72,23 +72,20 @@ impl Providers {
             .await;
     }
 
-    async fn requests(&self, provider: &str, count: usize) -> Vec<Request> {
-        let (active, idle, verb, endpoint, other_key) = match provider {
-            "brave" => (
-                &self.brave,
-                &self.parallel,
-                "GET",
-                "/res/v1/web/search",
-                "x-api-key",
-            ),
-            "parallel" => (
-                &self.parallel,
-                &self.brave,
-                "POST",
-                "/v1/search",
-                "x-subscription-token",
-            ),
+    fn endpoint(&self, provider: &str) -> (&MockServer, &'static str, &'static str) {
+        match provider {
+            "brave" => (&self.brave, "GET", "/res/v1/web/search"),
+            "parallel" => (&self.parallel, "POST", "/v1/search"),
             _ => panic!("unknown test provider {provider}"),
+        }
+    }
+
+    async fn requests(&self, provider: &str, count: usize) -> Vec<Request> {
+        let (active, verb, endpoint) = self.endpoint(provider);
+        let (idle, other_key) = if provider == "brave" {
+            (&self.parallel, "x-api-key")
+        } else {
+            (&self.brave, "x-subscription-token")
         };
         assert!(
             recorded_requests(idle).await.is_empty(),
@@ -102,6 +99,16 @@ impl Providers {
             assert!(!r.headers.contains_key(other_key));
         }
         requests
+    }
+
+    async fn parallel_batch(&self, response: ResponseTemplate) {
+        Mock::given(method("POST"))
+            .and(path("/v1/search"))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&self.parallel)
+            .await;
     }
 
     fn with_pages(&self, http: &reqwest::Client) -> Scout {
@@ -273,16 +280,6 @@ fn parallel_page(route: &str) -> Value {
     json!({"url": format!("https://articles.example/{route}"), "title": route, "excerpts": []})
 }
 
-async fn parallel_batch(server: &MockServer, response: ResponseTemplate) {
-    Mock::given(method("POST"))
-        .and(path("/v1/search"))
-        .respond_with(response)
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(server)
-        .await;
-}
-
 #[tokio::test]
 async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batches() {
     let servers = providers_or_skip!();
@@ -296,11 +293,11 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|n| parallel_page(&format!("page-{n}")))
         .collect();
     first.extend(others.iter().cloned());
-    parallel_batch(
-        &servers.parallel,
-        json_ok(json!({"results": first, "session_id":"session_first"})),
-    )
-    .await;
+    servers
+        .parallel_batch(json_ok(
+            json!({"results": first, "session_id":"session_first"}),
+        ))
+        .await;
     let extra = [
         "repo?from_theconsensus=1",
         "repo?read=full",
@@ -309,7 +306,9 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         "overflow",
     ]
     .map(parallel_page);
-    parallel_batch(&servers.parallel, json_ok(json!({"results": extra}))).await;
+    servers
+        .parallel_batch(json_ok(json!({"results": extra})))
+        .await;
     expect_get(
         &pages,
         "/repo",
@@ -331,13 +330,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|source| source["url"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(result.markdown(), expected.join("\n"));
-    let urls: Vec<_> = result.data()["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|source| source["url"].as_str().unwrap())
-        .collect();
-    assert_eq!(urls, expected);
+    assert_eq!(result.urls("sources"), expected);
     let requests = servers.requests("parallel", 2).await;
     let refill: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(refill["mode"], "fast");
@@ -359,24 +352,20 @@ async fn a_full_initial_batch_stops_at_the_first_ten_distinct_sources() {
         let first: Vec<_> = (0..size)
             .map(|n| parallel_page(&format!("page-{n}")))
             .collect();
-        parallel_batch(&servers.parallel, json_ok(json!({"results": first}))).await;
-        if size == 9 {
-            parallel_batch(
-                &servers.parallel,
-                json_ok(json!({"results":[parallel_page("page-9")]})),
-            )
+        servers
+            .parallel_batch(json_ok(json!({"results": first})))
             .await;
+        if size == 9 {
+            servers
+                .parallel_batch(json_ok(json!({"results":[parallel_page("page-9")]})))
+                .await;
         }
         let result = scout.run_query("search", None, None).await.unwrap();
         let urls: Vec<_> = (0..10)
             .map(|n| format!("https://articles.example/page-{n}"))
             .collect();
         assert_eq!(result.markdown(), urls.join("\n"));
-        let rows = result.data()["sources"].as_array().unwrap();
-        assert_eq!(rows.len(), urls.len());
-        for (row, expected) in rows.iter().zip(urls) {
-            assert_eq!(row["url"], expected);
-        }
+        assert_eq!(result.urls("sources"), urls);
         servers
             .requests("parallel", 1 + usize::from(size == 9))
             .await;
@@ -394,8 +383,8 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
         batch.clone().set_delay(Duration::from_secs(10)),
     ] {
         servers.parallel.reset().await;
-        parallel_batch(&servers.parallel, batch.clone()).await;
-        parallel_batch(&servers.parallel, refill).await;
+        servers.parallel_batch(batch.clone()).await;
+        servers.parallel_batch(refill).await;
         let mut scout = servers.builder(&[PARALLEL]).build();
         scout.config.search_timeout = Duration::from_millis(300);
         let result = scout.run_query("search", None, None).await.unwrap();
@@ -555,22 +544,11 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
 async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different_origin() {
     let servers = providers_or_skip!();
     let other = mock_server_or_skip!("provider_tests::outside_origin");
-    for (provider, server, verb, entry, empty) in [
-        (
-            "brave",
-            &servers.brave,
-            "GET",
-            "/res/v1/web/search",
-            json!({"web":{"results":[]}}),
-        ),
-        (
-            "parallel",
-            &servers.parallel,
-            "POST",
-            "/v1/search",
-            json!({"results":[]}),
-        ),
+    for (provider, empty) in [
+        ("brave", json!({"web":{"results":[]}})),
+        ("parallel", json!({"results":[]})),
     ] {
+        let (server, verb, entry) = servers.endpoint(provider);
         for local in [true, false] {
             server.reset().await;
             let next = if local {
@@ -578,23 +556,23 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
             } else {
                 other.uri()
             };
-            let calls = if provider == "parallel" && local {
-                2
-            } else {
-                1
-            };
-            Mock::given(method(verb))
-                .and(path(entry))
-                .respond_with(ResponseTemplate::new(307).insert_header("Location", next))
-                .expect(calls)
-                .mount(server)
-                .await;
-            Mock::given(method(verb))
-                .and(path("/same-origin"))
-                .respond_with(json_ok(&empty))
-                .expect(if local { calls } else { 0 })
-                .mount(server)
-                .await;
+            let calls = 1 + u64::from(provider == "parallel" && local);
+            let redirect = ResponseTemplate::new(307).insert_header("Location", next);
+            for (route, count, response) in [
+                (entry, calls, redirect),
+                (
+                    "/same-origin",
+                    if local { calls } else { 0 },
+                    json_ok(&empty),
+                ),
+            ] {
+                Mock::given(method(verb))
+                    .and(path(route))
+                    .respond_with(response)
+                    .expect(count)
+                    .mount(server)
+                    .await;
+            }
             let scout = servers.builder(&[BRAVE, PARALLEL]).build();
             let result = scout.run_query("search", Some(provider), None).await;
             if local {

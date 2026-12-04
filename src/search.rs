@@ -46,14 +46,20 @@ pub(crate) fn is_search_url_line(url: &str) -> bool {
 // Filtering raw pairs preserves the spelling and order of every retained parameter.
 fn retain_query(url: &mut Url, keep: impl Fn(&str) -> bool) -> bool {
     let Some(raw) = url.query() else { return false };
+    if raw.is_empty() {
+        url.set_query(None);
+        return false;
+    }
+    if raw.split('&').all(&keep) {
+        return false;
+    }
     let kept = raw
         .split('&')
         .filter(|pair| keep(pair))
         .collect::<Vec<_>>()
         .join("&");
-    let removed = kept != raw;
     url.set_query((!kept.is_empty()).then_some(&kept));
-    removed
+    true
 }
 
 pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {

@@ -440,7 +440,11 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
             {"url":"/article","title":"Relative"},
             {"url":"http://example.org/article?id=1","title":"first"},
             {"url":"https://example.org/article?utm_source=feed&id=1","title":"duplicate"},
-            {"url":"http://example.org:8080/article?id=2","title":"second"}
+            {"url":"http://example.org:8080/article?id=2","title":"second"},
+            {"url":"https://example.org/bare?","title":"empty query first"},
+            {"url":"https://example.org/bare","title":"absent query second"},
+            {"url":"https://example.org/raw?x=%2f&&q=a+b","title":"raw spelling"},
+            {"url":"https://example.org/raw?UTM_ID=1&x=%2f&&q=a+b","title":"tracking duplicate"}
         ]),
     )
     .await;
@@ -450,7 +454,7 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
         .unwrap();
     assert_eq!(
         result.markdown(),
-        "https://example.org/article?id=1\nhttps://example.org:8080/article?id=2"
+        "https://example.org/article?id=1\nhttps://example.org:8080/article?id=2\nhttps://example.org/bare?\nhttps://example.org/raw?x=%2f&&q=a+b"
     );
 }
 
@@ -587,12 +591,6 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
         }
         let result = scout.run_cli(args).await.unwrap();
         let data = result.data();
-        let urls: Vec<_> = data["sources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s["url"].as_str().unwrap())
-            .collect();
         let expected = [
             "/article",
             "/other",
@@ -608,12 +606,10 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
             "/solo?q=1",
         ]
         .map(|path| format!("{host}{path}"));
-        assert_eq!(urls, expected);
+        assert_eq!(result.urls("sources"), expected);
         assert_eq!(data["sources"][0]["title"], "First title");
         if cmd == "research" {
-            let pages = data["fetched_pages"].as_array().unwrap();
-            assert_eq!(pages.len(), 2);
-            assert_eq!(pages[1]["url"], expected[1]);
+            assert_eq!(result.urls("fetched_pages"), expected[..2]);
             assert_eq!(data["failed_urls"], json!([]));
         } else {
             assert_eq!(result.markdown(), expected.join("\n"));

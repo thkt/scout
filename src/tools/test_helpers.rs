@@ -11,6 +11,18 @@ use crate::fetch::StaticDnsResolver;
 use crate::redacted::Redacted;
 use crate::secret_source::SecretLookupError;
 
+impl CommandOutput {
+    #[track_caller]
+    pub(super) fn urls(&self, field: &str) -> Vec<&str> {
+        self.data()[field]
+            .as_array()
+            .expect("array of result rows")
+            .iter()
+            .map(|row| row["url"].as_str().expect("result row URL"))
+            .collect()
+    }
+}
+
 impl Scout {
     pub(super) fn run_cli<'a>(
         &self,

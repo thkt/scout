@@ -103,10 +103,10 @@ pub(super) fn is_duplicate(
     }
     for &index in memberships {
         let group = &mut groups[index];
-        *group
+        group
             .destinations
             .entry(identity.final_url.clone())
-            .or_default() |= served_at_original;
+            .or_insert(served_at_original);
         if let Some(url) = canonical_for(group) {
             group.canonicals.insert(url.clone());
         }

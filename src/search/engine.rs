@@ -59,6 +59,9 @@ impl<'q> SearchResults<'q> {
             ..Default::default()
         };
         let (memberships, mut groups) = comparison_groups(&report.search.sources);
+        if depth == 0 && groups.is_empty() {
+            return report;
+        }
         let mut sources = mem::take(&mut report.search.sources)
             .into_iter()
             .zip(memberships);
@@ -113,16 +116,17 @@ impl<'q> SearchResults<'q> {
                 )
                 .await;
             for (source, memberships, identity, page) in slots {
+                let duplicate = identity.as_ref().is_some_and(|evidence| {
+                    let original = Url::parse(&source.url).expect("validated search URL");
+                    is_duplicate(&mut groups, &memberships, &original, evidence)
+                });
                 if !memberships.is_empty()
                     && let Some(cache) = identities.as_deref_mut()
                 {
-                    cache.insert(source.url.clone(), identity.clone());
+                    cache.insert(source.url.clone(), identity);
                 }
-                if let Some(identity) = identity {
-                    let original = Url::parse(&source.url).expect("validated search URL");
-                    if is_duplicate(&mut groups, &memberships, &original, &identity) {
-                        continue;
-                    }
+                if duplicate {
+                    continue;
                 }
                 if let Some(page) = page {
                     remaining -= 1;
