@@ -311,6 +311,15 @@ theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc
   · cases result .bom <;> simp [Except.map]
   all_goals cases result .hint <;> simp [Except.map]
 
+theorem repo_readme_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
+    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
+    (labeledDecode utf8 hint bom result).map Prod.snd =
+      (result (decodePath hint bom)).map Prod.snd := by
+  cases hint <;> cases bom <;> simp [labeledDecode, decodePath]
+  · cases result .guess <;> rfl
+  · cases result .bom <;> rfl
+  all_goals cases result .hint <;> rfl
+
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob
 theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔

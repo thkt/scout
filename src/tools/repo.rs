@@ -99,21 +99,18 @@ impl Scout {
         };
 
         let encoded = github.file_body(repo, contents).await?;
-        let decode_result = github::decode_content(encoded, hint)?;
+        let (encoding, text) = github::decode_content(encoded, hint)?;
+        let label = encoding.map(|e| e.name().to_ascii_lowercase());
         let (total, content) =
-            github::apply_line_range(&decode_result.text, line_range.unwrap_or(1..=usize::MAX));
+            github::apply_line_range(&text, line_range.unwrap_or(1..=usize::MAX));
 
-        let markdown = github::format::format_file_content(
-            path.as_str(),
-            total,
-            &content,
-            decode_result.encoding_label.as_deref(),
-        );
+        let markdown =
+            github::format::format_file_content(path.as_str(), total, &content, label.as_deref());
         let data = serde_json::Value::from_iter([
             ("path", path.as_str().into()),
             ("total_lines", total.into()),
             ("content", serde_json::Value::String(content)),
-            ("encoding", decode_result.encoding_label.into()),
+            ("encoding", label.into()),
         ]);
 
         info!(path = %path.as_str(), lines = total, "repo_read complete");
@@ -230,7 +227,7 @@ async fn fetch_readme(
         }
     };
     match github::decode_content(encoded, None) {
-        Ok(result) => (!result.text.is_empty()).then_some(result.text),
+        Ok((_, text)) => (!text.is_empty()).then_some(text),
         Err(e) => {
             warn!(%e, "failed to decode README");
             failed(
