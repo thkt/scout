@@ -1,7 +1,7 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip,
-    mount_get, recorded_requests, spawn_mid_stream_drop_server, test_client,
+    expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip, mount_get,
+    recorded_requests, spawn_mid_stream_drop_server, test_client,
 };
 use std::assert_matches;
 use std::sync::atomic::Ordering;
@@ -132,50 +132,45 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
 async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
     let server = mock_server_or_skip!("github::http_failures");
     let client = client_at(&server);
-    for (route, status, body, attempts) in [
-        ("/repos/owner/repo", 404, "", 1),
-        ("/repos/owner/repo", 403, "access denied", 1),
-        ("/test", 500, "internal server error", 3),
+    const REPO: &str = "/repos/owner/repo";
+    let message = |code, body| {
+        ResponseTemplate::new(code).set_body_json(serde_json::json!({"message": body}))
+    };
+    let malformed = ResponseTemplate::new(200).set_body_string("{not valid json");
+    let oversized =
+        ResponseTemplate::new(200).set_body_bytes(vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1]);
+    for (route, response, attempts, kind) in [
+        (REPO, ResponseTemplate::new(404), 1, "missing"),
+        (
+            REPO,
+            message(403, "access denied").insert_header("x-ratelimit-remaining", "50"),
+            1,
+            "forbidden",
+        ),
+        ("/test", message(500, "internal server error"), 3, "server"),
+        (REPO, malformed, 1, "decode"),
+        (REPO, oversized, 1, "size"),
     ] {
         server.reset().await;
-        let mut response = ResponseTemplate::new(status);
-        if !body.is_empty() {
-            response = response.set_body_json(serde_json::json!({"message":body}));
-        }
-        if status == 403 {
-            response = response.insert_header("x-ratelimit-remaining", "50");
-        }
         mount_get(&server, route, response).await;
         let err = client.get_json::<RepoInfo>(route).await.unwrap_err();
-        match (status, err) {
-            (404, GitHubError::NotFound(path)) => assert_eq!(path, route),
-            (403, GitHubError::Forbidden(msg)) => assert_eq!(msg, "access denied"),
-            (500, GitHubError::Api { code: 500, message }) => {
+        match (kind, err) {
+            ("missing", GitHubError::NotFound(path)) => assert_eq!(path, route),
+            ("forbidden", GitHubError::Forbidden(msg)) => assert_eq!(msg, "access denied"),
+            ("server", GitHubError::Api { code: 500, message }) => {
                 assert_eq!(message, "internal server error")
             }
-            (_, err) => panic!("unexpected {status} error: {err:?}"),
+            ("decode", GitHubError::Decode(_)) | ("size", GitHubError::ResponseTooLarge) => {}
+            (_, err) => panic!("unexpected {kind} error: {err:?}"),
         }
-        assert_eq!(recorded_requests(&server).await.len(), attempts);
+        let requests = recorded_requests(&server).await;
+        assert_eq!(requests.len(), attempts);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.method == reqwest::Method::GET && r.url.path() == route)
+        );
     }
-}
-
-#[tokio::test]
-async fn success_response_with_malformed_json_is_a_decode_error() {
-    let server = mock_server_or_skip!("github::http");
-    mount_get(
-        &server,
-        "/repos/owner/repo",
-        ResponseTemplate::new(200).set_body_string("{not valid json"),
-    )
-    .await;
-
-    let client = client_at(&server);
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert_matches!(
-        result,
-        Err(GitHubError::Decode(_)),
-        "expected GitHubError::Decode for 2xx malformed JSON, got: {result:?}"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -203,29 +198,6 @@ async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent(
     join_server_thread(handle);
 }
 
-#[tokio::test]
-async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
-    let server = mock_server_or_skip!("github::http");
-    let one_byte_past_the_cap_with_a_matching_content_length =
-        vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1];
-    expect_get(
-        &server,
-        "/repos/owner/repo",
-        1,
-        ResponseTemplate::new(200)
-            .set_body_bytes(one_byte_past_the_cap_with_a_matching_content_length),
-    )
-    .await;
-
-    let client = client_at(&server);
-    let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
-    assert_matches!(
-        result,
-        Err(GitHubError::ResponseTooLarge),
-        "expected ResponseTooLarge for oversized 2xx body, got: {result:?}"
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     let server = mock_server_or_skip!("github::http_408_retry");
@@ -237,11 +209,8 @@ async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     )
     .await;
     let client = client_at(&server);
-    let result: Result<serde_json::Value, _> = client.get_json("/repos/owner/repo").await;
-    assert!(
-        result.is_ok(),
-        "408 should retry once and return the second call's success, got: {result:?}"
-    );
+    let payload: serde_json::Value = client.get_json("/repos/owner/repo").await.unwrap();
+    assert_eq!(payload, serde_json::json!({"id": 1}));
 }
 
 #[test]

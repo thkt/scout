@@ -1,4 +1,4 @@
-use super::test_helpers::{cli_command, failed_lookup, scout_with_slack};
+use super::test_helpers::{cli_command, failed_lookup, mount_overview, scout_with_slack};
 use super::*;
 use crate::classify::Classify;
 use crate::clock::Clock;
@@ -10,6 +10,7 @@ use crate::test_support::{
     expect_get, join_server_thread, json_ok, mock_server_or_skip, mount_get, recorded_requests,
     spawn_forward_proxy, try_spawn_mock_server,
 };
+use std::array;
 use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::ptr;
@@ -266,20 +267,13 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
             ),
     )
     .await;
-    super::test_helpers::mount_repo_info(&server).await;
-    mount_get(
+    mount_overview(
         &server,
-        "/repos/owner/repo/readme",
         ResponseTemplate::new(404),
+        None,
+        array::from_fn(|_| json_ok(serde_json::json!([]))),
     )
     .await;
-    for endpoint in [
-        "/repos/owner/repo/issues",
-        "/repos/owner/repo/pulls",
-        "/repos/owner/repo/releases",
-    ] {
-        mount_get(&server, endpoint, json_ok(serde_json::json!([]))).await;
-    }
 
     let scout = ScoutBuilder {
         source: Some(Box::new(|key| {

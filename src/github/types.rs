@@ -164,19 +164,19 @@ mod tests {
 
     #[test]
     fn a_null_topics_field_serializes_as_an_empty_array() {
-        let absent = r#"{"full_name":"o/r","description":null,"html_url":"https://github.com/o/r","default_branch":"main","language":null,"stargazers_count":0,"forks_count":0,"open_issues_count":0,"license":null}"#;
-        let explicit_null = r#"{"full_name":"o/r","description":null,"html_url":"https://github.com/o/r","default_branch":"main","language":null,"stargazers_count":0,"forks_count":0,"open_issues_count":0,"topics":null,"license":null}"#;
+        use crate::test_support::repo_metadata;
+        use serde_json::{Value, json};
 
-        for body in [absent, explicit_null] {
-            let info: RepoInfo = serde_json::from_str(body)
-                .expect("a missing or null topics field must deserialize");
-            let json = serde_json::to_value(&info).expect("RepoInfo must serialize");
-            assert_eq!(
-                json["topics"],
-                serde_json::json!([]),
-                "topics must serialize as [], got {} for {body}",
-                json["topics"]
-            );
+        let absent = repo_metadata("o/r");
+        let mut expected = absent.clone();
+        expected["topics"] = json!([]);
+        for topics in [None, Some(Value::Null), Some(json!([]))] {
+            let mut body = absent.clone();
+            if let Some(topics) = topics {
+                body["topics"] = topics;
+            }
+            let info: RepoInfo = serde_json::from_value(body).unwrap();
+            assert_eq!(serde_json::to_value(info).unwrap(), expected);
         }
     }
 

@@ -6,7 +6,7 @@ use wiremock::matchers::{method, path_regex};
 #[tokio::test]
 async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
     let server = mock_server_or_skip!("tools::repo_read_encoding_hint");
-    let scout = scout_with_github("http://localhost:0", &server.uri());
+    let scout = scout_with_github(server.uri());
     for (base64, hint, body, label) in [
         (
             "Y2Fm6Q==",
@@ -70,7 +70,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         .mount(&server)
         .await;
 
-    let s = scout_with_github("http://localhost:0", &server.uri());
+    let s = scout_with_github(server.uri());
     let result = s
         .run(cli_command(["repo-tree", "owner/repo", "--path", "src/"]))
         .await
@@ -125,7 +125,7 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 #[tokio::test]
 async fn invalid_repo_options_fail_before_any_request() {
     let server = mock_server_or_skip!("invalid_repo_options");
-    let scout = scout_with_github("http://localhost:0", &server.uri());
+    let scout = scout_with_github(server.uri());
     let read = |flag, value| {
         cli_command([
             "repo-read",

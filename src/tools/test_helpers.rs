@@ -1,7 +1,6 @@
-use crate::test_support::{json_ok, mount_get, test_client_builder};
+use crate::test_support::{expect_get, json_ok, repo_metadata, test_client_builder};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use wiremock::matchers::method;
@@ -36,23 +35,9 @@ pub(super) async fn expect_repo_get(
 }
 
 pub(super) async fn mount_repo_info(server: &MockServer) {
-    mount_get(
-        server,
-        "/repos/owner/repo",
-        json_ok(serde_json::json!({
-            "full_name": "owner/repo",
-            "description": null,
-            "html_url": "https://github.com/owner/repo",
-            "default_branch": "main",
-            "language": null,
-            "stargazers_count": 0,
-            "forks_count": 0,
-            "open_issues_count": 0,
-            "topics": null,
-            "license": null
-        })),
-    )
-    .await;
+    let mut repo = repo_metadata("owner/repo");
+    repo["topics"] = serde_json::Value::Null;
+    expect_get(server, "/repos/owner/repo", 1, json_ok(repo)).await;
 }
 
 pub(super) fn scout_with_slack(endpoint: String) -> Scout {
@@ -63,26 +48,41 @@ pub(super) fn scout_with_slack(endpoint: String) -> Scout {
     .build()
 }
 
-pub(super) fn scout_with_github(brave_uri: &str, github_uri: &str) -> Scout {
+pub(super) fn scout_with_github(endpoint: String) -> Scout {
     ScoutBuilder {
-        github_endpoint: Some(github_uri.to_owned()),
-        ..ScoutBuilder::with_brave_endpoint(brave_uri.to_owned())
+        github_endpoint: Some(endpoint),
+        ..ScoutBuilder::default()
     }
     .build()
 }
 
-pub(super) fn scout_with_github_timeout(
-    brave_uri: &str,
-    github_uri: &str,
-    timeout: Duration,
-) -> Scout {
-    let mut scout = scout_with_github(brave_uri, github_uri);
-    scout.config.github_timeout = timeout;
-    scout
+pub(super) fn scout_with_brave(endpoint: &str) -> Scout {
+    ScoutBuilder {
+        github_endpoint: Some("http://localhost:0".into()),
+        ..ScoutBuilder::with_brave_endpoint(endpoint.into())
+    }
+    .build()
 }
 
-pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
-    scout_with_github(brave_uri, "http://localhost:0")
+pub(super) async fn mount_overview(
+    server: &MockServer,
+    readme: ResponseTemplate,
+    blob: Option<ResponseTemplate>,
+    lists: [ResponseTemplate; 3],
+) {
+    mount_repo_info(server).await;
+    expect_repo_get(server, "readme", readme).await;
+    if let Some(blob) = blob {
+        expect_repo_get(server, "git/blobs/readme", blob).await;
+    }
+    let endpoints = [
+        "issues?state=open&sort=updated&direction=desc&per_page=5",
+        "pulls?state=open&sort=updated&direction=desc&per_page=5",
+        "releases?per_page=3",
+    ];
+    for (endpoint, response) in endpoints.into_iter().zip(lists) {
+        expect_repo_get(server, endpoint, response).await;
+    }
 }
 
 impl ScoutBuilder {

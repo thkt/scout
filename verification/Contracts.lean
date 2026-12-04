@@ -372,6 +372,17 @@ theorem failed_sections (sections : List (α × Bool)) :
   | nil => rfl
   | cons pair tail ih => obtain ⟨r, b⟩ := pair; cases b <;> simp [sectionReasons, ih]
 
+-- Joining by section fixes the output order even when the failures arrive in another order.
+theorem overview_failure_order [DecidableEq α] (order arrivals reordered : List α)
+    (same : arrivals.Perm reordered) :
+    sectionReasons (order.map fun r => (r, !arrivals.contains r)) =
+      order.filter (fun r => reordered.contains r) := by
+  induction order with
+  | nil => rfl
+  | cons r rest ih =>
+    have eq := same.contains_eq (a := r)
+    cases h : arrivals.contains r <;> simp_all [sectionReasons]
+
 -- fetch --output promises the original bytes up to the download limit.
 -- The transport here reaches EOF without error. The initial head and declared
 -- length have passed their own guards. Empty chunks and any chunking are allowed.

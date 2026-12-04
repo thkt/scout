@@ -1,7 +1,7 @@
 use super::*;
 use crate::envelope::DegradedReason;
 use crate::github::types::{LabelInfo, LicenseInfo, UserInfo};
-use crate::test_support::{long_fenced_blocks, markdown_sections};
+use crate::test_support::{long_fenced_blocks, markdown_sections, repo_metadata};
 
 fn sample_repo() -> RepoInfo {
     RepoInfo {
@@ -63,21 +63,9 @@ fn overview_with_readme(readme: &str) -> String {
 
 #[test]
 fn overview_omits_rows_and_sections_for_absent_metadata() {
-    let minimal = RepoInfo {
-        full_name: "o/r".into(),
-        description: None,
-        html_url: "https://github.com/o/r".into(),
-        default_branch: "main".into(),
-        language: None,
-        stargazers_count: 0,
-        forks_count: 0,
-        open_issues_count: 0,
-        topics: vec![],
-        license: None,
-    };
     assert_eq!(
         Overview {
-            repository: minimal,
+            repository: serde_json::from_value(repo_metadata("o/r")).unwrap(),
             ..overview()
         }
         .markdown(),
@@ -186,23 +174,29 @@ fn release_without_a_visible_name_uses_its_tag_only_in_markdown() {
 }
 
 #[test]
-fn overview_escapes_pipes_in_description_language_and_branch() {
-    for (field, input, expected) in [
-        ("description", "col1 | col2", r"col1 \| col2"),
-        ("language", "Rust | Go", r"Rust \| Go"),
-        ("branch", "feat|injection", r"feat\|injection"),
+fn overview_escapes_pipes_in_free_text_and_table_rows() {
+    let mut report = overview();
+    let repo = &mut report.repository;
+    repo.description = Some("col1 | col2".into());
+    repo.language = Some("Rust | Go".into());
+    repo.default_branch = "feat|injection".into();
+    repo.topics = vec!["left|right".into(), "next".into()];
+    repo.html_url = "https://example.org/a|b".into();
+    repo.license = Some(LicenseInfo {
+        spdx_id: None,
+        name: "license|name".into(),
+    });
+    let output = report.markdown();
+    for (raw, expected) in [
+        ("col1 | col2", r"col1 \| col2"),
+        ("Rust | Go", r"| Language | Rust \| Go |"),
+        ("feat|injection", r"| Default Branch | feat\|injection |"),
+        ("left|right", r"| Topics | left\|right, next |"),
+        ("a|b", r"| URL | https://example.org/a\|b |"),
+        ("license|name", r"| License | license\|name |"),
     ] {
-        let mut report = overview();
-        match field {
-            "description" => report.repository.description = Some(input.into()),
-            "language" => report.repository.language = Some(input.into()),
-            _ => report.repository.default_branch = input.into(),
-        }
-        let output = report.markdown();
-        assert!(
-            output.contains(expected) && !output.contains(input),
-            "{output}"
-        );
+        assert!(output.lines().any(|row| row == expected), "{output}");
+        assert!(!output.contains(raw), "{output}");
     }
 }
 

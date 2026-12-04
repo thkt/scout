@@ -108,30 +108,29 @@ impl Overview {
 }
 
 fn format_metadata_table(repo: &RepoInfo, out: &mut String) {
+    fn text_row(out: &mut String, field: &str, value: &str) {
+        let _ = writeln!(out, "| {field} | {} |", escape_md_inline(value));
+    }
     out.push_str("| Attribute | Value |\n|-----------|-------|\n");
-    if let Some(ref lang) = repo.language {
-        let _ = writeln!(out, "| Language | {} |", escape_md_inline(lang));
+    if let Some(lang) = &repo.language {
+        text_row(out, "Language", lang);
     }
     let _ = writeln!(out, "| Stars | {} |", repo.stargazers_count);
     let _ = writeln!(out, "| Forks | {} |", repo.forks_count);
     let _ = writeln!(out, "| Open Issues | {} |", repo.open_issues_count);
-    if let Some(ref license) = repo.license {
-        let name = license.spdx_id.as_deref().unwrap_or(&license.name);
-        let _ = writeln!(out, "| License | {} |", escape_md_inline(name));
-    }
-    let _ = writeln!(
-        out,
-        "| Default Branch | {} |",
-        escape_md_inline(&repo.default_branch)
-    );
-    if !repo.topics.is_empty() {
-        let _ = writeln!(
+    if let Some(license) = &repo.license {
+        text_row(
             out,
-            "| Topics | {} |",
-            escape_md_inline(&repo.topics.join(", "))
+            "License",
+            license.spdx_id.as_deref().unwrap_or(&license.name),
         );
     }
-    let _ = writeln!(out, "| URL | {} |\n", escape_md_inline(&repo.html_url));
+    text_row(out, "Default Branch", &repo.default_branch);
+    if !repo.topics.is_empty() {
+        text_row(out, "Topics", &repo.topics.join(", "));
+    }
+    text_row(out, "URL", &repo.html_url);
+    out.push('\n');
 }
 
 fn format_readme_section(readme: Option<&str>, out: &mut String) {

@@ -18,6 +18,10 @@ fn repo_parses_from_slug_https_url_subpath_url_and_git_suffix() {
         ("o/r.git/tree/main", "o", "r.git"),
         ("o/r.git.git", "o", "r.git"),
         ("user/user.github.io", "user", "user.github.io"),
+        (".../repo", "...", "repo"),
+        ("..a/repo", "..a", "repo"),
+        ("a../repo", "a..", "repo"),
+        ("owner/a.b.c", "owner", "a.b.c"),
     ] {
         let parsed = parse_repo(input).unwrap_or_else(|_| panic!("should parse: {input}"));
         assert_eq!(
@@ -43,11 +47,13 @@ fn repo_is_rejected_when_empty_incomplete_or_unsafe() {
         "/repo",
         "owner?/repo",
         "../repo",
+        "./repo",
+        "owner/.",
         "owner#/repo",
         "owner/repo?q=1",
         "owner/..",
     ] {
-        assert!(parse_repo(input).is_err(), "should reject: {input}");
+        assert_matches!(parse_repo(input), Err(GitHubError::InvalidRepo(original)) if original == input);
     }
 }
 
@@ -134,6 +140,7 @@ fn path_encoding_preserves_separators_and_escapes_reserved_and_utf8_bytes() {
         ("a[0]", "a%5B0%5D"),
         ("a;b", "a%3Bb"),
         ("feature/my-branch", "feature/my-branch"),
+        ("refs/heads/a:b", "refs/heads/a:b"),
         ("docs/日本語.md", "docs/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"),
     ] {
         assert_eq!(encode_path(raw).to_string(), expected, "{raw}");
@@ -278,21 +285,5 @@ fn github_name_accepts_alphanumerics_hyphens_underscores_and_dots() {
 fn github_name_rejects_empty_dot_dot_and_special_characters() {
     for name in ["", "..", "repo?q", "repo#frag", "a/b"] {
         assert!(!is_valid_github_name(name), "should reject: {name}");
-    }
-}
-
-#[test]
-fn parse_repo_refuses_dot_segments_but_not_dotted_names() {
-    for bad in ["../repo", "./repo", "owner/..", "owner/."] {
-        assert!(
-            parse_repo(bad).is_err(),
-            "a whole dot segment would be normalized in the unencoded request path: {bad}"
-        );
-    }
-    for ok in [".../repo", "..a/repo", "a../repo", "owner/a.b.c"] {
-        assert!(
-            parse_repo(ok).is_ok(),
-            "carries no normalizer meaning, leave it to GitHub: {ok}"
-        );
     }
 }

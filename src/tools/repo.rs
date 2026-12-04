@@ -247,9 +247,8 @@ mod tests {
     use crate::test_support::{
         json_ok, mock_server_or_skip, recorded_requests, try_spawn_mock_server,
     };
-    use crate::tools::ScoutBuilder;
     use crate::tools::test_helpers::{
-        cli_command, expect_repo_get, mount_repo_info, scout_with_github,
+        cli_command, expect_repo_get, mount_overview, scout_with_github,
     };
     use std::array;
     use wiremock::ResponseTemplate;
@@ -277,7 +276,7 @@ mod tests {
         let mut large = full.clone();
         large.push(serde_json::json!({"path": "last-directory", "type": "tree"}));
 
-        let scout = scout_with_github("http://localhost:0", &server.uri());
+        let scout = scout_with_github(server.uri());
         for (ref_, target, tree, truncated, candidates) in [
             (
                 "small",
@@ -340,11 +339,7 @@ mod tests {
     async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
         let server = mock_server_or_skip!("repo_read_skips_candidates");
         expect_repo_get(&server, "contents/REDME.md", ResponseTemplate::new(404)).await;
-        let mut scout = ScoutBuilder {
-            github_endpoint: Some(server.uri()),
-            ..ScoutBuilder::default()
-        }
-        .build();
+        let mut scout = scout_with_github(server.uri());
         scout.not_found_candidates = false;
         let err = scout
             .run(cli_command(["repo-read", "owner/repo", "REDME.md"]))
@@ -361,21 +356,9 @@ mod tests {
         lists: [ResponseTemplate; 3],
     ) -> Option<CommandOutput> {
         let server = try_spawn_mock_server("tools::repo::overview").await?;
-        mount_repo_info(&server).await;
         let expected_requests = 5 + usize::from(blob.is_some());
-        expect_repo_get(&server, "readme", readme).await;
-        if let Some(blob) = blob {
-            expect_repo_get(&server, "git/blobs/readme", blob).await;
-        }
-        let endpoints = [
-            "issues?state=open&sort=updated&direction=desc&per_page=5",
-            "pulls?state=open&sort=updated&direction=desc&per_page=5",
-            "releases?per_page=3",
-        ];
-        for (endpoint, response) in endpoints.into_iter().zip(lists) {
-            expect_repo_get(&server, endpoint, response).await;
-        }
-        let output = scout_with_github(&server.uri(), &server.uri())
+        mount_overview(&server, readme, blob, lists).await;
+        let output = scout_with_github(server.uri())
             .run(cli_command(["repo-overview", "owner/repo"]))
             .await
             .unwrap();
@@ -394,32 +377,34 @@ mod tests {
             .set_body_json(json!({"message":"boom\n\n## Injected [x](http://evil.example)"}));
         let empty = json_ok(json!([]));
         let issues = json_ok(json!([issue, pr]));
-        let cases = [
-            (404, [issues, empty.clone(), empty.clone()], &[][..]),
-            (
-                404,
-                [failure.clone(), empty.clone(), empty],
-                &[("Could not fetch issues", "ISSUES_FETCH_FAILED")],
-            ),
-            (
-                422,
-                [failure.clone(), failure.clone(), failure],
-                &[
-                    ("Could not fetch README", "README_FETCH_FAILED"),
-                    ("Could not fetch issues", "ISSUES_FETCH_FAILED"),
-                    ("Could not fetch pull requests", "PULLS_FETCH_FAILED"),
-                    ("Could not fetch releases", "RELEASES_FETCH_FAILED"),
-                ],
-            ),
+        let sections = [
+            ("Could not fetch README", "README_FETCH_FAILED"),
+            ("Could not fetch issues", "ISSUES_FETCH_FAILED"),
+            ("Could not fetch pull requests", "PULLS_FETCH_FAILED"),
+            ("Could not fetch releases", "RELEASES_FETCH_FAILED"),
         ];
-        for (status, lists, expected) in cases {
+        for mask in 0..16 {
+            let fails = |index: usize| mask & (1 << index) != 0;
+            let status = if fails(0) { 422 } else { 404 };
+            let lists = [&issues, &empty, &empty];
+            let lists = array::from_fn(|i| {
+                if fails(i + 1) {
+                    failure.clone()
+                } else {
+                    lists[i].clone()
+                }
+            });
+            let expected = sections
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &section)| fails(i).then_some(section));
             let Some(output) = run_overview(ResponseTemplate::new(status), None, lists).await
             else {
                 return;
             };
             let markdown = output.markdown().to_owned();
             let wire = serde_json::to_value(output).unwrap();
-            let (notes, reasons): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
+            let (notes, reasons): (Vec<_>, Vec<_>) = expected.unzip();
             let healthy = notes.is_empty();
             assert_eq!(wire["degraded"], !healthy);
             assert_eq!(wire["notes"], json!(notes));
@@ -429,12 +414,12 @@ mod tests {
             );
             assert_eq!(
                 wire["data"]["issues"],
-                if healthy { json!([real]) } else { json!([]) }
+                if fails(1) { json!([]) } else { json!([real]) }
             );
             assert_eq!(wire["data"]["pulls"], json!([]));
             assert_eq!(wire["data"]["releases"], json!([]));
             assert_eq!(wire["data"].get("readme"), Some(&serde_json::Value::Null));
-            assert_eq!(markdown.contains("Real issue"), healthy);
+            assert_eq!(markdown.contains("Real issue"), !fails(1));
             assert!(!markdown.contains("PR as issue") && !markdown.contains("Injected"));
             if healthy {
                 assert!(!markdown.contains("> Note:"));

@@ -183,12 +183,3 @@ impl TreeResponse {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod path_encoding_tests {
-    use super::encode_path;
-
-    #[test]
-    fn encode_path_leaves_colons_for_github_to_read() {
-        assert_eq!(encode_path("refs/heads/a:b").to_string(), "refs/heads/a:b");
-    }
-}

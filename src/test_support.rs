@@ -13,6 +13,20 @@ use crate::fetch::{DnsResolver, TokioDnsResolver};
 
 pub(crate) mod http_fixture;
 
+pub(crate) fn repo_metadata(slug: &str) -> serde_json::Value {
+    serde_json::json!({
+        "full_name": slug,
+        "description": null,
+        "html_url": format!("https://github.com/{slug}"),
+        "default_branch": "main",
+        "language": null,
+        "stargazers_count": 0,
+        "forks_count": 0,
+        "open_issues_count": 0,
+        "license": null,
+    })
+}
+
 pub(crate) fn real_resolver() -> Arc<dyn DnsResolver> {
     Arc::new(TokioDnsResolver)
 }
