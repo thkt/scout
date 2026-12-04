@@ -20,7 +20,7 @@ fn resolver_answering_a_private_address() -> Arc<dyn DnsResolver> {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to example.com"]
+#[ignore = "requires Lightpanda and access to example.com"]
 async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endpoint() {
     for (body, replaced, keeps_endpoint) in [
         (SCRIPT_SHELL, "Loading shell", false),
@@ -51,7 +51,7 @@ async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endp
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 async fn js_flag_with_a_failed_render_returns_browser_failed() {
     let Some(result) = fetch_via_proxy(
         RICH_ARTICLE,
@@ -75,7 +75,7 @@ async fn js_flag_with_a_failed_render_returns_browser_failed() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 #[tracing_test::traced_test]
 async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
     let Some(result) = fetch_via_proxy(
@@ -98,7 +98,7 @@ async fn script_shell_page_with_a_failed_render_returns_the_downloaded_shell() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium and access to captive.apple.com"]
+#[ignore = "requires Lightpanda and access to captive.apple.com"]
 async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
     let Some(result) = fetch_via_proxy(
         THIN_ARTICLE,
@@ -120,7 +120,7 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
 }
 
 #[tokio::test]
-#[ignore = "requires chromium"]
+#[ignore = "requires Lightpanda"]
 #[tracing_test::traced_test]
 async fn thin_page_with_a_failed_render_returns_the_original_extraction() {
     let Some(result) = fetch_via_proxy(

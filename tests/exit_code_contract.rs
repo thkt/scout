@@ -130,7 +130,7 @@ fn proxied_status_selects_exit_and_json_code() {
         (404, 66, "NOT_FOUND"),
         (403, 64, "USAGE_ERROR"),
         (400, 65, "DATA_ERROR"),
-        (500, 75, "TEMP_FAILURE"),
+        (503, 75, "TEMP_FAILURE"),
     ] {
         let Some((url, count, _handle)) =
             common::spawn_mock_proxy(status, Duration::ZERO, b"upstream response body")

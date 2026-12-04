@@ -13,7 +13,9 @@ brew install thkt/tap/scout
 scout repo-read thkt/scout Cargo.toml --lines 1-20
 ```
 
-Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Chrome or Chromium. Prebuilt binaries include this feature.
+Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Lightpanda. Prebuilt binaries include this feature.
+
+Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
 
 To read text from PDFs with `fetch` or `research`, install Poppler (`brew install poppler` on macOS or `apt install poppler-utils` on Debian/Ubuntu). Image-only PDFs require OCR.
 
@@ -61,7 +63,7 @@ Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other s
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Partial result (degraded) |
+| 1 | Partial result (degraded). Read stdout for usable content. With `--json`, inspect `degraded_reasons` and, for research, `data.failed_urls`. |
 | 64 | Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401 or permission-denied 403, browser not found) |
 | 65 | Data error (invalid repository name, ref or path, unrecognized file encoding or repository file that cannot be decoded, other 4xx) |
 | 66 | Not found (repo/file not found, 404) |

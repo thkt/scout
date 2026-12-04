@@ -4,7 +4,7 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 
 | Route and modules | Observable contract | Evidence and boundary |
 | --- | --- | --- |
-| search · brave, parallel, tools/query | Keep HTTP(S) candidates, upgrade HTTP to HTTPS, and retain the first source per URL after ignoring tracking parameters. Preserve rank in both output formats. | The Lean model checks the provider filter for empty URLs and CR/LF, its ordering, and line framing (`search_retains_in_order`, `search_stdout_roundtrip`). URL parsing, HTTPS conversion, and deduplication are exercised by `auto_search_keeps_distinct_query_values_without_a_language_filter` in the [Rust query tests](../src/tools/query_tests.rs). |
+| search · brave, parallel, tools/query | Keep HTTP(S) candidates, upgrade HTTP to HTTPS, and group sources by URL after ignoring tracking parameters. For matching English and Japanese Google Cloud URLs, use the English result in the first slot. Remove Anthropic’s `spm` parameter from displayed article URLs. Preserve rank in both output formats. | The Lean model checks the provider filter for empty URLs and CR/LF, its ordering, and line framing (`search_retains_in_order`, `search_stdout_roundtrip`). URL parsing, HTTPS conversion, and deduplication are exercised by `auto_search_keeps_distinct_query_values_without_a_language_filter` in the [Rust query tests](../src/tools/query_tests.rs). |
 | research · search/engine, tools/query | Select up to `depth` unique sources. Fetch over HTTPS. List successes and failures in rank order within each group. | Given the selected input list, `research_selection` and `research_accounts_for_each` cover prefix selection and accounting, and `all_slots_ready` covers completion order. The [TLS fixture test](../src/tools/concurrency_tests.rs) exercises deduplication before selection, out-of-order completion and rejection of redirects to HTTP. The [browser request tests](../src/fetch/cdp/connection/tests.rs) exercise the HTTPS rule for intercepted requests. |
 | fetch · fetch/download, extractor, converter, charset, body_limit | The capped body reader checks each chunk before appending it. Image signature detection can buffer a whole chunk before this check. Render at most once and report fallback or uncertain decoding. Plain text keeps literal heading syntax. | [Kani chunk-size check](body_chunk.rs), `complete_body_or_reject`, `at_most_one_render`, the fetch media-type integration tests and query tests. Readability, decoding quality and HTML-to-Markdown equivalence are outside these proofs. |
 | fetch --output · tools/save | A successful save creates a new file with the received image bytes. An existing file survives. Cancellation observed before the save prevents creation. | `saved_verbatim_iff`, `existing_file_preserved`, `interrupted_image_fetch_writes_no_file`. The file model assumes a single writer. A failed cleanup can leave a partial file. |
@@ -64,8 +64,7 @@ stateDiagram-v2
     Endpoint --> Reap: timeout or stderr failure
     Connect --> Navigate: connected
     Connect --> Reap: connection failure
-    Navigate --> Close: result, timeout or cancellation
-    Close --> Reap: close succeeds, fails or times out
+    Navigate --> Reap: result, timeout or cancellation
     Reap --> [*]: return saved result
 ```
 
@@ -149,7 +148,7 @@ the heuristic establishes about text a reader would see.
 
 From the repository root, run the Rust tests for both feature configurations.
 Enable loopback fixtures and include the ignored integration tests. Browser
-fixtures require Chrome or Chromium. See the [CI workflow](../.github/workflows/ci.yml) for the runner setup.
+fixtures require Lightpanda. See the [CI workflow](../.github/workflows/ci.yml) for the runner setup.
 
 ```sh
 SCOUT_NETWORK_TESTS=1 cargo test --locked --no-default-features -- --include-ignored

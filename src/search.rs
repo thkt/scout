@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, mem};
 
 pub(crate) mod engine;
 
@@ -39,21 +39,46 @@ pub(crate) fn is_search_url_line(url: &str) -> bool {
 }
 
 pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, hash_map::Entry};
     use url::Url;
 
-    let mut seen = HashSet::new();
-    sources.retain_mut(|source| {
+    let mut ranks = HashMap::new();
+    let candidates = mem::take(sources);
+    for mut source in candidates {
         let Ok(mut key) = Url::parse(&source.url) else {
-            return false;
+            continue;
         };
         if key.scheme() == "http" {
             key.set_scheme("https").expect("HTTP can upgrade to HTTPS");
             source.url = key.as_str().to_owned();
         } else if key.scheme() != "https" {
-            return false;
+            continue;
         }
+
+        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"))
+            && let Some(query) = key.query()
+        {
+            let clean = query
+                .split('&')
+                .filter(|pair| pair.split('=').next() != Some("spm"))
+                .collect::<Vec<_>>()
+                .join("&");
+            if query != clean {
+                key.set_query((!clean.is_empty()).then_some(&clean));
+                source.url = key.as_str().to_owned();
+            }
+        }
+        let mut english_variant = None;
         if let Some(query) = key.query() {
+            if matches!(
+                key.host_str(),
+                Some("cloud.google.com" | "docs.cloud.google.com")
+            ) {
+                let mut locales = query.split('&').filter_map(|pair| pair.strip_prefix("hl="));
+                if let (Some(locale @ ("en" | "ja")), None) = (locales.next(), locales.next()) {
+                    english_variant = Some(locale == "en");
+                }
+            }
             let remaining: Vec<_> = query
                 .split('&')
                 .filter(|pair| {
@@ -61,7 +86,8 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
                         .split_once('=')
                         .map_or(*pair, |(name, _)| name)
                         .to_ascii_lowercase();
-                    !name.starts_with("utm_")
+                    !(english_variant.is_some() && pair.starts_with("hl="))
+                        && !name.starts_with("utm_")
                         && !matches!(
                             name.as_str(),
                             "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
@@ -71,6 +97,18 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
             let query = remaining.join("&");
             key.set_query((!query.is_empty()).then_some(query.as_str()));
         }
-        seen.insert(key)
-    });
+        match ranks.entry((key, english_variant.is_some())) {
+            Entry::Vacant(slot) => {
+                slot.insert((sources.len(), english_variant == Some(true)));
+                sources.push(source);
+            }
+            Entry::Occupied(mut slot) => {
+                let (rank, already_english) = slot.get_mut();
+                if !*already_english && english_variant == Some(true) {
+                    sources[*rank] = source;
+                    *already_english = true;
+                }
+            }
+        }
+    }
 }

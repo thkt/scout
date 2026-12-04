@@ -60,13 +60,27 @@ impl Fetcher {
         &self,
         mut current_url: ValidatedUrl,
         max_redirects: usize,
-        https_only: bool,
+        mut https_only: bool,
     ) -> Result<FinalResponse, FetchError> {
-        for _hop in 0..=max_redirects {
+        for hop in 0..=max_redirects {
             if https_only && current_url.as_url().scheme() != "https" {
                 return Err(FetchError::HttpsRequired);
             }
-            let response = self.client.get(current_url.as_url().clone()).send().await?;
+            let mut response = self.client.get(current_url.as_url().clone()).send().await?;
+            if hop == 0
+                && current_url.as_url().scheme() == "http"
+                && response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR
+            {
+                drop(response);
+                let mut upgraded = current_url.as_url().clone();
+                upgraded
+                    .set_scheme("https")
+                    .expect("HTTP can upgrade to HTTPS");
+                current_url =
+                    ssrf_check(upgraded.as_str(), self.dns.as_ref(), &self.egress).await?;
+                https_only = true;
+                response = self.client.get(current_url.as_url().clone()).send().await?;
+            }
 
             let status = response.status();
             if status.is_success() {

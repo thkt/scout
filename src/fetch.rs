@@ -53,8 +53,6 @@ pub(crate) struct Fetcher {
     cancel: watch::Sender<bool>,
 }
 
-pub(crate) const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
 
 const FETCH_MAX_REDIRECTS: usize = 5;
@@ -64,7 +62,7 @@ pub(crate) enum FetchError {
     #[error("invalid URL: must be HTTP(S)")]
     InvalidScheme,
 
-    #[error("research requires HTTPS for source pages and redirects")]
+    #[error("HTTPS is required for this request and its redirects")]
     HttpsRequired,
 
     #[error("invalid URL: {0}")]

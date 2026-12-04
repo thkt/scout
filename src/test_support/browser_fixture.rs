@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::io::ErrorKind;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::thread;
@@ -27,22 +27,18 @@ impl FakeBrowser {
 
     pub(crate) fn with_devtools(close_stderr: bool, devtools: Option<&str>) -> Self {
         let dir = tempdir().expect("fixture directory");
-        let binary = dir.path().join("chromium");
+        let binary = dir.path().join("lightpanda");
         let record = dir.path().to_string_lossy().replace('\'', "'\\''");
         let stderr = if close_stderr { "exec 2>/dev/null" } else { "" };
         let devtools = devtools
-            .map_or_default(|url| format!("printf '%s\\n' 'DevTools listening on {url}' >&2\n"));
+            .map_or_default(|url| format!("printf '%s\\n' 'test $scope=note $level=note $msg=\"server running\" address={url}' >&2\n"));
         fs::write(
             &binary,
             format!(
                 r#"#!/bin/sh
 record='{record}'
 printf '%s' "$$" > "$record/group"
-for arg in "$@"; do
-    case "$arg" in
-        --user-data-dir=*) printf '%s' "${{arg#--user-data-dir=}}" > "$record/profile";;
-    esac
-done
+printf '%s' "$HOME" > "$record/profile"
 trap '' TERM INT
 sleep 120 2>/dev/null &
 printf '%s' "$!" > "$record/descendant"
@@ -54,11 +50,6 @@ touch "$record/ready"
         )
         .expect("write fake browser");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("executable");
-        let linux_path_discovery_names =
-            ["google-chrome-stable", "google-chrome", "chromium-browser"];
-        for name in linux_path_discovery_names {
-            symlink(&binary, dir.path().join(name)).expect("browser alias");
-        }
         Self {
             dir,
             binary,
@@ -138,7 +129,10 @@ touch "$record/ready"
             }
         }
         if let Ok(record) = fs::read_to_string(self.dir.path().join("profile"))
-            && let Err(e) = remove(Path::new(&record))
+            && let Ok(profile) = fs::canonicalize(record)
+            && let Ok(root) = fs::canonicalize(self.dir.path())
+            && profile.parent() == Some(root.as_path())
+            && let Err(e) = remove(&profile)
             && e.kind() != ErrorKind::NotFound
         {
             failures.push(format!("remove fixture profile: {e}"));

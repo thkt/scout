@@ -26,6 +26,16 @@ pub(crate) fn test_client_builder() -> ClientBuilder {
 }
 
 pub(crate) async fn https_fixture_client(server: &MockServer, hosts: &[&str]) -> Client {
+    https_fixture_client_builder(server, hosts)
+        .await
+        .build()
+        .unwrap()
+}
+
+pub(crate) async fn https_fixture_client_builder(
+    server: &MockServer,
+    hosts: &[&str],
+) -> ClientBuilder {
     use reqwest::Certificate;
     use tokio::io::copy_bidirectional;
     use tokio::net::{TcpListener, TcpStream};
@@ -61,7 +71,7 @@ pub(crate) async fn https_fixture_client(server: &MockServer, hosts: &[&str]) ->
     for host in hosts {
         builder = builder.resolve(host, addr);
     }
-    builder.build().unwrap()
+    builder
 }
 
 pub(crate) fn test_client() -> Client {

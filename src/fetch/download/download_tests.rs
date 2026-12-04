@@ -94,9 +94,65 @@ async fn response_charset_uses_the_unquoted_parameter_and_recovers_mislabeled_bo
 #[tokio::test]
 async fn non_success_status_returns_a_status_error() {
     let server = mock_server_or_skip!("fetch::download");
-    for (route, status) in [("/404", 404), ("/500", 500)] {
+    for (route, status) in [("/404", 404), ("/503", 503)] {
         mount_get(&server, route, ResponseTemplate::new(status)).await;
         assert_matches!(download_default(&server, route).await, Err(FetchError::Status(code)) if code == status);
+    }
+}
+
+#[tokio::test]
+async fn initial_http_500_retries_the_same_resource_once_over_https() {
+    use crate::test_support::{get_route, https_fixture_client_builder};
+    use wiremock::matchers::query_param;
+
+    let http = mock_server_or_skip!("fetch::http_upgrade");
+    let https = mock_server_or_skip!("fetch::https_retry");
+    let client = https_fixture_client_builder(&https, &["article.example"])
+        .await
+        .proxy(reqwest::Proxy::http(http.uri()).unwrap())
+        .build()
+        .unwrap();
+    let fetcher = Fetcher::new(
+        client,
+        Arc::new(public_resolver()),
+        ssrf::EgressMode::Direct,
+    );
+    for (route, response) in [
+        (
+            "/article",
+            ResponseTemplate::new(200).set_body_string("HTTPS body"),
+        ),
+        ("/unavailable", ResponseTemplate::new(500)),
+        (
+            "/redirect",
+            ResponseTemplate::new(302)
+                .insert_header("location", "http://article.example/elsewhere"),
+        ),
+    ] {
+        get_route(route)
+            .and(query_param("id", "12"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&http)
+            .await;
+        get_route(route)
+            .and(query_param("id", "12"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&https)
+            .await;
+        let result = fetcher
+            .download(&format!("http://article.example{route}?id=12"), false)
+            .await;
+        match route {
+            "/article" => {
+                let (url, _, body) = result.unwrap().page().await.unwrap();
+                assert_eq!(url.as_str(), "https://article.example/article?id=12");
+                assert_eq!(body.text, "HTTPS body");
+            }
+            "/unavailable" => assert_matches!(result, Err(FetchError::Status(500))),
+            _ => assert_matches!(result, Err(FetchError::HttpsRequired)),
+        }
     }
 }
 

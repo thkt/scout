@@ -10,7 +10,7 @@ use tokio::time::pause;
 #[tokio::test]
 async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendants() {
     let browser = FakeBrowser::new(false);
-    let (mut process, _reader) = spawn_chromium_pgroup(&browser.binary, 0).expect("fake launch");
+    let (mut process, _reader) = spawn_browser_pgroup(&browser.binary, 0).expect("fake launch");
     browser.wait_ready();
     pause();
     {
@@ -20,38 +20,6 @@ async fn dropping_the_browser_owner_during_term_grace_stops_resistant_descendant
     }
     drop(process);
     browser.assert_clean();
-}
-
-#[test]
-fn launch_arguments_keep_hardening_flag_order_and_carry_the_proxy_port() {
-    for port in [0, 54321] {
-        let cmd = chromium_command(Path::new("chromium"), Path::new("/tmp/profile"), port);
-        let args: Vec<_> = cmd
-            .as_std()
-            .get_args()
-            .map(|arg| arg.to_str().unwrap())
-            .collect();
-        let server = format!("--proxy-server=socks5://127.0.0.1:{port}");
-        assert_eq!(
-            args,
-            [
-                "--remote-debugging-port=0",
-                "--user-data-dir=/tmp/profile",
-                "--headless=new",
-                "--disable-webrtc",
-                "--disable-background-networking",
-                "--disable-features=DnsOverHttps",
-                "--disable-domain-reliability",
-                "--no-pings",
-                "--disable-extensions",
-                "--no-first-run",
-                "--disable-default-apps",
-                server.as_str(),
-                "--proxy-bypass-list=<-loopback>",
-                "--disable-quic",
-            ]
-        );
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -83,22 +51,16 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
                     kill_result
                 }
             },
+            |_| panic!("cannot confirm group cleanup after wait failed"),
         )
         .await;
         assert_eq!(sent, [Signal::TERM, Signal::KILL]);
         assert!(waited.get(), "wait must follow signal failure");
         assert_eq!(armed, kill_result == Err(Errno::PERM));
-        if armed {
-            armed = kill_needs_retry(pgid, |_, signal| {
-                assert_eq!(signal, Signal::KILL);
-                Ok(())
-            });
-            assert!(!armed, "successful fallback must disarm");
-        }
     }
     assert!(logs_contain("killpg SIGTERM failed"));
     assert!(logs_contain("killpg SIGKILL failed"));
-    assert!(logs_contain("chromium child.wait() failed during reap"));
+    assert!(logs_contain("browser child.wait() failed during reap"));
 
     let mut armed = true;
     let mut sent = Vec::new();
@@ -110,6 +72,7 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
             sent.push(signal);
             Err(Errno::SRCH)
         },
+        |_| unreachable!(),
     )
     .await;
     assert_eq!(sent, [Signal::TERM], "gone group must not receive KILL");
@@ -117,7 +80,14 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
 
     armed = true;
     let started = Instant::now();
-    reap_group(pgid, &mut armed, pending(), |_, _| Ok(())).await;
+    reap_group(
+        pgid,
+        &mut armed,
+        pending(),
+        |_, _| Ok(()),
+        |_| unreachable!(),
+    )
+    .await;
     assert!(
         !armed,
         "bounded wait must not rearm an already killed group"
@@ -126,5 +96,83 @@ async fn reaping_still_sends_kill_waits_and_stays_bounded_when_os_calls_fail() {
         started.elapsed(),
         PGROUP_SIGTERM_GRACE + Duration::from_secs(2)
     );
-    assert!(logs_contain("chromium child did not exit within timeout"));
+    assert!(logs_contain("browser child did not exit within timeout"));
+}
+
+#[tokio::test(start_paused = true)]
+#[tracing_test::traced_test]
+async fn permission_denied_is_quiet_only_after_wait_and_a_confirmed_absent_group() {
+    use std::os::unix::process::ExitStatusExt;
+    for (index, probe_result) in [Err(Errno::SRCH), Ok(()), Err(Errno::PERM)]
+        .into_iter()
+        .enumerate()
+    {
+        let pgid = Pid::from_raw(42 + i32::try_from(index).unwrap()).unwrap();
+        let waited = Cell::new(false);
+        let mut armed = true;
+        reap_group(
+            pgid,
+            &mut armed,
+            async {
+                waited.set(true);
+                Ok(ExitStatus::from_raw(0))
+            },
+            |_, signal| {
+                if signal == Signal::TERM {
+                    Ok(())
+                } else {
+                    Err(Errno::PERM)
+                }
+            },
+            |group| {
+                assert_eq!(group, pgid);
+                assert!(waited.get());
+                probe_result
+            },
+        )
+        .await;
+        assert_eq!(armed, probe_result != Err(Errno::SRCH));
+        assert_eq!(logs_contain(&format!("pgid={pgid}")), armed);
+    }
+}
+
+#[test]
+#[tracing_test::traced_test]
+fn final_kill_warns_on_permission_failure_and_accepts_an_absent_group() {
+    let pgid = Pid::from_raw(42).unwrap();
+    warn_on_kill_failure(pgid, Some(Errno::SRCH));
+    assert!(!logs_contain("killpg SIGKILL failed"));
+    warn_on_kill_failure(pgid, Some(Errno::PERM));
+    assert!(logs_contain("killpg SIGKILL failed"));
+}
+
+#[test]
+fn lightpanda_delegates_dns_to_scout_and_has_an_isolated_home() {
+    let cmd = browser_command(
+        Path::new("/bin/lightpanda"),
+        Path::new("/tmp/profile"),
+        45123,
+    );
+    let cmd = cmd.as_std();
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--http-proxy", "socks5h://127.0.0.1:45123"])
+    );
+    assert!(args.windows(2).any(|pair| pair == ["--host", "127.0.0.1"]));
+    assert!(args.windows(2).any(|pair| pair == ["--port", "0"]));
+    assert!(args.contains(&"--block-private-networks"));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--block-cidrs", "-127.0.0.1/32"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--block-urls", "file:*"])
+    );
+    assert!(
+        cmd.get_envs()
+            .any(|(key, value)| key == "HOME"
+                && value == Some(Path::new("/tmp/profile").as_os_str()))
+    );
 }
