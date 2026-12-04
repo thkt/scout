@@ -47,7 +47,7 @@ impl Classify for ParallelError {
             Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify PARALLEL_API_KEY (environment variable or macOS Keychain item) at https://platform.parallel.ai/",
             ),
-            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Http(status) => Classification::from_http_status(*status),
             Self::Network(error) => Classification::from_reqwest(error),
             Self::ResponseTooLarge | Self::ParseJson(_) => Classification::from(ErrorCode::Internal),

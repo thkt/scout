@@ -168,18 +168,15 @@ impl ScoutError {
             (kind, exit, retryable),
             "{self}"
         );
-    }
-}
-
-#[cfg(test)]
-fn check_errors(kind: ErrorCode, errors: &[ScoutError]) {
-    for err in errors {
-        err.assert_kind(kind);
-        assert_eq!(
-            err.to_string().contains("retry may succeed"),
-            err.retryable(),
-            "{err}"
-        );
+        let mut expected = self.message.clone();
+        if let Some(hint) = &self.next_step {
+            expected.push_str(" — ");
+            expected.push_str(hint);
+        }
+        if retryable {
+            expected.push_str(" (temporary failure; retry may succeed)");
+        }
+        assert_eq!(self.to_string(), expected);
     }
 }
 

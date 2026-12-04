@@ -87,7 +87,7 @@ impl Classify for SlackError {
                 }
                 _ => Classification::from(ErrorCode::Unknown),
             },
-            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Server(_) => Classification::transient_retry(),
             Self::Network(re) => Classification::from_reqwest(re),
             Self::Timeout(_) => Classification::timeout_retry(),

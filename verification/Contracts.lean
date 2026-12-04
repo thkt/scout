@@ -148,23 +148,17 @@ theorem retry_reaches (again : Nat → Bool) (budget i : Nat) :
     cases i with
     | zero => have := (retry_budget again (n+1)).1; simp; omega
     | succ i =>
-      constructor
-      · intro h
-        have enabled : again n = true := by
-          cases h' : again n <;> simp_all [attempts] <;> omega
-        simp [attempts, enabled] at h
-        obtain ⟨bound, earlier⟩ := (ih i).mp (by omega)
-        refine ⟨by omega, ?_⟩
-        intro j hj
-        cases j with
-        | zero => simpa using enabled
-        | succ k => simpa [Nat.sub_sub, Nat.add_comm] using earlier k (by omega)
-      · rintro ⟨bound, earlier⟩
-        have enabled := earlier 0 (by omega)
-        simp at enabled
-        have tail : i < attempts again n := (ih i).mpr ⟨by omega, fun j hj => by
-          simpa [Nat.sub_sub, Nat.add_comm] using earlier (j+1) (by omega)⟩
-        simp [attempts, enabled]; omega
+      rw [Nat.forall_lt_succ_left]
+      cases enabled : again n
+      · simp [attempts, enabled]
+      · simpa [attempts, enabled, Nat.add_comm 1, Nat.sub_sub] using ih i
+
+-- Given one or more retry slots, a rate-limited first response starts a second
+-- request exactly when its Retry-After fits the scheduler's 300-second cap.
+theorem retry_after_first_limit (slots : Nat) (hint : Option Nat) (later : Nat → Bool) :
+    let again := fun i => if i = slots then hint.all (· ≤ 300) else later i
+    1 < attempts again (slots + 1) ↔ ∀ s ∈ hint, s ≤ 300 := by
+  cases hint <;> simp [retry_reaches]
 
 -- Fetcher::page: the second rendering site is enabled only when the first was skipped.
 def browserSites (early raw thin : Bool) :=

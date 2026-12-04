@@ -8,94 +8,82 @@ use crate::github::GitHubError;
 use crate::parallel::ParallelError;
 
 #[test]
-fn configuration_failures_are_usage_errors_with_exit_64() {
-    check_errors(
-        ErrorCode::UsageError,
-        &[
-            GitHubError::Forbidden("denied".into()).into(),
-            FetchError::BrowserNotFound("not installed".into()).into(),
-            SlackError::TokenNotSet.into(),
-            SlackError::TokenWrongType.into(),
-            BraveError::ApiKeyNotSet.into(),
-            BraveError::Unauthorized.into(),
-        ],
-    );
-}
+fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
+    use ErrorCode::{DataError, Internal, IoError, NotFound, TempFailure, Timeout, UsageError};
 
-#[test]
-fn invalid_inputs_are_data_errors_with_exit_65() {
-    check_errors(
-        ErrorCode::DataError,
-        &[
-            GitHubError::InvalidRepo("bad".into()).into(),
-            GitHubError::InvalidRef("bad".into()).into(),
-            GitHubError::InvalidPath("bad".into()).into(),
-            GitHubError::InvalidLineRange("bad".into()).into(),
-            GitHubError::InvalidPattern("bad".into()).into(),
-            GitHubError::NonUtf8("bad".into()).into(),
-            GitHubError::PathIsDirectory("src/".into()).into(),
-            FetchError::InvalidScheme.into(),
-            FetchError::InternalHost.into(),
-            FetchError::UnsupportedContentType("image/png".into()).into(),
-            FetchError::RedirectMissingLocation.into(),
-            FetchError::TooLarge.into(),
-            FetchError::TooManyRedirects(10).into(),
-            FetchError::NotAnImage(DeclaredType::Media("text/html".into())).into(),
-            FetchError::ImageSignatureMismatch("image/png").into(),
-            FetchError::ImageWithJs.into(),
-        ],
-    );
-}
-
-#[test]
-fn not_found_io_and_schema_errors_keep_distinct_exit_codes() {
-    check_errors(
-        ErrorCode::NotFound,
-        &[GitHubError::NotFound("/test".into()).into()],
-    );
-    check_errors(
-        ErrorCode::IoError,
-        &[FetchError::BrowserFailed("CDP error".into()).into()],
-    );
+    fn check<E: Classify>(cases: impl IntoIterator<Item = (E, ErrorCode)>) {
+        for (source, kind) in cases {
+            let message = source.to_string();
+            let error = ScoutError::from(source);
+            error.assert_kind(kind);
+            let (_, code, retryable) = kind.expected_wire();
+            let wire: serde_json::Value = serde_json::from_str(&error.json_line()).unwrap();
+            assert_eq!(wire["error"]["code"], code);
+            assert_eq!(wire["error"]["message"], message);
+            assert_eq!(wire["error"]["retryable"], retryable);
+        }
+    }
+    check([
+        (GitHubError::Forbidden("denied".into()), UsageError),
+        (GitHubError::InvalidRepo("bad".into()), DataError),
+        (GitHubError::InvalidRef("bad".into()), DataError),
+        (GitHubError::InvalidPath("bad".into()), DataError),
+        (GitHubError::InvalidLineRange("bad".into()), DataError),
+        (GitHubError::InvalidPattern("bad".into()), DataError),
+        (GitHubError::NonUtf8("bad".into()), DataError),
+        (GitHubError::PathIsDirectory("src/".into()), DataError),
+        (GitHubError::NotFound("/test".into()), NotFound),
+        (GitHubError::Decode("schema".into()), Internal),
+        (GitHubError::ResponseTooLarge, Internal),
+        (GitHubError::RateLimited { retry_after: None }, TempFailure),
+    ]);
+    check([
+        (
+            FetchError::BrowserNotFound("not installed".into()),
+            UsageError,
+        ),
+        (FetchError::InvalidScheme, DataError),
+        (FetchError::InternalHost, DataError),
+        (
+            FetchError::UnsupportedContentType("image/png".into()),
+            DataError,
+        ),
+        (FetchError::RedirectMissingLocation, DataError),
+        (FetchError::TooLarge, DataError),
+        (FetchError::TooManyRedirects(10), DataError),
+        (
+            FetchError::NotAnImage(DeclaredType::Media("text/html".into())),
+            DataError,
+        ),
+        (FetchError::ImageSignatureMismatch("image/png"), DataError),
+        (FetchError::ImageWithJs, DataError),
+        (FetchError::BrowserFailed("CDP error".into()), IoError),
+        (FetchError::DnsResolution("failed".into()), TempFailure),
+        (FetchError::Timeout("timed out".into()), Timeout),
+    ]);
+    check([
+        (SlackError::TokenNotSet, UsageError),
+        (SlackError::TokenWrongType, UsageError),
+        (SlackError::Decode("schema".into()), Internal),
+        (SlackError::RateLimited { retry_after: None }, TempFailure),
+        (SlackError::Timeout("timed out".into()), Timeout),
+    ]);
     let parse = serde_json::from_str::<serde_json::Value>("not json").unwrap_err();
-    check_errors(
-        ErrorCode::Internal,
-        &[
-            GitHubError::Decode("schema".into()).into(),
-            GitHubError::ResponseTooLarge.into(),
-            SlackError::Decode("schema".into()).into(),
-            BraveError::ParseJson(parse).into(),
-            BraveError::ResponseTooLarge.into(),
-        ],
-    );
-}
-
-#[test]
-fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
-    check_errors(
-        ErrorCode::TempFailure,
-        &[
-            FetchError::DnsResolution("failed".into()).into(),
-            GitHubError::RateLimited { retry_after: None }.into(),
-            BraveError::Server(503).into(),
-            BraveError::RateLimited { retry_after: None }.into(),
-            SlackError::RateLimited { retry_after: None }.into(),
-        ],
-    );
-    check_errors(
-        ErrorCode::Timeout,
-        &[
-            FetchError::Timeout("timed out".into()).into(),
-            SlackError::Timeout("timed out".into()).into(),
-        ],
-    );
+    check([
+        (BraveError::ApiKeyNotSet, UsageError),
+        (BraveError::Unauthorized, UsageError),
+        (BraveError::ParseJson(parse), Internal),
+        (BraveError::ResponseTooLarge, Internal),
+        (BraveError::Server(503), TempFailure),
+        (BraveError::RateLimited { retry_after: None }, TempFailure),
+    ]);
 }
 
 #[tokio::test]
-async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() {
+async fn refused_connections_are_retryable_and_service_clients_redact_the_url() {
     use crate::test_support::connection_refused_error;
 
-    async fn check<E: From<reqwest::Error> + Classify>(service: &str) {
+    async fn check<E: From<reqwest::Error> + Classify>(service: &str, redact: bool) {
         let Some(error) = connection_refused_error(service).await else {
             return;
         };
@@ -104,10 +92,12 @@ async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() 
             "{error}"
         );
         let converted = E::from(error);
-        assert!(
-            !converted.to_string().contains("should-refuse"),
-            "{service}: {converted}"
-        );
+        if redact {
+            assert!(
+                !converted.to_string().contains("should-refuse"),
+                "{service}: {converted}"
+            );
+        }
         assert_eq!(
             converted.classify().kind,
             ErrorCode::TempFailure,
@@ -120,32 +110,13 @@ async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() 
                 .is_some_and(|hint| hint.contains("network")),
             "{service}: {error}"
         );
-        check_errors(ErrorCode::TempFailure, &[error]);
+        error.assert_kind(ErrorCode::TempFailure);
     }
-    check::<BraveError>("brave").await;
-    check::<GitHubError>("github").await;
-    check::<ParallelError>("parallel").await;
-    check::<SlackError>("slack").await;
-}
-
-#[tokio::test]
-async fn refused_connection_is_a_retryable_fetch_error() {
-    use crate::test_support::connection_refused_error;
-
-    let Some(reqwest_err) = connection_refused_error("fetch_error_http_connection_refused").await
-    else {
-        return;
-    };
-
-    assert!(
-        reqwest_err.is_connect(),
-        "expected transient network error, got: {reqwest_err}"
-    );
-
-    check_errors(
-        ErrorCode::TempFailure,
-        &[FetchError::Http(reqwest_err).into()],
-    );
+    check::<BraveError>("brave", true).await;
+    check::<GitHubError>("github", true).await;
+    check::<ParallelError>("parallel", true).await;
+    check::<SlackError>("slack", true).await;
+    check::<FetchError>("fetch_error_http_connection_refused", false).await;
 }
 
 #[expect(
@@ -178,16 +149,15 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
             assert_eq!(Classification::from_reqwest(&err).kind, ErrorCode::Unknown);
             err
         };
-        check_errors(
-            ErrorCode::Unknown,
-            &[
-                FetchError::Http(decode_error().await).into(),
-                GitHubError::Network(decode_error().await).into(),
-                BraveError::Network(decode_error().await).into(),
-                ParallelError::Network(decode_error().await).into(),
-                SlackError::Network(decode_error().await).into(),
-            ],
-        );
+        for error in [
+            ScoutError::from(FetchError::Http(decode_error().await)),
+            GitHubError::Network(decode_error().await).into(),
+            BraveError::Network(decode_error().await).into(),
+            ParallelError::Network(decode_error().await).into(),
+            SlackError::Network(decode_error().await).into(),
+        ] {
+            error.assert_kind(ErrorCode::Unknown);
+        }
         server.verify().await;
     }
 }
@@ -222,5 +192,5 @@ async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint
     );
     let error = ScoutError::from(err);
     assert!(error.next_step().unwrap().contains("Retry"), "{error}");
-    check_errors(ErrorCode::TempFailure, &[error]);
+    error.assert_kind(ErrorCode::TempFailure);
 }

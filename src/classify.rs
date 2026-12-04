@@ -35,17 +35,15 @@ impl Classification {
         self
     }
 
-    pub(crate) fn with_retry_after(mut self, seconds: Option<u64>) -> Self {
-        self.retry_after = seconds;
-        self
+    pub(crate) fn rate_limited(retry_after: Option<u64>) -> Self {
+        Self {
+            retry_after,
+            ..Self::transient_retry()
+        }
     }
 
     pub(crate) fn transient_retry() -> Self {
         Self::from(ErrorCode::TempFailure).with_hint(HINT_RETRY_DELAY)
-    }
-
-    fn transient_network() -> Self {
-        Self::from(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK)
     }
 
     pub(crate) fn timeout_retry() -> Self {
@@ -71,7 +69,7 @@ impl Classification {
                 && successors(e.source(), |&cause| cause.source())
                     .any(<dyn Error>::is::<io::Error>))
         {
-            return Self::transient_network();
+            return Self::from(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK);
         }
         Self::from(ErrorCode::Unknown)
     }

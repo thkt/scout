@@ -36,27 +36,38 @@ fn service_errors_render_actionable_hints() {
 }
 
 #[test]
-fn github_rate_limited_with_retry_after_embeds_duration() {
-    let err = ScoutError::from(github::GitHubError::RateLimited {
-        retry_after: Some(42),
-    });
-    assert!(matches!(err.next_step, Some(Cow::Owned(_))));
-    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert!(
-        err.next_step().is_some_and(|h| h.contains("42 seconds")),
-        "next_step should mention retry_after seconds, got: {:?}",
-        err.next_step()
-    );
-}
-
-#[test]
-fn github_rate_limited_without_retry_after_suggests_token() {
-    let err = ScoutError::from(github::GitHubError::RateLimited { retry_after: None });
-    assert_eq!(err.error_kind(), ErrorCode::TempFailure);
-    assert!(matches!(
-        err.next_step,
-        Some(Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"))
-    ));
+fn rate_limits_preserve_the_delay_and_the_service_specific_hint() {
+    use crate::parallel::ParallelError;
+    for delay in [None, Some(0), Some(42), Some(u64::MAX)] {
+        let github = github::GitHubError::RateLimited { retry_after: delay };
+        let class = github.classify();
+        assert_eq!(class.retry_after, delay);
+        let error = ScoutError::from(github);
+        error.assert_kind(ErrorCode::TempFailure);
+        let hint = match delay {
+            Some(seconds) => Cow::Owned(format!(
+                "Retry after {seconds} seconds, or set GITHUB_TOKEN to increase rate limit"
+            )),
+            None => Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"),
+        };
+        assert_eq!(error.next_step(), Some(hint.as_ref()));
+        assert_eq!(
+            matches!(error.next_step, Some(Cow::Owned(_))),
+            delay.is_some()
+        );
+        for class in [
+            BraveError::RateLimited { retry_after: delay }.classify(),
+            ParallelError::RateLimited { retry_after: delay }.classify(),
+            SlackError::RateLimited { retry_after: delay }.classify(),
+        ] {
+            assert_eq!(class.kind, ErrorCode::TempFailure);
+            assert_eq!(class.retry_after, delay);
+            assert_eq!(
+                class.next_step.as_deref(),
+                Some("Retry after a short delay")
+            );
+        }
+    }
 }
 
 #[test]
@@ -84,20 +95,19 @@ fn http_status_table_is_answered_identically_across_backends() {
             message: message.into(),
         };
         assert_eq!(brave.classify().kind, kind);
-        check_errors(
-            kind,
-            &[
-                github::GitHubError::Api {
-                    code: status,
-                    message: "fixture".into(),
-                }
-                .into(),
-                brave.into(),
-                BraveError::Server(status).into(),
-                ParallelError::Http(status).into(),
-                FetchError::Status(status).into(),
-            ],
-        );
+        let github = github::GitHubError::Api {
+            code: status,
+            message: "fixture".into(),
+        };
+        for error in [
+            ScoutError::from(github),
+            brave.into(),
+            BraveError::Server(status).into(),
+            ParallelError::Http(status).into(),
+            FetchError::Status(status).into(),
+        ] {
+            error.assert_kind(kind);
+        }
         if !(200..300).contains(&status) {
             assert_eq!(
                 SlackError::Server(status).classify().kind,

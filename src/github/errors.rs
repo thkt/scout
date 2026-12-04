@@ -76,8 +76,7 @@ impl Classify for GitHubError {
             }
             Self::NotFound(_) => Classification::from(ErrorCode::NotFound)
                 .with_hint("Check that the repository or path exists, and that you have access"),
-            Self::RateLimited { retry_after } => Classification::from(ErrorCode::TempFailure)
-                .with_retry_after(*retry_after)
+            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after)
                 .with_hint(match retry_after {
                     Some(secs) => Cow::Owned(format!(
                         "Retry after {secs} seconds, or set GITHUB_TOKEN to increase rate limit"

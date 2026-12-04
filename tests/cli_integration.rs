@@ -69,92 +69,24 @@ fn commands_do_not_consult_unneeded_github_credentials() {
     );
 }
 
-#[test]
-fn slack_fetch_without_token_reports_usage_error() {
-    let output = common::scout_with_clean_env()
-        .args([
-            "fetch",
-            "https://team.slack.com/archives/C123/p1111111111222222",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    let envelope = assert_cli_failure(&output, 64, "USAGE_ERROR", "Slack token absent");
-    assert!(
-        envelope["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("SLACK_TOKEN")
-    );
-    assert_eq!(envelope["error"]["retryable"], false);
-}
-
 #[cfg(unix)]
 #[test]
-fn non_utf8_argument_is_a_usage_error_not_a_panic() {
+fn non_utf8_arguments_fail_parsing_and_unrelated_non_utf8_env_keeps_the_url_error() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let output = scout()
-        .arg("fetch")
-        .arg(OsStr::from_bytes(b"\xff"))
-        .output()
-        .expect("scout fetch failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(64),
-        "a non-UTF-8 argument is caller input, so it belongs on the usage-error \
-         path, not an abort; got:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn non_utf8_environment_variable_does_not_panic() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let output = scout()
-        .env("SCOUT_TEST_NON_UTF8", OsStr::from_bytes(b"\xff"))
-        .args(["fetch", "not-a-valid-url"])
-        .output()
-        .expect("scout fetch failed to run");
-    assert_eq!(
-        output.status.code(),
-        Some(65),
-        "the invalid URL must reach its own data-error path; got:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
-fn missing_search_keys_are_a_usage_error() {
-    for key in [None, Some("   ")] {
-        let mut cmd = common::scout_with_clean_env();
-        if let Some(value) = key {
-            cmd.env("BRAVE_SEARCH_API_KEY", value);
+    let invalid = OsStr::from_bytes(b"\xff");
+    for (argument, unrelated_env, expected) in [
+        (invalid, None, 64),
+        (OsStr::new("not-a-valid-url"), Some(invalid), 65),
+    ] {
+        let mut cmd = scout();
+        if let Some(value) = unrelated_env {
+            cmd.env("SCOUT_TEST_NON_UTF8", value);
         }
-        let output = cmd.args(["search", "test query"]).output().unwrap();
-        assert_eq!(output.status.code(), Some(64), "{key:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("error:")
-                && ["BRAVE_SEARCH_API_KEY", "PARALLEL_API_KEY"]
-                    .iter()
-                    .any(|key| stderr.contains(key)),
-            "{stderr}"
-        );
-    }
-}
-
-#[test]
-fn invalid_fetch_url_and_repository_name_report_data_errors() {
-    for args in [["fetch", "not-a-valid-url"], ["repo-tree", "no-slash-here"]] {
-        let output = scout().args(args).output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(65), "{args:?}: {stderr}");
-        assert!(stderr.contains("error:"), "{stderr}");
+        let output = cmd.arg("fetch").arg(argument).output().unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        assert!(output.stdout.is_empty());
     }
 }
 
@@ -168,8 +100,25 @@ fn assert_cli_error(output: &Output, exit: i32, code: &str, message: &str, hint:
 }
 
 #[test]
-fn malformed_repository_and_missing_credentials_have_distinct_json_errors() {
+fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_formats() {
     for (args, exit, code, message, hint) in [
+        (
+            ["fetch", "not-a-valid-url"],
+            65,
+            "DATA_ERROR",
+            "invalid URL: relative URL without a base",
+            "URL must include scheme and host",
+        ),
+        (
+            [
+                "fetch",
+                "https://team.slack.com/archives/C123/p1111111111222222",
+            ],
+            64,
+            "USAGE_ERROR",
+            "SLACK_TOKEN is not set — export a User OAuth token (xoxp-…)",
+            r#"Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w"#,
+        ),
         (
             ["repo-tree", "no-slash-here"],
             65,
@@ -185,12 +134,28 @@ fn malformed_repository_and_missing_credentials_have_distinct_json_errors() {
             "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
         ),
     ] {
-        let output = common::scout_with_clean_env()
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_cli_error(&output, exit, code, message, hint);
+        let keys: &[Option<&str>] = if args[0] == "search" {
+            &[None, Some("   ")]
+        } else {
+            &[None]
+        };
+        for key in keys {
+            let run = |prefix: &[&str], suffix: &[&str]| {
+                let mut cmd = common::scout_with_clean_env();
+                if let Some(value) = key {
+                    cmd.env("BRAVE_SEARCH_API_KEY", value);
+                }
+                cmd.args(prefix).args(args).args(suffix).output().unwrap()
+            };
+            let plain = run(&[], &[]);
+            assert_eq!(plain.status.code(), Some(exit), "{plain:?}");
+            assert!(plain.stdout.is_empty());
+            let expected = format!("error: {message} — {hint}\n");
+            assert!(plain.stderr.ends_with(expected.as_bytes()), "{plain:?}");
+            for json in [run(&["--json"], &[]), run(&[], &["--json"])] {
+                assert_cli_error(&json, exit, code, message, hint);
+            }
+        }
     }
 }
 

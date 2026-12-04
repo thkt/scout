@@ -63,7 +63,7 @@ impl Classify for BraveError {
             Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
-            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
             Self::Network(re) => Classification::from_reqwest(re),
             Self::ParseJson(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
