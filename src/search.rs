@@ -55,30 +55,43 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
             continue;
         }
 
-        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"))
-            && let Some(query) = key.query()
-        {
-            let clean = query
-                .split('&')
-                .filter(|pair| pair.split('=').next() != Some("spm"))
-                .collect::<Vec<_>>()
-                .join("&");
-            if query != clean {
-                key.set_query((!clean.is_empty()).then_some(&clean));
+        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com")) {
+            const ARTICLE: &str = "/research/demystifying-evals-for-ai-agents";
+            if key.path() == "/engineering/demystifying-evals-for-ai-agents" {
+                key.set_path(ARTICLE);
                 source.url = key.as_str().to_owned();
+            }
+            if let Some(query) = key.query() {
+                let clean = query
+                    .split('&')
+                    .filter(|pair| {
+                        pair.split('=').next() != Some("spm")
+                            && !(key.path() == ARTICLE
+                                && matches!(*pair, "curius=2107" | "a=1" | "format=txt"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&");
+                if query != clean {
+                    key.set_query((!clean.is_empty()).then_some(&clean));
+                    source.url = key.as_str().to_owned();
+                }
             }
         }
         let mut english_variant = None;
-        if let Some(query) = key.query() {
-            if matches!(
-                key.host_str(),
-                Some("cloud.google.com" | "docs.cloud.google.com")
-            ) {
-                let mut locales = query.split('&').filter_map(|pair| pair.strip_prefix("hl="));
-                if let (Some(locale @ ("en" | "ja")), None) = (locales.next(), locales.next()) {
-                    english_variant = Some(locale == "en");
+        if matches!(
+            key.host_str(),
+            Some("cloud.google.com" | "docs.cloud.google.com")
+        ) {
+            let mut locales = key.query_pairs().filter(|(name, _)| name == "hl");
+            english_variant = match (locales.next(), locales.next()) {
+                (None, _) => Some(true),
+                (Some((_, locale)), None) if locale == "en" || locale == "ja" => {
+                    Some(locale == "en")
                 }
-            }
+                _ => None,
+            };
+        }
+        if let Some(query) = key.query() {
             let remaining: Vec<_> = query
                 .split('&')
                 .filter(|pair| {
