@@ -67,6 +67,7 @@ fn start_tag_end(html: &str, from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::start_tag_end;
+    use crate::test_support::words_over;
 
     #[test]
     fn tag_end_matches_the_quote_state_scanner() {
@@ -83,15 +84,9 @@ mod tests {
             None
         }
 
-        let mut inputs = vec![String::from("ab")];
-        for _ in 0..5 {
-            inputs = inputs
-                .iter()
-                .flat_map(|s| ["'", "\"", ">", "猫", "/"].map(|token| format!("{s}{token}")))
-                .collect();
-            for input in &inputs {
-                assert_eq!(start_tag_end(input, 2), expected(input), "{input}");
-            }
+        for suffix in words_over(['\'', '"', '>', '猫', '/'], 5) {
+            let input = format!("ab{suffix}");
+            assert_eq!(start_tag_end(&input, 2), expected(&input), "{input}");
         }
     }
 }

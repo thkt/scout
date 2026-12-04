@@ -1,7 +1,7 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    expect_get, get_route, join_server_thread, json_ok, mock_server_or_skip, mount_get,
-    spawn_mid_stream_drop_server, test_client,
+    expect_get, expect_retry, get_route, join_server_thread, json_ok, mock_server_or_skip,
+    mount_get, spawn_mid_stream_drop_server, test_client,
 };
 use std::assert_matches;
 use std::sync::atomic::Ordering;
@@ -229,20 +229,13 @@ async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
 #[tokio::test(start_paused = true)]
 async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     let server = mock_server_or_skip!("github::http_408_retry");
-    get_route("/repos/owner/repo")
-        .respond_with(
-            ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
-        )
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    mount_get(
+    expect_retry(
         &server,
-        "/repos/owner/repo",
+        || get_route("/repos/owner/repo"),
+        ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
         json_ok(serde_json::json!({"id": 1})),
     )
     .await;
-
     let client = client_at(&server);
     let result: Result<serde_json::Value, _> = client.get_json("/repos/owner/repo").await;
     assert!(

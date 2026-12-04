@@ -367,16 +367,9 @@ impl PageIdentity {
                 .select("head base[href]")
                 .attr("href")
                 .and_then(|href| final_url.join(&href).ok());
-            let links = doc.select("head link[rel][href]");
+            let links = doc.select("head link[rel~=canonical i][href]");
             let mut canonical = None;
             for link in links.nodes() {
-                if !link
-                    .attr("rel")?
-                    .split_ascii_whitespace()
-                    .any(|rel| rel.eq_ignore_ascii_case("canonical"))
-                {
-                    continue;
-                }
                 let href = link.attr("href")?;
                 if href.trim().is_empty() {
                     return None;
@@ -463,6 +456,26 @@ mod js_fallback_tests;
 mod page_identity_tests {
     use super::PageIdentity;
     use url::Url;
+
+    #[test]
+    fn canonical_rel_matches_whole_ascii_whitespace_delimited_tokens() {
+        let base = Url::parse("https://pages.example/start").unwrap();
+        for sep in [' ', '\t', '\n', '\r', '\x0c', '\x0b', '\u{a0}', '-'] {
+            for rel in [
+                format!("alternate{sep}CANONICAL"),
+                format!("canonical{sep}next"),
+            ] {
+                let head = format!("<link rel='{rel}' href='/article'>");
+                let identity = PageIdentity::new(&base, Some(&head));
+                assert_eq!(
+                    identity.canonical,
+                    sep.is_ascii_whitespace()
+                        .then(|| base.join("/article").unwrap()),
+                    "{rel:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn ambiguous_or_unusable_canonical_links_supply_no_identity_beyond_the_final_url() {

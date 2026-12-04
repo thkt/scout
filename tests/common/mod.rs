@@ -4,15 +4,16 @@
 )]
 
 use std::env;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 #[path = "../../src/test_support/loopback.rs"]
 mod loopback;
+use loopback::CountedServer;
+pub(crate) use loopback::join_server_thread;
 
 fn warn_loopback_skip(test_name: &str) {
     eprintln!("[network-guard] {test_name}: loopback bind unavailable, early return");
@@ -34,11 +35,7 @@ pub(crate) fn parse_envelope(output: &Output, context: &str) -> serde_json::Valu
         .unwrap_or_else(|e| panic!("{context} envelope must be valid JSON ({e}): {line}"))
 }
 
-pub(crate) fn spawn_mock_proxy(
-    status: u16,
-    delay: Duration,
-    body: &[u8],
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
+pub(crate) fn spawn_mock_proxy(status: u16, delay: Duration, body: &[u8]) -> Option<CountedServer> {
     let mut response = format!(
         "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n",
         body.len()
@@ -51,7 +48,7 @@ pub(crate) fn spawn_mock_proxy(
 pub(crate) fn spawn_content_proxy(
     content_type: Option<&[u8]>,
     body: &[u8],
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
+) -> Option<CountedServer> {
     let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
     if let Some(content_type) = content_type {
         response.extend_from_slice(b"Content-Type: ");
@@ -87,13 +84,11 @@ pub(crate) fn with_http_response(
         .output()
         .expect("scout fetch should run");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "{output:?}");
-    server.join().expect("proxy should finish");
+    join_server_thread(server);
     Some(output)
 }
 
-pub(crate) fn spawn_mock_proxy_raw_response(
-    raw_response: &[u8],
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
+pub(crate) fn spawn_mock_proxy_raw_response(raw_response: &[u8]) -> Option<CountedServer> {
     serve_proxy(
         "spawn_mock_proxy_raw_response",
         raw_response.to_vec(),
@@ -101,29 +96,13 @@ pub(crate) fn spawn_mock_proxy_raw_response(
     )
 }
 
-fn serve_proxy(
-    name: &str,
-    response: Vec<u8>,
-    delay: Duration,
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
-    let listener = loopback::bind_loopback(name)?;
-    let addr = listener
-        .local_addr()
-        .expect("a bound listener reports its address");
-    let count = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&count);
-    let handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            counter.fetch_add(1, Ordering::SeqCst);
-            let mut buf = [0; 4096];
-            let _ = stream.read(&mut buf);
-            if !delay.is_zero() {
-                thread::sleep(delay);
-            }
-            let _ = stream.write_all(&response);
-        }
-    });
-    Some((format!("http://{addr}"), count, handle))
+fn serve_proxy(name: &str, response: Vec<u8>, delay: Duration) -> Option<CountedServer> {
+    loopback::spawn_accept_loop(name, 1, move |stream| {
+        thread::sleep(delay);
+        // Timeout tests intentionally close the connection before we write.
+        let _ = stream.write_all(&response);
+        Ok(())
+    })
 }
 
 pub(crate) fn scout_with_clean_env() -> Command {

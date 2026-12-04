@@ -1,4 +1,4 @@
-use super::test_helpers::scout_with_slack;
+use super::test_helpers::{cli_command, scout_with_slack};
 use crate::test_support::{json_ok, mock_server_or_skip, mount_get, mount_users_info_resolving};
 use std::ops::Range;
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
 use crate::test_support::http_fixture::HttpFixture;
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use crate::test_support::markdown_prose_and_code;
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
 
@@ -77,7 +77,7 @@ async fn fetch_with_response(
 ) -> CommandOutput {
     mount_get(server, endpoint, json_ok(body)).await;
     scout_with_slack(server.uri())
-        .fetch(FetchParams::for_test(url))
+        .run(cli_command(["fetch", url]))
         .await
         .expect("the permalink resolves through the Slack API")
 }
@@ -194,18 +194,10 @@ async fn thread_cap_note_stays_outside_code_when_output_is_cut_inside_a_code_fen
         fetch_capped_thread(&server, json!([{"user": "U1", "text": huge, "ts": TS}])).await;
     assert_degradation(&output, &[THREAD, OUTPUT]);
     assert!(output.markdown().contains("let x = 1;"));
-    let mut in_code = false;
-    for event in Parser::new(output.markdown()) {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
-            Event::Text(text)
-                if text.contains("Thread truncated") || text.contains("(truncated:") =>
-            {
-                assert!(!in_code, "generated notes must remain outside code")
-            }
-            _ => {}
-        }
+    let (prose, code) = markdown_prose_and_code(output.markdown());
+    for note in ["Thread truncated", "(truncated:"] {
+        assert!(prose.contains(note), "{note}");
+        assert!(!code.contains(note), "{note}");
     }
 }
 
@@ -258,7 +250,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     scout.config.slack_timeout = Duration::from_secs(1);
 
     let err = scout
-        .fetch(FetchParams::for_test(SINGLE_URL))
+        .run(cli_command(["fetch", SINGLE_URL]))
         .await
         .expect_err("a Slack response slower than the timeout must fail");
 
@@ -296,7 +288,7 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
 async fn slack_fetch_failure_warning_starts_after_client_initialization() {
     let scout = ScoutBuilder::with_secrets(&[]).build();
     let err = scout
-        .fetch(FetchParams::for_test(SINGLE_URL))
+        .run(cli_command(["fetch", SINGLE_URL]))
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
@@ -312,7 +304,7 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
     .await;
     let scout = scout_with_slack(server.uri());
     let err = scout
-        .fetch(FetchParams::for_test(SINGLE_URL))
+        .run(cli_command(["fetch", SINGLE_URL]))
         .await
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::NotFound);
@@ -323,18 +315,13 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
 #[tokio::test]
 async fn page_and_image_flags_on_a_slack_permalink_are_usage_errors() {
     let scout = ScoutBuilder::default().build();
-    for (js, raw, output, flag) in [
-        (true, false, None, "--js"),
-        (false, true, None, "--raw"),
-        (false, false, Some("saved.png"), "--output"),
-    ] {
+    for flags in [&["--js"][..], &["--raw"], &["--output", "saved.png"]] {
+        let flag = flags[0];
+        let args = ["fetch", SINGLE_URL]
+            .into_iter()
+            .chain(flags.iter().copied());
         let err = scout
-            .fetch(FetchParams {
-                url: Some(SINGLE_URL.into()),
-                js,
-                raw,
-                output: output.map(str::to_owned),
-            })
+            .run(cli_command(args))
             .await
             .expect_err("a page or image flag has no meaning for a Slack permalink");
         assert_eq!(err.error_kind(), ErrorCode::UsageError, "{flag}");
@@ -377,9 +364,10 @@ async fn slack_reply_permalink_preserves_target_and_context() {
     .await;
     let scout = scout_with_slack(server.uri.clone());
     let result = scout
-        .run(Command::Fetch(FetchParams::for_test(
+        .run(cli_command([
+            "fetch",
             "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
-        )))
+        ]))
         .await
         .unwrap();
     assert_eq!(

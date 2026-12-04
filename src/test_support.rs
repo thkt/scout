@@ -1,7 +1,7 @@
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -101,6 +101,37 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     )
 }
 
+/// All strings of at most `max_len` characters over the supplied alphabet, including empty.
+pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut start = 0;
+    for _ in 0..max_len {
+        let end = words.len();
+        for index in start..end {
+            let next = alphabet.map(|ch| format!("{}{ch}", words[index]));
+            words.extend(next);
+        }
+        start = end;
+    }
+    words
+}
+
+pub(crate) fn markdown_prose_and_code(markdown: &str) -> (String, String) {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let (mut prose, mut code) = (String::new(), String::new());
+    let mut in_code = false;
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(text) if in_code => code.push_str(&text),
+            Event::Text(text) => prose.push_str(&text),
+            _ => {}
+        }
+    }
+    (prose, code)
+}
+
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
@@ -120,6 +151,22 @@ pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
 pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
     use wiremock::matchers::{method, path};
     wiremock::Mock::given(method("GET")).and(path(route))
+}
+
+pub(crate) async fn expect_retry(
+    server: &MockServer,
+    route: impl Fn() -> wiremock::MockBuilder,
+    first: ResponseTemplate,
+    second: ResponseTemplate,
+) {
+    for response in [first, second] {
+        route()
+            .respond_with(response)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
 }
 
 pub(crate) async fn mount_get(
@@ -144,7 +191,8 @@ pub(crate) async fn expect_get(
 }
 
 mod loopback;
-use loopback::bind_loopback;
+use loopback::{bind_loopback, join_server_thread_with_deadline};
+pub(crate) use loopback::{join_server_thread, spawn_accept_loop};
 
 fn warn_loopback_skip(test_name: &str) {
     tracing::warn!("[network-guard] {test_name}: loopback bind unavailable, early return");
@@ -165,62 +213,7 @@ pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer>
     Some(MockServer::builder().listener(listener).start().await)
 }
 
-pub(crate) fn spawn_accept_loop<F>(
-    test_name: &str,
-    accept_count: usize,
-    respond: F,
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<io::Result<()>>)>
-where
-    F: Fn(&mut TcpStream) -> io::Result<()> + Send + 'static,
-{
-    let listener = bind_loopback(test_name)?;
-    let addr = listener
-        .local_addr()
-        .expect("a bound listener reports its address");
-    let counter = Arc::new(AtomicUsize::new(0));
-    let counter_clone = Arc::clone(&counter);
-    let handle = thread::spawn(move || -> io::Result<()> {
-        let mut first_err = None;
-        for _ in 0..accept_count {
-            let (mut stream, _) = listener.accept()?;
-            counter_clone.fetch_add(1, Ordering::SeqCst);
-            let mut wait_for_request_bytes_before_replying = [0u8; 4096];
-            let _ = stream.read(&mut wait_for_request_bytes_before_replying);
-            if let Err(e) = respond(&mut stream) {
-                first_err.get_or_insert(e);
-            }
-        }
-        first_err.map_or(Ok(()), Err)
-    });
-    Some((format!("http://{addr}"), counter, handle))
-}
-
-pub(crate) fn join_server_thread(handle: JoinHandle<io::Result<()>>) {
-    join_server_thread_with_deadline(handle, Duration::from_secs(5));
-}
-
-fn join_server_thread_with_deadline(handle: JoinHandle<io::Result<()>>, deadline: Duration) {
-    let started = Instant::now();
-    while !handle.is_finished() {
-        if started.elapsed() >= deadline {
-            drop(handle);
-            panic!(
-                "server thread did not finish within {deadline:?}; likely cause: \
-                 accept_count exceeds the number of client connections, so the \
-                 thread blocks in listener.accept()"
-            );
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    handle
-        .join()
-        .expect("server thread should not panic")
-        .expect("server thread should not fail while writing the response");
-}
-
-pub(crate) fn spawn_mid_stream_drop_server(
-    accept_count: usize,
-) -> Option<(String, Arc<AtomicUsize>, JoinHandle<io::Result<()>>)> {
+pub(crate) fn spawn_mid_stream_drop_server(accept_count: usize) -> Option<loopback::CountedServer> {
     spawn_accept_loop("spawn_mid_stream_drop_server", accept_count, |stream| {
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello")
     })
@@ -268,6 +261,14 @@ mod tests {
     use std::io;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use tracing_test::traced_test;
+
+    #[test]
+    fn exhaustive_words_include_each_width_and_symbol_order() {
+        assert_eq!(
+            words_over(['x', '猫'], 2),
+            ["", "x", "猫", "xx", "x猫", "猫x", "猫猫"]
+        );
+    }
 
     #[tokio::test]
     async fn successful_loopback_bind_yields_a_mock_server_on_127_0_0_1() {

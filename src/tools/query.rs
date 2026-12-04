@@ -15,7 +15,7 @@ use crate::secret_source::Credential;
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
-use super::params::{FetchParams, QUERY, ResearchParams, SearchParams, URL};
+use super::params::{FetchParams, QUERY, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
 use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, input};
 
@@ -88,22 +88,45 @@ impl Scout {
     pub(super) async fn search(
         &self,
         params: SearchParams,
+        depth: Option<u8>,
         selected: &mut Option<Provider>,
         deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
         let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
 
-        info!(query = %query, "search");
-
+        if let Some(depth) = depth {
+            info!(query = %query, depth, "research");
+        } else {
+            info!(query = %query, "search");
+        }
         let client = self.search_client(params.provider).await?;
-        *selected = Some(client.provider());
-        let results = client
-            .lookup(&query, params.lang)
-            .await?
-            .fetch_pages(&self.fetcher, 0, FETCH_TIMEOUT, deadline)
-            .await
-            .search;
+        let provider = client.provider();
+        *selected = Some(provider);
+        let report = match client.lookup(&query, params.lang).await {
+            Ok(results) => {
+                results
+                    .fetch_pages(&self.fetcher, depth.unwrap_or(0), FETCH_TIMEOUT, deadline)
+                    .await
+            }
+            Err(e) if depth.is_some() && e.retryable() => {
+                warn!(%provider, error = %e, "search failed; returning degraded report");
+                ResearchReport::search_failed(&query, e.message().to_owned())
+            }
+            Err(e) => return Err(e),
+        };
+        if depth.is_some() {
+            info!(
+                pages = report.fetched_pages.len(),
+                failed = report.failed_urls.len(),
+                sources = report.search.sources.len(),
+                "research complete"
+            );
 
+            let (markdown, degradation) = report.render(provider);
+            let data = to_data_value(&report, "research report")?;
+            return Ok(CommandOutput::with_degradation(markdown, data, degradation));
+        }
+        let results = report.search;
         info!(sources = results.sources.len(), "search complete");
 
         let markdown = results
@@ -254,43 +277,6 @@ impl Scout {
             "url": slack_url.raw_url,
             "markdown": markdown,
         });
-        Ok(CommandOutput::with_degradation(markdown, data, degradation))
-    }
-
-    pub(super) async fn research(
-        &self,
-        ResearchParams { search, depth }: ResearchParams,
-        selected: &mut Option<Provider>,
-        deadline: Instant,
-    ) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(search.query, "query", QUERY)]).await?;
-
-        info!(query = %query, depth, "research");
-
-        let client = self.search_client(search.provider).await?;
-        *selected = Some(client.provider());
-        let report = match client.lookup(&query, search.lang).await {
-            Ok(results) => {
-                results
-                    .fetch_pages(&self.fetcher, depth, FETCH_TIMEOUT, deadline)
-                    .await
-            }
-            Err(e) if e.retryable() => {
-                warn!(provider = %client.provider(), error = %e, "search failed; returning degraded report");
-                ResearchReport::search_failed(&query, e.message().to_owned())
-            }
-            Err(e) => return Err(e),
-        };
-
-        info!(
-            pages = report.fetched_pages.len(),
-            failed = report.failed_urls.len(),
-            sources = report.search.sources.len(),
-            "research complete"
-        );
-
-        let (markdown, degradation) = report.render(client.provider());
-        let data = to_data_value(&report, "research report")?;
         Ok(CommandOutput::with_degradation(markdown, data, degradation))
     }
 }

@@ -51,7 +51,7 @@ fn commands_do_not_consult_unneeded_github_credentials() {
         .args(["fetch", "http://example.com/body"])
         .output()
         .unwrap();
-    server.join().unwrap();
+    common::join_server_thread(server);
     assert_eq!(
         output.status.code(),
         Some(0),

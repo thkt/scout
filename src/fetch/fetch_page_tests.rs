@@ -8,41 +8,22 @@ use reqwest::redirect::Policy;
 use std::assert_matches;
 
 #[tokio::test]
-async fn blocks_ssrf_to_localhost() {
-    let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), EgressMode::Direct);
-    let result = fetcher
-        .page("http://127.0.0.1/secret", PageOptions::default())
-        .await;
-    assert_matches!(result, Err(FetchError::InternalHost));
-}
-
-#[tokio::test]
 #[tracing_test::traced_test]
-async fn fetch_does_not_log_userinfo_credentials_on_blocked_url() {
-    let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), EgressMode::Direct);
-    let result = fetcher
-        .page(
-            "http://user:supersecret@127.0.0.1/private",
-            PageOptions::default(),
-        )
-        .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "should be blocked as InternalHost, got: {result:?}"
-    );
-    assert!(
-        logs_contain("blocked fetch to internal/private host"),
-        "expected the SSRF block warning to fire; without it the userinfo assertions below pass vacuously",
-    );
-    assert!(
-        !logs_contain("supersecret"),
-        "password fragment must not appear in logs",
-    );
-    assert!(
-        !logs_contain("user:"),
-        "userinfo must be stripped from logs",
-    );
+async fn loopback_is_blocked_in_direct_and_proxied_modes_and_logs_omit_userinfo() {
+    let direct = EgressMode::Direct;
+    let proxy = EgressMode::Proxied("http://127.0.0.1:9".to_owned());
+    for (url, mode) in [
+        ("http://user:supersecret@127.0.0.1/private", direct.clone()),
+        ("http://127.0.0.1/secret", proxy),
+        ("http://127.0.0.1/secret", direct),
+    ] {
+        let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), mode);
+        let result = fetcher.page(url, PageOptions::default()).await;
+        assert_matches!(result, Err(FetchError::InternalHost));
+        assert!(logs_contain("blocked fetch to internal/private host"));
+    }
+    assert!(!logs_contain("supersecret"));
+    assert!(!logs_contain("user:"));
 }
 
 #[tokio::test]
@@ -88,8 +69,7 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
 }
 
 #[tokio::test]
-async fn with_a_proxy_configured_fetch_page_returns_the_page_body_for_a_public_domain_url_routed_through_a_local_forward_proxy_while_the_dns_resolver_is_never_consulted()
- {
+async fn public_fetch_uses_the_forward_proxy_without_dns() {
     let rich_body_without_script = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
         enough to clear the thin-body and thin-extract thresholds so the JS \
         rendering fallback path is never taken in this proxied fetch test.</p>\
@@ -211,47 +191,9 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
         page.markdown()
     );
     let markdown = page.markdown();
-    let lines: Vec<&str> = markdown.lines().collect();
-    let header_idx = lines
-        .iter()
-        .position(|line| {
-            line.starts_with('|') && line.contains("City") && line.contains("Population")
-        })
-        .unwrap_or_else(|| panic!("header row must survive the default path: {markdown:?}"));
-    let separator_line = lines
-        .get(header_idx + 1)
-        .unwrap_or_else(|| panic!("a line must immediately follow the header row: {markdown:?}"));
-    assert!(
-        !separator_line.is_empty()
-            && separator_line.contains('-')
-            && separator_line
-                .chars()
-                .all(|c| c == '|' || c == '-' || c == ' '),
-        "the line right after the header row must be a dash separator row: {markdown:?}"
-    );
-    assert!(
-        markdown.contains("Springfield") && markdown.contains("150000"),
-        "the data row must survive the default path: {markdown:?}"
-    );
-}
-
-#[tokio::test]
-async fn with_a_proxy_configured_fetch_page_to_a_literal_loopback_url_is_blocked_before_any_request_reaches_the_proxy()
- {
-    let unreachable_proxy = "http://127.0.0.1:9";
-    let fetcher = Fetcher::new(
-        no_redirect_client(),
-        Arc::new(TokioDnsResolver),
-        EgressMode::Proxied(unreachable_proxy.to_owned()),
-    );
-    let result = fetcher
-        .page("http://127.0.0.1/secret", PageOptions::default())
-        .await;
-    assert_matches!(
-        result,
-        Err(FetchError::InternalHost),
-        "loopback URL must be blocked before reaching the proxy, got: {result:?}"
-    );
+    let table = "| City | Population |\n| --- | --- |\n| Springfield | 150000 |";
+    assert!(markdown.lines().any(|line| line == "| City | Population |"));
+    assert!(markdown.contains(table), "{markdown}");
 }
 
 // why-not: with js-rendering this test launches Lightpanda, whose profile directory interferes with the concurrent CDP cleanup test

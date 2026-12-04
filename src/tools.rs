@@ -40,8 +40,6 @@ use crate::yaml::truncate_and_reneutralize;
 
 #[cfg(test)]
 use crate::envelope::DegradedReason;
-#[cfg(test)]
-use params::FetchParams;
 
 const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
@@ -121,29 +119,36 @@ impl Scout {
         })
     }
 
+    async fn run_search(
+        &self,
+        params: params::SearchParams,
+        depth: Option<u8>,
+    ) -> Result<CommandOutput, ScoutError> {
+        let (label, budget) = if depth.is_some() {
+            ("research", self.config.research_timeout)
+        } else {
+            ("search", self.config.search_timeout)
+        };
+        let deadline = Instant::now() + budget;
+        let mut selected = None;
+        timeout_at(
+            deadline,
+            self.search(params, depth, &mut selected, deadline),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            if let Some(depth) = depth {
+                warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
+            }
+            Err(ScoutError::timeout(label, budget, selected))
+        })
+    }
+
     pub(crate) async fn run(&self, cmd: Command) -> Result<CommandOutput, ScoutError> {
         match cmd {
-            Command::Search(params) => {
-                let budget = self.config.search_timeout;
-                let mut selected = None;
-                let deadline = Instant::now() + budget;
-                timeout_at(deadline, self.search(params, &mut selected, deadline))
-                    .await
-                    .map_err(|_| ScoutError::timeout("search", budget, selected))?
-            }
+            Command::Search(params) => self.run_search(params, None).await,
             Command::Fetch(params) => self.fetch(params).await,
-            Command::Research(params) => {
-                let depth = params.depth;
-                let budget = self.config.research_timeout;
-                let mut selected = None;
-                let deadline = Instant::now() + budget;
-                timeout_at(deadline, self.research(params, &mut selected, deadline))
-                    .await
-                    .unwrap_or_else(|_| {
-                        warn!(depth, timeout_secs = budget.as_secs(), "research timed out");
-                        Err(ScoutError::timeout("research", budget, selected))
-                    })
-            }
+            Command::Research(params) => self.run_search(params.search, Some(params.depth)).await,
             Command::RepoTree(params) => {
                 self.with_github_timeout("repo-tree", self.repo_tree(params))
                     .await

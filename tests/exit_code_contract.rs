@@ -137,7 +137,7 @@ fn proxied_status_selects_exit_and_json_code() {
         let context = format!("{key} status {status}");
         assert_exits_with(&output, exit, code, &context);
         assert_proxy_was_dialed_for_exit_code(&count, &context);
-        handle.join().unwrap();
+        common::join_server_thread(handle);
     }
 }
 
@@ -161,7 +161,7 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
         "a proxy response slower than the fetch timeout",
     );
     assert_proxy_was_dialed_for_exit_code(&connection_count, "slow proxy response");
-    handle.join().unwrap();
+    common::join_server_thread(handle);
 
     let message = envelope["error"]["message"]
         .as_str()
@@ -185,7 +185,7 @@ fn non_http_proxy_response_exits_104_unknown() {
 
     assert_exits_with(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
     assert_proxy_was_dialed_for_exit_code(&connection_count, "non-HTTP proxy response");
-    handle.join().unwrap();
+    common::join_server_thread(handle);
 }
 
 #[test]

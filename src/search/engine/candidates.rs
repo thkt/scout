@@ -83,10 +83,16 @@ pub(super) fn is_duplicate(
     identity: &PageIdentity,
 ) -> bool {
     let served_at_original = original == &identity.final_url;
-    let canonical_keeps_slug = identity
-        .canonical
-        .as_ref()
-        .is_some_and(|url| url.origin() == original.origin() && slug(url) == slug(original));
+    let canonical = identity.canonical.as_ref();
+    let slug_canonical =
+        canonical.filter(|url| url.origin() == original.origin() && slug(url) == slug(original));
+    let canonical_for = |group: &ComparisonGroup| {
+        if group.slug_only {
+            slug_canonical
+        } else {
+            canonical
+        }
+    };
     for &index in memberships {
         let group = &groups[index];
         let same_destination =
@@ -96,11 +102,7 @@ pub(super) fn is_duplicate(
                 .is_some_and(|prior_at_destination| {
                     !group.slug_only || served_at_original || *prior_at_destination
                 });
-        let same_canonical = (!group.slug_only || canonical_keeps_slug)
-            && identity
-                .canonical
-                .as_ref()
-                .is_some_and(|url| group.canonicals.contains(url));
+        let same_canonical = canonical_for(group).is_some_and(|url| group.canonicals.contains(url));
         if same_destination || same_canonical {
             return true;
         }
@@ -111,9 +113,7 @@ pub(super) fn is_duplicate(
             .destinations
             .entry(identity.final_url.clone())
             .or_default() |= served_at_original;
-        if (!group.slug_only || canonical_keeps_slug)
-            && let Some(url) = &identity.canonical
-        {
+        if let Some(url) = canonical_for(group) {
             group.canonicals.insert(url.clone());
         }
     }

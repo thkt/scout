@@ -26,10 +26,10 @@ fn env_from<'a>(
     }
 }
 
-fn output(code: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
+fn output(code: i32, stdout: impl AsRef<[u8]>, stderr: &str) -> io::Result<Output> {
     Ok(Output {
         status: ExitStatus::from_raw(code << 8),
-        stdout: stdout.as_bytes().into(),
+        stdout: stdout.as_ref().into(),
         stderr: stderr.as_bytes().into(),
     })
 }
@@ -252,11 +252,7 @@ async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_abse
             provider,
             |_| None,
             true,
-            |_| {
-                let mut child = output(0, "", "").unwrap();
-                child.stdout = b" \xffx\n".into();
-                ready(Ok(child))
-            },
+            |_| ready(output(0, b" \xffx\n", "")),
         )
         .await
         .unwrap()
@@ -286,11 +282,7 @@ async fn search_keychain_reports_absent_only_when_the_item_is_missing() {
                 provider,
                 |_| None,
                 true,
-                |_| {
-                    let mut result = output(exit, "", "private-keychain-error").unwrap();
-                    result.stdout = bytes.to_vec();
-                    ready(Ok(result))
-                },
+                |_| ready(output(exit, bytes, "private-keychain-error")),
             )
             .await
             .unwrap_err()

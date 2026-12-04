@@ -80,18 +80,6 @@ pub(crate) struct FetchParams {
     pub(super) output: Option<String>,
 }
 
-#[cfg(test)]
-impl FetchParams {
-    pub(super) fn for_test(url: &str) -> Self {
-        Self {
-            url: Some(url.to_owned()),
-            js: false,
-            raw: false,
-            output: None,
-        }
-    }
-}
-
 #[derive(Args)]
 #[cfg_attr(test, derive(Debug))]
 #[command(after_help = "\
@@ -203,7 +191,7 @@ pub(crate) struct RepoOverviewParams {
 
 #[cfg(test)]
 mod tests {
-    use std::{assert_matches, iter, mem};
+    use std::assert_matches;
 
     use clap::{Parser, error::ErrorKind};
 
@@ -246,39 +234,6 @@ mod tests {
         }
     }
 
-    fn shell_split(s: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut current = String::new();
-        let mut quoted = false;
-        for ch in s.chars() {
-            match ch {
-                '"' => quoted.toggle(),
-                c if c.is_whitespace() && !quoted => {
-                    if !current.is_empty() {
-                        out.push(mem::take(&mut current));
-                    }
-                }
-                c => current.push(c),
-            }
-        }
-        if !current.is_empty() {
-            out.push(current);
-        }
-        out
-    }
-
-    fn example_argvs(help: &str) -> Vec<Vec<String>> {
-        help.lines()
-            .skip_while(|line| !line.trim_start().starts_with("Examples:"))
-            .skip(1)
-            .take_while(|line| !line.trim().is_empty())
-            .filter_map(|line| {
-                line.rsplit_once("scout ")
-                    .map(|(_, rest)| shell_split(rest))
-            })
-            .collect()
-    }
-
     #[test]
     fn every_subcommand_help_documents_env_and_stdin_and_its_examples_parse() {
         let mut checked = 0;
@@ -298,18 +253,17 @@ mod tests {
                 help.contains(&format!("| scout {name}")),
                 "{name} help missing stdin example"
             );
-            let examples = example_argvs(&help);
-            assert!(
-                !examples.is_empty(),
-                "{name} help has no parseable examples"
-            );
-            for argv in examples {
-                let full = iter::once("scout").chain(argv.iter().map(String::as_str));
-                assert!(
-                    Cli::try_parse_from(full).is_ok(),
-                    "help shows an example that does not parse: scout {}",
-                    argv.join(" ")
-                );
+            let (_, examples) = help.split_once("Examples:\n").unwrap();
+            let mut lines = examples
+                .lines()
+                .take_while(|line| !line.trim().is_empty())
+                .peekable();
+            assert!(lines.peek().is_some(), "{name} has no examples");
+            for line in lines {
+                let command = line.rsplit_once(" | ").map_or(line, |(_, cmd)| cmd);
+                let argv = shlex::split(command).expect("help example has balanced shell quotes");
+                assert_eq!(argv.first().map(String::as_str), Some("scout"), "{line}");
+                Cli::try_parse_from(argv).unwrap_or_else(|error| panic!("{line}: {error}"));
                 checked += 1;
             }
         }

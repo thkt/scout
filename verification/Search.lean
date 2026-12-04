@@ -90,6 +90,21 @@ theorem first_english_at_original_rank (current : Bool × α) (rows : List (Bool
     obtain ⟨nextEn, nextPayload⟩ := row
     cases en <;> cases nextEn <;> simp [preferEnglish, List.find?, ih]
 
+def destinationMatches (slugOnly currentDirect priorDirect : Bool) :=
+  !slugOnly || currentDirect || priorDirect
+
+-- Fix a candidate group and a final URL. Each retained row at this URL records
+-- whether its original URL was the final URL. An absent key has no such rows.
+theorem shared_destination (prior : List Bool) (slugOnly direct : Bool) :
+    (!prior.isEmpty && (!slugOnly || direct || prior.any id)) =
+      prior.any (destinationMatches slugOnly direct) := by
+  cases slugOnly <;> cases direct <;> cases prior <;> simp [destinationMatches] <;> rfl
+
+-- Three same-slug sources share a destination and have no canonical links.
+-- Two redirects can each match the direct source without matching each other.
+theorem slug_match_nontransitive : let same := destinationMatches true
+    same false true ∧ same true false ∧ ¬ same false false := by decide
+
 end Scout.Search
 
 namespace Scout.Search.PageNotes

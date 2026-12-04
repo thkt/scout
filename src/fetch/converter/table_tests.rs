@@ -142,63 +142,39 @@ fn thead_row_after_a_cell_less_thead_row_becomes_the_header() {
 
 #[test]
 fn preformatted_table_cells() {
-    let code_lines_join_in_one_cell = (
-        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-         <pre><code>line1\nline2</code></pre></td></tr></tbody></table>",
-        "| H |\n| --- |\n| `line1 line2` |",
-    );
-    let pre_code_uses_an_inline_delimiter = (
-        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-         <pre><code>let x = 1;</code></pre></td></tr></tbody></table>",
-        "| H |\n| --- |\n| `let x = 1;` |",
-    );
-    let delimiter_outruns_backtick_runs_in_content = (
-        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-         <pre><code>a ``` b</code></pre></td></tr></tbody></table>",
-        "| H |\n| --- |\n| ````a ``` b```` |",
-    );
-    let edge_backticks_get_padding_inside_the_delimiter = (
-        "<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>\
-         <pre><code>`code`</code></pre></td></tr></tbody></table>",
-        "| H |\n| --- |\n| `` `code` `` |",
-    );
-    let bare_pre_folds_its_newline_into_a_space = (
-        "<table><tbody><tr><td><pre>x\ny</pre></td><td>b</td></tr></tbody></table>",
-        "|  |  |\n| --- | --- |\n| `x y` | b |",
-    );
-    let text_around_the_code_child_survives = (
-        "<table><tbody><tr><td><pre>prefix<code>x</code>suffix</pre></td>\
-         <td>b</td></tr></tbody></table>",
-        "|  |  |\n| --- | --- |\n| `prefixxsuffix` | b |",
-    );
-    let script_text_stays_out_of_the_cell = (
-        "<table><tbody><tr><td><pre><code>visible\
-         <script>hidden()</script></code></pre></td><td>b</td></tr></tbody></table>",
-        "|  |  |\n| --- | --- |\n| `visible` | b |",
-    );
-    let br_separates_the_words = (
-        "<table><tbody><tr><td><pre><code>a<br>b</code></pre></td>\
-         <td>c</td></tr></tbody></table>",
-        "|  |  |\n| --- | --- |\n| `a b` | c |",
-    );
-    let literal_pipe_stays_inside_the_code_span =
-        (PIPE_IN_CODE, "|  |  |\n| --- | --- |\n| `a \\| b` | x |");
-    let trailing_backslash_stays_inside_the_code_span = (
-        "<table><tbody><tr><td><pre><code>a\\</code></pre></td><td>second</td></tr></tbody></table>",
-        "|  |  |\n| --- | --- |\n| `a\\` | second |",
-    );
-    assert_bodies(&[
-        code_lines_join_in_one_cell,
-        pre_code_uses_an_inline_delimiter,
-        delimiter_outruns_backtick_runs_in_content,
-        edge_backticks_get_padding_inside_the_delimiter,
-        bare_pre_folds_its_newline_into_a_space,
-        text_around_the_code_child_survives,
-        script_text_stays_out_of_the_cell,
-        br_separates_the_words,
-        literal_pipe_stays_inside_the_code_span,
-        trailing_backslash_stays_inside_the_code_span,
-    ]);
+    for (pre, code, neighbor) in [
+        ("<code>line1\nline2</code>", "`line1 line2`", "b"),
+        ("<code>let x = 1;</code>", "`let x = 1;`", "b"),
+        ("<code>a ``` b</code>", "````a ``` b````", "b"),
+        ("<code>`code`</code>", "`` `code` ``", "b"),
+        ("x\ny", "`x y`", "b"),
+        ("prefix<code>x</code>suffix", "`prefixxsuffix`", "b"),
+        (
+            "<code>visible<script>hidden()</script></code>",
+            "`visible`",
+            "b",
+        ),
+        ("<code>a<br>b</code>", "`a b`", "c"),
+        ("<code>a | b</code>", r"`a \| b`", "x"),
+        (r"<code>a\</code>", r"`a\`", "second"),
+    ] {
+        let cell = format!("<td><pre>{pre}</pre></td>");
+        for (head, row, expected) in [
+            (
+                "<thead><tr><th>H</th></tr></thead>",
+                cell.clone(),
+                format!("| H |\n| --- |\n| {code} |"),
+            ),
+            (
+                "",
+                format!("{cell}<td>{neighbor}</td>"),
+                format!("|  |  |\n| --- | --- |\n| {code} | {neighbor} |"),
+            ),
+        ] {
+            let html = format!("<table>{head}<tbody><tr>{row}</tr></tbody></table>");
+            assert_bodies(&[(&html, &expected)]);
+        }
+    }
 }
 
 #[test]
