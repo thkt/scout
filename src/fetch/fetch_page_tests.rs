@@ -315,3 +315,52 @@ async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extractio
     );
     join_server_thread(handle);
 }
+
+#[test]
+fn x_login_detection_distinguishes_posts_from_the_login_screen() {
+    for (url, html, blocked) in [
+        (
+            "https://x.com/i/flow/login?redirect_after_login=%2Fa",
+            "",
+            true,
+        ),
+        (
+            "https://x.com/a/status/1",
+            "<title>Log in to X / X</title>",
+            true,
+        ),
+        (
+            "https://x.com/a/status/1",
+            "<article>My post: Log in to X</article>",
+            false,
+        ),
+        (
+            "https://example.com/login",
+            "<title>Log in to X / X</title>",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            x_page_content(&url.parse().unwrap(), html.into()).is_err(),
+            blocked
+        );
+    }
+}
+
+#[test]
+fn x_sidebar_is_excluded_when_the_requested_post_is_present() {
+    let url = "https://x.com/awilkinson/status/2127434438682542350"
+        .parse()
+        .unwrap();
+    let login = "<h2>Log in or sign up for X</h2>";
+    assert_matches!(
+        x_page_content(&url, login.into()),
+        Err(FetchError::LoginRequired)
+    );
+    let html = format!(
+        "{login}<article>Unrelated reply</article><article><a href='/awilkinson/status/2127434438682542350'>Timestamp</a>Original article</article>"
+    );
+    let post = x_page_content(&url, html).unwrap();
+    assert!(post.contains("Original article"));
+    assert!(!post.contains("Log in") && !post.contains("Unrelated reply"));
+}

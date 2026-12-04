@@ -16,9 +16,9 @@ pub(crate) use ssrf::{
 #[cfg(test)]
 pub(crate) use ssrf::{FailingDnsResolver, StaticDnsResolver};
 
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fmt, io};
 
 use reqwest::Client;
 use tokio::sync::watch;
@@ -39,6 +39,7 @@ use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
+    pub(crate) https_only: bool,
     pub(crate) js: bool,
     pub(crate) raw: bool,
     pub(crate) agent_search: bool,
@@ -63,6 +64,9 @@ pub(crate) enum FetchError {
     #[error("invalid URL: must be HTTP(S)")]
     InvalidScheme,
 
+    #[error("research requires HTTPS for source pages and redirects")]
+    HttpsRequired,
+
     #[error("invalid URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
@@ -84,8 +88,17 @@ pub(crate) enum FetchError {
     #[error("fetch failed: status {0}")]
     Status(u16),
 
-    #[error("unsupported content type: {0} (expected text/HTML)")]
+    #[error("unsupported content type: {0} (expected text, HTML or PDF)")]
     UnsupportedContentType(String),
+
+    #[error("PDF extraction requires Poppler pdftotext: {0}")]
+    PdfTool(io::Error),
+
+    #[error("PDF has no extractable text or could not be decoded")]
+    UnreadablePdf,
+
+    #[error("X requires login to read this page")]
+    LoginRequired,
 
     #[error("response too large (>{} bytes)", MAX_RESPONSE_BYTES)]
     TooLarge,
@@ -137,7 +150,11 @@ impl Classify for FetchError {
     fn classify(&self) -> Classification {
         let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
         match self {
+            Self::PdfTool(_) => Classification::from(ErrorCode::IoError),
+            Self::UnreadablePdf => Classification::from(ErrorCode::DataError),
+            Self::LoginRequired => Classification::from(ErrorCode::UsageError),
             Self::BrowserNotFound(_) => Classification::from(ErrorCode::UsageError),
+            Self::HttpsRequired => Classification::from(ErrorCode::DataError),
             Self::InvalidScheme => data_error("URL must use http:// or https://"),
             Self::InvalidUrl(_) => data_error("URL must include scheme and host"),
             Self::InternalHost => {
@@ -146,11 +163,13 @@ impl Classify for FetchError {
             Self::UnsupportedContentType(mime) if ImageFormat::from_mime(mime).is_some() => {
                 data_error("pass --output <path> (without --js) to save this image")
             }
-            Self::UnsupportedContentType(_) => data_error("URL must serve HTML or text content"),
+            Self::UnsupportedContentType(_) => {
+                data_error("URL must serve HTML, text or PDF content")
+            }
             Self::NotAnImage(DeclaredType::Media(mime))
                 if PageFormat::from_content_type(mime).is_err() =>
             {
-                data_error("scout fetches text, XML, and PNG, JPEG, GIF or WebP images only")
+                data_error("scout fetches text, XML, PDF, and PNG, JPEG, GIF or WebP images only")
             }
             Self::NotAnImage(_) => data_error("remove --output to fetch this URL as text"),
             Self::ImageSignatureMismatch(_) => {
@@ -205,7 +224,7 @@ impl Fetcher {
     }
 
     pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {
-        self.download(url).await?.image(js).await
+        self.download(url, false).await?.image(js).await
     }
 
     pub(crate) async fn page(
@@ -220,18 +239,19 @@ impl Fetcher {
             ));
         }
 
-        let (final_url, format, body) = self.download(url).await?.page().await?;
+        let (final_url, format, body) = self.download(url, opts.https_only).await?.page().await?;
         let DecodedBody {
             text: html,
             uncertain: decode_uncertain,
         } = body;
-        if format == PageFormat::SourceText && !opts.js {
+        if format == PageFormat::Pdf || (format == PageFormat::SourceText && !opts.js) {
             return Ok(plain_text_result(
                 &html,
                 final_url.into_string(),
                 decode_uncertain,
             ));
         }
+        let html = x_page_content(final_url.as_url(), html)?;
         let extract = |html: &str| extract_article(html, final_url.as_str(), opts.raw);
         let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
@@ -257,8 +277,16 @@ impl Fetcher {
                 );
             }
             #[cfg(feature = "js-rendering")]
-            match fetch_with_cdp(&final_url, Arc::clone(&self.dns), &self.cancel).await {
+            match fetch_with_cdp(
+                &final_url,
+                opts.https_only,
+                Arc::clone(&self.dns),
+                &self.cancel,
+            )
+            .await
+            {
                 Ok(rendered) => {
+                    let rendered = x_page_content(final_url.as_url(), rendered)?;
                     decode_uncertain = false;
                     if let Some(article) = &mut article {
                         // Post-extraction fallback replaces the article only. Endpoint
@@ -301,6 +329,50 @@ impl Fetcher {
             decode_uncertain,
         ))
     }
+}
+
+fn x_page_content(url: &url::Url, html: String) -> Result<String, FetchError> {
+    if !matches!(
+        url.host_str(),
+        Some("x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com")
+    ) {
+        return Ok(html);
+    }
+    if matches!(url.path().trim_end_matches('/'), "/login" | "/i/flow/login") {
+        return Err(FetchError::LoginRequired);
+    }
+    let document = dom_query::Document::from(html.as_str());
+    let title = document.select("title").text();
+    if matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "log in to x / x" | "log in to x" | "sign in to x" | "xにログイン / x"
+    ) || document
+        .select("[data-testid='LoginForm_Login_Button']")
+        .exists()
+    {
+        return Err(FetchError::LoginRequired);
+    }
+    if document
+        .select("h1,h2,[role=heading]")
+        .iter()
+        .any(|heading| {
+            heading
+                .text()
+                .trim()
+                .eq_ignore_ascii_case("Log in or sign up for X")
+        })
+    {
+        for article in document.select("article").iter() {
+            if article.select("a[href]").iter().any(|link| {
+                link.attr("href")
+                    .is_some_and(|href| href.as_ref() == url.path())
+            }) {
+                return Ok(article.html().to_string());
+            }
+        }
+        return Err(FetchError::LoginRequired);
+    }
+    Ok(html)
 }
 
 fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {

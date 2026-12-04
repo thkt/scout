@@ -50,4 +50,18 @@ theorem read_iff (terminal : Bool) (args : List Positional) :
 -- resolver state a read failure is observable before the omission diagnostic.
 example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
 
+inductive WriteOutcome | written | brokenPipe | failed
+  deriving DecidableEq
+
+-- emit_success used to test for a written partial result before calling stdout_exit.
+-- The single match also preserves whether the IO_ERROR diagnostic is emitted.
+theorem stdout_exit_agrees (write : WriteOutcome) (degraded : Bool) :
+    (match write with
+     | .written => (if degraded then 1 else 0, false)
+     | .brokenPipe => (0, false)
+     | .failed => (74, true)) =
+    (if write == .written && degraded then (1, false)
+     else if write == .failed then (74, true) else (0, false)) := by
+  cases write <;> cases degraded <;> decide
+
 end Scout.Cli

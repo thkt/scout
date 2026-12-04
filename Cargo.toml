@@ -62,11 +62,13 @@ js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 flate2 = "1"
 # `poll!` in tests.
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 # `Response::json` is banned in production (clippy.toml); only retry tests call it.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 stateright = "0.31"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+tokio-rustls = "0.26"
 tracing-test = "0.2"
 wiremock = "0.6"
 

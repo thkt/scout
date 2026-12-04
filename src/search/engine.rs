@@ -60,9 +60,18 @@ impl<'q> SearchResults<'q> {
         stream::iter(&mut slots)
             .for_each_concurrent(MAX_CONCURRENT_PAGE_FETCHES, |(url, slot)| async move {
                 *slot = Some(
-                    timeout(source_timeout, fetcher.page(url, PageOptions::default()))
-                        .await
-                        .unwrap_or_else(|_| Err(FetchError::no_response_within(source_timeout))),
+                    timeout(
+                        source_timeout,
+                        fetcher.page(
+                            url,
+                            PageOptions {
+                                https_only: true,
+                                ..PageOptions::default()
+                            },
+                        ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(FetchError::no_response_within(source_timeout))),
                 );
             })
             .await;

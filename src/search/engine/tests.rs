@@ -1,9 +1,8 @@
 use super::*;
 use crate::fetch::converter::plain_text_result;
 use crate::fetch::{EgressMode, StaticDnsResolver};
-use crate::test_support::test_client_builder;
+use crate::test_support::https_fixture_client;
 use crate::test_support::try_spawn_mock_server;
-use reqwest::redirect::Policy;
 use std::sync::Arc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -166,21 +165,13 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         .mount(&server)
         .await;
 
-    let addr = *server.address();
-    let http = test_client_builder()
-        .redirect(Policy::none())
-        .resolve("scout-test.example", addr)
-        .build()
-        .expect("test client builds");
+    let http = https_fixture_client(&server, &["scout-test.example"]).await;
     let fetcher = Fetcher::new(
         http,
         Arc::new(StaticDnsResolver::public()),
         EgressMode::Direct,
     );
-    let sources = vec![make_source(
-        &format!("http://scout-test.example:{}/slow", addr.port()),
-        "Slow",
-    )];
+    let sources = vec![make_source("https://scout-test.example/slow", "Slow")];
 
     let report = SearchResults {
         query: "q",

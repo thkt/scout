@@ -49,6 +49,21 @@ pub(crate) fn spawn_mock_proxy(
     serve_proxy("spawn_mock_proxy", response, delay, true)
 }
 
+pub(crate) fn spawn_content_proxy(
+    content_type: Option<&[u8]>,
+    body: &[u8],
+) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {
+    let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
+    if let Some(content_type) = content_type {
+        response.extend_from_slice(b"Content-Type: ");
+        response.extend_from_slice(content_type);
+        response.extend_from_slice(b"\r\n");
+    }
+    response.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+    response.extend_from_slice(body);
+    serve_proxy("spawn_content_proxy", response, Duration::ZERO, false)
+}
+
 pub(crate) fn spawn_mock_proxy_raw_response(
     raw_response: &[u8],
 ) -> Option<(String, Arc<AtomicUsize>, JoinHandle<()>)> {

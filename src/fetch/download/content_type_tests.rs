@@ -10,6 +10,7 @@ fn textual_media_types_select_html_or_source_text_regardless_of_case_and_paramet
         ("application/xhtml+xml", Html),
         ("Application/Xhtml+Xml", Html),
         ("text/plain", SourceText),
+        ("Application/Pdf; version=1", PageFormat::Pdf),
         ("TEXT/PLAIN", SourceText),
         ("application/xml", SourceText),
         ("APPLICATION/XML", SourceText),
@@ -31,12 +32,10 @@ fn textual_media_types_select_html_or_source_text_regardless_of_case_and_paramet
 #[test]
 fn non_textual_media_types_including_image_xml_are_rejected_with_their_original_spelling() {
     for header in [
-        "application/pdf",
         "image/png",
         "application/json",
         "image/svg+xml",
         "IMAGE/SVG+XML",
-        "Application/Pdf",
         "APPLICATION/JSON",
     ] {
         for value in [header.to_owned(), format!(" {header} ; charset=utf-8")] {

@@ -24,7 +24,7 @@ fn root_help_documents_the_public_contract() {
     for required in [
         "Usage: scout",
         "--json",
-        "Exit codes (sysexits.h",
+        "Exit codes:",
         "Environment:",
         "Keychain item",
         "BRAVE_SEARCH_API_KEY",

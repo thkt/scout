@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::ser::Error as _;
@@ -7,9 +8,10 @@ use super::query::to_data_value;
 use super::test_helpers::*;
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::fetch::EgressMode;
+use crate::fetch::StaticDnsResolver;
 use crate::fetch::converter::plain_text_result;
 use crate::search::Lang;
+use crate::test_support::https_fixture_client;
 use crate::test_support::{mount_get, try_spawn_mock_server};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
@@ -75,11 +77,11 @@ async fn search_returns_plain_url_list_and_exact_source_data() {
     }
 }
 
-fn emitted(result: CommandOutput, json_mode: bool) -> String {
+fn emitted(result: CommandOutput, json_mode: bool, expected: ExitCode) -> String {
     let mut stdout = Vec::new();
     assert_eq!(
         crate::emit_success(result, json_mode, &mut stdout),
-        ExitCode::SUCCESS
+        expected
     );
     String::from_utf8(stdout).unwrap()
 }
@@ -126,8 +128,8 @@ async fn search_discards_empty_and_multiline_urls_from_stdout_and_json() {
             .await
             .unwrap();
         let envelope: serde_json::Value =
-            serde_json::from_str(&emitted(result.clone(), true)).unwrap();
-        let stdout = emitted(result, false);
+            serde_json::from_str(&emitted(result.clone(), true, ExitCode::SUCCESS)).unwrap();
+        let stdout = emitted(result, false, ExitCode::SUCCESS);
         assert_eq!(envelope["data"]["sources"], expected_sources);
         assert_eq!(stdout, expected_stdout);
         server.verify().await;
@@ -177,9 +179,14 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             continue;
         }
         let result = result.unwrap();
+        let expected_exit = if status == 503 {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        };
         let data = json!({"query":query,"sources":[],"fetched_pages":[],"failed_urls":[]});
         let envelope: serde_json::Value =
-            serde_json::from_str(&emitted(result.clone(), true)).unwrap();
+            serde_json::from_str(&emitted(result.clone(), true, expected_exit)).unwrap();
         let prefix = if status == 503 {
             let note = "Brave search failed: Brave API server error (HTTP 503)";
             assert_eq!(
@@ -192,7 +199,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
             ""
         };
         assert_eq!(
-            emitted(result, false),
+            emitted(result, false, expected_exit),
             format!("{prefix}# Research: {query}\n\n## Sources\n\n(no results)\n")
         );
     }
@@ -323,9 +330,9 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     let Some(server) = try_spawn_mock_server("query::announced_search").await else {
         return;
     };
-    let initial = "http://start.example/start";
-    let final_url = "http://docs.example/article";
-    let endpoint = format!("http://DOCS.example:80/{}?q={{query}}", "x".repeat(500));
+    let initial = "https://start.example/start";
+    let final_url = "https://docs.example/article";
+    let endpoint = format!("https://DOCS.example:443/{}?q={{query}}", "x".repeat(500));
     let html = format!(
         r#"<html><head><title>Scout Test</title>
         <meta name="agent:endpoint" content="{endpoint}"><meta name="agent:method" content="GET">
@@ -358,7 +365,8 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
     let scout = ScoutBuilder::for_test()
         .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
         .with_brave_endpoint(&server.uri())
-        .with_egress(EgressMode::Proxied(server.uri()))
+        .with_fetch_http(https_fixture_client(&server, &["start.example", "docs.example"]).await)
+        .with_dns(Arc::new(StaticDnsResolver::public()))
         .build();
 
     let title = "---\ntitle: \"Scout Test\"\n";
@@ -447,7 +455,7 @@ async fn fetch_of_a_body_mislabeled_utf8_succeeds_flagged_decode_uncertain() {
         output
             .degraded_reasons()
             .contains(&DegradedReason::DecodeUncertain),
-        "undecodable body must surface DecodeUncertain at exit 0; got: {:?}",
+        "undecodable body must surface DecodeUncertain in the partial result; got: {:?}",
         output.degraded_reasons()
     );
 }
@@ -521,4 +529,36 @@ fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
             assert_eq!(render(body), expected);
         }
     }
+}
+
+#[tokio::test]
+async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
+    let Some(server) = try_spawn_mock_server("tools::japanese_search").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(query_param_is_missing("search_lang"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"web":{"results":[
+                {"url":"ftp://example.org/article","title":"FTP"},
+                {"url":"/article","title":"Relative"},
+                {"url":"http://example.org/article?id=1","title":"first"},
+                {"url":"https://example.org/article?utm_source=feed&id=1","title":"duplicate"},
+                {"url":"http://example.org:8080/article?id=2","title":"second"}
+            ]}})),
+        )
+        .mount(&server)
+        .await;
+    let result = scout_with_brave(&server.uri())
+        .run(Command::Search(SearchParams {
+            provider: None,
+            query: Some("Rust Kani 形式検証 使い方".into()),
+            lang: Lang::Auto,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.markdown(),
+        "https://example.org/article?id=1\nhttps://example.org:8080/article?id=2"
+    );
 }

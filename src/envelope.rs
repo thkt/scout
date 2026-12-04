@@ -55,7 +55,7 @@ pub(crate) struct CommandOutput {
     #[serde(skip)]
     markdown: String,
     data: serde_json::Value,
-    degraded: bool,
+    pub(crate) degraded: bool,
     #[serde(flatten)]
     degradation: Degradation,
 }
