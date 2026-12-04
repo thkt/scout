@@ -1,8 +1,8 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    checked_requests, expect_get, expect_sequence, get_route, json_ok, log_event,
-    mock_server_or_skip, mount_get, mount_users_info_resolving, recorded_requests, test_client,
-    test_client_builder, with_dropped_body,
+    checked_requests, expect_get, expect_route, expect_sequence, get_route, json_ok, log_event,
+    mock_server_or_skip, mount_get, mount_users_info_resolving, ok_after_secs, recorded_requests,
+    test_client, test_client_builder, with_dropped_body,
 };
 use std::assert_matches;
 use std::time::Duration;
@@ -49,15 +49,13 @@ fn replies_page(messages: &Value, more: bool, cursor: Option<&str>) -> ResponseT
 }
 
 async fn expect_history(server: &MockServer, latest: &str, message: Value) {
-    get_route("/conversations.history")
+    let route = get_route("/conversations.history")
         .and(query_param("channel", "C1"))
         .and(query_param("latest", latest))
         .and(query_param("inclusive", "true"))
-        .and(query_param("limit", "1"))
-        .respond_with(json_ok(json!({"ok":true, "messages":[message]})))
-        .expect(1)
-        .mount(server)
-        .await;
+        .and(query_param("limit", "1"));
+    let history = json!({"ok":true, "messages":[message]});
+    expect_route(server, route, 1, json_ok(history)).await;
 }
 
 async fn expect_two_reply_pages(
@@ -68,18 +66,10 @@ async fn expect_two_reply_pages(
     second_attempts: u64,
 ) {
     let route = || get_route("/conversations.replies").and(query_param("ts", parent_ts));
-    route()
-        .and(query_param_is_missing("cursor"))
-        .respond_with(replies_page(&first, true, Some("PAGE2")))
-        .expect(1)
-        .mount(server)
-        .await;
-    route()
-        .and(query_param("cursor", "PAGE2"))
-        .respond_with(second)
-        .expect(second_attempts)
-        .mount(server)
-        .await;
+    let page = route().and(query_param_is_missing("cursor"));
+    expect_route(server, page, 1, replies_page(&first, true, Some("PAGE2"))).await;
+    let page = route().and(query_param("cursor", "PAGE2"));
+    expect_route(server, page, second_attempts, second).await;
 }
 
 async fn fetch_permalink(
@@ -253,12 +243,8 @@ async fn name_lookup_fallback_distinguishes_missing_names_from_http_failures() {
             } else {
                 json_ok(missing)
             };
-            get_route(endpoint)
-                .and(query_param(param, id))
-                .respond_with(response)
-                .expect(1)
-                .mount(&server)
-                .await;
+            let route = get_route(endpoint).and(query_param(param, id));
+            expect_route(&server, route, 1, response).await;
             assert_eq!(
                 client.resolve_name(lookup, id).await,
                 (id.to_owned(), failed)
@@ -708,12 +694,7 @@ async fn mid_stream_body_drop_classifies_as_temp_failure() {
 async fn slack_request_timeout_maps_to_exit_code_124() {
     let server = mock_server_or_skip!("slack::http::read_timeout");
     for path in ["/", "/test.method"] {
-        mount_get(
-            &server,
-            path,
-            ResponseTemplate::new(200).set_delay(Duration::from_secs(2)),
-        )
-        .await;
+        mount_get(&server, path, ok_after_secs(2)).await;
     }
 
     let http = test_client_builder()

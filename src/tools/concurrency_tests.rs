@@ -1,6 +1,7 @@
 use super::test_helpers::scout_with_slack;
 use crate::test_support::{
-    expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+    expect_get, expect_route, get_route, https_fixture_client, json_ok, mock_server_or_skip,
+    mount_get, ok_after_secs,
 };
 use std::process::ExitCode;
 use std::time::Duration;
@@ -69,13 +70,7 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
         json_ok(json!({"ok": true, "channel": {"name": "general"}})),
     )
     .await;
-    expect_get(
-        &server,
-        "/users.info",
-        0,
-        ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
-    )
-    .await;
+    expect_get(&server, "/users.info", 0, ok_after_secs(30)).await;
     let mut scout = scout_with_slack(server.uri());
     scout.config.slack_timeout = Duration::from_millis(200);
     let err = scout
@@ -92,22 +87,18 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
 #[tokio::test]
 async fn research_preserves_rank_and_depth_through_real_clients() {
     let server = mock_server_or_skip!("hotpaths::research_rank");
-    get_route("/search")
+    let route = get_route("/search")
         .and(query_param("q", "Primary sources"))
-        .and(query_param("search_lang", "en"))
-        .respond_with(
-            json_ok(json!({"web": {"results": [
-                {"url": "http://articles.example/first", "title": "First"},
-                {"url": "http://articles.example/first?sc_channel=el&trk=again", "title": "Same article"},
-                {"url": "http://articles.example/failed-first", "title": "Missing first"},
-                {"url": "http://articles.example/second", "title": "Second"},
-                {"url": "http://articles.example/failed-second", "title": "Missing second"},
-                {"url": "http://articles.example/not-requested", "title": "Outside depth"}
-            ]}})),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+        .and(query_param("search_lang", "en"));
+    let search = json!({"web": {"results": [
+        {"url": "http://articles.example/first", "title": "First"},
+        {"url": "http://articles.example/first?sc_channel=el&trk=again", "title": "Same article"},
+        {"url": "http://articles.example/failed-first", "title": "Missing first"},
+        {"url": "http://articles.example/second", "title": "Second"},
+        {"url": "http://articles.example/failed-second", "title": "Missing second"},
+        {"url": "http://articles.example/not-requested", "title": "Outside depth"}
+    ]}});
+    expect_route(&server, route, 1, json_ok(search)).await;
     for (endpoint, response) in [
         (
             "/first",

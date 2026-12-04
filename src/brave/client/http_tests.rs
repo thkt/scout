@@ -1,7 +1,7 @@
 use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::search::Provider;
 use crate::test_support::{
-    checked_requests, expect_get, expect_sequence, get_route, json_ok, log_event,
+    checked_requests, expect_get, expect_route, expect_sequence, get_route, json_ok, log_event,
     mock_server_or_skip, mount_get,
 };
 
@@ -48,13 +48,10 @@ async fn resolved_keys_and_language_filters_reach_brave_without_exposing_the_key
         (client_at(&server.uri()), "test-key"),
     ] {
         server.reset().await;
-        get_route("/")
+        let route = get_route("/")
             .and(header("X-Subscription-Token", key))
-            .and(query_param("q", "foo"))
-            .respond_with(json_ok(ok_body()))
-            .expect(3)
-            .mount(&server)
-            .await;
+            .and(query_param("q", "foo"));
+        expect_route(&server, route, 3, json_ok(ok_body())).await;
         for lang in [Lang::Auto, Lang::Ja, Lang::En] {
             let results = client.search_brave("foo", lang).await.unwrap();
             assert_eq!(

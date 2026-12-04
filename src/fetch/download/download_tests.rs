@@ -3,7 +3,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use crate::test_support::{
-    expect_get, log_event, mock_server_or_skip, mount_get, no_redirect_client,
+    expect_get, expect_route, log_event, mock_server_or_skip, mount_get, no_redirect_client,
 };
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
@@ -132,12 +132,8 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
         ),
     ] {
         for (server, reply) in [(&http, ResponseTemplate::new(500)), (&https, response)] {
-            get_route(route)
-                .and(query_param("id", "12"))
-                .respond_with(reply)
-                .expect(1)
-                .mount(server)
-                .await;
+            let route = get_route(route).and(query_param("id", "12"));
+            expect_route(server, route, 1, reply).await;
         }
         let result = fetcher
             .download(&format!("http://article.example{route}?id=12"), false)

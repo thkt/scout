@@ -1,10 +1,11 @@
 use crate::search::Provider;
-use crate::test_support::{checked_requests, expect_sequence, json_ok, mock_server_or_skip};
+use crate::test_support::{
+    any_path, checked_requests, expect_route, expect_sequence, json_ok, mock_server_or_skip,
+};
 use serde_json::json;
 use std::assert_matches;
 
-use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use super::*;
 
@@ -13,11 +14,7 @@ fn client_at(uri: &str) -> SearchClient {
 }
 
 async fn expect_post(server: &MockServer, count: u64, response: ResponseTemplate) {
-    Mock::given(method("POST"))
-        .respond_with(response)
-        .expect(count)
-        .mount(server)
-        .await;
+    expect_route(server, any_path("POST"), count, response).await;
 }
 
 #[tokio::test]
@@ -104,7 +101,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
                 retry.then(|| ResponseTemplate::new(429).insert_header("Retry-After", "0"));
             expect_sequence(
                 &server,
-                || Mock::given(method("POST")),
+                || any_path("POST"),
                 limited.into_iter().chain([success]),
             )
             .await;

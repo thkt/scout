@@ -1,20 +1,16 @@
 use super::test_helpers::*;
 use super::*;
 use crate::test_support::{
-    checked_requests, expect_get, log_event, mock_server_or_skip, repo_metadata,
+    any_path, checked_requests, expect_get, expect_route, log_event, mock_server_or_skip,
+    ok_after_secs, repo_metadata,
 };
 use std::time::Duration;
-use wiremock::matchers::method;
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::ResponseTemplate;
 
 #[tokio::test]
 async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
     let server = mock_server_or_skip!("github_command_deadline");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
-        .expect(3)
-        .mount(&server)
-        .await;
+    expect_route(&server, any_path("GET"), 3, ok_after_secs(30)).await;
     let mut scout = scout_with_github(server.uri());
     scout.config.github_timeout = Duration::from_millis(200);
     for args in [
@@ -38,12 +34,7 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
         ResponseTemplate::new(404),
     )
     .await;
-    expect_repo_get(
-        &server,
-        "git/trees/feature?recursive=1",
-        ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
-    )
-    .await;
+    expect_repo_get(&server, "git/trees/feature?recursive=1", ok_after_secs(30)).await;
     let mut scout = scout_with_github(server.uri());
     scout.config.github_timeout = Duration::from_millis(250);
     let read = scout.run_cli(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);

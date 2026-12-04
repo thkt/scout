@@ -168,12 +168,11 @@ impl ScoutBuilder {
 #[cfg(test)]
 mod tests {
     use reqwest::{ClientBuilder, Proxy, StatusCode};
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{MockServer, ResponseTemplate};
 
     use super::{Scout, ScoutBuilder};
     use crate::fetch::EgressMode;
-    use crate::test_support::{mock_server_or_skip, test_client_builder};
+    use crate::test_support::{any_path, expect_route, mock_server_or_skip, test_client_builder};
 
     const CLOSED_PROXY: &str = "http://127.0.0.1:9";
 
@@ -195,11 +194,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_override_wins_in_both_egress_setting_orders() {
         let server = mock_server_or_skip!("builder::fetch_override");
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(2)
-            .mount(&server)
-            .await;
+        expect_route(&server, any_path("GET"), 2, ResponseTemplate::new(200)).await;
         for override_first in [true, false] {
             let egress = Some(EgressMode::Proxied(CLOSED_PROXY.into()));
             let fetch_http = Some(test_client_builder().no_proxy().build().unwrap());
@@ -232,11 +227,7 @@ mod tests {
                 if expected.is_redirection() {
                     response = response.insert_header("location", "/next");
                 }
-                Mock::given(method("GET"))
-                    .respond_with(response)
-                    .expect(1)
-                    .mount(&server)
-                    .await;
+                expect_route(&server, any_path("GET"), 1, response).await;
                 assert_eq!(fetch_status(&scout, &server).await, expected);
                 server.verify().await;
             }

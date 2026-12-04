@@ -1,11 +1,12 @@
-use crate::test_support::{expect_get, json_ok, repo_metadata, test_client_builder};
+use crate::test_support::{
+    any_path, expect_get, expect_route, json_ok, repo_metadata, test_client_builder,
+};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use reqwest::redirect::Policy;
-use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use super::*;
 use crate::envelope::ErrorCode;
@@ -73,12 +74,9 @@ pub(super) async fn expect_repo_get(
     response: ResponseTemplate,
 ) {
     let target = format!("/repos/owner/repo/{resource}");
-    Mock::given(method("GET"))
-        .and(move |request: &wiremock::Request| request.url[url::Position::BeforePath..] == target)
-        .respond_with(response)
-        .expect(1)
-        .mount(server)
-        .await;
+    let route = any_path("GET")
+        .and(move |request: &wiremock::Request| request.url[url::Position::BeforePath..] == target);
+    expect_route(server, route, 1, response).await;
 }
 
 pub(super) async fn mount_repo_info(server: &MockServer) {

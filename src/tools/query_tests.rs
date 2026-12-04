@@ -1,6 +1,6 @@
 use crate::test_support::{
-    expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests, split_truncation,
+    any_path, expect_get, expect_route, get_route, https_fixture_client, json_ok,
+    mock_server_or_skip, mount_get, ok_after_secs, recorded_requests, split_truncation,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,8 +15,8 @@ use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::fetch::converter::plain_text_result;
 use serde_json::json;
-use wiremock::matchers::{method, query_param, query_param_is_missing};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::matchers::{query_param, query_param_is_missing};
+use wiremock::{MockServer, ResponseTemplate};
 
 async fn expect_auto_search(
     server: &MockServer,
@@ -24,13 +24,10 @@ async fn expect_auto_search(
     response: ResponseTemplate,
     attempts: u64,
 ) {
-    get_route("/")
+    let route = get_route("/")
         .and(query_param("q", query))
-        .and(query_param_is_missing("search_lang"))
-        .respond_with(response)
-        .expect(attempts)
-        .mount(server)
-        .await;
+        .and(query_param_is_missing("search_lang"));
+    expect_route(server, route, attempts, response).await;
 }
 
 async fn expect_search_results(server: &MockServer, query: &str, rows: impl serde::Serialize) {
@@ -369,10 +366,7 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
 #[tokio::test]
 async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout() {
     let server = mock_server_or_skip!("tools::search_timeout");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
-        .mount(&server)
-        .await;
+    expect_route(&server, any_path("GET"), .., ok_after_secs(30)).await;
 
     let mut s = ScoutBuilder::with_brave_endpoint(server.uri()).build();
     s.config.search_timeout = Duration::from_millis(200);
@@ -617,11 +611,7 @@ async fn optional_canonical_check_at_command_deadline_keeps_search_results() {
         .map(|url| json!({"url":url,"title":"Same title"}))
         .collect();
     expect_search_results(&server, "aliases", &sources).await;
-    get_route("/article")
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(10)))
-        .expect(2)
-        .mount(&server)
-        .await;
+    expect_get(&server, "/article", 2, ok_after_secs(10)).await;
     let mut scout = scout_with_pages(&server, &["pages.example"]).await;
     scout.config.search_timeout = Duration::from_millis(300);
     let result = scout.run_cli(["search", "aliases"]).await.unwrap();

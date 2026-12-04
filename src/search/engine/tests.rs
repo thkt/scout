@@ -3,11 +3,10 @@ use crate::fetch::converter::plain_text_result;
 use crate::fetch::{EgressMode, StaticDnsResolver};
 use crate::test_support::{
     https_fixture_client, long_fenced_blocks, markdown_headings, markdown_prose_and_blocks,
-    mock_server_or_skip, mount_get,
+    mock_server_or_skip, mount_get, ok_after_secs,
 };
 use pulldown_cmark::HeadingLevel;
 use std::sync::Arc;
-use wiremock::ResponseTemplate;
 
 fn make_source(url: &str, title: &str) -> SearchResult {
     SearchResult {
@@ -166,9 +165,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     mount_get(
         &server,
         "/slow",
-        ResponseTemplate::new(200)
-            .set_delay(Duration::from_secs(2))
-            .set_body_string("too slow to matter"),
+        ok_after_secs(2).set_body_string("too slow to matter"),
     )
     .await;
 

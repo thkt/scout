@@ -1,6 +1,6 @@
 use super::test_helpers::scout_with_slack;
 use crate::test_support::{
-    json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving,
+    json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving, ok_after_secs,
     recorded_requests,
 };
 use std::ops::Range;
@@ -230,11 +230,9 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
     mount_get(
         &server,
         "/conversations.history",
-        ResponseTemplate::new(200)
-            .set_delay(Duration::from_secs(2))
-            .set_body_json(json!({
-                "ok": true, "messages": [{"text": "too slow to matter", "ts": TS}]
-            })),
+        ok_after_secs(2).set_body_json(json!({
+            "ok": true, "messages": [{"text": "too slow to matter", "ts": TS}]
+        })),
     )
     .await;
 

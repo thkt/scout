@@ -8,8 +8,8 @@ use crate::github::parse_repo;
 use crate::redacted::Redacted;
 use crate::search::Provider;
 use crate::test_support::{
-    PROXIED_ARTICLE, checked_requests, expect_get, join_server_thread, json_ok,
-    mock_server_or_skip, mount_get, spawn_forward_proxy, try_spawn_mock_server,
+    PROXIED_ARTICLE, any_path, checked_requests, expect_get, expect_route, join_server_thread,
+    json_ok, mock_server_or_skip, mount_get, spawn_forward_proxy, try_spawn_mock_server,
 };
 use std::array;
 use std::collections::VecDeque;
@@ -18,8 +18,7 @@ use std::iter::repeat_n;
 use std::ptr;
 use std::sync::Mutex;
 use tokio::task::yield_now;
-use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn public_fetch_reports_the_injected_resolvers_failure() {
@@ -157,11 +156,7 @@ fn scout_with_source(source: SecretSource) -> Scout {
 }
 
 async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<String> {
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .expect(1)
-        .mount(server)
-        .await;
+    expect_route(server, any_path("GET"), 1, ResponseTemplate::new(404)).await;
     let github = scout.github.take().unwrap().at_base_url(&server.uri());
     let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
     let requests = checked_requests(server, 1).await;

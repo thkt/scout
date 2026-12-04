@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder};
-use wiremock::{MockServer, Respond, ResponseTemplate, Times};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockBuilder, MockServer, Respond, ResponseTemplate, Times};
 
 use crate::fetch::{DnsResolver, TokioDnsResolver};
 
@@ -207,6 +208,10 @@ pub(crate) fn markdown_prose_and_blocks(markdown: &str) -> (String, Vec<String>)
     (prose, blocks)
 }
 
+pub(crate) fn ok_after_secs(seconds: u64) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_delay(Duration::from_secs(seconds))
+}
+
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
@@ -267,14 +272,17 @@ pub(crate) async fn checked_requests(server: &MockServer, total: usize) -> Vec<w
     requests
 }
 
-pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
-    use wiremock::matchers::{method, path};
-    wiremock::Mock::given(method("GET")).and(path(route))
+pub(crate) fn any_path(verb: &'static str) -> MockBuilder {
+    Mock::given(method(verb))
+}
+
+pub(crate) fn get_route(route: impl Into<String>) -> MockBuilder {
+    any_path("GET").and(path(route))
 }
 
 pub(crate) async fn expect_sequence(
     server: &MockServer,
-    route: impl Fn() -> wiremock::MockBuilder,
+    route: impl Fn() -> MockBuilder,
     responses: impl IntoIterator<Item = ResponseTemplate>,
 ) {
     for response in responses {
@@ -301,7 +309,16 @@ pub(crate) async fn expect_get(
     count: impl Into<Times>,
     response: impl Respond + 'static,
 ) {
-    get_route(path)
+    expect_route(server, get_route(path), count, response).await;
+}
+
+pub(crate) async fn expect_route(
+    server: &MockServer,
+    route: MockBuilder,
+    count: impl Into<Times>,
+    response: impl Respond + 'static,
+) {
+    route
         .respond_with(response)
         .expect(count)
         .mount(server)

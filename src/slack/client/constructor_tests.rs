@@ -1,6 +1,6 @@
 use crate::classify::Classify;
 use crate::envelope::ErrorCode;
-use crate::test_support::{get_route, json_ok, mock_server_or_skip, test_client};
+use crate::test_support::{expect_route, get_route, json_ok, mock_server_or_skip, test_client};
 
 use super::*;
 use serde_json::json;
@@ -30,12 +30,8 @@ fn token_validation_returns_the_matching_usage_hint() {
 #[tokio::test]
 async fn user_token_is_sent_as_bearer_authorization() {
     let server = mock_server_or_skip!("slack::constructor");
-    get_route("/test.method")
-        .and(header("Authorization", "Bearer xoxp-real"))
-        .respond_with(json_ok(json!({"ok": true})))
-        .expect(1)
-        .mount(&server)
-        .await;
+    let route = get_route("/test.method").and(header("Authorization", "Bearer xoxp-real"));
+    expect_route(&server, route, 1, json_ok(json!({"ok": true}))).await;
 
     let client = SlackClient::from_secret(
         test_client(),

@@ -1,13 +1,13 @@
 use crate::test_support::{
-    checked_requests, expect_get, expect_sequence, https_fixture_client, json_ok,
-    mock_server_or_skip, mount_get, recorded_requests,
+    any_path, checked_requests, expect_get, expect_route, expect_sequence, https_fixture_client,
+    json_ok, mock_server_or_skip, mount_get, ok_after_secs, recorded_requests,
 };
 use std::iter;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::matchers::path;
+use wiremock::{MockServer, Request, ResponseTemplate};
 
 use super::test_helpers::failed_lookup;
 use super::{Scout, ScoutBuilder, ScoutError};
@@ -62,11 +62,14 @@ impl Providers {
             if provider == "brave" {
                 body = json!({"web": body});
             }
-            Mock::given(method(verb))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(status).set_body_json(body))
-                .mount(server)
-                .await;
+            let route = any_path(verb).and(path(route));
+            expect_route(
+                server,
+                route,
+                ..,
+                ResponseTemplate::new(status).set_body_json(body),
+            )
+            .await;
         }
     }
 
@@ -98,7 +101,7 @@ impl Providers {
     async fn parallel_batches(&self, responses: impl IntoIterator<Item = ResponseTemplate>) {
         expect_sequence(
             &self.parallel,
-            || Mock::given(method("POST")).and(path("/v1/search")),
+            || any_path("POST").and(path("/v1/search")),
             responses,
         )
         .await;
@@ -424,7 +427,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
     let pages = mock_server_or_skip!("provider_tests::stalled_page");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     let budget = Duration::from_millis(300);
-    let stalled = ResponseTemplate::new(200).set_delay(Duration::from_secs(30));
+    let stalled = ok_after_secs(30);
     for (selected, provider) in [(Some("brave"), "Brave"), (None, "Parallel")] {
         for name in ["search", "research"] {
             servers.respond(200, true).await;
@@ -435,11 +438,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
                 _ => (&servers.parallel, "POST"),
             };
             server.reset().await;
-            Mock::given(method(verb))
-                .respond_with(stalled.clone())
-                .expect(1)
-                .mount(server)
-                .await;
+            expect_route(server, any_path(verb), 1, stalled.clone()).await;
             let mut scout = servers.with_pages(&client);
             scout.config.search_timeout = budget;
             scout.config.research_timeout = budget;
@@ -543,12 +542,8 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
                     json_ok(&empty),
                 ),
             ] {
-                Mock::given(method(verb))
-                    .and(path(route))
-                    .respond_with(response)
-                    .expect(count)
-                    .mount(server)
-                    .await;
+                let route = any_path(verb).and(path(route));
+                expect_route(server, route, count, response).await;
             }
             let scout = servers.builder(&[BRAVE, PARALLEL]).build();
             let result = scout.run_query("search", Some(provider), None).await;
