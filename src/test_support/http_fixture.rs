@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 
 type Route = (&'static str, Value, &'static [&'static str]);
 
@@ -22,44 +22,36 @@ impl HttpFixture {
             .iter()
             .map(|(path, body, dependencies)| (*path, (body.to_string(), *dependencies)))
             .collect();
-        let routes = Arc::new(routes);
-        let (requests, _) = watch::channel(HashSet::<String>::new());
         let task = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept() => {
-                        let (mut stream, _) = accepted.unwrap();
-                        let routes = routes.clone();
-                        let requests = requests.clone();
-                        connections.spawn(async move {
-                            let mut request = Vec::new();
-                            let mut chunk = [0; 1024];
-                            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                                let n = stream.read(&mut chunk).await.unwrap();
-                                if n == 0 {
-                                    return;
-                                }
-                                request.extend_from_slice(&chunk[..n]);
-                            }
-                            let request = String::from_utf8(request).unwrap();
-                            let path = request.split_whitespace().nth(1).unwrap();
-                            let path = path.split('?').next().unwrap();
-                            requests.send_modify(|seen| { seen.insert(path.to_owned()); });
-                            let (body, dependencies) = routes.get(path).expect("unexpected fixture request");
-                            requests.subscribe().wait_for(|seen| {
-                                dependencies.iter().all(|path| seen.contains(*path))
-                            }).await.unwrap();
-                            let response = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
-                            stream.write_all(response.as_bytes()).await.unwrap();
-                        });
+            let requests = &watch::Sender::new(HashSet::new());
+            let routes = &routes;
+            let connections =
+                stream::poll_fn(|cx| listener.poll_accept(cx).map(|r| Some(r.unwrap().0)));
+            connections.for_each_concurrent(None, |mut stream| async move {
+                let mut input = BufReader::new(&mut stream);
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    if input.read_until(b'\n', &mut head).await.unwrap() == 0 {
+                        return;
                     }
-                    Some(result) = connections.join_next() => { result.unwrap(); }
                 }
-            }
+                let start = str::from_utf8(&head).unwrap();
+                let target = start.split_whitespace().nth(1).unwrap();
+                let path = target.split('?').next().unwrap();
+                let (&route, (body, dependencies)) =
+                    routes.get_key_value(path).expect("unexpected fixture request");
+                requests.send_modify(|seen| {
+                    seen.insert(route);
+                });
+                requests.subscribe()
+                    .wait_for(|seen| dependencies.iter().all(|path| seen.contains(path)))
+                    .await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }).await;
         });
         Self { uri, task }
     }
