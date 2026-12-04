@@ -588,6 +588,16 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
         ("/unavailable", "First title"),
         ("/old-link", "Redirect"),
         ("/target", "Redirect"),
+        ("/engineering/guide", "Guide"),
+        ("/research/guide/", ""),
+        ("/current/setup", "New setup"),
+        ("/old/setup", "Old setup"),
+        ("/old/install", "Installer"),
+        ("/new/install", "Installation"),
+        ("/a/overview", "First title"),
+        ("/b/overview", "Redirect"),
+        ("/external/guide", "Syndicated"),
+        ("/another/guide", "Reprint"),
         ("/solo?q=1", "Singleton"),
     ];
     let client = https_fixture_client(&server, &["pages.example"]).await;
@@ -639,6 +649,49 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
                 ResponseTemplate::new(302).insert_header("Location", "/target"),
             ),
             ("/target", 2, html("")),
+            (
+                "/engineering/guide",
+                1,
+                html("<link rel='canonical' href='/docs/guide'>"),
+            ),
+            (
+                "/research/guide/",
+                1,
+                html("<link rel='canonical' href='/docs/guide'>"),
+            ),
+            (
+                "/old/setup",
+                1,
+                ResponseTemplate::new(302).insert_header("Location", "/current/setup"),
+            ),
+            ("/current/setup", 2, html("")),
+            (
+                "/old/install",
+                1,
+                ResponseTemplate::new(302).insert_header("Location", "/new/install"),
+            ),
+            ("/new/install", 2, html("")),
+            (
+                "/a/overview",
+                1,
+                ResponseTemplate::new(302).insert_header("Location", "/login"),
+            ),
+            (
+                "/b/overview",
+                1,
+                ResponseTemplate::new(302).insert_header("Location", "/login"),
+            ),
+            ("/login", 2, html("<link rel='canonical' href='/login'>")),
+            (
+                "/external/guide",
+                1,
+                html("<link rel='canonical' href='https://other.example/guide'>"),
+            ),
+            (
+                "/another/guide",
+                1,
+                html("<link rel='canonical' href='https://other.example/guide'>"),
+            ),
             ("/solo", 0, html("")),
         ] {
             Mock::given(method("GET"))
@@ -665,6 +718,13 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
             "/other",
             "/unavailable",
             "/old-link",
+            "/engineering/guide",
+            "/current/setup",
+            "/old/install",
+            "/a/overview",
+            "/b/overview",
+            "/external/guide",
+            "/another/guide",
             "/solo?q=1",
         ]
         .map(|path| format!("{host}{path}"));
