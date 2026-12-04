@@ -108,10 +108,6 @@ theorem same_group (pages : List Page) (reason : Reason) :
     cases raw <;> cases uncertain <;> cases reason <;> rfl
   simp only [membership]
 
-end Scout.Search.PageNotes
-
-namespace Scout.Search.PageNotes
-
 -- Each reason contributes one note if its matching URL group has a head.
 -- Failed fetches precede these notes. A search failure has its own warning.
 theorem provider_prefix (searchFailed : Bool) (failed : List α) (groups : List (List β)) :

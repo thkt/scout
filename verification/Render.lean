@@ -112,10 +112,6 @@ theorem child_boundary_slices (bodyLen left right : Nat) :
   dsimp
   omega
 
-end Scout.Render
-
-namespace Scout.Render
-
 -- The scanner supplies one Boolean per visible character (true for whitespace).
 -- Tags and skipped script/style text produce no events.
 def eagerThin (limit count : Nat) (inWhitespace : Bool) : List Bool → Bool

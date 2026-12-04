@@ -42,6 +42,16 @@ struct State {
     agrees: bool,
 }
 
+impl State {
+    fn awaiting_acks(&self) -> HashSet<u64> {
+        INTERCEPTS
+            .into_iter()
+            .zip(self.requests)
+            .filter_map(|(id, request)| (request == Request::AwaitingAck).then_some(id))
+            .collect()
+    }
+}
+
 struct CommandWait;
 
 impl Model for CommandWait {
@@ -82,11 +92,7 @@ impl Model for CommandWait {
 
     fn next_state(&self, state: &State, action: Action) -> Option<State> {
         let mut next = state.clone();
-        let mut pending: HashSet<_> = INTERCEPTS
-            .into_iter()
-            .zip(state.requests)
-            .filter_map(|(id, request)| (request == Request::AwaitingAck).then_some(id))
-            .collect();
+        let mut pending = state.awaiting_acks();
         // Requests describe the peer's event history, independently of how Rust handles the reply.
         let wire = match action {
             Action::Pause(i) => {
@@ -157,10 +163,7 @@ impl Model for CommandWait {
             Outcome::Waiting
         };
         next.agrees = next.outcome == expected
-            && INTERCEPTS
-                .iter()
-                .zip(next.requests)
-                .all(|(id, r)| pending.contains(id) == (r == Request::AwaitingAck))
+            && pending == next.awaiting_acks()
             && (expected != Outcome::Waiting
                 || next.saved == next.saw_success_reply.then_some(Value::Bool(true)));
         Some(next)

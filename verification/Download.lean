@@ -32,10 +32,6 @@ theorem request_bound (remaining : Nat) (respond : Nat → Hop) :
 example : follow 0 (fun _ => .invalidLocation) = (1, .invalidLocation) := rfl
 example : follow 0 (fun _ => .validRedirect) = (1, .cap) := rfl
 
-end Scout.Download
-
-namespace Scout.Download
-
 -- URL parsing supplies the boundaries of the serialized authority. Removing
 -- the userinfo interval keeps the canonical prefix and the host-through-end
 -- suffix for every possible sequence of bytes in each component.

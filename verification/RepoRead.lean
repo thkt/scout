@@ -111,10 +111,6 @@ theorem bounded_ranking_count (k : Nat) (keys initial : List Nat) :
   rw [bounded_ranking_matches_full]
   simp [Nat.min_le_left]
 
-end Scout.RepoRead
-
-namespace Scout.RepoRead
-
 -- An omitted upper bound used to take the counted file length. Using the
 -- largest representable index instead gives the same rows at every start.
 theorem open_range_takes_the_same_rows (rows : List α) (limit start : Nat)

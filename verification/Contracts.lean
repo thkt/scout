@@ -96,14 +96,10 @@ theorem xhtml_after_closing_slash (tail : List UInt8) :
 
 -- Classification::from_reqwest follows a finite Error::source chain. Each
 -- element records whether the cause downcasts to std::io::Error.
-def ioCause : List Bool → Bool
-  | [] => false
-  | head :: tail => if head then true else ioCause tail
+def ioCause (causes : List Bool) := causes.any id
 
 theorem decode_io_iff (causes : List Bool) : ioCause causes = true ↔ true ∈ causes := by
-  induction causes with
-  | nil => simp [ioCause]
-  | cons c cs ih => cases c <;> simp [ioCause, ih]
+  simp [ioCause]
 
 inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
 
@@ -565,20 +561,36 @@ example : searchResults none = searchResults (some []) := rfl
 theorem search_retains_in_order (web) :
     Selection cleanUrl (web.getD []) (searchResults web) := filter_selection _ _
 
+private theorem retained_row {web url} (h : url ∈ searchResults web) : url ≠ [] ∧ 10 ∉ url := by
+  have guard := (List.mem_filter.mp h).2
+  simp [cleanUrl] at guard
+  exact ⟨guard.1.1, guard.2⟩
+
 theorem search_lines_roundtrip (web) (nonempty : searchResults web ≠ []) :
     (([10] : List UInt8).intercalate (searchResults web)).splitOn 10 = searchResults web := by
   apply List.splitOn_intercalate 10 _ nonempty
-  intro url h
-  have clean := (List.mem_filter.mp h).2
-  simpa [cleanUrl] using (show url.contains 10 = false from by
-    simp_all [cleanUrl])
+  exact fun _ h => (retained_row h).2
 
-theorem retained_urls_nonempty (web) : [] ∉ searchResults web := by
-  simp [searchResults, cleanUrl]
+theorem retained_urls_nonempty (web) : [] ∉ searchResults web := fun h => (retained_row h).1 rfl
 
--- write_output only appends a line terminator when the payload needs one.
-def stdoutBytes (payload : List UInt8) : List UInt8 :=
-  if payload.isEmpty || payload.getLast? == some 10 then payload else payload ++ [10]
+namespace Cli
+
+-- Successful writes of all chunks, before interpreting an I/O failure.
+def stdoutWrites (body : List UInt8) : List (List UInt8) :=
+  match body.getLast? with
+  | none => []
+  | some last => if last = 10 then [body] else [body, [10]]
+
+theorem stdout_framing_idempotent (body : List UInt8) :
+    (stdoutWrites (stdoutWrites body).flatten).flatten = (stdoutWrites body).flatten := by
+  cases h : body.getLast? with
+  | none => simp [stdoutWrites, h]
+  | some last =>
+    by_cases newline : last = 10 <;> simp [stdoutWrites, h, newline]
+
+end Cli
+
+def stdoutBytes (payload : List UInt8) : List UInt8 := (Cli.stdoutWrites payload).flatten
 
 -- The last retained URL is nonempty and LF-free, so its joined payload is
 -- also nonempty and does not already end in LF.
@@ -605,19 +617,11 @@ theorem search_stdout_roundtrip (web) :
   cases rows : searchResults web with
   | nil => rfl
   | cons u us =>
-    have clean : ∀ r ∈ u :: us, r ≠ [] ∧ 10 ∉ r := by
-      intro r hr
-      rw [← rows] at hr
-      have guard := (List.mem_filter.mp hr).2
-      simp [cleanUrl] at guard
-      exact ⟨guard.1.1, guard.2⟩
-    obtain ⟨x, last, ne⟩ := joined_last u us clean
-    have notEmpty : ([10] : List UInt8).intercalate (u :: us) ≠ [] := by
-      intro nilPayload
-      simp [nilPayload] at last
+    obtain ⟨x, last, ne⟩ := joined_last u us fun _ h =>
+      retained_row (web := web) (by rwa [rows])
     have split := search_lines_roundtrip web (by simp [rows])
     rw [rows] at split
-    simp [stdoutBytes, notEmpty, last, ne, List.splitOn_append_cons_self, split]
+    simp [stdoutBytes, Cli.stdoutWrites, last, ne, List.splitOn_append_cons_self, split]
     exact List.dropLast_concat (l₁ := u :: us) (b := [])
 
 -- normalization is one input character to one output character. The byte
@@ -986,10 +990,8 @@ theorem command_returns_iff (saved checks interceptions value) :
 -- Secrets are abstract opaque values. Each entry is the result *after*
 -- Redacted::new rejects missing/blank values and trims the rest. The fallback
 -- decision here is its resulting value, not a claim the command was executed.
-def firstSecret (fallback : Option α) : List (Option α) → Option α
-  | [] => fallback
-  | some value :: _ => some value
-  | none :: rest => firstSecret fallback rest
+def firstSecret (fallback : Option α) (values : List (Option α)) :=
+  (values.findSome? id).or fallback
 
 theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
     firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by

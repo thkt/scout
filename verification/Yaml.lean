@@ -109,10 +109,6 @@ theorem crlf_empty_chunk_preserves (state : Option Nat)
   | none => rfl
   | some w => simpa [emptyChunk] using (show ¬ w ≤ 0 from by have := opened w rfl; omega)
 
-end Scout.YamlMarkers
-
-namespace Scout.YamlMarkers
-
 -- The lexer supplies the line's byte offset, its candidate opening marker
 -- and whether it closes the currently open marker. A Nat stands for a
 -- marker together with its width. When inside a fence, an opener is ignored.
@@ -141,10 +137,6 @@ theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
     simp only [List.foldl_cons, ih]
     obtain ⟨marker, start⟩ := state
     cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
-
-end Scout.YamlMarkers
-
-namespace Scout.YamlMarkers
 
 -- A selected marker consumes its classified span. All other bytes, including
 -- retained suffixes and line endings, form runs of verbatim input.
