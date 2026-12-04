@@ -159,6 +159,22 @@ pub(super) fn overview_items<T: github::OverviewItem>(
 }
 
 #[cfg(test)]
+fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError]) {
+    for err in errors {
+        assert_eq!(
+            (err.error_kind(), err.exit_code(), err.retryable()),
+            (kind, exit, retryable),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string().contains("retry may succeed"),
+            retryable,
+            "{err}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod classification_tests;
 #[cfg(test)]
 mod exit_code_tests;

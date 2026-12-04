@@ -1,18 +1,20 @@
+use super::test_helpers::cli_command;
+use super::test_helpers::scout_with_slack;
+use crate::test_support::{
+    expect_get, get_route, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use serde_json::json;
 use tokio::time::timeout;
-use wiremock::matchers::{method, path, query_param};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::ResponseTemplate;
+use wiremock::matchers::query_param;
 
 use super::*;
 use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
-use crate::search::Lang;
 use crate::test_support::http_fixture::HttpFixture;
-use crate::test_support::https_fixture_client;
-use crate::test_support::try_spawn_mock_server;
 
 #[tokio::test]
 async fn slack_fetch_overlaps_channel_and_message_resolution() {
@@ -36,9 +38,7 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
         ),
     ])
     .await;
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri)
-        .build();
+    let scout = scout_with_slack(server.uri.clone());
     let result = timeout(
         Duration::from_secs(5),
         scout.run(Command::Fetch(FetchParams::for_test(
@@ -56,36 +56,30 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
 
 #[tokio::test]
 async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
-    let Some(server) = try_spawn_mock_server("hotpaths::missing_slack_target").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/conversations.history"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "messages": [
-                {"user": "U1", "text": "Neighbouring message", "ts": "1111111111.000000"}
-            ]})),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/conversations.info"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"ok": true, "channel": {"name": "general"}})),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/users.info"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let scout = ScoutBuilder::for_test()
-        .with_slack_endpoint(&server.uri())
-        .with_slack_timeout(Duration::from_millis(200))
-        .build();
+    let server = mock_server_or_skip!("hotpaths::missing_slack_target");
+    mount_get(
+        &server,
+        "/conversations.history",
+        json_ok(json!({"ok": true, "messages": [
+            {"user": "U1", "text": "Neighbouring message", "ts": "1111111111.000000"}
+        ]})),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/conversations.info",
+        json_ok(json!({"ok": true, "channel": {"name": "general"}})),
+    )
+    .await;
+    expect_get(
+        &server,
+        "/users.info",
+        0,
+        ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+    )
+    .await;
+    let mut scout = scout_with_slack(server.uri());
+    scout.config.slack_timeout = Duration::from_millis(200);
     let err = scout
         .run(Command::Fetch(FetchParams::for_test(
             "https://team.slack.com/archives/C123/p1111111111222222",
@@ -99,15 +93,12 @@ async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
 
 #[tokio::test]
 async fn research_preserves_rank_and_depth_through_real_clients() {
-    let Some(server) = try_spawn_mock_server("hotpaths::research_rank").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/search"))
+    let server = mock_server_or_skip!("hotpaths::research_rank");
+    get_route("/search")
         .and(query_param("q", "Primary sources"))
         .and(query_param("search_lang", "en"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"web": {"results": [
+            json_ok(json!({"web": {"results": [
                 {"url": "http://articles.example/first", "title": "First"},
                 {"url": "http://articles.example/first?sc_channel=el&trk=again", "title": "Same article"},
                 {"url": "http://articles.example/failed-first", "title": "Missing first"},
@@ -143,34 +134,25 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
                 .insert_header("Location", "http://articles.example/not-requested"),
         ),
     ] {
-        Mock::given(method("GET"))
-            .and(path(endpoint))
-            .respond_with(response)
-            .expect(1)
-            .mount(&server)
-            .await;
+        expect_get(&server, endpoint, 1, response).await;
     }
-    Mock::given(method("GET"))
-        .and(path("/not-requested"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let scout = ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(&format!("{}/search", server.uri()))
-        .with_fetch_http(https_fixture_client(&server, &["articles.example"]).await)
-        .with_dns(Arc::new(StaticDnsResolver::public()))
-        .build();
+    expect_get(&server, "/not-requested", 0, ResponseTemplate::new(200)).await;
+    let scout = ScoutBuilder {
+        brave_endpoint: Some(format!("{}/search", server.uri())),
+        fetch_http: Some(https_fixture_client(&server, &["articles.example"]).await),
+        dns: Some(Arc::new(StaticDnsResolver::public())),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build();
     let result = scout
-        .run(Command::Research(ResearchParams {
-            depth: 4,
-            search: SearchParams {
-                provider: None,
-                query: Some("Primary sources".into()),
-                lang: Lang::En,
-            },
-        }))
+        .run(cli_command([
+            "research",
+            "Primary sources",
+            "--depth",
+            "4",
+            "--lang",
+            "en",
+        ]))
         .await
         .unwrap();
     let data = result.data();
@@ -260,9 +242,7 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         }
     }
 
-    let Some(server) = try_spawn_mock_server("hotpaths::research_slots").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("hotpaths::research_slots");
     let urls: Vec<_> = (1..=6)
         .map(|rank| format!("https://p{rank}.example/item"))
         .collect();
@@ -270,26 +250,15 @@ async fn research_refills_five_slots_and_reports_failures_by_rank() {
         .iter()
         .map(|url| json!({"url":url, "title":url}))
         .collect();
-    Mock::given(method("GET"))
-        .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"web":{"results":sources}})))
-        .expect(1)
-        .mount(&server)
-        .await;
+    expect_get(&server, "/", 1, json_ok(json!({"web":{"results":sources}}))).await;
     let (started, mut lookups) = mpsc::unbounded_channel();
-    let scout = ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(&server.uri())
-        .with_dns(Arc::new(PageLookups(started)))
-        .build();
-    let research = scout.run(Command::Research(ResearchParams {
-        depth: 6,
-        search: SearchParams {
-            provider: None,
-            query: Some("capacity".into()),
-            lang: Lang::Auto,
-        },
-    }));
+    let scout = ScoutBuilder {
+        brave_endpoint: Some(server.uri()),
+        dns: Some(Arc::new(PageLookups(started))),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build();
+    let research = scout.run(cli_command(["research", "capacity", "--depth", "6"]));
     let releases = async {
         let mut pending = Vec::new();
         for _ in 0..5 {

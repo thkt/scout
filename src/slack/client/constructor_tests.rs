@@ -1,34 +1,37 @@
-use std::assert_matches;
+use crate::classify::Classify;
+use crate::envelope::ErrorCode;
+use crate::test_support::{get_route, json_ok, mock_server_or_skip, test_client};
 
 use super::*;
-use crate::test_support::{test_client, try_spawn_mock_server};
-use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::matchers::header;
 
 #[test]
-fn missing_token_is_rejected_as_token_not_set() {
-    let result = SlackClient::from_secret(
-        test_client(),
-        None,
-        RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
-    )
-    .map(|_| ());
-    assert_matches!(
-        result,
-        Err(SlackError::TokenNotSet),
-        "expected TokenNotSet, got: {result:?}"
-    );
+fn token_validation_returns_the_matching_usage_hint() {
+    for token in [None, Some("xoxb-bot-token"), Some("garbage")] {
+        let error = SlackClient::from_secret(
+            test_client(),
+            token.and_then(Redacted::new),
+            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
+        )
+        .err()
+        .expect("invalid credentials");
+        let hint = match (&error, token) {
+            (SlackError::TokenNotSet, None) => "security add-generic-password -s SLACK_TOKEN",
+            (SlackError::TokenWrongType, Some(_)) => "Replace SLACK_TOKEN",
+            _ => panic!("unexpected validation error: {error}"),
+        };
+        let class = error.classify();
+        assert_eq!(class.kind, ErrorCode::UsageError);
+        assert!(class.next_step.unwrap().contains(hint));
+    }
 }
 
 #[tokio::test]
 async fn user_token_is_sent_as_bearer_authorization() {
-    let Some(server) = try_spawn_mock_server("slack::constructor").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/test.method"))
+    let server = mock_server_or_skip!("slack::constructor");
+    get_route("/test.method")
         .and(header("Authorization", "Bearer xoxp-real"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .respond_with(json_ok(serde_json::json!({"ok": true})))
         .expect(1)
         .mount(&server)
         .await;
@@ -42,18 +45,6 @@ async fn user_token_is_sent_as_bearer_authorization() {
     .at_base_url(&server.uri());
     let result: Result<DummyBody, _> = client.api_get_once("test.method", &[]).await;
     result.expect("the request carrying the resolved token must be answered");
-}
-
-#[test]
-fn bot_and_unrecognized_tokens_are_rejected_as_wrong_type() {
-    for token in ["xoxb-bot-token", "garbage"] {
-        let result = SlackClient::from_secret(
-            test_client(),
-            Redacted::new(token),
-            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
-        );
-        assert!(matches!(result, Err(SlackError::TokenWrongType)));
-    }
 }
 
 #[test]

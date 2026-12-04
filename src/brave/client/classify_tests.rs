@@ -34,14 +34,3 @@ fn non_temp_failure_variants_are_not_degradable() {
         assert!(!case.classify().kind.is_retryable(), "{case:?}");
     }
 }
-
-#[tokio::test]
-async fn refused_connection_is_a_temp_failure() {
-    use crate::test_support::connection_refused_error;
-
-    let Some(err) = connection_refused_error("brave_reqwest_error_conversion").await else {
-        return;
-    };
-    let c = BraveError::from(err).classify();
-    assert_eq!(c.kind, ErrorCode::TempFailure);
-}

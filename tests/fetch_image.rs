@@ -1,10 +1,10 @@
 mod common;
 
+use common::fetch_response;
 use std::fs;
 use std::iter::once;
 use std::path::Path;
 use std::process::Output;
-use std::sync::atomic::Ordering;
 
 const URL: &str = "http://scout-audit.example/picture";
 
@@ -21,16 +21,9 @@ fn declared_and_untyped_images_are_saved_verbatim_with_canonical_metadata() {
         ("image/gif; q=1", "image/gif", GIF),
         (" image/webp ", "image/webp", WEBP),
     ] {
-        let declared = content_type_header(declared);
-        for headers in once(declared.as_str()).chain(UNTYPED_HEADERS) {
+        for headers in once(Some(declared.as_bytes())).chain(UNTYPED_HEADERS) {
             let dir = tempfile::tempdir().expect("temp dir");
-            assert_saved(
-                URL,
-                &dir.path().join("saved.bin"),
-                headers.as_bytes(),
-                mime,
-                body,
-            );
+            assert_saved(URL, &dir.path().join("saved.bin"), headers, mime, body);
         }
     }
 }
@@ -39,9 +32,9 @@ fn declared_and_untyped_images_are_saved_verbatim_with_canonical_metadata() {
 fn image_response_json_data_has_path_url_content_type_and_bytes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("saved.png");
-    let Some(output) = fetch_with_headers(
+    let Some(output) = fetch_response(
         URL,
-        b"Content-Type: image/png\r\n",
+        Some(b"image/png"),
         PNG,
         &["--output", path_str(&path), "--json"],
     ) else {
@@ -68,9 +61,7 @@ fn image_response_without_output_is_rejected_with_an_output_hint() {
         ("image/png", PNG, "--output"),
         ("image/jpg", JPEG, "pass --output"),
     ] {
-        let Some(output) =
-            fetch_with_headers(URL, content_type_header(declared).as_bytes(), body, &[])
-        else {
+        let Some(output) = fetch_response(URL, Some(declared.as_bytes()), body, &[]) else {
             return;
         };
         assert_eq!(output.status.code(), Some(65), "{output:?}");
@@ -93,13 +84,7 @@ fn image_body_not_matching_its_content_type_is_rejected_without_a_file() {
         ("image/webp", b"RIFF\x1a\x00\x00\x00WAVEfmt "),
         ("image/png", b"\x89PNG"),
     ] {
-        assert_rejected(
-            content_type_header(content_type).as_bytes(),
-            body,
-            "saved.bin",
-            &[],
-            &[],
-        );
+        assert_rejected(Some(content_type.as_bytes()), body, "saved.bin", &[], &[]);
     }
 }
 
@@ -138,7 +123,7 @@ fn non_image_response_with_output_is_rejected_without_a_file() {
         ("application/json", false),
     ] {
         assert_rejected(
-            content_type_header(content_type).as_bytes(),
+            Some(content_type.as_bytes()),
             b"<svg><p>body text</p></svg>",
             "saved.bin",
             &[],
@@ -152,7 +137,7 @@ fn js_conflict_depends_on_media_type_before_reading_the_remaining_image_body() {
     let js = &["--js"];
     for body in [PNG, b"not png data".as_slice()] {
         assert_rejected(
-            b"Content-Type: image/png\r\n",
+            Some(b"image/png"),
             body,
             "saved.png",
             js,
@@ -160,7 +145,7 @@ fn js_conflict_depends_on_media_type_before_reading_the_remaining_image_body() {
         );
     }
     assert_rejected(
-        b"Content-Type: text/html\r\n",
+        Some(b"text/html"),
         b"<p>page</p>",
         "saved.png",
         js,
@@ -171,16 +156,10 @@ fn js_conflict_depends_on_media_type_before_reading_the_remaining_image_body() {
     oversized.resize(10_000_001, 0);
     for headers in [UNTYPED_HEADERS[0], UNTYPED_HEADERS[1]] {
         for body in [PNG, oversized.as_slice()] {
-            assert_rejected(
-                headers.as_bytes(),
-                body,
-                "saved.png",
-                js,
-                &[("remove --js", true)],
-            );
+            assert_rejected(headers, body, "saved.png", js, &[("remove --js", true)]);
         }
         assert_rejected(
-            headers.as_bytes(),
+            headers,
             b"<p>page</p>",
             "saved.png",
             js,
@@ -200,13 +179,7 @@ fn long_url_and_path_are_reported_whole() {
         "fixture path must exceed the 450-byte frontmatter field budget"
     );
     let url = format!("{URL}?signature={}", "s".repeat(500));
-    assert_saved(
-        &url,
-        &path,
-        b"Content-Type: image/png\r\n",
-        "image/png",
-        PNG,
-    );
+    assert_saved(&url, &path, Some(b"image/png"), "image/png", PNG);
 }
 
 #[cfg(unix)]
@@ -214,12 +187,8 @@ fn long_url_and_path_are_reported_whole() {
 fn output_path_with_control_characters_is_escaped_in_frontmatter() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("page\u{c}\u{85}.png");
-    let Some(output) = fetch_with_headers(
-        URL,
-        b"Content-Type: image/png\r\n",
-        PNG,
-        &["--output", path_str(&path)],
-    ) else {
+    let Some(output) = fetch_response(URL, Some(b"image/png"), PNG, &["--output", path_str(&path)])
+    else {
         return;
     };
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -248,19 +217,19 @@ fn non_utf8_output_path_is_a_usage_error() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
-const UNTYPED_HEADERS: [&str; 5] = [
-    "",
-    "Content-Type: application/octet-stream\r\n",
-    "Content-Type: Application/Octet-Stream; charset=binary\r\n",
-    "Content-Type: \r\n",
-    "Content-Type: ; charset=binary\r\n",
+const UNTYPED_HEADERS: [Option<&[u8]>; 5] = [
+    None,
+    Some(b"application/octet-stream"),
+    Some(b"Application/Octet-Stream; charset=binary"),
+    Some(b""),
+    Some(b"; charset=binary"),
 ];
 
 #[test]
 fn short_untyped_and_jpg_alias_responses_are_saved_as_jpeg() {
     for (headers, body) in [
-        (b"".as_slice(), b"\xff\xd8\xff".as_slice()),
-        (b"Content-Type: image/jpg\r\n", JPEG),
+        (None, b"\xff\xd8\xff".as_slice()),
+        (Some(b"image/jpg".as_slice()), JPEG),
     ] {
         let dir = tempfile::tempdir().expect("temp dir");
         assert_saved(
@@ -282,7 +251,7 @@ fn untyped_non_image_body_is_rejected_without_a_file() {
             b"",
         ] {
             assert_rejected(
-                headers.as_bytes(),
+                headers,
                 body,
                 "saved.bin",
                 &[],
@@ -295,7 +264,7 @@ fn untyped_non_image_body_is_rejected_without_a_file() {
 #[test]
 fn non_ascii_content_type_is_rejected_even_when_the_body_is_a_png() {
     assert_rejected(
-        b"Content-Type: image/png\xe9\r\n",
+        Some(b"image/png\xe9"),
         PNG,
         "saved.png",
         &[],
@@ -310,9 +279,8 @@ fn non_ascii_content_type_is_rejected_even_when_the_body_is_a_png() {
 #[test]
 fn literal_diagnostic_labels_in_headers_are_unsupported_media_types() {
     for label in ["missing", "not valid ASCII"] {
-        let header = format!("Content-Type: {label}\r\n");
         assert_rejected(
-            header.as_bytes(),
+            Some(label.as_bytes()),
             PNG,
             "saved.png",
             &[],
@@ -325,9 +293,9 @@ fn literal_diagnostic_labels_in_headers_are_unsupported_media_types() {
 }
 
 #[track_caller]
-fn assert_saved(url: &str, path: &Path, headers: &[u8], mime: &str, body: &[u8]) {
+fn assert_saved(url: &str, path: &Path, headers: Option<&[u8]>, mime: &str, body: &[u8]) {
     let path = path_str(path);
-    let Some(output) = fetch_with_headers(url, headers, body, &["--output", path]) else {
+    let Some(output) = fetch_response(url, headers, body, &["--output", path]) else {
         return;
     };
     assert_eq!(output.status.code(), Some(0), "{headers:?}: {output:?}");
@@ -344,7 +312,7 @@ fn assert_saved(url: &str, path: &Path, headers: &[u8], mime: &str, body: &[u8])
 
 #[track_caller]
 fn assert_rejected(
-    headers: &[u8],
+    headers: Option<&[u8]>,
     body: &[u8],
     filename: &str,
     flags: &[&str],
@@ -354,7 +322,7 @@ fn assert_rejected(
     let path = dir.path().join(filename);
     let mut args = flags.to_vec();
     args.extend(["--output", path_str(&path)]);
-    let Some(output) = fetch_with_headers(URL, headers, body, &args) else {
+    let Some(output) = fetch_response(URL, headers, body, &args) else {
         return;
     };
     assert_eq!(output.status.code(), Some(65), "{headers:?}: {output:?}");
@@ -370,10 +338,6 @@ fn assert_rejected(
     }
 }
 
-fn content_type_header(value: &str) -> String {
-    format!("Content-Type: {value}\r\n")
-}
-
 fn path_str(path: &Path) -> &str {
     path.to_str().expect("UTF-8 temp path")
 }
@@ -384,21 +348,4 @@ fn fetch_without_network(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("scout should launch")
-}
-
-fn fetch_with_headers(url: &str, headers: &[u8], body: &[u8], args: &[&str]) -> Option<Output> {
-    let mut response = b"HTTP/1.1 200 OK\r\n".to_vec();
-    response.extend_from_slice(headers);
-    response.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-    response.extend_from_slice(body);
-    let (proxy, connections, handle) = common::spawn_mock_proxy_raw_response(&response)?;
-    let output = common::scout_with_clean_env()
-        .env("HTTP_PROXY", &proxy)
-        .args(["fetch", url])
-        .args(args)
-        .output()
-        .expect("scout should launch");
-    assert_eq!(connections.load(Ordering::SeqCst), 1, "{output:?}");
-    handle.join().expect("proxy should finish");
-    Some(output)
 }

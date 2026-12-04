@@ -1,16 +1,15 @@
 use crate::classify::Classify;
+use crate::test_support::{
+    expect_get, get_route, join_server_thread, json_ok, mock_server_or_skip, mount_get,
+    spawn_mid_stream_drop_server, test_client,
+};
 use std::assert_matches;
 use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::test_support::test_client;
-use crate::test_support::{
-    join_server_thread, mount_get, spawn_mid_stream_drop_server, try_spawn_mock_server,
-};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 fn client_at(server: &MockServer) -> GitHubClient {
     GitHubClient::with_base_url(test_client(), &server.uri(), Clock::System)
@@ -18,13 +17,11 @@ fn client_at(server: &MockServer) -> GitHubClient {
 
 #[tokio::test]
 async fn get_contents_on_a_directory_is_a_data_error_not_internal() {
-    let Some(server) = try_spawn_mock_server("github::get_contents_dir").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::get_contents_dir");
     mount_get(
         &server,
         "/repos/owner/repo/contents/src",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!([
+        json_ok(serde_json::json!([
             {"name": "lib.rs", "path": "src/lib.rs", "sha": "abc", "type": "file"},
             {"name": "main.rs", "path": "src/main.rs", "sha": "def", "type": "file"},
         ])),
@@ -59,9 +56,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
     const REMAINING: &str = "x-ratelimit-remaining";
     const RESET: &str = "x-ratelimit-reset";
     const RETRY: &str = "retry-after";
-    let Some(server) = try_spawn_mock_server("github::rate_limits").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::rate_limits");
     for (status, headers, now, delay, attempts) in [
         (429, &[][..], 1000, None, 2),
         (429, &[(RESET, "1000300")], 1_000_000, Some(300), 2),
@@ -135,9 +130,7 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
 
 #[tokio::test(start_paused = true)]
 async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
-    let Some(server) = try_spawn_mock_server("github::http_failures").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::http_failures");
     let client = client_at(&server);
     for (route, status, body, attempts) in [
         ("/repos/owner/repo", 404, "", 1),
@@ -168,9 +161,7 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
 
 #[tokio::test]
 async fn success_response_with_malformed_json_is_a_decode_error() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::http");
     mount_get(
         &server,
         "/repos/owner/repo",
@@ -214,20 +205,17 @@ async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent(
 
 #[tokio::test]
 async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
-    let Some(server) = try_spawn_mock_server("github::http").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::http");
     let one_byte_past_the_cap_with_a_matching_content_length =
         vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1];
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_bytes(one_byte_past_the_cap_with_a_matching_content_length),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+    expect_get(
+        &server,
+        "/repos/owner/repo",
+        1,
+        ResponseTemplate::new(200)
+            .set_body_bytes(one_byte_past_the_cap_with_a_matching_content_length),
+    )
+    .await;
 
     let client = client_at(&server);
     let result: Result<RepoInfo, _> = client.get_json("/repos/owner/repo").await;
@@ -240,11 +228,8 @@ async fn success_response_over_the_size_cap_is_rejected_after_one_request() {
 
 #[tokio::test(start_paused = true)]
 async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
-    let Some(server) = try_spawn_mock_server("github::http_408_retry").await else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo"))
+    let server = mock_server_or_skip!("github::http_408_retry");
+    get_route("/repos/owner/repo")
         .respond_with(
             ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
         )
@@ -254,7 +239,7 @@ async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     mount_get(
         &server,
         "/repos/owner/repo",
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 1})),
+        json_ok(serde_json::json!({"id": 1})),
     )
     .await;
 
@@ -352,9 +337,7 @@ fn github_path_extension_preserves_base_fragment_and_replaces_query() {
 
 #[tokio::test]
 async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
-    let Some(server) = try_spawn_mock_server("github::tree_metadata").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("github::tree_metadata");
     let client = client_at(&server);
     for metadata in [
         r#"{"default_branch":"main"}"#,

@@ -208,59 +208,36 @@ fn message_fences_never_absorb_reply_labels_or_later_bodies() {
                 }
             }
 
-            assert!(
-                prose.contains("reply body"),
-                "reply body must be outside code: {text:?} {author:?}"
+            let check = |output: &str, required: bool, fragments: &[&str]| {
+                for fragment in fragments {
+                    assert_eq!(
+                        output.contains(fragment),
+                        required,
+                        "{fragment:?} in {output:?}: {text:?} {author:?}"
+                    );
+                }
+            };
+            check(
+                &prose,
+                true,
+                &[
+                    "reply body",
+                    "last-author (3.000001):",
+                    "last body",
+                    "(2.000001):",
+                    visible_author,
+                ],
             );
-            assert!(
-                prose.contains("last-author (3.000001):") && prose.contains("last body"),
-                "last reply label and body must be outside code: {text:?} {author:?}"
-            );
-            assert!(
-                prose.contains("(2.000001):"),
-                "timestamp must remain outside code: {text:?} {author:?}"
-            );
-            assert!(
-                prose.contains(visible_author),
-                "display name {visible_author:?} must remain visible: {text:?} {author:?}"
-            );
-            assert!(
-                code.contains("let x = 1;"),
-                "message code must stay inside code: {text:?} {author:?}"
-            );
+            check(&prose, true, case.prose_contains);
+            check(&code, true, &["let x = 1;"]);
+            check(&code, true, case.code_contains);
+            check(&code, false, &["reply body", "last-author"]);
+            check(&code, false, case.code_excludes);
+            check(body, true, case.body_contains);
             assert!(
                 !body.lines().any(|line| line == "..."),
-                "normalization must not expose YAML end markers: {text:?} {author:?}"
+                "{text:?} {author:?}"
             );
-            assert!(
-                !code.contains("reply body") && !code.contains("last-author"),
-                "replies must not be absorbed into code: {text:?} {author:?}"
-            );
-
-            for fragment in case.code_contains {
-                assert!(
-                    code.contains(fragment),
-                    "code must contain {fragment:?}: {text:?} {author:?}"
-                );
-            }
-            for fragment in case.code_excludes {
-                assert!(
-                    !code.contains(fragment),
-                    "code must not contain {fragment:?}: {text:?} {author:?}"
-                );
-            }
-            for fragment in case.prose_contains {
-                assert!(
-                    prose.contains(fragment),
-                    "prose must contain {fragment:?}: {text:?} {author:?}"
-                );
-            }
-            for fragment in case.body_contains {
-                assert!(
-                    body.contains(fragment),
-                    "body must contain {fragment:?}: {text:?} {author:?}"
-                );
-            }
             if case.source_kept_verbatim {
                 assert!(
                     body.starts_with(text),

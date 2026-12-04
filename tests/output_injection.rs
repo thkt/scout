@@ -1,27 +1,7 @@
 mod common;
 
-use std::process::Output;
-use std::time::Duration;
-
-fn run_scout_fetch_via_proxy(html: &str, context: &str) -> Option<Output> {
-    let (proxy_url, connection_count, _handle) =
-        common::spawn_mock_proxy(200, Duration::ZERO, html.as_bytes())?;
-
-    let mut cmd = common::scout_with_clean_env();
-    cmd.env("HTTP_PROXY", &proxy_url)
-        .args(["fetch", "http://example.com/"]);
-    let output = cmd.output().expect("scout fetch failed to run");
-
-    common::assert_proxy_was_dialed(
-        &connection_count,
-        context,
-        "the stdout asserted below did not come from the fixture",
-    );
-    Some(output)
-}
-
 fn fetch_markdown(html: &str, context: &str) -> Option<String> {
-    let output = run_scout_fetch_via_proxy(html, context)?;
+    let output = common::fetch_response("http://example.com/", None, html.as_bytes(), &[])?;
     assert!(
         output.status.success(),
         "{context}: scout fetch should exit 0, got:\n{}",
@@ -39,15 +19,9 @@ fn fetch_markdown(html: &str, context: &str) -> Option<String> {
 }
 
 fn split_frontmatter<'a>(markdown: &'a str, context: &str) -> (&'a str, &'a str) {
-    let open_at = if markdown.starts_with("---\n") {
-        0
-    } else {
-        markdown.find("\n---\n").map_or_else(
-            || panic!("{context}: output should contain an opening --- line, got:\n{markdown}"),
-            |at| at + 1,
-        )
-    };
-    let after_open = &markdown[open_at + "---\n".len()..];
+    let after_open = markdown
+        .strip_prefix("---\n")
+        .unwrap_or_else(|| panic!("{context}: missing opening frontmatter in {markdown}"));
     after_open.split_once("---\n\n").unwrap_or_else(|| {
         panic!("{context}: output should contain a closed frontmatter block, got:\n{markdown}")
     })
@@ -103,97 +77,17 @@ fn assert_rendered_article(html: &str, expected: &str, context: &str) {
 }
 
 #[test]
-fn body_originated_bare_dash_line_does_not_appear_after_frontmatter_close() {
-    let context = "bare dash body line";
-    let Some(markdown) = fetch_markdown(&article_html("<p>---</p>"), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        !body.lines().any(|l| l == "---"),
-        "a body-originated column-0 --- line must not appear as a bare --- \
-         line after the frontmatter close, got body:\n{body}"
-    );
-}
-
-#[test]
-fn body_originated_bare_dots_line_does_not_appear_after_frontmatter_close() {
-    let context = "bare dots body line";
-    let Some(markdown) = fetch_markdown(&article_html("<p>...</p>"), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        !body.lines().any(|l| l == "..."),
-        "a body-originated column-0 ... line must not appear as a bare ... \
-         line after the frontmatter close, got body:\n{body}"
-    );
-}
-
-#[test]
-fn body_dash_evil_true_line_is_rewritten_to_asterisks_evil_true() {
-    let context = "dash marker with inline content";
-    let Some(markdown) = fetch_markdown(&article_html("<p>--- evil: true</p>"), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.lines().any(|l| l == "*** evil: true"),
-        "--- evil: true must be rewritten to a *** evil: true line, got body:\n{body}"
-    );
-    assert!(
-        !body.lines().any(|l| l == "--- evil: true"),
-        "the original --- evil: true line must not survive rewriting, got body:\n{body}"
-    );
-}
-
-#[test]
-fn pre_code_column_zero_marker_survives_verbatim_inside_closed_fence() {
-    let context = "pre element marker";
-    let Some(markdown) = fetch_markdown(
-        &article_html("<pre><code>---\nevil: true\n...\n</code></pre>"),
-        context,
-    ) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.contains("```\n---\nevil: true\n...\n```"),
-        "column-0 markers inside a closed <pre>-derived fenced code block must \
-         survive verbatim, not be rewritten to ***, got body:\n{body}"
-    );
-    assert!(
-        !body.lines().any(|l| l == "***"),
-        "no line inside the closed code fence should be rewritten to ***, got body:\n{body}"
-    );
-}
-
-#[test]
-fn bare_pre_column_zero_marker_survives_verbatim_inside_closed_fence() {
-    let context = "bare pre element marker";
-    let Some(markdown) =
-        fetch_markdown(&article_html("<pre>---\nevil: true\n...\n</pre>"), context)
-    else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.contains("```\n---\nevil: true\n...\n```"),
-        "a bare <pre> (no <code> child) must be wrapped in a fence, and that \
-         closed fence's column-0 YAML markers must \
-         survive verbatim, not be rewritten to ***, the same combination \
-         pre_code_column_zero_marker_survives_verbatim_inside_closed_fence pins for \
-         <pre><code>, got body:\n{body}"
-    );
-    assert!(
-        !body.lines().any(|l| l == "***"),
-        "no line inside the closed code fence should be rewritten to ***, got body:\n{body}"
-    );
+fn article_markers_are_rewritten_in_prose_and_preserved_in_fenced_code() {
+    let fenced = "```\n---\nevil: true\n...\n```";
+    for (html, expected) in [
+        ("<p>---</p>", "***"),
+        ("<p>...</p>", "***"),
+        ("<p>--- evil: true</p>", "*** evil: true"),
+        ("<pre><code>---\nevil: true\n...\n</code></pre>", fenced),
+        ("<pre>---\nevil: true\n...\n</pre>", fenced),
+    ] {
+        assert_rendered_article(html, expected, html);
+    }
 }
 
 #[test]
@@ -208,20 +102,12 @@ fn title_with_double_quotes_and_dashes_is_escaped_without_creating_a_new_line() 
     };
     let (frontmatter, _) = split_frontmatter(&markdown, context);
 
-    let title_lines: Vec<&str> = frontmatter
-        .lines()
-        .filter(|l| l.starts_with("title:"))
-        .collect();
     assert_eq!(
-        title_lines,
-        vec![r#"title: "Report --- \"Special\" Edition""#],
-        "the title's \" must be escaped to \\\" and the whole value must stay \
-         on write_yaml_str's single title: \"...\" line, got frontmatter:\n{frontmatter}"
-    );
-    assert!(
-        !frontmatter.lines().any(|l| l == "---" || l == "..."),
-        "an escaped title must not produce a bare --- or ... line inside the \
-         frontmatter block, got frontmatter:\n{frontmatter}"
+        frontmatter,
+        concat!(
+            r#"title: "Report --- \"Special\" Edition""#,
+            "\nauthor: \"By Jane Doe\"\n"
+        )
     );
 }
 
@@ -243,19 +129,10 @@ fn row_heading_label_survives_and_column_alignment_padding_is_absent() {
 fn marker_after_an_inline_code_span_that_looks_like_an_unclosed_fence_is_rewritten() {
     let context = "inline code opens an unmatched fence-looking line before a marker";
     let injected = "<p><code>```</code> before marker</p><p>--- evil: true</p>";
-    let Some(markdown) = fetch_markdown(&article_html(injected), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.lines().any(|l| l == "*** evil: true"),
-        "the marker following the unclosed fence-looking line must still be rewritten to \
-         *** evil: true, got body:\n{body}"
-    );
-    assert!(
-        !body.lines().any(|l| l == "--- evil: true"),
-        "the original --- evil: true line must not survive rewriting, got body:\n{body}"
+    assert_rendered_article(
+        injected,
+        "```` ``` ```` before marker\n\n*** evil: true",
+        context,
     );
 }
 
@@ -270,29 +147,13 @@ fn markers_outside_a_closed_fence_are_rewritten_while_the_fences_own_markers_sur
     };
     let (_, body) = split_frontmatter(&markdown, context);
 
-    assert!(
-        body.contains("```\n---\nevil: true\n...\n```"),
-        "the closed fence's own column-0 YAML markers must survive verbatim, \
-         not be rewritten to ***, got body:\n{body}"
-    );
+    let intro = ARTICLE_INTRO.replace('\n', " ");
+    let outro = ARTICLE_OUTRO.replace('\n', " ");
     assert_eq!(
-        body.lines().filter(|l| *l == "***").count(),
-        2,
-        "the bare --- paragraph and the bare ... paragraph, both outside any \
-         fence, must each be rewritten to their own *** line, got body:\n{body}"
-    );
-    assert!(
-        body.lines().any(|l| l == "*** evil: true"),
-        "the --- evil: true paragraph, outside any fence, must be rewritten to \
-         *** evil: true, got body:\n{body}"
-    );
-    let outside_fence = body.replacen("```\n---\nevil: true\n...\n```", "", 1);
-    assert!(
-        !outside_fence
-            .lines()
-            .any(|l| l.starts_with("---") || l.starts_with("...")),
-        "no line outside the closed fence should start with --- or ..., \
-         got body:\n{body}"
+        body,
+        format!(
+            "#### Marker Injection Post\n\n{intro}\n\n***\n\n***\n\n*** evil: true\n\n```\n---\nevil: true\n...\n```\n\n{outro}\n"
+        )
     );
 }
 
@@ -316,36 +177,10 @@ fn a_late_unclosed_fence_rewrites_markers_inside_earlier_closed_fences_too() {
     let outside_marker = "<p>--- evil: true</p>";
     let unclosed_trick = "<p><code>```</code> before marker</p><p>... evil: unclosed</p>";
     let injected = format!("{closed_fence}{outside_marker}{unclosed_trick}");
-    let Some(markdown) = fetch_markdown(&article_html(&injected), context) else {
-        return;
-    };
-    let (_, body) = split_frontmatter(&markdown, context);
-
-    assert!(
-        body.contains("```\n***\nevil: true\n***\n```"),
-        "the <pre> block must still render as a fenced code block, got body:\n{body}"
-    );
-    assert!(
-        !body.contains("```\n---\nevil: true\n...\n```"),
-        "the closed fence's own markers must not survive verbatim once a \
-         later fence in the same page never closes, got body:\n{body}"
-    );
-    assert!(
-        body.lines().any(|l| l == "*** evil: true"),
-        "the outside-fence paragraph marker must be rewritten to \
-         *** evil: true, got body:\n{body}"
-    );
-    assert!(
-        body.lines().any(|l| l == "*** evil: unclosed"),
-        "the marker following the unclosed fence-looking line must be \
-         rewritten to *** evil: unclosed, got body:\n{body}"
-    );
-    assert!(
-        !body
-            .lines()
-            .any(|l| l.starts_with("---") || l.starts_with("...")),
-        "no line anywhere in the page should start with --- or ... once the \
-         page carries an unclosed fence, got body:\n{body}"
+    assert_rendered_article(
+        &injected,
+        "```\n***\nevil: true\n***\n```\n\n*** evil: true\n\n```` ``` ```` before marker\n\n*** evil: unclosed",
+        context,
     );
 }
 

@@ -76,32 +76,3 @@ impl Classification {
         Self::from(ErrorCode::Unknown)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn http_status_maps_to_error_code_and_non_error_statuses_stay_unknown() {
-        for (status, expected) in [
-            (100, ErrorCode::Unknown),
-            (200, ErrorCode::Unknown),
-            (302, ErrorCode::Unknown),
-            (400, ErrorCode::DataError),
-            (401, ErrorCode::UsageError),
-            (403, ErrorCode::UsageError),
-            (404, ErrorCode::NotFound),
-            (408, ErrorCode::TempFailure),
-            (429, ErrorCode::TempFailure),
-            (499, ErrorCode::DataError),
-            (500, ErrorCode::TempFailure),
-            (599, ErrorCode::TempFailure),
-        ] {
-            assert_eq!(
-                Classification::from_http_status(status).kind,
-                expected,
-                "{status}"
-            );
-        }
-    }
-}

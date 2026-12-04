@@ -1,21 +1,30 @@
+use crate::test_support::{json_ok, mount_get, test_client_builder};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::MockServer;
 
 use super::*;
 use crate::fetch::StaticDnsResolver;
 use crate::redacted::Redacted;
 use crate::secret_source::{SecretFuture, SecretLookupError};
-use crate::test_support::test_client_builder;
+
+pub(super) fn cli_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
+    use crate::cli::Cli;
+    use clap::Parser;
+    use std::iter::once;
+    Cli::try_parse_from(once("scout").chain(args))
+        .expect("valid test command")
+        .command
+}
 
 pub(super) async fn mount_repo_info(server: &MockServer) {
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+    mount_get(
+        server,
+        "/repos/owner/repo",
+        json_ok(serde_json::json!({
             "full_name": "owner/repo",
             "description": null,
             "html_url": "https://github.com/owner/repo",
@@ -26,17 +35,26 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
             "open_issues_count": 0,
             "topics": null,
             "license": null
-        })))
-        .mount(server)
-        .await;
+        })),
+    )
+    .await;
+}
+
+pub(super) fn scout_with_slack(endpoint: String) -> Scout {
+    ScoutBuilder {
+        slack_endpoint: Some(endpoint),
+        ..ScoutBuilder::default()
+    }
+    .build()
 }
 
 pub(super) fn scout_with_github(brave_uri: &str, github_uri: &str) -> Scout {
-    ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(brave_uri)
-        .with_github_endpoint(github_uri)
-        .build()
+    ScoutBuilder {
+        brave_endpoint: Some(brave_uri.to_owned()),
+        github_endpoint: Some(github_uri.to_owned()),
+        ..ScoutBuilder::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+    }
+    .build()
 }
 
 pub(super) fn scout_with_github_timeout(
@@ -44,12 +62,9 @@ pub(super) fn scout_with_github_timeout(
     github_uri: &str,
     timeout: Duration,
 ) -> Scout {
-    ScoutBuilder::for_test()
-        .with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
-        .with_brave_endpoint(brave_uri)
-        .with_github_endpoint(github_uri)
-        .with_github_timeout(timeout)
-        .build()
+    let mut scout = scout_with_github(brave_uri, github_uri);
+    scout.config.github_timeout = timeout;
+    scout
 }
 
 pub(super) fn scout_with_brave(brave_uri: &str) -> Scout {
@@ -62,10 +77,12 @@ pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
         .resolve("scout-test.example", addr)
         .build()
         .expect("test client builds");
-    ScoutBuilder::for_test()
-        .with_dns(Arc::new(StaticDnsResolver::public()))
-        .with_fetch_http(fetch_http)
-        .build()
+    ScoutBuilder {
+        dns: Some(Arc::new(StaticDnsResolver::public())),
+        fetch_http: Some(fetch_http),
+        ..ScoutBuilder::default()
+    }
+    .build()
 }
 
 pub(super) struct FailedLookup(pub(super) Credential);

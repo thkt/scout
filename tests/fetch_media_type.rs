@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::atomic::Ordering;
+const URL: &str = "http://scout-audit.example/plain";
 
 #[test]
 fn non_html_source_survives_normal_raw_markdown_and_json() {
@@ -97,26 +97,20 @@ fn fetch(
     raw: bool,
     json: bool,
 ) -> Option<(String, String)> {
-    let (proxy, connections, handle) = common::spawn_content_proxy(content_type, body.as_ref())?;
-    let mut command = common::scout_with_clean_env();
-    command
-        .env("HTTP_PROXY", &proxy)
-        .args(["fetch", "http://scout-audit.example/plain"]);
+    let mut flags = Vec::new();
     if raw {
-        command.arg("--raw");
+        flags.push("--raw");
     }
     if json {
-        command.arg("--json");
+        flags.push("--json");
     }
-    let output = command.output().expect("scout should launch");
+    let output = common::fetch_response(URL, content_type, body.as_ref(), &flags)?;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
-    handle.join().expect("proxy should finish");
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostics");
     let markdown = if json {
         let envelope: serde_json::Value = serde_json::from_str(&stdout).expect("JSON envelope");
-        assert_eq!(envelope["data"]["url"], "http://scout-audit.example/plain");
+        assert_eq!(envelope["data"]["url"], URL);
         assert_eq!(envelope["notes"], serde_json::json!([]));
         assert!(envelope.get("degraded_reasons").is_none(), "{envelope}");
         envelope["data"]["markdown"]
@@ -238,20 +232,14 @@ fn pdf_text_is_extracted_through_the_cli() {
 #[test]
 fn x_login_wall_is_a_fetch_error_with_no_article_output() {
     let body = "<title>Post / X</title><h2>Log in or sign up for X</h2>";
-    let Some((proxy, _, handle)) = common::spawn_content_proxy(Some(b"text/html"), body.as_bytes())
-    else {
+    let Some(output) = common::fetch_response(
+        "http://x.com/awilkinson/status/2127434438682542350",
+        Some(b"text/html"),
+        body.as_bytes(),
+        &["--json"],
+    ) else {
         return;
     };
-    let output = common::scout_with_clean_env()
-        .env("HTTP_PROXY", proxy)
-        .args([
-            "fetch",
-            "http://x.com/awilkinson/status/2127434438682542350",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    handle.join().unwrap();
     assert_eq!(output.status.code(), Some(64));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));

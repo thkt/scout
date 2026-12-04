@@ -29,53 +29,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_minimal_results() {
-        let body = r#"{
-            "web": {
-                "results": [
-                    {"url": "https://example.com", "title": "Example", "description": "snippet"}
-                ]
-            }
-        }"#;
-        let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
-        let results = parsed.into_results();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].url, "https://example.com");
-        assert_eq!(results[0].title, "Example");
-        assert_eq!(results[0].description, "snippet");
-    }
-
-    #[test]
-    fn tolerates_missing_description() {
-        let body = r#"{
-            "web": {
-                "results": [
-                    {"url": "https://example.com", "title": "Example"}
-                ]
-            }
-        }"#;
-        let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
-        let results = parsed.into_results();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].description, "");
-    }
-
-    #[test]
-    fn tolerates_unknown_fields() {
-        let body = r#"{
-            "type": "search",
-            "mixed": {"main": []},
-            "web": {
-                "type": "search",
-                "results": [
-                    {"url": "https://a.com", "title": "A", "description": "d", "extra_field": "ignored"}
-                ]
-            }
-        }"#;
-        let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
-        let results = parsed.into_results();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].url, "https://a.com");
+    fn search_results_keep_url_and_title_and_default_the_missing_description() {
+        use serde_json::json;
+        for (body, url, title, description) in [
+            (
+                json!({"web":{"results":[{"url":"https://example.com","title":"Example","description":"snippet"}]}}),
+                "https://example.com",
+                "Example",
+                "snippet",
+            ),
+            (
+                json!({"web":{"results":[{"url":"https://example.com","title":"Example"}]}}),
+                "https://example.com",
+                "Example",
+                "",
+            ),
+            (
+                json!({"type":"search","mixed":{"main":[]},"web":{"type":"search","results":[
+                    {"url":"https://a.com","title":"A","description":"d","extra_field":"ignored"}
+                ]}}),
+                "https://a.com",
+                "A",
+                "d",
+            ),
+        ] {
+            let response: WebSearchResponse = serde_json::from_str(&body.to_string()).unwrap();
+            assert_eq!(
+                serde_json::to_value(response.into_results()).unwrap(),
+                json!([
+                    {"url":url, "title":title, "description":description}
+                ])
+            );
+        }
     }
 
     #[tracing_test::traced_test]

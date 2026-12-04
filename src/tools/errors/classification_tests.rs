@@ -1,44 +1,38 @@
 use super::*;
 
 #[test]
-fn missing_brave_key_points_to_the_env_var_and_keychain_item() {
-    let err = ScoutError::from(BraveError::ApiKeyNotSet);
-    let next_step = err.next_step().expect("ApiKeyNotSet carries a next_step");
-    assert!(
-        next_step.contains("BRAVE_SEARCH_API_KEY environment variable"),
-        "{next_step}"
-    );
-    assert!(
-        next_step.contains("security add-generic-password -s BRAVE_SEARCH_API_KEY"),
-        "{next_step}"
-    );
-}
-
-#[test]
-fn github_forbidden_puts_the_token_scope_hint_in_next_step() {
-    let err = ScoutError::from(github::GitHubError::Forbidden("denied".into()));
-    assert_eq!(
-        err.next_step(),
-        Some("Check that your GITHUB_TOKEN has the required scopes")
-    );
-}
-
-#[test]
-fn fetch_404_has_next_step() {
-    let err = ScoutError::from(FetchError::Status(404));
-    assert!(
-        err.next_step()
-            .is_some_and(|h| h.contains("Check that the URL is correct"))
-    );
-}
-
-#[test]
-fn brave_unauthorized_separates_dashboard_hint() {
-    let err = ScoutError::from(BraveError::Unauthorized);
-    assert!(
-        err.next_step()
-            .is_some_and(|h| h.contains("api-dashboard.search.brave.com"))
-    );
+fn service_errors_render_actionable_hints() {
+    use crate::github::GitHubError;
+    for (error, hint) in [
+        (
+            ScoutError::from(BraveError::ApiKeyNotSet),
+            "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
+        ),
+        (
+            BraveError::Unauthorized.into(),
+            "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
+        ),
+        (
+            FetchError::Status(404).into(),
+            "Check that the URL is correct and the resource exists",
+        ),
+        (
+            GitHubError::Forbidden("denied".into()).into(),
+            "Check that your GITHUB_TOKEN has the required scopes",
+        ),
+        (
+            GitHubError::Api {
+                code: 401,
+                message: "Bad credentials".into(),
+            }
+            .into(),
+            "Set GITHUB_TOKEN or run `gh auth login` to authenticate",
+        ),
+    ] {
+        assert_eq!(error.next_step(), Some(hint));
+        assert_eq!(error.to_string(), format!("{} — {hint}", error.message()));
+    }
+    assert_eq!(ScoutError::io_error("io failure").to_string(), "io failure");
 }
 
 #[test]
@@ -66,80 +60,49 @@ fn github_rate_limited_without_retry_after_suggests_token() {
 }
 
 #[test]
-fn display_includes_next_step() {
-    let err = ScoutError::from(BraveError::ApiKeyNotSet);
-    let next_step = err
-        .next_step()
-        .expect("fixture premise: a missing key carries a next step");
-    let display = err.to_string();
-    assert!(display.contains(err.message()), "{display}");
-    assert!(display.contains(next_step), "{display}");
-}
-
-#[test]
-fn display_omits_next_step_when_absent() {
-    let err = ScoutError::io_error("io failure");
-    let display = err.to_string();
-    assert_eq!(display, "io failure");
-}
-
-#[test]
 fn http_status_table_is_answered_identically_across_backends() {
-    for (statuses, kind, exit, retryable) in [
-        (
-            &[500, 502, 503, 599, 408, 429][..],
-            ErrorCode::TempFailure,
-            75,
-            true,
-        ),
-        (&[404][..], ErrorCode::NotFound, 66, false),
-        (&[401, 403][..], ErrorCode::UsageError, 64, false),
-        (&[400, 410, 422, 499][..], ErrorCode::DataError, 65, false),
-        (&[301, 304][..], ErrorCode::Unknown, 104, false),
-    ] {
-        for &status in statuses {
-            for (backend, err) in [
-                (
-                    "GitHub",
-                    ScoutError::from(github::GitHubError::Api {
-                        code: status,
-                        message: "fixture".into(),
-                    }),
-                ),
-                (
-                    "Brave",
-                    ScoutError::from(BraveError::Api {
-                        code: status,
-                        message: "fixture".into(),
-                    }),
-                ),
-                ("fetch", ScoutError::from(FetchError::Status(status))),
-            ] {
-                assert_eq!(
-                    (err.error_kind(), err.exit_code(), err.retryable()),
-                    (kind, exit, retryable),
-                    "{backend} HTTP {status}"
-                );
-                assert_eq!(
-                    err.to_string().contains("retry may succeed"),
-                    retryable,
-                    "{backend} HTTP {status}"
-                );
-            }
+    use crate::parallel::ParallelError;
+
+    for status in u16::MIN..=u16::MAX {
+        let (kind, exit, retryable) = match status {
+            401 | 403 => (ErrorCode::UsageError, 64, false),
+            404 => (ErrorCode::NotFound, 66, false),
+            408 | 429 | 500..=599 => (ErrorCode::TempFailure, 75, true),
+            400..=499 => (ErrorCode::DataError, 65, false),
+            _ => (ErrorCode::Unknown, 104, false),
+        };
+        assert_eq!(
+            Classification::from_http_status(status).kind,
+            kind,
+            "{status}"
+        );
+        check_errors(
+            kind,
+            exit,
+            retryable,
+            &[
+                github::GitHubError::Api {
+                    code: status,
+                    message: "fixture".into(),
+                }
+                .into(),
+                BraveError::Api {
+                    code: status,
+                    message: "fixture".into(),
+                }
+                .into(),
+                ParallelError::Http(status).into(),
+                FetchError::Status(status).into(),
+            ],
+        );
+        if !(200..300).contains(&status) {
+            assert_eq!(
+                SlackError::Server(status).classify().kind,
+                ErrorCode::TempFailure,
+                "{status}"
+            );
         }
     }
-}
-
-#[test]
-fn github_401_carries_an_authentication_hint() {
-    let err = ScoutError::from(github::GitHubError::Api {
-        code: 401,
-        message: "Bad credentials".into(),
-    });
-    assert_eq!(
-        err.next_step(),
-        Some("Set GITHUB_TOKEN or run `gh auth login` to authenticate")
-    );
 }
 
 #[test]

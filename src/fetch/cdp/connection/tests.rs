@@ -2,6 +2,7 @@ use super::*;
 use crate::fetch::ssrf::StaticDnsResolver;
 use futures_util::poll;
 use std::assert_matches;
+use std::future::Future;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::time::{advance, timeout};
@@ -30,6 +31,12 @@ async fn announcement_deadline_ends_before_the_websocket_handshake() {
     assert!(poll!(&mut connect).is_pending());
     drop(peer);
     assert_matches!(connect.await.err(), Some(BrowserError::ProcessFailed(_)));
+}
+
+async fn drive<A, B>(client: impl Future<Output = A>, peer: impl Future<Output = B>) -> (A, B) {
+    timeout(Duration::from_secs(5), async { tokio::join!(client, peer) })
+        .await
+        .expect("client and peer must finish the protocol exchange")
 }
 
 async fn pair() -> (Connection, Peer) {
@@ -142,6 +149,36 @@ fn envelope_selection_preserves_wire_shapes_and_error_text() {
     }
 }
 
+async fn navigation_request(peer: &mut Peer, page_ack: Value, lifecycle_ack: Value) -> Value {
+    let create = receive(peer, "Target.createTarget").await;
+    assert_eq!(create["params"]["url"], "about:blank");
+    reply(peer, &create, json!({"targetId": "target"})).await;
+    let attach = receive(peer, "Target.attachToTarget").await;
+    assert_eq!(
+        attach["params"],
+        json!({"targetId":"target","flatten":true})
+    );
+    reply(peer, &attach, json!({"sessionId": "page"})).await;
+    exchange(peer, "Page.enable", page_ack).await;
+    exchange(peer, "Page.setLifecycleEventsEnabled", lifecycle_ack).await;
+    let enable = receive(peer, "Fetch.enable").await;
+    assert_eq!(
+        enable["params"]["patterns"],
+        json!([{"urlPattern":"*","requestStage":"Request"}])
+    );
+    reply(peer, &enable, json!({})).await;
+    receive(peer, "Page.navigate").await
+}
+
+async fn serve_dom(peer: &mut Peer, html: &str) {
+    let document = receive(peer, "DOM.getDocument").await;
+    assert_eq!(document["params"], json!({"depth":0}));
+    reply(peer, &document, json!({"root":{"nodeId":1}})).await;
+    let outer = receive(peer, "DOM.getOuterHTML").await;
+    assert_eq!(outer["params"], json!({"nodeId":1}));
+    reply(peer, &outer, json!({"outerHTML":html})).await;
+}
+
 #[tokio::test]
 async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
     for load_before_reply in [false, true] {
@@ -149,26 +186,12 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
         let url = ValidatedUrl::for_test("https://example.com");
         let navigate = client.navigate(&url);
         let server = async {
-            exchange(
+            let navigation = navigation_request(
                 &mut peer,
-                "Target.createTarget",
-                json!({"targetId": "target"}),
+                json!({"extra":[1, {"nested":true}]}),
+                json!(false),
             )
             .await;
-            let attach = receive(&mut peer, "Target.attachToTarget").await;
-            assert_eq!(attach["params"]["flatten"], true);
-            reply(&mut peer, &attach, json!({"sessionId": "page"})).await;
-            exchange(
-                &mut peer,
-                "Page.enable",
-                json!({"extra": [1, {"nested": true}]}),
-            )
-            .await;
-            exchange(&mut peer, "Page.setLifecycleEventsEnabled", json!(false)).await;
-            let enable = receive(&mut peer, "Fetch.enable").await;
-            assert_eq!(enable["params"]["patterns"][0]["urlPattern"], "*");
-            reply(&mut peer, &enable, json!({})).await;
-            let navigation = receive(&mut peer, "Page.navigate").await;
             for (url, expected) in [
                 ("https://example.com/script.js", "Fetch.continueRequest"),
                 ("http://example.com/public", "Fetch.failRequest"),
@@ -204,19 +227,9 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
                 );
                 send(&mut peer, load).await;
             }
-            exchange(&mut peer, "DOM.getDocument", json!({"root": {"nodeId": 1}})).await;
-            exchange(
-                &mut peer,
-                "DOM.getOuterHTML",
-                json!({"outerHTML": "<html>rendered</html>"}),
-            )
-            .await;
+            serve_dom(&mut peer, "<html>rendered</html>").await;
         };
-        let (html, ()) = timeout(Duration::from_secs(5), async {
-            tokio::join!(navigate, server)
-        })
-        .await
-        .unwrap();
+        let (html, ()) = drive(navigate, server).await;
         assert_eq!(html.unwrap(), "<html>rendered</html>");
     }
 }
@@ -233,11 +246,7 @@ async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
         reply(&mut peer, &navigation, json!({})).await;
         send(&mut peer, json!({"sessionId": "page", "id": intercept["id"], "error": {"code": -32000, "message": "interception failed"}})).await;
     };
-    let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(command, server)
-    })
-    .await
-    .unwrap();
+    let (result, ()) = drive(command, server).await;
     assert!(
         result
             .unwrap_err()
@@ -264,11 +273,7 @@ async fn replies_from_other_sessions_are_ignored_and_pings_are_answered() {
         assert_matches!(peer.next().await.unwrap().unwrap(), Message::Pong(_));
         reply(&mut peer, &request, json!({"correct": true})).await;
     };
-    let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(command, server)
-    })
-    .await
-    .unwrap();
+    let (result, ()) = drive(command, server).await;
     assert_eq!(result.unwrap(), json!({"correct": true}));
 }
 
@@ -277,18 +282,13 @@ async fn command_result_missing_a_required_field_is_an_error_naming_it() {
     let (mut client, mut peer) = pair().await;
     let command = client.command::<Target>("Target.createTarget", json!({}), false);
     let server = exchange(&mut peer, "Target.createTarget", json!({}));
-    let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(command, server)
-    })
-    .await
-    .unwrap();
+    let (result, ()) = drive(command, server).await;
     assert!(result.err().unwrap().to_string().contains("targetId"));
 }
 
 #[tokio::test]
 async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     use crate::fetch::FetchError;
-    use std::future::Future;
     use std::net::IpAddr;
     use std::pin::Pin;
     use tokio::sync::Barrier;
@@ -311,22 +311,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     let url = ValidatedUrl::for_test("https://example.com");
     let navigate = client.navigate(&url);
     let server = async {
-        exchange(
-            &mut peer,
-            "Target.createTarget",
-            json!({"targetId": "target"}),
-        )
-        .await;
-        exchange(
-            &mut peer,
-            "Target.attachToTarget",
-            json!({"sessionId": "page"}),
-        )
-        .await;
-        exchange(&mut peer, "Page.enable", json!({})).await;
-        exchange(&mut peer, "Page.setLifecycleEventsEnabled", json!({})).await;
-        exchange(&mut peer, "Fetch.enable", json!({})).await;
-        let navigation = receive(&mut peer, "Page.navigate").await;
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "one", "request": {"url": "https://one.example/asset"}}})).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "two", "request": {"url": "https://two.example/asset"}}})).await;
         exchange(&mut peer, "Fetch.continueRequest", json!({})).await;
@@ -338,19 +323,9 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
         )
         .await;
         send(&mut peer, json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "main", "loaderId": "navigation"}})).await;
-        exchange(&mut peer, "DOM.getDocument", json!({"root": {"nodeId": 1}})).await;
-        exchange(
-            &mut peer,
-            "DOM.getOuterHTML",
-            json!({"outerHTML": "<p>Both assets loaded</p>"}),
-        )
-        .await;
+        serve_dom(&mut peer, "<p>Both assets loaded</p>").await;
     };
-    let (html, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(navigate, server)
-    })
-    .await
-    .expect("subrequest validation must progress concurrently");
+    let (html, ()) = drive(navigate, server).await;
     assert_eq!(html.unwrap(), "<p>Both assets loaded</p>");
 }
 

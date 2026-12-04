@@ -1,10 +1,10 @@
+use crate::test_support::{json_ok, mock_server_or_skip, test_client};
 use std::assert_matches;
 
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
-use crate::test_support::{connection_refused_error, test_client, try_spawn_mock_server};
 
 fn client_at(uri: &str) -> ParallelClient {
     ParallelClient::new(
@@ -17,9 +17,7 @@ fn client_at(uri: &str) -> ParallelClient {
 
 #[tokio::test]
 async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
-    let Some(server) = try_spawn_mock_server("parallel::rate_limit").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("parallel::rate_limit");
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "301"))
         .expect(1)
@@ -37,9 +35,7 @@ async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
 
 #[tokio::test]
 async fn retry_replays_identical_serialized_query_and_headers() {
-    let Some(server) = try_spawn_mock_server("parallel::replay").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("parallel::replay");
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
         .up_to_n_times(1)
@@ -47,7 +43,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":[]})))
+        .respond_with(json_ok(json!({"results":[]})))
         .expect(1)
         .mount(&server)
         .await;
@@ -67,9 +63,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
 
 #[tokio::test]
 async fn invalid_success_bodies_report_internal_errors_after_one_request() {
-    let Some(server) = try_spawn_mock_server("parallel::invalid_body").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("parallel::invalid_body");
     let client = client_at(&server.uri());
     for (oversized, body) in [
         (false, b"{".to_vec()),
@@ -98,22 +92,10 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
 }
 
 #[tokio::test]
-async fn refused_connections_are_retryable_and_do_not_expose_the_request_url() {
-    let Some(error) = connection_refused_error("parallel::refused").await else {
-        return;
-    };
-    let error = ParallelError::from(error);
-    assert_eq!(error.classify().kind, ErrorCode::TempFailure);
-    assert!(!error.to_string().contains("should-refuse"));
-}
-
-#[tokio::test]
 async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines() {
-    let Some(server) = try_spawn_mock_server("parallel::source_output").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("parallel::source_output");
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":[
+        .respond_with(json_ok(json!({"results":[
             {"url":"", "title":"Discard", "excerpts":[]},
             {"url":"https://one.example/%0A", "title":null, "excerpts":["first excerpt","second excerpt"]},
             {"url":"https://bad.example/\nsecond", "title":"Discard", "excerpts":[]},
@@ -133,9 +115,7 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
 
 #[tokio::test]
 async fn objective_and_query_bytes_follow_the_selected_language() {
-    let Some(server) = try_spawn_mock_server("parallel::wire_language").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("parallel::wire_language");
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"results":[]}"#))
         .expect(3)

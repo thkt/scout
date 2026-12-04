@@ -1,3 +1,7 @@
+use crate::test_support::{
+    expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get,
+    try_spawn_mock_server,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +16,6 @@ use crate::cli::Cli;
 use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::secret_source::Credential;
-use crate::test_support::https_fixture_client;
-use crate::test_support::try_spawn_mock_server;
 
 const BRAVE: (&str, &str) = ("BRAVE_SEARCH_API_KEY", "brave-mock-key");
 const PARALLEL: (&str, &str) = ("PARALLEL_API_KEY", "parallel-mock-key");
@@ -35,10 +37,11 @@ impl Providers {
     }
 
     fn builder(&self, secrets: &[(&'static str, &'static str)]) -> ScoutBuilder {
-        ScoutBuilder::for_test()
-            .with_secrets(secrets)
-            .with_brave_endpoint(&format!("{}/res/v1/web/search", self.brave.uri()))
-            .with_parallel_endpoint(&format!("{}/v1/search", self.parallel.uri()))
+        ScoutBuilder {
+            brave_endpoint: Some(format!("{}/res/v1/web/search", self.brave.uri())),
+            parallel_endpoint: Some(format!("{}/v1/search", self.parallel.uri())),
+            ..ScoutBuilder::with_secrets(secrets)
+        }
     }
 
     async fn respond(&self, status: u16, results: bool) {
@@ -58,13 +61,12 @@ impl Providers {
         } else {
             (json!([]), json!([]))
         };
-        Mock::given(method("GET"))
-            .and(path("/res/v1/web/search"))
-            .respond_with(
-                ResponseTemplate::new(status).set_body_json(json!({"web": {"results": brave}})),
-            )
-            .mount(&self.brave)
-            .await;
+        mount_get(
+            &self.brave,
+            "/res/v1/web/search",
+            ResponseTemplate::new(status).set_body_json(json!({"web": {"results": brave}})),
+        )
+        .await;
         Mock::given(method("POST"))
             .and(path("/v1/search"))
             .respond_with(ResponseTemplate::new(status).set_body_json(json!({"results": parallel})))
@@ -139,9 +141,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
     let Some(servers) = Providers::start().await else {
         return;
     };
-    let Some(pages) = try_spawn_mock_server("provider_tests::pages").await else {
-        return;
-    };
+    let pages = mock_server_or_skip!("provider_tests::pages");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     for name in ["search", "research"] {
         for provider in ["brave", "parallel"] {
@@ -157,20 +157,20 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
             ] {
                 servers.respond(200, true).await;
                 pages.reset().await;
-                Mock::given(method("GET"))
-                    .and(path("/first"))
-                    .respond_with(
-                        ResponseTemplate::new(200)
-                            .insert_header("Content-Type", "text/plain")
-                            .set_body_string("Primary source body"),
-                    )
-                    .mount(&pages)
-                    .await;
-                let scout = servers
-                    .builder(&[BRAVE, PARALLEL])
-                    .with_fetch_http(client.clone())
-                    .with_dns(Arc::new(StaticDnsResolver::public()))
-                    .build();
+                mount_get(
+                    &pages,
+                    "/first",
+                    ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "text/plain")
+                        .set_body_string("Primary source body"),
+                )
+                .await;
+                let scout = ScoutBuilder {
+                    fetch_http: Some(client.clone()),
+                    dns: Some(Arc::new(StaticDnsResolver::public())),
+                    ..servers.builder(&[BRAVE, PARALLEL])
+                }
+                .build();
                 let output = scout
                     .run(command(name, Some(provider), language))
                     .await
@@ -288,9 +288,7 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
     let Some(servers) = Providers::start().await else {
         return;
     };
-    let Some(pages) = try_spawn_mock_server("provider_tests::stalled_page").await else {
-        return;
-    };
+    let pages = mock_server_or_skip!("provider_tests::stalled_page");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     let budget = Duration::from_millis(300);
     let stalled = ResponseTemplate::new(200).set_delay(Duration::from_secs(30));
@@ -317,13 +315,14 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
                     .mount(server)
                     .await;
             }
-            let scout = servers
-                .builder(&[BRAVE, PARALLEL])
-                .with_fetch_http(client.clone())
-                .with_dns(Arc::new(StaticDnsResolver::public()))
-                .with_search_timeout(budget)
-                .with_research_timeout(budget)
-                .build();
+            let mut scout = ScoutBuilder {
+                fetch_http: Some(client.clone()),
+                dns: Some(Arc::new(StaticDnsResolver::public())),
+                ..servers.builder(&[BRAVE, PARALLEL])
+            }
+            .build();
+            scout.config.search_timeout = budget;
+            scout.config.research_timeout = budget;
             let error = scout.run(command(name, selected, None)).await.unwrap_err();
             assert_eq!(error.error_kind(), ErrorCode::Timeout);
             assert_eq!(
@@ -344,9 +343,7 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
     let Some(servers) = Providers::start().await else {
         return;
     };
-    let Some(pages) = try_spawn_mock_server("provider_tests::degraded_page").await else {
-        return;
-    };
+    let pages = mock_server_or_skip!("provider_tests::degraded_page");
     let client = https_fixture_client(&pages, &["articles.example"]).await;
     for (selected, provider) in [(Some("brave"), "Brave"), (None, "Parallel")] {
         for (reason, page) in [
@@ -362,17 +359,13 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
         ] {
             servers.respond(200, true).await;
             pages.reset().await;
-            Mock::given(method("GET"))
-                .and(path("/first"))
-                .respond_with(page)
-                .expect(1)
-                .mount(&pages)
-                .await;
-            let scout = servers
-                .builder(&[BRAVE, PARALLEL])
-                .with_fetch_http(client.clone())
-                .with_dns(Arc::new(StaticDnsResolver::public()))
-                .build();
+            expect_get(&pages, "/first", 1, page).await;
+            let scout = ScoutBuilder {
+                fetch_http: Some(client.clone()),
+                dns: Some(Arc::new(StaticDnsResolver::public())),
+                ..servers.builder(&[BRAVE, PARALLEL])
+            }
+            .build();
             let output = scout
                 .run(command("research", selected, None))
                 .await
@@ -401,10 +394,11 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
             (Credential::Brave, BRAVE.0, "brave"),
         ] {
             for selected in [None, Some(name)] {
-                let scout = servers
-                    .builder(&[])
-                    .with_secret_source(Arc::new(FailedLookup(failed)))
-                    .build();
+                let scout = ScoutBuilder {
+                    source: Some(Arc::new(FailedLookup(failed))),
+                    ..servers.builder(&[])
+                }
+                .build();
                 let error = scout
                     .run(command(command_name, selected, None))
                     .await
@@ -423,9 +417,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
     let Some(servers) = Providers::start().await else {
         return;
     };
-    let Some(other) = try_spawn_mock_server("provider_tests::outside_origin").await else {
-        return;
-    };
+    let other = mock_server_or_skip!("provider_tests::outside_origin");
     for (provider, server, verb, entry, empty) in [
         (
             "brave",
@@ -457,7 +449,7 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
                 .await;
             Mock::given(method(verb))
                 .and(path("/same-origin"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(&empty))
+                .respond_with(json_ok(&empty))
                 .expect(if local { 1 } else { 0 })
                 .mount(server)
                 .await;

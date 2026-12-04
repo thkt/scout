@@ -13,6 +13,30 @@ use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 use tokio::time::{Instant, advance, pause, sleep};
 
+async fn render_with_binary(binary: &Path) -> Result<String, BrowserError> {
+    let (cancel, _rx) = watch::channel(false);
+    fetch_with_cdp_with(
+        &ValidatedUrl::for_test("https://example.com"),
+        false,
+        binary,
+        Arc::new(TokioDnsResolver),
+        &cancel,
+    )
+    .await
+}
+
+async fn wait_for_launch(browser: &FakeBrowser) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !browser.ready() {
+        assert!(
+            Instant::now() < deadline,
+            "browser launch never became ready"
+        );
+        sleep(Duration::from_millis(10)).await;
+    }
+    browser.wait_ready();
+}
+
 #[tokio::test]
 async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
     for signal in [InterruptSignal::Sigint, InterruptSignal::Sigterm] {
@@ -30,15 +54,7 @@ async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
             Ok(CommandOutput::ok(String::new(), serde_json::json!({})))
         };
         let interrupt = async {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !browser.ready() {
-                assert!(
-                    Instant::now() < deadline,
-                    "browser launch never became ready"
-                );
-                sleep(Duration::from_millis(10)).await;
-            }
-            browser.wait_ready();
+            wait_for_launch(&browser).await;
             signal
         };
         let outcome = drive(command, interrupt, &cancel).await;
@@ -54,27 +70,12 @@ async fn interrupt_waits_for_reap_and_leaves_no_browser_group_or_profile() {
 #[tokio::test]
 async fn devtools_url_timeout_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::new(false);
-    let (cancel, _rx) = watch::channel(false);
-    let url = ValidatedUrl::for_test("https://example.com");
-    let fetch = fetch_with_cdp_with(
-        &url,
-        false,
-        &browser.binary,
-        Arc::new(TokioDnsResolver),
-        &cancel,
-    );
+    let fetch = render_with_binary(&browser.binary);
     tokio::pin!(fetch);
     tokio::select! {
         result = &mut fetch => panic!("browser must wait for DevTools: {result:?}"),
-        () = async {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !browser.ready() {
-                assert!(Instant::now() < deadline, "browser launch never became ready");
-                sleep(Duration::from_millis(10)).await;
-            }
-        } => {}
+        () = wait_for_launch(&browser) => {}
     }
-    browser.wait_ready();
     pause();
     advance(CDP_TIMEOUT).await;
     assert_matches!(fetch.await, Err(BrowserError::TimedOut));
@@ -84,33 +85,19 @@ async fn devtools_url_timeout_leaves_no_browser_group_or_profile() {
 #[tokio::test]
 async fn stderr_eof_without_a_devtools_url_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::new(true);
-    let (cancel, _rx) = watch::channel(false);
-    let error = fetch_with_cdp_with(
-        &ValidatedUrl::for_test("https://example.com"),
-        false,
-        &browser.binary,
-        Arc::new(TokioDnsResolver),
-        &cancel,
-    )
-    .await
-    .expect_err("no DevTools URL");
+    let error = render_with_binary(&browser.binary)
+        .await
+        .expect_err("no DevTools URL");
     assert_matches!(error, BrowserError::ProcessFailed(_));
     browser.assert_clean();
 }
 
 #[tokio::test]
 async fn nonexistent_browser_path_fails_at_lightpanda_spawn() {
-    let (cancel, _) = watch::channel(false);
     let bogus = Path::new("/nonexistent/scout-test-no-such-lightpanda");
-    let err = fetch_with_cdp_with(
-        &ValidatedUrl::for_test("https://example.com"),
-        false,
-        bogus,
-        Arc::new(TokioDnsResolver),
-        &cancel,
-    )
-    .await
-    .expect_err("spawning a nonexistent browser binary must fail");
+    let err = render_with_binary(bogus)
+        .await
+        .expect_err("spawning a nonexistent browser binary must fail");
     let BrowserError::ProcessFailed(msg) = &err else {
         panic!("expected ProcessFailed for a nonexistent binary, got {err:?}");
     };
@@ -141,16 +128,9 @@ exec '{browser}' "$@"
     )
     .expect("recording wrapper");
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("executable wrapper");
-    let (cancel, _) = watch::channel(false);
-    let html = fetch_with_cdp_with(
-        &ValidatedUrl::for_test("https://example.com"),
-        false,
-        &wrapper,
-        Arc::new(TokioDnsResolver),
-        &cancel,
-    )
-    .await
-    .expect("fetch_with_cdp should succeed for public URL");
+    let html = render_with_binary(&wrapper)
+        .await
+        .expect("fetch_with_cdp should succeed for public URL");
     assert!(
         html.contains("Example Domain"),
         "rendered HTML should contain page content, not only the hostname that an error page also shows; got {} bytes",
@@ -168,16 +148,9 @@ exec '{browser}' "$@"
 #[tokio::test]
 async fn unconnectable_devtools_endpoint_leaves_no_browser_group_or_profile() {
     let browser = FakeBrowser::with_devtools(false, Some("127.0.0.1:1"));
-    let (cancel, _rx) = watch::channel(false);
-    let error = fetch_with_cdp_with(
-        &ValidatedUrl::for_test("https://example.com"),
-        false,
-        &browser.binary,
-        Arc::new(TokioDnsResolver),
-        &cancel,
-    )
-    .await
-    .expect_err("refused port cannot serve a DevTools endpoint");
+    let error = render_with_binary(&browser.binary)
+        .await
+        .expect_err("refused port cannot serve a DevTools endpoint");
     assert_matches!(
         error,
         BrowserError::ProcessFailed(ref message) if message.contains("browser connect:")

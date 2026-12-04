@@ -162,27 +162,27 @@ mod tests {
             2,
             "no overrides",
         );
-        for (key, raw, budgets, retries) in [
-            ("SCOUT_FETCH_TIMEOUT_SECS", "120", [120, 45, 45, 60, 180], 2),
-            (
-                "SCOUT_SEARCH_TIMEOUT_SECS",
-                "120",
-                [95, 120, 45, 60, 180],
-                2,
-            ),
-            (
-                "SCOUT_RESEARCH_TIMEOUT_SECS",
-                "30",
-                [95, 45, 30, 60, 180],
-                2,
-            ),
-            ("SCOUT_SLACK_TIMEOUT_SECS", "10", [95, 45, 45, 10, 180], 2),
-            ("SCOUT_GITHUB_TIMEOUT_SECS", "200", [95, 45, 45, 60, 200], 2),
-            ("SCOUT_MAX_RETRIES", "5", defaults, 5),
-            ("SCOUT_MAX_RETRIES", "0", defaults, 0),
-        ] {
+        for (index, key) in [
+            "SCOUT_FETCH_TIMEOUT_SECS",
+            "SCOUT_SEARCH_TIMEOUT_SECS",
+            "SCOUT_RESEARCH_TIMEOUT_SECS",
+            "SCOUT_SLACK_TIMEOUT_SECS",
+            "SCOUT_GITHUB_TIMEOUT_SECS",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for raw in ["1", "10", "30", "120", "200", "600"] {
+                let mut budgets = defaults;
+                budgets[index] = raw.parse().unwrap();
+                let cfg = RuntimeConfig::from_env_with(single_env(key, raw)).unwrap();
+                assert_settings(cfg, budgets, 2, key);
+            }
+        }
+        for raw in ["0", "5", "10"] {
+            let key = "SCOUT_MAX_RETRIES";
             let cfg = RuntimeConfig::from_env_with(single_env(key, raw)).unwrap();
-            assert_settings(cfg, budgets, retries, key);
+            assert_settings(cfg, defaults, raw.parse().unwrap(), key);
         }
     }
 

@@ -51,11 +51,7 @@ pub(crate) enum GitHubError {
     NonUtf8(String),
 }
 
-impl From<reqwest::Error> for GitHubError {
-    fn from(e: reqwest::Error) -> Self {
-        Self::Network(e.without_url())
-    }
-}
+crate::redacted::redact_request_url!(GitHubError);
 
 impl Classify for GitHubError {
     fn classify(&self) -> Classification {
@@ -95,7 +91,5 @@ impl Classify for GitHubError {
     }
 }
 
-#[cfg(test)]
-mod classify_tests;
 #[cfg(test)]
 mod display_tests;

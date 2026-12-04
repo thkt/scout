@@ -13,6 +13,25 @@ The scope is the six variants in `src/tools/params.rs`, from argument resolution
 | repo-read · github/encoding, helpers, tools/repo, typo | Validate the encoding hint before contacting GitHub. Return the selected inclusive line interval, with its encoding label. A failed optional spelling lookup leaves the primary not-found error intact. | `repo_line_at`, `repo_window_count`, `repo_decode_agrees`, `dp_budget`. [RepoRead.lean](RepoRead.lean) proves `known_missing_survives` for every modeled event sequence and `deadline_at_each_stage` for the two active phases. The request-flow tests exercise a deadline before the file response (124) and after an observed 404 during optional tree lookup (66 with no candidates). `suggested_path_readable` proves that every hint passes the path parser, including after ranking and truncation. The 4,096-entry cap applies to the whole tree. `candidate_tree_bound` proves that selecting readable blobs leaves the matcher within the same bound. The handler tests both 4,096 and 4,097 entries containing directories. Decoding a source to its author's intended text is outside the model. |
 | repo-overview · github/format, tools/repo | Required metadata failure stops the command. Issue labels retain their order, including empty names, before the optional author. [Label proof](Markdown.lean) Optional failures produce paired notes and reasons. Nest README headings and preserve code during the heading edit. Emit the README last. | `failed_sections`, `notes_and_reasons`, `heading_gap_preserved`; request-flow and overview formatting tests. The heading proof assumes parser-supplied disjoint edit ranges. Markdown parser tests check that the three list headings survive a truncated README comment, CR-only fence lines, and a tab after a closing fence ([#641](https://github.com/thkt/scout/issues/641)). |
 
+## Slack reply pagination
+
+```mermaid
+stateDiagram-v2
+    [*] --> ReadPage
+    ReadPage --> Error: API request fails
+    ReadPage --> Complete: has_more is false
+    ReadPage --> MissingCursor: more replies but no usable cursor
+    ReadPage --> ReadPage: usable cursor and fewer than 50 pages read
+    ReadPage --> PageCap: usable cursor on page 50
+```
+
+Each successful page contributes its messages before the stop decision.
+[Slack.lean](Slack.lean) proves that the model returns the page-cap outcome
+exactly when every permitted page asks to continue. Two traces both read
+50 pages but return different reasons when only the last cursor differs.
+The [HTTP tests](../src/slack/client/http_tests.rs) exercise the boundary in Rust.
+An API observation in the model includes the outcome of any internal retries.
+
 ## Fetch rendering decisions
 
 The first matching row determines whether the browser runs. Endpoint lookup
@@ -53,7 +72,7 @@ The diagram follows the normally polled future after spawn. Dropping the
 future instead runs the process owner's drop handler. The Stateright
 `command_reply_event_orderings` test explores the separate command-reply gate
 with two interceptions. It includes a reachable counterexample to returning a
-stored successful reply immediately. An interception can still fail. [Browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs)
+stored successful reply immediately. An interception can still fail. Removing either zero-count check in a disposable copy yielded a counterexample. Ignoring pending acknowledgments returned while one request was still awaiting its reply. Ignoring DNS checks returned while one request was still being checked. [Browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs)
 
 ## Shared modules and remaining boundaries
 
@@ -167,7 +186,7 @@ The [Stateright test for CDP command replies](../src/fetch/cdp/connection/comman
 `cargo test --features js-rendering --lib command_reply_event_orderings`.
 It explores one page command and up to two paused requests. Each request can
 finish its check and receive a successful or failed interception reply. The
-model also delivers unrelated IDs and replies from another session. It calls
+model delivers both success and error replies on unrelated IDs and foreign sessions. A reachable state holds a successful command reply while one request awaits DNS and a second awaits an acknowledgment. It calls
 the same reply handlers and readiness check as the connection, and compares
 their results with the expected outcome after each event. Socket delivery,
 Tokio scheduling, the five-check capacity limit and eventual progress are
@@ -188,7 +207,7 @@ a possible input, without estimating how often a provider sends it.
 | fetch · charset | `Charset.quoted_separators` in [Charset.lean](Charset.lean) proves that every delimiter within a well-formed quoted parameter is suppressed and scanning resumes outside after its closing quote. An unclosed quote consumes the rest of the field. | A loopback response declares Windows-1252 inside a quoted parameter and UTF-8 outside it. The emitted `£` distinguishes the two decodings. The proof covers field boundaries, not the encoding of the response bytes. |
 | fetch · image output | [`signature_matches_each_declared_format`](image_signature.rs) verifies the detected format against the PNG, JPEG, GIF87a/GIF89a and WebP signatures for every byte prefix of length 0 through 12. `sniff_conserves_bytes` shows that the signature buffer and remaining stream reconstruct the full input. `sniff_overshoot` refutes a 12-byte bound on the preliminary buffer: one chunk of 12 + k bytes is copied in full. | Applies to generic or missing MIME, successful reads and Rust's whole-chunk append. At the exact cap the success reader still polls for EOF or error. The diagnostic reader returns its prefix immediately. [Stream tests](../src/body_limit/tests.rs) |
 | fetch · browser command | `unrelated_replies_preserve` shows that any sequence of other IDs/sessions preserves the stored successful reply. `command_returns_iff` characterizes release of that reply. | In `Connection::command`, both pending collections must be empty. Processing a message can still fail, as exercised by `interception_failure_is_not_hidden_by_a_ready_command_reply`. The gate proves no deadline or eventual delivery. |
-| fetch · Slack | `slack_first_payload` proves first occurrence wins for each present timestamp, for any prior seen set. `slack_untimed` proves every untimed payload survives, in order. | Covers the fetched pages together, before selecting the target. `slack_lookup_once` applies the same first-occurrence rule to authors and mentions: the capped list can go directly to concurrent lookups. `timestamp_dedup_keeps_first_payload_and_each_untimed_message` exercises both properties through rendered thread output. [Slack.lean](Slack.lean) characterizes the exact history row that permits a replies request and the precedence of found, incomplete, and absent targets. A mock returns an older parent with two replies; no replies or user lookup follows. A separate empty page advertises more replies with no cursor. The model consumes returned rows and cannot establish remote completeness. |
+| fetch · Slack | `slack_first_payload` proves first occurrence wins for each present timestamp, for any prior seen set. `slack_untimed` proves every untimed payload survives, in order. | The theorem `slack_page_boundary` shows that carrying the timestamp set to the next page preserves the exact result, including order. `slack_lookup_once` applies the same first-occurrence rule to authors and mentions: the capped list can go directly to concurrent lookups. `timestamp_dedup_keeps_first_payload_and_each_untimed_message` exercises both properties through rendered thread output. [Slack.lean](Slack.lean) characterizes the exact history row that permits a replies request and the precedence of found, incomplete, and absent targets. A mock returns an older parent with two replies; no replies or user lookup follows. A separate empty page advertises more replies with no cursor. The model consumes returned rows and cannot establish remote completeness. |
 | repo-tree → repo-read | `tree_rows_collision` and `listed_path_unreadable` refute unique recovery from fenced rows and universal reuse of a listed path. | Two size-less blobs with paths `["a\nb","c"]` and `["a","b\nc"]` give identical full Markdown, including the count. `RepoPath::parse` rejects the LF in the first path. Structured tree entries preserve the distinction. |
 | repo-read · decoding | `encoding_intent_ambiguous` refutes universal recovery of intended text from bytes alone. | The same bytes `C2 A3` decode to `£` under UTF-8 and `Â£` under Windows-1252. Both explicit decodes succeed in `decoding_priority_and_metadata`. Numbered line rendering also discards the distinction between `a\r\nb\r\n` and `a\nb`. |
 | repo-overview | `overview_first_page` bounds ordinary issues by the size of the first mixed page. The adjacent witness has five PRs followed by five ordinary issues and returns zero issues. | Assumes the API respects the requested page size. A mocked first page of five PRs produced an empty issue list with one request. The README documents that no replacement page is fetched. |

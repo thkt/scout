@@ -181,14 +181,34 @@ mod tests {
     }
 
     #[test]
-    fn only_an_array_reads_as_a_directory() {
-        let listing = r#"[{"name":"a.rs"},{"name":"b.rs"}]"#;
+    fn contents_and_blobs_decode_object_and_positional_payloads() {
+        for (body, file, blob) in [
+            (r#"{"content":"aGk="}"#, None, Some("aGk=")),
+            (r#"{"sha":"abc"}"#, Some(("abc", None)), None),
+            (
+                r#"{"sha":"abc","content":"aGk="}"#,
+                Some(("abc", Some("aGk="))),
+                Some("aGk="),
+            ),
+            (r#"["sha","aGk="]"#, Some(("sha", Some("aGk="))), None),
+            (r#"["aGk="]"#, None, Some("aGk=")),
+        ] {
+            let decoded = serde_json::from_str::<ContentsResponse>(body).ok();
+            let fields = |f: &ContentsResponse| (f.sha.clone(), f.content.clone());
+            let expected = file.map(|(sha, text)| (String::from(sha), text.map(String::from)));
+            assert_eq!(decoded.as_ref().map(fields), expected, "{body}");
+            match serde_json::from_str::<ContentsPayload>(body) {
+                Ok(ContentsPayload::File(f)) => assert_eq!(Some(fields(&f)), expected, "{body}"),
+                Err(_) => assert!(expected.is_none() && !body.starts_with('['), "{body}"),
+                Ok(ContentsPayload::Directory(_)) => assert_eq!(body, r#"["aGk="]"#),
+            }
+            let decoded = serde_json::from_str::<BlobResponse>(body).ok();
+            assert_eq!(decoded.as_ref().map(|b| b.content.as_str()), blob, "{body}");
+        }
         assert_matches!(
-            serde_json::from_str::<ContentsPayload>(listing),
-            Ok(ContentsPayload::Directory(_)),
-            "a listing array is the directory shape"
+            serde_json::from_str::<ContentsPayload>(r#"[{"name":"a.rs"},{"name":"b.rs"}]"#),
+            Ok(ContentsPayload::Directory(_))
         );
-
         for body in [
             r#"{"message":"Not Found","status":"404"}"#,
             r#"{"unexpected":"shape"}"#,
@@ -198,56 +218,7 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_str::<ContentsPayload>(body).is_err(),
-                "neither shape must fail to decode rather than pass as a directory: {body}"
-            );
-        }
-    }
-
-    #[test]
-    fn blob_and_contents_have_different_required_fields() {
-        let content_only = r#"{"content":"aGk="}"#;
-        let sha_only = r#"{"sha":"abc"}"#;
-        assert_matches!(
-            serde_json::from_str::<ContentsPayload>(content_only),
-            Err(_)
-        );
-        assert_eq!(
-            serde_json::from_str::<BlobResponse>(content_only)
-                .unwrap()
-                .content,
-            "aGk="
-        );
-        assert_matches!(
-            serde_json::from_str::<ContentsPayload>(sha_only),
-            Ok(ContentsPayload::File(_))
-        );
-        assert!(serde_json::from_str::<BlobResponse>(sha_only).is_err());
-    }
-
-    #[test]
-    fn positional_arrays_matching_file_fields_win_before_directory_fallback() {
-        let positional = r#"["sha","aGk="]"#;
-        assert_matches!(
-            serde_json::from_str::<ContentsPayload>(positional),
-            Ok(ContentsPayload::File(file)) if file.sha == "sha" && file.content.as_deref() == Some("aGk=")
-        );
-        assert_matches!(
-            serde_json::from_str::<ContentsResponse>(positional),
-            Ok(file) if file.sha == "sha"
-        );
-        assert_matches!(
-            serde_json::from_str::<BlobResponse>(r#"["aGk="]"#),
-            Ok(blob) if blob.content == "aGk="
-        );
-    }
-
-    #[test]
-    fn a_file_object_reads_as_a_file_with_or_without_content() {
-        for body in [r#"{"sha":"abc","content":"aGk="}"#, r#"{"sha":"abc"}"#] {
-            assert_matches!(
-                serde_json::from_str::<ContentsPayload>(body),
-                Ok(ContentsPayload::File(_)),
-                "must read as a file: {body}"
+                "{body}"
             );
         }
     }

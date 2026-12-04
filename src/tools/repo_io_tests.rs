@@ -1,14 +1,11 @@
 use super::test_helpers::*;
-use super::*;
-use crate::test_support::try_spawn_mock_server;
+use crate::test_support::{json_ok, mock_server_or_skip};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
 async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
-    let Some(server) = try_spawn_mock_server("tools::repo_read_encoding_hint").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::repo_read_encoding_hint");
     let scout = scout_with_github("http://localhost:0", &server.uri());
     for (base64, hint, body, label) in [
         (
@@ -24,22 +21,17 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         server.reset().await;
         Mock::given(method("GET"))
             .and(path_regex(r"^/repos/owner/repo/contents/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            .respond_with(json_ok(serde_json::json!({
                 "sha": "abc123", "content": base64
             })))
             .mount(&server)
             .await;
 
-        let result = scout
-            .run(Command::RepoRead(RepoReadParams {
-                repository: Some("owner/repo".into()),
-                path: Some("test.txt".into()),
-                ref_: None,
-                lines: None,
-                encoding: hint.map(str::to_owned),
-            }))
-            .await
-            .unwrap();
+        let mut args = vec!["repo-read", "owner/repo", "test.txt"];
+        if let Some(hint) = hint {
+            args.extend(["--encoding", hint]);
+        }
+        let result = scout.run(cli_command(args)).await.unwrap();
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
         assert_eq!(
             result.markdown(),
@@ -60,15 +52,13 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
 
 #[tokio::test]
 async fn repo_tree_path_filter_excludes_non_matching_files() {
-    let Some(server) = try_spawn_mock_server("tools::repo_tree_path_filter").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::repo_tree_path_filter");
 
     mount_repo_info(&server).await;
 
     Mock::given(method("GET"))
         .and(path_regex(r"^/repos/owner/repo/git/trees/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        .respond_with(json_ok(serde_json::json!({
             "tree": [
                 {"path": "src/main.rs", "type": "blob", "size": 100},
                 {"path": "src/lib.rs", "type": "blob", "size": 200},
@@ -81,14 +71,10 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         .await;
 
     let s = scout_with_github("http://localhost:0", &server.uri());
-    let params = RepoTreeParams {
-        repository: Some("owner/repo".into()),
-        ref_: None,
-        path: Some("src/".into()),
-        pattern: None,
-    };
-
-    let result = s.repo_tree(params).await.unwrap();
+    let result = s
+        .run(cli_command(["repo-tree", "owner/repo", "--path", "src/"]))
+        .await
+        .unwrap();
     assert_eq!(
         result.markdown(),
         "owner/repo (ref: main)\nfiles: 2\n\n```\nsrc/main.rs (100 B)\nsrc/lib.rs (200 B)\n```\n"
@@ -112,12 +98,12 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         )
     );
     let explicit = s
-        .repo_tree(RepoTreeParams {
-            repository: Some("owner/repo".into()),
-            ref_: Some("release#1".into()),
-            path: None,
-            pattern: None,
-        })
+        .run(cli_command([
+            "repo-tree",
+            "owner/repo",
+            "--ref",
+            "release#1",
+        ]))
         .await
         .unwrap();
     assert_eq!(explicit.data()["ref"], "release#1");
@@ -138,38 +124,35 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 
 #[tokio::test]
 async fn invalid_repo_options_fail_before_any_request() {
-    let Some(server) = try_spawn_mock_server("invalid_repo_options").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("invalid_repo_options");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(404))
         .mount(&server)
         .await;
 
     let scout = scout_with_github("http://localhost:0", &server.uri());
-    let read = |lines: Option<&str>, encoding: Option<&str>| {
-        Command::RepoRead(RepoReadParams {
-            repository: Some("owner/repo".into()),
-            path: Some("missing.txt".into()),
-            ref_: Some("main".into()),
-            lines: lines.map(str::to_owned),
-            encoding: encoding.map(str::to_owned),
-        })
+    let read = |flag, value| {
+        cli_command([
+            "repo-read",
+            "owner/repo",
+            "missing.txt",
+            "--ref",
+            "main",
+            flag,
+            value,
+        ])
     };
-    let tree = Command::RepoTree(RepoTreeParams {
-        repository: Some("owner/repo".into()),
-        ref_: Some("main".into()),
-        path: None,
-        pattern: Some("[".into()),
-    });
     for (cmd, expected) in [
-        (tree, "Invalid glob pattern:"),
         (
-            read(None, Some("not-a-charset")),
+            cli_command(["repo-tree", "owner/repo", "--ref", "main", "--pattern", "["]),
+            "Invalid glob pattern:",
+        ),
+        (
+            read("--encoding", "not-a-charset"),
             "Unknown encoding: 'not-a-charset'. Valid examples: utf-8, shift_jis, euc-jp, gbk",
         ),
         (
-            read(Some("not-a-range"), None),
+            read("--lines", "not-a-range"),
             "Invalid line range: 'not-a-range'",
         ),
     ] {

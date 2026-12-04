@@ -30,12 +30,17 @@ pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 
 #[cfg(test)]
+#[derive(Default)]
 pub(super) struct ScoutBuilder {
-    scout: Scout,
-    fetch_http_override: Option<Client>,
-    dns: Arc<dyn DnsResolver>,
-    github_endpoint: Option<String>,
-    slack_endpoint: Option<String>,
+    pub(super) fetch_http: Option<Client>,
+    pub(super) dns: Option<Arc<dyn DnsResolver>>,
+    pub(super) egress: Option<EgressMode>,
+    pub(super) source: Option<Arc<dyn SecretSource>>,
+    pub(super) clock: Option<Clock>,
+    pub(super) brave_endpoint: Option<String>,
+    pub(super) parallel_endpoint: Option<String>,
+    pub(super) github_endpoint: Option<String>,
+    pub(super) slack_endpoint: Option<String>,
 }
 
 fn build_scout(
@@ -121,99 +126,30 @@ impl ScoutBuilder {
         .expect("test client init")
     }
 
-    pub(super) fn for_test() -> Self {
-        let mut scout = Self::test_scout(EgressMode::Direct, test_client_builder);
-        scout.secrets.source = Some(Arc::<StaticSecretSource>::default());
+    pub(super) fn with_secrets(secrets: &[(&'static str, &'static str)]) -> Self {
         Self {
-            scout,
-            fetch_http_override: None,
-            dns: real_resolver(),
-            github_endpoint: None,
-            slack_endpoint: None,
+            source: Some(Arc::new(StaticSecretSource(
+                secrets.iter().copied().collect(),
+            ))),
+            ..Self::default()
         }
     }
 
-    pub(super) fn with_secret_source(mut self, secret_source: Arc<dyn SecretSource>) -> Self {
-        self.scout.secrets.source = Some(secret_source);
-        self
-    }
-
-    pub(super) fn with_secrets(self, secrets: &[(&'static str, &'static str)]) -> Self {
-        self.with_secret_source(Arc::new(StaticSecretSource(
-            secrets.iter().copied().collect(),
-        )))
-    }
-
-    pub(super) fn with_clock(mut self, clock: Clock) -> Self {
-        self.scout.config.retry.clock = clock;
-        self
-    }
-
-    pub(super) fn with_dns(mut self, dns: Arc<dyn DnsResolver>) -> Self {
-        self.dns = dns;
-        self
-    }
-
-    pub(super) fn with_egress(mut self, egress: EgressMode) -> Self {
-        self.scout.fetcher = Self::test_scout(egress, test_client_builder).fetcher;
-        self
-    }
-
-    pub(super) fn with_fetch_http(mut self, client: Client) -> Self {
-        self.fetch_http_override = Some(client);
-        self
-    }
-
-    pub(super) fn with_not_found_candidates(mut self, enabled: bool) -> Self {
-        self.scout.not_found_candidates = enabled;
-        self
-    }
-
-    pub(super) fn with_github_timeout(mut self, timeout: Duration) -> Self {
-        self.scout.config.github_timeout = timeout;
-        self
-    }
-
-    pub(super) fn with_search_timeout(mut self, timeout: Duration) -> Self {
-        self.scout.config.search_timeout = timeout;
-        self
-    }
-
-    pub(super) fn with_research_timeout(mut self, timeout: Duration) -> Self {
-        self.scout.config.research_timeout = timeout;
-        self
-    }
-
-    pub(super) fn with_slack_timeout(mut self, timeout: Duration) -> Self {
-        self.scout.config.slack_timeout = timeout;
-        self
-    }
-
-    pub(super) fn with_brave_endpoint(mut self, endpoint: &str) -> Self {
-        self.scout.brave_endpoint = Some(endpoint.to_owned());
-        self
-    }
-
-    pub(super) fn with_parallel_endpoint(mut self, endpoint: &str) -> Self {
-        self.scout.parallel_endpoint = Some(endpoint.to_owned());
-        self
-    }
-
-    pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
-        self.github_endpoint = Some(endpoint.to_owned());
-        self
-    }
-
-    pub(super) fn with_slack_endpoint(mut self, endpoint: &str) -> Self {
-        self.slack_endpoint = Some(endpoint.to_owned());
-        self
-    }
-
     pub(super) fn build(self) -> Scout {
-        let mut scout = self.scout;
-        scout
-            .fetcher
-            .set_test_overrides(self.dns, self.fetch_http_override);
+        let mut scout = Self::test_scout(
+            self.egress.unwrap_or(EgressMode::Direct),
+            test_client_builder,
+        );
+        scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
+        scout.secrets.source = Some(
+            self.source
+                .unwrap_or_else(|| Arc::<StaticSecretSource>::default()),
+        );
+        if let Some(clock) = self.clock {
+            scout.config.retry.clock = clock;
+        }
+        scout.brave_endpoint = self.brave_endpoint;
+        scout.parallel_endpoint = self.parallel_endpoint;
         if let Some(endpoint) = self.github_endpoint {
             scout.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
                 scout.http.clone(),
@@ -240,7 +176,7 @@ mod tests {
 
     use super::ScoutBuilder;
     use crate::fetch::EgressMode;
-    use crate::test_support::{test_client_builder, try_spawn_mock_server};
+    use crate::test_support::{mock_server_or_skip, test_client_builder};
 
     const CLOSED_PROXY: &str = "http://127.0.0.1:9";
 
@@ -250,22 +186,30 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_override_wins_in_both_egress_setting_orders() {
-        let Some(server) = try_spawn_mock_server("builder::fetch_override").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("builder::fetch_override");
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200))
             .expect(2)
             .mount(&server)
             .await;
         for override_first in [true, false] {
-            let builder = ScoutBuilder::for_test();
-            let egress = EgressMode::Proxied(CLOSED_PROXY.into());
-            let direct = test_client_builder().no_proxy().build().unwrap();
+            let egress = Some(EgressMode::Proxied(CLOSED_PROXY.into()));
+            let fetch_http = Some(test_client_builder().no_proxy().build().unwrap());
             let builder = if override_first {
-                builder.with_fetch_http(direct).with_egress(egress)
+                let initial = ScoutBuilder {
+                    fetch_http,
+                    ..ScoutBuilder::default()
+                };
+                ScoutBuilder { egress, ..initial }
             } else {
-                builder.with_egress(egress).with_fetch_http(direct)
+                let initial = ScoutBuilder {
+                    egress,
+                    ..ScoutBuilder::default()
+                };
+                ScoutBuilder {
+                    fetch_http,
+                    ..initial
+                }
             };
             let response = builder
                 .build()
@@ -281,9 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_fetch_client_returns_redirects_unfollowed() {
-        let Some(server) = try_spawn_mock_server("builder::fetch_redirect").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("builder::fetch_redirect");
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(302).insert_header("location", "/next"))
             .mount(&server)
@@ -303,9 +245,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_fetch_client_ignores_a_proxy_the_base_builder_carries() {
-        let Some(server) = try_spawn_mock_server("builder::direct_no_proxy").await else {
-            return;
-        };
+        let server = mock_server_or_skip!("builder::direct_no_proxy");
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)

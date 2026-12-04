@@ -1,25 +1,10 @@
+use crate::test_support::{expect_get, json_ok, test_client};
 use std::assert_matches;
 
 use super::*;
 use crate::clock::Clock;
 use crate::fetch::DeclaredType;
 use crate::github::GitHubError;
-use crate::test_support::test_client;
-
-fn check_errors(kind: ErrorCode, exit: u8, retryable: bool, errors: &[ScoutError]) {
-    for err in errors {
-        assert_eq!(
-            (err.error_kind(), err.exit_code(), err.retryable()),
-            (kind, exit, retryable),
-            "{err}"
-        );
-        assert_eq!(
-            err.to_string().contains("retry may succeed"),
-            retryable,
-            "{err}"
-        );
-    }
-}
 
 #[test]
 fn configuration_failures_are_usage_errors_with_exit_64() {
@@ -120,6 +105,44 @@ fn temp_failures_and_timeouts_keep_distinct_exit_codes() {
 }
 
 #[tokio::test]
+async fn service_connection_failures_redact_the_url_and_retain_the_retry_hint() {
+    use crate::parallel::ParallelError;
+    use crate::test_support::connection_refused_error;
+
+    async fn check<E: From<reqwest::Error> + Classify>(service: &str) {
+        let Some(error) = connection_refused_error(service).await else {
+            return;
+        };
+        assert!(
+            error.is_connect() && error.to_string().contains("should-refuse"),
+            "{error}"
+        );
+        let converted = E::from(error);
+        assert!(
+            !converted.to_string().contains("should-refuse"),
+            "{service}: {converted}"
+        );
+        assert_eq!(
+            converted.classify().kind,
+            ErrorCode::TempFailure,
+            "{service}"
+        );
+        let error = ScoutError::from(converted);
+        assert!(
+            error
+                .next_step()
+                .is_some_and(|hint| hint.contains("network")),
+            "{service}: {error}"
+        );
+        check_errors(ErrorCode::TempFailure, 75, true, &[error]);
+    }
+    check::<BraveError>("brave").await;
+    check::<GitHubError>("github").await;
+    check::<ParallelError>("parallel").await;
+    check::<SlackError>("slack").await;
+}
+
+#[tokio::test]
 async fn refused_connection_is_a_retryable_fetch_error() {
     use crate::test_support::connection_refused_error;
 
@@ -133,17 +156,11 @@ async fn refused_connection_is_a_retryable_fetch_error() {
         "expected transient network error, got: {reqwest_err}"
     );
 
-    let fetch_err = FetchError::Http(reqwest_err);
-    let scout_err = ScoutError::from(fetch_err);
-
-    assert!(
-        scout_err.retryable(),
-        "connection-refused FetchError::Http should produce transient ScoutError"
-    );
-    assert!(
-        scout_err.to_string().contains("retry may succeed"),
-        "transient error should contain retry hint: {}",
-        scout_err
+    check_errors(
+        ErrorCode::TempFailure,
+        75,
+        true,
+        &[FetchError::Http(reqwest_err).into()],
     );
 }
 
@@ -153,13 +170,11 @@ async fn refused_connection_is_a_retryable_fetch_error() {
 )]
 #[tokio::test]
 async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
-    use crate::test_support::try_spawn_mock_server;
+    use crate::test_support::mock_server_or_skip;
     use wiremock::matchers::method;
     use wiremock::{Mock, ResponseTemplate};
 
-    let Some(server) = try_spawn_mock_server("errors::unclassifiable").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("errors::unclassifiable");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
         .mount(&server)
@@ -192,24 +207,18 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
 
 #[tokio::test(start_paused = true)]
 async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint() {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, ResponseTemplate};
-
+    use crate::retry::DEFAULT_MAX_RETRIES;
     use crate::slack::{SlackClient, parse_slack_url};
-    use crate::test_support::try_spawn_mock_server;
+    use crate::test_support::mock_server_or_skip;
 
-    let Some(server) = try_spawn_mock_server("errors::slack_persistent_internal_error").await
-    else {
-        return;
-    };
-    Mock::given(method("GET"))
-        .and(path("/conversations.history"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"ok": false, "error": "internal_error"})),
-        )
-        .mount(&server)
-        .await;
+    let server = mock_server_or_skip!("errors::slack_persistent_internal_error");
+    expect_get(
+        &server,
+        "/conversations.history",
+        u64::from(DEFAULT_MAX_RETRIES) + 1,
+        json_ok(serde_json::json!({"ok": false, "error": "internal_error"})),
+    )
+    .await;
 
     let client = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System);
     let url = parse_slack_url("https://acme.slack.com/archives/C1/p1000000001")
@@ -224,33 +233,7 @@ async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint
         SlackError::Api { ref error } if error == "internal_error",
         "expected the persistent internal_error to propagate, got: {err:?}"
     );
-    let requests = server
-        .received_requests()
-        .await
-        .expect("request recording is on by default");
-    let attempts = requests
-        .iter()
-        .filter(|r| r.url.path() == "/conversations.history")
-        .count();
-    assert!(
-        attempts >= 2,
-        "a retryable internal_error must be retried at least once, got {attempts} history request(s)"
-    );
-
-    let scout_err = ScoutError::from(err);
-    assert_eq!(
-        scout_err.exit_code(),
-        75,
-        "expected EX_TEMPFAIL (75): {scout_err}"
-    );
-    assert!(scout_err.retryable(), "expected retryable: {scout_err}");
-    assert!(
-        scout_err.next_step().is_some_and(|h| h.contains("Retry")),
-        "expected a retry hint, got: {:?}",
-        scout_err.next_step()
-    );
-    assert!(
-        scout_err.to_string().contains("retry may succeed"),
-        "should include retry hint in Display: {scout_err}"
-    );
+    let error = ScoutError::from(err);
+    assert!(error.next_step().unwrap().contains("Retry"), "{error}");
+    check_errors(ErrorCode::TempFailure, 75, true, &[error]);
 }

@@ -1,5 +1,16 @@
 use std::fmt;
 
+macro_rules! redact_request_url {
+    ($error:ty) => {
+        impl From<reqwest::Error> for $error {
+            fn from(error: reqwest::Error) -> Self {
+                Self::Network(error.without_url())
+            }
+        }
+    };
+}
+pub(crate) use redact_request_url;
+
 #[derive(Clone)]
 pub(crate) struct Redacted(Box<str>);
 

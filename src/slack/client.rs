@@ -43,14 +43,15 @@ impl Truncation {
     }
 
     fn not_found_error(self, ts: &str) -> String {
-        match self {
-            Self::PageCap => format!(
-                "message {ts} not found in thread (paging stopped at the {SLACK_MAX_REPLY_PAGES}-page cap, so later replies were never fetched)"
-            ),
-            Self::MissingCursor => format!(
-                "message {ts} not found in thread (paging stopped because Slack reported more replies without a cursor, so later replies were never fetched)"
-            ),
-        }
+        let stop = match self {
+            Self::PageCap => format_args!("at the {SLACK_MAX_REPLY_PAGES}-page cap"),
+            Self::MissingCursor => {
+                format_args!("because Slack reported more replies without a cursor")
+            }
+        };
+        format!(
+            "message {ts} not found in thread (paging stopped {stop}, so later replies were never fetched)"
+        )
     }
 }
 
@@ -282,18 +283,7 @@ impl SlackClient {
         let mut messages = Vec::new();
         let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
-        let mut remaining = SLACK_MAX_REPLY_PAGES;
-        let source = loop {
-            if remaining == 0 {
-                warn!(
-                    channel = %channel,
-                    ts = %ts,
-                    max_pages = SLACK_MAX_REPLY_PAGES,
-                    "conversations.replies hit the page cap, thread truncated"
-                );
-                break MessageSource::TruncatedReplies(Truncation::PageCap);
-            }
-            remaining -= 1;
+        for _ in 0..SLACK_MAX_REPLY_PAGES {
             let mut params = vec![
                 ("channel", channel),
                 ("ts", ts),
@@ -303,13 +293,13 @@ impl SlackClient {
                 params.push(("cursor", c));
             }
             let body: MessagesBody = self.api_get("conversations.replies", &params).await?;
-            for msg in body.messages {
-                if msg.ts.as_ref().is_none_or(|ts| seen_ts.insert(ts.clone())) {
-                    messages.push(msg);
-                }
-            }
+            messages.extend(
+                body.messages
+                    .into_iter()
+                    .filter(|msg| msg.ts.as_ref().is_none_or(|ts| seen_ts.insert(ts.clone()))),
+            );
             if !body.has_more {
-                break MessageSource::Replies;
+                return Ok((messages, MessageSource::Replies));
             }
             cursor = body
                 .response_metadata
@@ -321,10 +311,22 @@ impl SlackClient {
                     ts = %ts,
                     "conversations.replies advertised more replies without a cursor, thread truncated"
                 );
-                break MessageSource::TruncatedReplies(Truncation::MissingCursor);
+                return Ok((
+                    messages,
+                    MessageSource::TruncatedReplies(Truncation::MissingCursor),
+                ));
             }
-        };
-        Ok((messages, source))
+        }
+        warn!(
+            channel = %channel,
+            ts = %ts,
+            max_pages = SLACK_MAX_REPLY_PAGES,
+            "conversations.replies hit the page cap, thread truncated"
+        );
+        Ok((
+            messages,
+            MessageSource::TruncatedReplies(Truncation::PageCap),
+        ))
     }
 
     async fn fetch_thread(
@@ -471,28 +473,26 @@ mod http_tests;
 #[cfg(test)]
 mod target_validation_tests {
     use crate::classify::Classify;
+    use crate::test_support::json_ok;
+    use crate::test_support::{expect_get, get_route};
     use serde_json::json;
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, ResponseTemplate};
+    use wiremock::matchers::query_param;
 
     use super::SlackClient;
     use crate::clock::Clock;
     use crate::envelope::ErrorCode;
     use crate::slack::SlackUrl;
-    use crate::test_support::{test_client, try_spawn_mock_server};
+    use crate::test_support::{mock_server_or_skip, test_client};
 
     #[tokio::test]
     async fn history_answering_with_an_earlier_thread_root_stops_before_replies_or_user_lookups() {
-        let Some(server) = try_spawn_mock_server("slack::history_earlier_message").await else {
-            return;
-        };
-        Mock::given(method("GET"))
-            .and(path("/conversations.history"))
+        let server = mock_server_or_skip!("slack::history_earlier_message");
+        get_route("/conversations.history")
             .and(query_param("channel", "C1"))
             .and(query_param("latest", "1000.000002"))
             .and(query_param("inclusive", "true"))
             .and(query_param("limit", "1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            .respond_with(json_ok(json!({
                 "ok": true,
                 "messages": [{"user": "U1", "text": "earlier", "ts": "1000.000001", "reply_count": 2}]
             })))
@@ -500,14 +500,15 @@ mod target_validation_tests {
             .mount(&server)
             .await;
         for route in ["/conversations.replies", "/users.info"] {
-            Mock::given(method("GET"))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            expect_get(
+                &server,
+                route,
+                0,
+                json_ok(json!({
                     "ok": false, "error": "invalid_arguments"
-                })))
-                .expect(0)
-                .mount(&server)
-                .await;
+                })),
+            )
+            .await;
         }
         let url = SlackUrl {
             workspace: "acme".into(),
