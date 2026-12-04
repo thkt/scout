@@ -90,6 +90,14 @@ theorem first_english_at_original_rank (current : Bool × α) (rows : List (Bool
     obtain ⟨nextEn, nextPayload⟩ := row
     cases en <;> cases nextEn <;> simp [preferEnglish, List.find?, ih]
 
+-- Within one origin/key bucket, a qualifying row can arrive at any rank.
+-- For a path key this flag means at least one member had a query.
+theorem candidate_group_enabled (eligible : α → Bool) (members : List α) (prior : Bool) :
+    members.foldl (fun seen row => seen || eligible row) prior = (prior || members.any eligible) := by
+  induction members generalizing prior with
+  | nil => simp
+  | cons row rest ih => simp [ih, Bool.or_assoc]
+
 def destinationMatches (slugOnly currentDirect priorDirect : Bool) :=
   !slugOnly || currentDirect || priorDirect
 

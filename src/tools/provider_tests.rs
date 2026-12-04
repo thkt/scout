@@ -413,25 +413,17 @@ async fn timeout_after_selection_names_the_provider_during_search_and_page_fetch
         for name in ["search", "research"] {
             servers.respond(200, true).await;
             pages.reset().await;
-            if name == "research" {
-                Mock::given(method("GET"))
-                    .respond_with(stalled.clone())
-                    .expect(1)
-                    .mount(&pages)
-                    .await;
-            } else {
-                let (server, verb) = if provider == "Brave" {
-                    (&servers.brave, "GET")
-                } else {
-                    (&servers.parallel, "POST")
-                };
-                server.reset().await;
-                Mock::given(method(verb))
-                    .respond_with(stalled.clone())
-                    .expect(1)
-                    .mount(server)
-                    .await;
-            }
+            let (server, verb) = match (name, provider) {
+                ("research", _) => (&pages, "GET"),
+                (_, "Brave") => (&servers.brave, "GET"),
+                _ => (&servers.parallel, "POST"),
+            };
+            server.reset().await;
+            Mock::given(method(verb))
+                .respond_with(stalled.clone())
+                .expect(1)
+                .mount(server)
+                .await;
             let mut scout = servers
                 .builder(&[BRAVE, PARALLEL])
                 .with_page_client(client.clone())

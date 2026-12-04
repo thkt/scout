@@ -477,19 +477,21 @@ fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
 #[tokio::test]
 async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
     let server = mock_server_or_skip!("tools::japanese_search");
-    Mock::given(method("GET"))
-        .and(query_param_is_missing("search_lang"))
-        .respond_with(json_ok(json!({"web":{"results":[
+    let query = "Rust Kani 形式検証 使い方";
+    expect_search_results(
+        &server,
+        query,
+        json!([
             {"url":"ftp://example.org/article","title":"FTP"},
             {"url":"/article","title":"Relative"},
             {"url":"http://example.org/article?id=1","title":"first"},
             {"url":"https://example.org/article?utm_source=feed&id=1","title":"duplicate"},
             {"url":"http://example.org:8080/article?id=2","title":"second"}
-        ]}})))
-        .mount(&server)
-        .await;
+        ]),
+    )
+    .await;
     let result = scout_with_brave(&server.uri())
-        .run(cli_command(["search", "Rust Kani 形式検証 使い方"]))
+        .run(cli_command(["search", query]))
         .await
         .unwrap();
     assert_eq!(
@@ -500,9 +502,7 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
 
 #[tokio::test]
 async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
-    let Some(server) = try_spawn_mock_server("tools::localized_search").await else {
-        return;
-    };
+    let server = mock_server_or_skip!("tools::localized_search");
     let english = json!({"url":"https://docs.cloud.google.com/doc?id=1&hl=en","title":"English","description":"English snippet"});
     let japanese = json!({"url":"https://docs.cloud.google.com/doc?hl=ja&id=1","title":"日本語","description":"日本語の説明"});
     let extra = [
