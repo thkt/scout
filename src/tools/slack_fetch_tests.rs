@@ -258,20 +258,19 @@ async fn fetch_slack_timeout_message_states_the_timeout_once() {
         "error.message should state the timeout once, got: {message}"
     );
     logs_assert(|lines| {
-        let warnings: Vec<_> = lines
-            .iter()
-            .filter(|line| {
-                line.contains("slack fetch timed out") || line.contains("slack fetch failed")
-            })
-            .collect();
-        if warnings.len() == 2
-            && warnings[0].contains("slack fetch timed out")
-            && warnings[1].contains("slack fetch failed")
-        {
-            Ok(())
-        } else {
-            Err(format!("unexpected timeout diagnostics: {warnings:?}"))
+        let expected = ["slack fetch timed out", "slack fetch failed"];
+        let mut events = Vec::new();
+        for line in lines {
+            if let Some(message) = expected.iter().find(|message| line.contains(**message)) {
+                assert!(
+                    line.contains("workspace=acme") && line.contains("channel=C1"),
+                    "{line}"
+                );
+                events.push(*message);
+            }
         }
+        assert_eq!(events, expected);
+        Ok(())
     });
 }
 

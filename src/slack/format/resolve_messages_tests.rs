@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::log_events;
 use tracing_test::traced_test;
 
 #[traced_test]
@@ -28,16 +29,7 @@ fn message_resolution_preserves_text_and_timestamp_and_reports_missing_metadata(
         assert_eq!(resolved.text, rendered);
         assert_eq!(resolved.ts, ts.unwrap_or_default());
     }
-    logs_assert(|lines| {
-        for (level, message) in [("DEBUG", "msg.user is None"), ("WARN", "msg.ts is None")] {
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|l| l.contains(level) && l.contains(message))
-                    .count(),
-                1
-            );
-        }
-        Ok(())
-    });
+    for fields in [["DEBUG", "msg.user is None"], ["WARN", "msg.ts is None"]] {
+        logs_assert(log_events(fields, 1..=1));
+    }
 }

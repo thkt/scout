@@ -276,9 +276,11 @@ impl Scout {
     }
 
     async fn fetch_slack(&self, slack_url: SlackUrl<'_>) -> Result<CommandOutput, ScoutError> {
-        info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack)");
+        let workspace = slack_url.workspace();
+        let channel = slack_url.channel();
+        info!(%workspace, %channel, "fetch (slack)");
         let fetch_failed = |error: SlackError| {
-            warn!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), %error, "slack fetch failed");
+            warn!(%workspace, %channel, %error, "slack fetch failed");
             ScoutError::from(error)
         };
         let fetch = async {
@@ -289,8 +291,8 @@ impl Scout {
         let outcome = timeout(budget, fetch).await.map_err(|_| {
             let seconds = budget.as_secs();
             warn!(
-                workspace = %slack_url.workspace(),
-                channel = %slack_url.channel(),
+                %workspace,
+                %channel,
                 timeout_secs = seconds,
                 "slack fetch timed out"
             );
@@ -298,7 +300,7 @@ impl Scout {
                 "no response within {seconds}s"
             )))
         })??;
-        info!(workspace = %slack_url.workspace(), channel = %slack_url.channel(), "fetch (slack) complete");
+        info!(%workspace, %channel, "fetch (slack) complete");
 
         let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
         let output_truncated = truncated.is_some();

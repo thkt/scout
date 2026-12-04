@@ -1,5 +1,7 @@
+use std::fmt::Debug;
 use std::io::Write;
 use std::net::TcpStream;
+use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -210,14 +212,24 @@ pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
 pub(crate) fn log_event<const N: usize>(
     fields: [&str; N],
 ) -> impl Fn(&[&str]) -> Result<(), String> {
+    log_events(fields, 1..)
+}
+
+pub(crate) fn log_events<const N: usize>(
+    fields: [&str; N],
+    expected: impl RangeBounds<usize> + Debug,
+) -> impl Fn(&[&str]) -> Result<(), String> {
     move |lines| {
-        if lines
+        let count = lines
             .iter()
-            .any(|line| fields.iter().all(|field| line.contains(field)))
-        {
+            .filter(|line| fields.iter().all(|field| line.contains(field)))
+            .count();
+        if expected.contains(&count) {
             Ok(())
         } else {
-            Err(format!("no event contains {fields:?} in {lines:?}"))
+            Err(format!(
+                "expected {expected:?} events containing {fields:?}, got {count}: {lines:?}"
+            ))
         }
     }
 }

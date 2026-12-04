@@ -27,6 +27,7 @@ impl WebSearchResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::log_events;
 
     #[test]
     fn search_results_keep_url_and_title_and_default_the_missing_description() {
@@ -74,14 +75,7 @@ mod tests {
         ] {
             let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
             assert!(parsed.into_results().is_empty());
-            logs_assert(|lines| {
-                let count = lines
-                    .iter()
-                    .filter(|l| l.contains("no `web` object"))
-                    .count();
-                assert_eq!(count, warnings, "{body}");
-                Ok(())
-            });
+            logs_assert(log_events(["no `web` object"], warnings..=warnings));
         }
     }
 

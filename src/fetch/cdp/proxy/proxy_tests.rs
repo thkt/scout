@@ -1,3 +1,4 @@
+use crate::test_support::log_events;
 use std::future::pending;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -311,16 +312,11 @@ async fn handshake_timeout_preserves_only_the_completed_method_reply() {
         let mut reply = Vec::new();
         client.read_to_end(&mut reply).await.unwrap();
         assert_eq!(reply, expected);
-        logs_assert(|lines| {
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|line| line.contains("SOCKS5 handshake timed out"))
-                    .count(),
-                index + 1
-            );
-            Ok(())
-        });
+        let expected = index + 1;
+        logs_assert(log_events(
+            ["SOCKS5 handshake timed out"],
+            expected..=expected,
+        ));
     }
 }
 

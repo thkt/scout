@@ -1,119 +1,93 @@
 use super::*;
 
-#[test]
-fn adjacent_mentions_are_each_replaced() {
-    let cache: HashMap<String, String> = [
-        ("U001".into(), "A".into()),
-        ("U002".into(), "B".into()),
-        ("U003".into(), "C".into()),
-    ]
-    .into_iter()
-    .collect();
+fn check_mentions(cache: &[(&str, &str)], input: &str, ids: &[&str], output: &str) {
+    let names = cache
+        .iter()
+        .map(|&(id, name)| (id.to_owned(), name.to_owned()))
+        .collect();
+    assert_eq!(mention_ids(input).collect::<Vec<_>>(), ids, "{input:?}");
     assert_eq!(
-        substitute_mentions("<@U001><@U002><@U003>".into(), &cache),
-        "@A@B@C"
+        substitute_mentions(input.into(), &names),
+        output,
+        "{input:?}, {cache:?}"
     );
 }
 
 #[test]
-fn unclosed_mention_is_left_as_written() {
-    let cache: HashMap<String, String> = [("U001".into(), "A".into())].into_iter().collect();
-    assert_eq!(
-        substitute_mentions("<@U001> then <@U002".into(), &cache),
-        "@A then <@U002"
+fn mention_ids_and_substitutions_preserve_order_and_surrounding_text() {
+    check_mentions(
+        &[("U001", "A"), ("U002", "B"), ("U003", "C")],
+        "<@U001><@U002><@U003>",
+        &["U001", "U002", "U003"],
+        "@A@B@C",
     );
-}
-
-#[test]
-fn mentions_next_to_multibyte_text_are_replaced() {
-    let cache: HashMap<String, String> = [
-        ("UCJK".into(), "cjk".into()),
-        ("UEMJ".into(), "emoji".into()),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        substitute_mentions(
-            "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}<@UCJK>end".into(),
-            &cache
-        ),
-        "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}@cjkend"
+    check_mentions(
+        &[("U001", "A")],
+        "<@U001> then <@U002",
+        &["U001"],
+        "@A then <@U002",
     );
-    assert_eq!(
-        substitute_mentions("\u{1F600}<@UEMJ>\u{1F600}".into(), &cache),
-        "\u{1F600}@emoji\u{1F600}"
+    let unicode = [("UCJK", "cjk"), ("UEMJ", "emoji")];
+    check_mentions(
+        &unicode,
+        "こんにちは<@UCJK>end",
+        &["UCJK"],
+        "こんにちは@cjkend",
     );
-}
-
-#[test]
-fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
-    for (cached, text, expected) in [
-        (
-            Some(("U100", "Alice")),
-            "hello <@U100> world",
-            "hello @Alice world",
-        ),
-        (None, "hello <@UXXX> world", "hello @UXXX world"),
-        (
-            Some(("U100", "Alice")),
-            "no mentions here",
-            "no mentions here",
-        ),
-        (
-            Some(("U123", "Alice")),
-            "cc <@U123|alice_handle>",
-            "cc @Alice",
-        ),
-        (None, "cc <@U123|alice>", "cc @alice"),
-        (Some(("U123", "U123")), "cc <@U123|alice>", "cc @U123"),
-        (None, "> <@U|a|b> <@open", "> @a|b <@open"),
-        (None, "<@bad<@U> <@V>", "<@bad<@U> @V"),
-        (None, "x <@U123|>", "x @U123"),
-        (Some(("U123", "")), "cc <@U123|alice>", "cc @alice"),
-    ] {
-        let cache = cached
-            .into_iter()
-            .map(|(id, name)| (id.to_owned(), name.to_owned()))
-            .collect();
-        assert_eq!(
-            substitute_mentions(text.into(), &cache),
-            expected,
-            "{text} with {cached:?}"
-        );
-    }
-}
-
-#[test]
-fn malformed_mention_tokens_are_left_verbatim() {
-    let cache = HashMap::new();
+    check_mentions(&unicode, "😀<@UEMJ>😀", &["UEMJ"], "😀@emoji😀");
+    check_mentions(
+        &[("U456", "Alice")],
+        "<@U123 bad> and <@U456>",
+        &["U456"],
+        "<@U123 bad> and @Alice",
+    );
     for text in [
         "hi <@U123 hello> there",
         "hi <@> there",
         "hi <@U123<@U456> there",
     ] {
-        assert_eq!(
-            substitute_mentions(text.into(), &cache),
-            text,
-            "must pass through untouched: {text}"
-        );
+        check_mentions(&[], text, &[], text);
     }
+    check_mentions(&[], "<@U1 hi> <@> <@REAL>", &["REAL"], "<@U1 hi> <@> @REAL");
 }
 
 #[test]
-fn malformed_mention_tokens_are_not_collected() {
-    let ids = mention_ids("<@U1 hi> <@> <@REAL>").collect::<Vec<_>>();
-    assert_eq!(ids, ["REAL"], "only the real id is queued");
-}
-
-#[test]
-fn mention_after_a_malformed_token_is_still_replaced() {
-    let mut cache = HashMap::new();
-    cache.insert("U456".to_owned(), "Alice".to_owned());
-
-    assert_eq!(
-        substitute_mentions("<@U123 bad> and <@U456>".into(), &cache),
-        "<@U123 bad> and @Alice"
+fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
+    let alice = [("U100", "Alice")];
+    check_mentions(
+        &alice,
+        "hello <@U100> world",
+        &["U100"],
+        "hello @Alice world",
     );
+    check_mentions(&alice, "no mentions here", &[], "no mentions here");
+    check_mentions(&[], "hello <@UXXX> world", &["UXXX"], "hello @UXXX world");
+    check_mentions(&[], "> <@U|a|b> <@open", &["U"], "> @a|b <@open");
+    check_mentions(&[], "<@bad<@U> <@V>", &["V"], "<@bad<@U> @V");
+
+    for cached in [None, Some(""), Some("Alice"), Some("U123")] {
+        let entry = cached.map(|name| ("U123", name));
+        for (suffix, fallback) in [
+            ("", "U123"),
+            ("|", "U123"),
+            ("|alice", "alice"),
+            ("|alice_handle", "alice_handle"),
+        ] {
+            let display = match cached {
+                Some(name) if !name.is_empty() => name,
+                _ => fallback,
+            };
+            for prefix in ["cc ", "x "] {
+                let text = format!("{prefix}<@U123{suffix}>");
+                check_mentions(
+                    entry.as_slice(),
+                    &text,
+                    &["U123"],
+                    &format!("{prefix}@{display}"),
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -124,20 +98,16 @@ fn whitespace_in_mention_id_is_preserved_and_not_looked_up() {
         '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
         '\u{205f}', '\u{3000}',
     ];
-    let cache = [("U100".to_owned(), "Alice".to_owned())]
-        .into_iter()
-        .collect();
     for space in whitespace {
         for suffix in ["", "|label"] {
             let malformed = format!("<@U{space}123{suffix}>");
             let text = format!("{malformed} <@U100>");
-            assert_eq!(
-                substitute_mentions(text.clone(), &cache),
-                format!("{malformed} @Alice"),
-                "whitespace {space:?} must not become an ID"
+            check_mentions(
+                &[("U100", "Alice")],
+                &text,
+                &["U100"],
+                &format!("{malformed} @Alice"),
             );
-            let ids = mention_ids(&text).collect::<Vec<_>>();
-            assert_eq!(ids, ["U100"], "invalid ID must not consume a lookup");
         }
     }
 }

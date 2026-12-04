@@ -22,23 +22,12 @@ fn client_at(server: &MockServer) -> SlackClient {
     SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
 }
 
-fn slack_url(ts: &str, thread_ts: Option<&str>) -> String {
-    let p = ts.replace('.', "");
-    let mut url = format!("https://acme.slack.com/archives/C1/p{p}");
-    if let Some(parent) = thread_ts {
-        url.push_str("?thread_ts=");
-        url.push_str(parent);
+fn replies_page(messages: &Value, more: bool, cursor: Option<&str>) -> ResponseTemplate {
+    let mut body = json!({"ok": true, "messages": messages, "has_more": more});
+    if let Some(cursor) = cursor {
+        body["response_metadata"] = json!({"next_cursor": cursor});
     }
-    url
-}
-
-fn replies_page(messages: &Value, next_cursor: &str) -> ResponseTemplate {
-    json_ok(json!({
-        "ok": true,
-        "messages": messages,
-        "has_more": !next_cursor.is_empty(),
-        "response_metadata": {"next_cursor": next_cursor}
-    }))
+    json_ok(body)
 }
 
 async fn expect_history(server: &MockServer, latest: &str, message: Value) {
@@ -63,7 +52,7 @@ async fn expect_two_reply_pages(
     let route = || get_route("/conversations.replies").and(query_param("ts", parent_ts));
     route()
         .and(query_param_is_missing("cursor"))
-        .respond_with(replies_page(&first, "PAGE2"))
+        .respond_with(replies_page(&first, true, Some("PAGE2")))
         .expect(1)
         .mount(server)
         .await;
@@ -75,9 +64,19 @@ async fn expect_two_reply_pages(
         .await;
 }
 
-async fn fetch_permalink(server: &MockServer, url: &str) -> Result<SlackFetchOutcome, SlackError> {
+async fn fetch_permalink(
+    server: &MockServer,
+    ts: &str,
+    thread: Option<&str>,
+) -> Result<SlackFetchOutcome, SlackError> {
+    let stamp = ts.replace('.', "");
+    let mut url = format!("https://acme.slack.com/archives/C1/p{stamp}");
+    if let Some(parent) = thread {
+        url.push_str("?thread_ts=");
+        url.push_str(parent);
+    }
     client_at(server)
-        .fetch_message(&parse_slack_url(url).unwrap())
+        .fetch_message(&parse_slack_url(&url).unwrap())
         .await
 }
 
@@ -98,16 +97,21 @@ fn looked_up_users(requests: &[wiremock::Request]) -> Vec<String> {
     ids
 }
 
-async fn render_complete_thread(server: &MockServer, url: String, messages: &Value) -> String {
+async fn render_complete_thread(
+    server: &MockServer,
+    ts: &str,
+    thread: Option<&str>,
+    messages: &Value,
+) -> String {
     expect_get(
         server,
         "/conversations.replies",
         1,
-        replies_page(messages, ""),
+        replies_page(messages, false, Some("")),
     )
     .await;
     mount_users_info_resolving(server).await;
-    fetch_permalink(server, &url)
+    fetch_permalink(server, ts, thread)
         .await
         .expect("complete thread resolves")
         .markdown
@@ -219,34 +223,49 @@ async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[traced_test]
-async fn missing_names_warn_and_fall_back_to_the_requested_id() {
-    let server = mock_server_or_skip!("slack::http");
-    let client = client_at(&server);
-    let channel = json!({"ok": true, "channel": {"id": "C123"}});
-    for (lookup, endpoint, id, body, warning) in [
-        (
-            NameLookup::Channel,
-            "/conversations.info",
-            "C123",
-            channel,
-            "channel name missing",
-        ),
-        (
-            NameLookup::User,
-            "/users.info",
-            "U123",
-            json!({"ok": true}),
-            "user name missing",
-        ),
-    ] {
-        mount_get(&server, endpoint, json_ok(body)).await;
-        assert_eq!(
-            client.resolve_name(lookup, id).await,
-            (id.to_owned(), false)
-        );
-        logs_assert(log_event(["WARN", warning]));
+async fn name_lookup_fallback_distinguishes_missing_names_from_http_failures() {
+    for failed in [false, true] {
+        let server = mock_server_or_skip!("slack::name_fallback");
+        let client = client_at(&server);
+        for (lookup, endpoint, param, id, missing, warning) in [
+            (
+                NameLookup::Channel,
+                "/conversations.info",
+                "channel",
+                "C123",
+                json!({"ok":true,"channel":{"id":"C123"}}),
+                "channel name missing",
+            ),
+            (
+                NameLookup::User,
+                "/users.info",
+                "user",
+                "U123",
+                json!({"ok":true}),
+                "user name missing",
+            ),
+        ] {
+            let response = if failed {
+                ResponseTemplate::new(500)
+            } else {
+                json_ok(missing)
+            };
+            get_route(endpoint)
+                .and(query_param(param, id))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                client.resolve_name(lookup, id).await,
+                (id.to_owned(), failed)
+            );
+            if !failed {
+                logs_assert(log_event(["WARN", warning]));
+            }
+        }
     }
 }
 
@@ -315,14 +334,14 @@ async fn target_reply_on_the_second_replies_page_is_found() {
         ]),
         replies_page(
             &json!([{"user": "U1", "text": "the target reply", "ts": target_ts}]),
-            "",
+            false,
+            Some(""),
         ),
         1,
     )
     .await;
 
-    let url = slack_url(target_ts, Some(parent_ts));
-    let out = fetch_permalink(&server, &url)
+    let out = fetch_permalink(&server, target_ts, Some(parent_ts))
         .await
         .expect("target message on page 2 is found via pagination")
         .markdown;
@@ -338,7 +357,8 @@ async fn timestamp_dedup_keeps_first_payload_and_each_untimed_message() {
     let ts = "1000.000001";
     let out = render_complete_thread(
         &server,
-        slack_url(ts, Some(ts)),
+        ts,
+        Some(ts),
         &json!([
             {"ts": ts, "text": "first version"},
             {"text": "untimed one"},
@@ -365,22 +385,20 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
             {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
             {"user": "U2", "text": "first reply to <@U1> and <@U1>", "ts": "1000.000002"}
         ]),
-        json_ok(json!({
-            "ok": true,
-            "messages": [
+        replies_page(
+            &json!([
                 {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
                 {"user": "U3", "text": "second reply", "ts": "1000.000003"}
-            ],
-            "has_more": false,
-            "response_metadata": {"next_cursor": "stale"}
-        })),
+            ]),
+            false,
+            Some("stale"),
+        ),
         1,
     )
     .await;
     mount_users_info_resolving(&server).await;
 
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let outcome = fetch_permalink(&server, &url)
+    let outcome = fetch_permalink(&server, parent_ts, Some(parent_ts))
         .await
         .expect("thread spanning two pages resolves");
     let requests = recorded_requests(&server).await;
@@ -410,18 +428,19 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
 #[tokio::test]
 async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
     for (more, cursor, expected) in [
-        (false, "stale", Ok(None)),
-        (true, "", Ok(Some(Truncation::MissingCursor))),
-        (true, "another", Ok(Some(Truncation::PageCap))),
-        (true, "another", Err("channel_not_found")),
+        (false, None, Ok(None)),
+        (false, Some(""), Ok(None)),
+        (false, Some("stale"), Ok(None)),
+        (true, None, Ok(Some(Truncation::MissingCursor))),
+        (true, Some(""), Ok(Some(Truncation::MissingCursor))),
+        (true, Some(" "), Ok(Some(Truncation::PageCap))),
+        (true, Some("another"), Ok(Some(Truncation::PageCap))),
+        (true, Some("another"), Err("channel_not_found")),
     ] {
         let server = mock_server_or_skip!("slack::last_replies_page");
         let last = match expected {
-            Ok(_) => json!({
-                "ok": true, "messages": [{"text": "last"}], "has_more": more,
-                "response_metadata": {"next_cursor": cursor}
-            }),
-            Err(code) => json!({"ok": false, "error": code}),
+            Ok(_) => replies_page(&json!([{"text": "last"}]), more, cursor),
+            Err(code) => json_ok(json!({"ok": false, "error": code})),
         };
         expect_get(
             &server,
@@ -434,9 +453,13 @@ async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
                     .find(|(key, _)| key == "cursor")
                     .map_or(1, |(_, value)| value.parse::<usize>().unwrap());
                 if page == SLACK_MAX_REPLY_PAGES {
-                    return json_ok(&last);
+                    return last.clone();
                 }
-                replies_page(&json!([{"text": "earlier"}]), &(page + 1).to_string())
+                replies_page(
+                    &json!([{"text": "earlier"}]),
+                    true,
+                    Some(&(page + 1).to_string()),
+                )
             },
         )
         .await;
@@ -464,32 +487,29 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
         {"user": "U1", "text": "parent", "ts": parent_ts},
         {"user": "U2", "text": "first reply", "ts": "1000.000002"}
     ]);
-    for metadata in [Some(json!({"next_cursor": ""})), None] {
+    for cursor in [Some(""), None] {
         server.reset().await;
-        let mut body = json!({"ok": true, "messages": messages, "has_more": true});
-        if let Some(value) = &metadata {
-            body["response_metadata"] = value.clone();
-        }
-        mount_get(&server, "/conversations.replies", json_ok(body)).await;
+        let page = replies_page(&messages, true, cursor);
+        mount_get(&server, "/conversations.replies", page).await;
         mount_users_info_resolving(&server).await;
 
-        let outcome = fetch_permalink(&server, &slack_url(parent_ts, Some(parent_ts)))
+        let outcome = fetch_permalink(&server, parent_ts, Some(parent_ts))
             .await
-            .unwrap_or_else(|e| panic!("{metadata:?}: the fetched replies must resolve, got: {e}"));
+            .unwrap_or_else(|e| panic!("{cursor:?}: the fetched replies must resolve, got: {e}"));
         assert!(
             outcome.markdown.contains("first reply"),
-            "{metadata:?}: replies fetched before the missing cursor must be kept: {}",
+            "{cursor:?}: replies fetched before the missing cursor must be kept: {}",
             outcome.markdown
         );
         let (notes, reasons) = outcome.degradation.into_parts();
         assert!(
             reasons.contains(&DegradedReason::SlackThreadTruncated),
-            "{metadata:?}: a thread Slack says continues must be flagged truncated, got: {reasons:?}"
+            "{cursor:?}: a thread Slack says continues must be flagged truncated, got: {reasons:?}"
         );
         assert!(
             notes.iter().any(|n| n
                 == "Thread truncated: Slack reported more replies without a cursor, some replies are omitted."),
-            "{metadata:?}: the note must name the missing cursor, got: {notes:?}"
+            "{cursor:?}: the note must name the missing cursor, got: {notes:?}"
         );
     }
     assert!(logs_contain(
@@ -500,7 +520,7 @@ async fn more_replies_advertised_without_a_cursor_flag_the_thread_truncated() {
 #[tokio::test]
 async fn missing_target_reports_where_paging_stopped() {
     let parent_ts = "1000.000001";
-    let url = slack_url("9999.999999", Some(parent_ts));
+    let missing_ts = "9999.999999";
     let parent = json!([{"user": "U1", "text": "parent", "ts": parent_ts}]);
     let missing_cursor = "because Slack reported more replies without a cursor";
     for (messages, cursor, pages, stop) in [
@@ -509,14 +529,11 @@ async fn missing_target_reports_where_paging_stopped() {
         (&json!([]), "", 1, missing_cursor),
     ] {
         let server = mock_server_or_skip!("slack::missing_target");
-        let page = json_ok(json!({
-            "ok": true, "messages": messages, "has_more": true,
-            "response_metadata": {"next_cursor": cursor}
-        }));
+        let page = replies_page(messages, true, Some(cursor));
         expect_get(&server, "/conversations.replies", pages, page).await;
         mount_users_info_resolving(&server).await;
-        let Err(err) = fetch_permalink(&server, &url).await else {
-            panic!("unexpected match for {url}");
+        let Err(err) = fetch_permalink(&server, missing_ts, Some(parent_ts)).await else {
+            panic!("unexpected match for {missing_ts}");
         };
         assert_matches!(err, SlackError::Api { .. });
         assert_eq!(err.classify().kind, ErrorCode::NotFound);
@@ -539,7 +556,7 @@ async fn history_answering_with_an_earlier_thread_root_stops_before_replies_or_u
         json!({"user":"U1", "text":"earlier", "ts":"1000.000001", "reply_count":2}),
     )
     .await;
-    let Err(err) = fetch_permalink(&server, &slack_url(target, None)).await else {
+    let Err(err) = fetch_permalink(&server, target, None).await else {
         panic!("an earlier message must not stand in for the target");
     };
     assert_eq!(err.classify().kind, ErrorCode::NotFound);
@@ -565,7 +582,8 @@ async fn message_permalink_to_a_thread_root_with_replies_renders_the_replies() {
     .await;
     let out = render_complete_thread(
         &server,
-        slack_url(parent_ts, None),
+        parent_ts,
+        None,
         &json!([
             {"user": "U1", "text": "parent", "ts": parent_ts},
             {"user": "U2", "text": "a reply", "ts": "1000.000002"}
@@ -604,8 +622,7 @@ async fn user_lookups_keep_authors_in_message_order_before_mentions() {
                 .join(" ")
         );
         let ts = "1000.000000";
-        let out =
-            render_complete_thread(&server, slack_url(ts, Some(ts)), &Value::Array(messages)).await;
+        let out = render_complete_thread(&server, ts, Some(ts), &Value::Array(messages)).await;
         let mut expected: Vec<_> = authors.iter().chain(&mentions).take(50).cloned().collect();
         expected.sort_unstable();
         assert_eq!(looked_up_users(&recorded_requests(&server).await), expected);
@@ -648,15 +665,9 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
     )
     .await;
 
-    let url = slack_url(parent_ts, Some(parent_ts));
-    let result = fetch_permalink(&server, &url).await;
+    let result = fetch_permalink(&server, parent_ts, Some(parent_ts)).await;
 
-    assert!(
-        result.is_err(),
-        "an unrecoverable invalid_cursor on page 2 must discard the whole thread \
-         instead of returning the page-1 messages as a partial thread, got: {:?}",
-        result.err()
-    );
+    assert_matches!(result.err(), Some(SlackError::Api { error }) if error == "invalid_cursor");
 }
 
 #[tokio::test]
@@ -754,31 +765,6 @@ async fn slack_request_timeout_maps_to_exit_code_124() {
         scout_err.retryable(),
         "Timeout must be retryable: {scout_err}"
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn optional_name_lookups_do_not_retry_a_500() {
-    for (lookup, endpoint, param, id) in [
-        (NameLookup::User, "/users.info", "user", "U123"),
-        (
-            NameLookup::Channel,
-            "/conversations.info",
-            "channel",
-            "C123",
-        ),
-    ] {
-        let server = mock_server_or_skip!("slack::http_name_lookup_500");
-        get_route(endpoint)
-            .and(query_param(param, id))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = client_at(&server);
-        let (name, failed) = client.resolve_name(lookup, id).await;
-        assert_eq!(name, id, "{endpoint} must fall back to the raw ID");
-        assert!(failed, "{endpoint} must report the 500 as a failed lookup");
-    }
 }
 
 #[test]

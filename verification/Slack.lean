@@ -162,6 +162,18 @@ theorem budget_and_first_stop (fuel page : Nat) (observe : Nat → Option Stop) 
     have next := ih (page + 1)
     cases h : observe page <;> simp_all [readPages, List.range']
 
+theorem exact_page_count (fuel page : Nat) (observe : Nat → Option Stop) :
+    (readPages fuel page observe).1 =
+      ((List.range' page fuel).takeWhile (fun i => (observe i).isNone)).length +
+      (readPages fuel page observe).2.isSome.toNat := by
+  induction fuel generalizing page with
+  | zero => rfl
+  | succ fuel ih =>
+    cases h : observe page with
+    | some stop => simp [readPages, List.range', h]
+    | none =>
+      simp [readPages, List.range', h, ih (page + 1), Nat.add_right_comm]
+
 theorem exhausted_iff (fuel page : Nat) (observe : Nat → Option Stop) :
     (readPages fuel page observe).2 = none ↔
       ∀ i ∈ List.range' page fuel, observe i = none := by
