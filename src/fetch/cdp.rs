@@ -13,7 +13,7 @@ use super::FetchError;
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BrowserError {
     #[error(
-        "Lightpanda not found. Install lightpanda from https://github.com/lightpanda-io/browser/releases and add it to PATH"
+        "Lightpanda not found. Install Lightpanda 1.0.6 from https://github.com/lightpanda-io/browser/releases/tag/1.0.6 and put lightpanda on PATH, or set SCOUT_LIGHTPANDA to the executable path"
     )]
     NotFound,
     #[cfg(feature = "js-rendering")]
@@ -48,7 +48,7 @@ mod diagnostic_tests {
 
     #[test]
     fn fallback_warning_and_forced_render_have_distinct_diagnostics() {
-        let install = "Lightpanda not found. Install lightpanda from https://github.com/lightpanda-io/browser/releases and add it to PATH";
+        let install = "Lightpanda not found. Install Lightpanda 1.0.6 from https://github.com/lightpanda-io/browser/releases/tag/1.0.6 and put lightpanda on PATH, or set SCOUT_LIGHTPANDA to the executable path";
         for (inner, warning, debug, forced, code, hint) in [
             (
                 BrowserError::NotFound,

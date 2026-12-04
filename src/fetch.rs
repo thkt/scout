@@ -62,7 +62,7 @@ pub(crate) enum FetchError {
     #[error("invalid URL: must be HTTP(S)")]
     InvalidScheme,
 
-    #[error("research requires HTTPS for source pages and redirects")]
+    #[error("HTTPS is required for this request and its redirects")]
     HttpsRequired,
 
     #[error("invalid URL: {0}")]

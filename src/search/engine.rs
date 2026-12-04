@@ -148,7 +148,12 @@ impl<'q> ResearchReport<'q> {
         }
 
         if !self.failed_urls.is_empty() {
-            out.push_str("## Failed URLs\n\n");
+            let fetched = self.fetched_pages.len();
+            let attempted = fetched + self.failed_urls.len();
+            let _ = writeln!(
+                out,
+                "## Failed URLs\n\nFetched {fetched} of {attempted} pages. Retry the URLs below with `scout fetch`.\n"
+            );
             for f in &self.failed_urls {
                 let _ = writeln!(
                     out,
