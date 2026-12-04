@@ -1,24 +1,15 @@
 use super::test_helpers::cli_command;
-use std::future::pending;
 use std::time::Duration;
 
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::secret_source::SecretFuture;
 
 const SLACK_URL: &str = "https://acme.slack.com/archives/C1/p1000000001";
 const BUDGET: Duration = Duration::from_millis(200);
 const HANG_GUARD: Duration = Duration::from_secs(10);
-
-struct NeverAnswers;
-
-impl SecretSource for NeverAnswers {
-    fn fetch(&self, _: Credential) -> SecretFuture<'_> {
-        Box::pin(pending())
-    }
-}
 
 #[tokio::test]
 async fn credential_lookup_time_counts_against_the_command_deadline() {
@@ -32,8 +23,13 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
             "Slack fetch timed out: no response within 0s",
         ),
     ] {
+        let (started, mut lookups) = mpsc::unbounded_channel();
         let mut scout = ScoutBuilder {
-            source: Some(Arc::new(NeverAnswers)),
+            source: Some(Box::new(move |_| {
+                let (finish, wait) = oneshot::channel();
+                started.send(finish).unwrap();
+                Box::pin(async move { wait.await.unwrap() })
+            })),
             ..ScoutBuilder::default()
         }
         .build();
@@ -48,5 +44,6 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
             .unwrap_err();
         assert_eq!(err.message(), message);
         err.assert_kind(ErrorCode::Timeout);
+        assert!(lookups.try_recv().unwrap().is_closed());
     }
 }

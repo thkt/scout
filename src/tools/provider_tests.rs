@@ -2,14 +2,13 @@ use crate::test_support::{
     expect_get, https_fixture_client, json_ok, mock_server_or_skip, mount_get, recorded_requests,
 };
 use std::iter;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::test_helpers::{FailedLookup, cli_command};
+use super::test_helpers::{cli_command, failed_lookup};
 use super::{Command, ScoutBuilder};
 use crate::envelope::ErrorCode;
 use crate::secret_source::Credential;
@@ -98,33 +97,62 @@ fn command(name: &str, selected: Option<&str>, language: Option<&str>) -> Comman
 #[tokio::test]
 async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provider() {
     let servers = providers_or_skip!();
+    let alternate = [
+        (BRAVE.0, "brave-fixture-key"),
+        (PARALLEL.0, "parallel-fixture-key"),
+    ];
     for name in ["search", "research"] {
         for (secrets, default) in [
             (&[][..], None),
             (&[BRAVE], Some("brave")),
             (&[PARALLEL], Some("parallel")),
             (&[BRAVE, PARALLEL], Some("parallel")),
+            (&alternate, Some("parallel")),
         ] {
             for explicit in [None, Some("brave"), Some("parallel")] {
                 servers.respond(200, false).await;
+                if secrets == alternate {
+                    servers.brave.reset().await;
+                    mount_get(&servers.brave, "/res/v1/web/search", json_ok(json!({}))).await;
+                }
                 let scout = servers.builder(secrets).build();
+                assert_eq!(
+                    scout.parallel_endpoint.as_deref(),
+                    Some(format!("{}/v1/search", servers.parallel.uri()).as_str())
+                );
                 let result = scout.run(command(name, explicit, None)).await;
                 let selected = explicit.or(default);
-                let expected = match selected {
-                    Some("brave") if secrets.contains(&BRAVE) => (1, 0),
-                    Some("parallel") if secrets.contains(&PARALLEL) => {
-                        (0, if name == "search" { 2 } else { 1 })
+                let probes = [
+                    ("brave", BRAVE.0, "x-subscription-token", &servers.brave),
+                    ("parallel", PARALLEL.0, "x-api-key", &servers.parallel),
+                ];
+                let mut sent = false;
+                for (provider, key, header, server) in probes {
+                    let secret = secrets.iter().find(|(name, _)| *name == key);
+                    let requests = recorded_requests(server).await;
+                    if let Some((_, value)) = secret.filter(|_| selected == Some(provider)) {
+                        let calls = if provider == "parallel" && name == "search" {
+                            2
+                        } else {
+                            1
+                        };
+                        assert_eq!(requests.len(), calls, "{name} {explicit:?} {provider}");
+                        assert!(requests.iter().all(|r| r.headers[header] == *value));
+                        sent = true;
+                    } else {
+                        assert!(requests.is_empty(), "{name} {explicit:?} {provider}");
                     }
-                    _ => (0, 0),
-                };
-                assert_eq!(
-                    servers.counts().await,
-                    expected,
-                    "{name} {secrets:?} {explicit:?}"
-                );
-                if expected == (0, 0) {
+                }
+                if !sent {
                     let error = result.unwrap_err();
-                    assert_eq!(error.error_kind(), ErrorCode::UsageError);
+                    error.assert_kind(ErrorCode::UsageError);
+                    for (provider, key) in [("parallel", PARALLEL.0), ("brave", BRAVE.0)] {
+                        assert_eq!(
+                            error.message().contains(key),
+                            explicit.is_none_or(|p| p == provider),
+                            "{error}"
+                        );
+                    }
                 } else {
                     let output = result.unwrap();
                     assert_eq!(output.data()["sources"], json!([]));
@@ -358,14 +386,13 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
                 servers.respond(status, false).await;
                 let scout = servers.builder(&[BRAVE, PARALLEL]).build();
                 let result = scout.run(command(name, explicit, None)).await;
-                let (brave, parallel) = servers.counts().await;
-                if selected == "brave" {
-                    assert!(brave > 0);
-                    assert_eq!(parallel, 0);
+                let attempts = if status == 503 { 3 } else { 1 };
+                let expected = if selected == "brave" {
+                    (attempts, 0)
                 } else {
-                    assert!(parallel > 0);
-                    assert_eq!(brave, 0);
-                }
+                    (0, attempts)
+                };
+                assert_eq!(servers.counts().await, expected);
                 if name == "research" && status == 503 {
                     let output = result.unwrap();
                     assert!(output.markdown().to_lowercase().contains(selected));
@@ -383,14 +410,11 @@ async fn failed_searches_name_the_actual_provider_without_contacting_the_other()
                     );
                 } else {
                     let error = result.unwrap_err();
-                    assert_eq!(
-                        error.error_kind(),
-                        if status == 401 {
-                            ErrorCode::UsageError
-                        } else {
-                            ErrorCode::TempFailure
-                        }
-                    );
+                    error.assert_kind(if status == 401 {
+                        ErrorCode::UsageError
+                    } else {
+                        ErrorCode::TempFailure
+                    });
                     assert!(
                         error.message().to_lowercase().contains(selected),
                         "{}",
@@ -496,7 +520,7 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
         ] {
             for selected in [None, Some(name)] {
                 let scout = ScoutBuilder {
-                    source: Some(Arc::new(FailedLookup(failed))),
+                    source: Some(failed_lookup(failed)),
                     ..servers.builder(&[])
                 }
                 .build();

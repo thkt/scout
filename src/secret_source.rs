@@ -1,13 +1,11 @@
 #[cfg(test)]
+use futures_util::future::{BoxFuture, ready};
+#[cfg(test)]
 use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
-#[cfg(test)]
-use std::pin::Pin;
 use std::process::Output;
-#[cfg(test)]
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
@@ -60,18 +58,16 @@ impl SecretLookupError {
 }
 
 #[cfg(test)]
-pub(crate) type SecretFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<Redacted>, SecretLookupError>> + Send + 'a>>;
-
-#[cfg(test)]
-pub(crate) trait SecretSource: Send + Sync {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_>;
-}
+pub(crate) type SecretSource = Box<
+    dyn Fn(Credential) -> BoxFuture<'static, Result<Option<Redacted>, SecretLookupError>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Default)]
 pub(crate) struct Secrets {
     #[cfg(test)]
-    pub(crate) source: Option<Arc<dyn SecretSource>>,
+    pub(crate) source: Option<SecretSource>,
 }
 
 impl Secrets {
@@ -81,7 +77,7 @@ impl Secrets {
     ) -> Result<Option<Redacted>, SecretLookupError> {
         #[cfg(test)]
         if let Some(source) = &self.source {
-            return source.fetch(credential).await;
+            return source(credential).await;
         }
         resolve(
             credential,
@@ -98,19 +94,15 @@ impl Secrets {
 }
 
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct StaticSecretSource(pub HashMap<&'static str, &'static str>);
-
-#[cfg(test)]
-impl SecretSource for StaticSecretSource {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
-        Box::pin(async move {
-            Ok(credential
-                .env_names()
-                .iter()
-                .find_map(|name| Redacted::new(*self.0.get(name)?)))
-        })
-    }
+pub(crate) fn fixed_secrets(entries: &[(&'static str, &'static str)]) -> SecretSource {
+    let values: HashMap<_, _> = entries.iter().copied().collect();
+    Box::new(move |credential| {
+        let key = credential
+            .env_names()
+            .iter()
+            .find_map(|name| Redacted::new(*values.get(name)?));
+        Box::pin(ready(Ok(key)))
+    })
 }
 
 async fn resolve<Fut: Future<Output = io::Result<Output>>>(

@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::fetch::StaticDnsResolver;
 use crate::redacted::Redacted;
-use crate::secret_source::{SecretFuture, SecretLookupError};
+use crate::secret_source::SecretLookupError;
 
 pub(super) fn cli_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
     use crate::cli::Cli;
@@ -109,12 +109,10 @@ pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
     ScoutBuilder::default().with_page_client(fetch_http).build()
 }
 
-pub(super) struct FailedLookup(pub(super) Credential);
-
-impl SecretSource for FailedLookup {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
+pub(super) fn failed_lookup(failed: Credential) -> SecretSource {
+    Box::new(move |credential| {
         Box::pin(async move {
-            if credential == self.0 {
+            if credential == failed {
                 Err(SecretLookupError::new(credential, "test lookup denied"))
             } else if credential == Credential::Brave {
                 Ok(Redacted::new("brave-mock-key"))
@@ -122,5 +120,5 @@ impl SecretSource for FailedLookup {
                 Ok(None)
             }
         })
-    }
+    })
 }

@@ -13,11 +13,9 @@ use crate::fetch::{
 };
 #[cfg(test)]
 use crate::github::GitHubClient;
-#[cfg(test)]
-use crate::secret_source::SecretSource;
 use crate::secret_source::Secrets;
 #[cfg(test)]
-use crate::secret_source::StaticSecretSource;
+use crate::secret_source::{SecretSource, fixed_secrets};
 #[cfg(test)]
 use crate::slack::SlackClient;
 #[cfg(test)]
@@ -35,7 +33,7 @@ pub(super) struct ScoutBuilder {
     pub(super) fetch_http: Option<Client>,
     pub(super) dns: Option<Arc<dyn DnsResolver>>,
     pub(super) egress: Option<EgressMode>,
-    pub(super) source: Option<Arc<dyn SecretSource>>,
+    pub(super) source: Option<SecretSource>,
     pub(super) clock: Option<Clock>,
     pub(super) brave_endpoint: Option<String>,
     pub(super) parallel_endpoint: Option<String>,
@@ -128,9 +126,7 @@ impl ScoutBuilder {
 
     pub(super) fn with_secrets(secrets: &[(&'static str, &'static str)]) -> Self {
         Self {
-            source: Some(Arc::new(StaticSecretSource(
-                secrets.iter().copied().collect(),
-            ))),
+            source: Some(fixed_secrets(secrets)),
             ..Self::default()
         }
     }
@@ -141,10 +137,7 @@ impl ScoutBuilder {
             test_client_builder,
         );
         scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
-        scout.secrets.source = Some(
-            self.source
-                .unwrap_or_else(|| Arc::<StaticSecretSource>::default()),
-        );
+        scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_secrets(&[])));
         if let Some(clock) = self.clock {
             scout.config.retry.clock = clock;
         }

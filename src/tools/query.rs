@@ -35,15 +35,8 @@ impl SelectedClient<'_> {
 }
 
 impl Scout {
-    async fn search_client(
-        &self,
-        provider: Option<Provider>,
-    ) -> Result<SelectedClient<'_>, ScoutError> {
-        if provider == Some(Provider::Brave) {
-            return Ok(SelectedClient::Brave(self.brave().await?));
-        }
-        let parallel = self
-            .parallel
+    pub(super) async fn parallel(&self) -> Result<&ParallelClient, ParallelError> {
+        self.parallel
             .get_or_try_init(|| async {
                 let key = self
                     .secrets
@@ -58,18 +51,25 @@ impl Scout {
                 };
                 Ok(client)
             })
-            .await;
-        match parallel {
-            Ok(client) => Ok(SelectedClient::Parallel(client)),
-            Err(ParallelError::ApiKeyNotSet) if provider.is_none() => self
-                .brave()
-                .await
-                .map(SelectedClient::Brave)
-                .map_err(|error| match error {
-                    BraveError::ApiKeyNotSet => ScoutError::missing_search_keys(),
-                    other => other.into(),
-                }),
-            Err(error) => Err(error.into()),
+            .await
+    }
+
+    async fn search_client(
+        &self,
+        provider: Option<Provider>,
+    ) -> Result<SelectedClient<'_>, ScoutError> {
+        if provider != Some(Provider::Brave) {
+            match self.parallel().await {
+                Ok(client) => return Ok(SelectedClient::Parallel(client)),
+                Err(ParallelError::ApiKeyNotSet) if provider.is_none() => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match self.brave().await {
+            Err(BraveError::ApiKeyNotSet) if provider.is_none() => {
+                Err(ScoutError::missing_search_keys())
+            }
+            result => Ok(SelectedClient::Brave(result?)),
         }
     }
 

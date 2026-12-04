@@ -34,6 +34,13 @@ fn output(code: i32, stdout: impl AsRef<[u8]>, stderr: &str) -> io::Result<Outpu
     })
 }
 
+async fn command_result(
+    credential: Credential,
+    result: io::Result<Output>,
+) -> Result<Option<Redacted>, SecretLookupError> {
+    resolve(credential, |_| None, true, |_| ready(result)).await
+}
+
 #[tokio::test]
 async fn environment_priority_and_keychain_opt_out_skip_the_command() {
     let check =
@@ -175,13 +182,7 @@ async fn failed_children_withhold_output_and_report_the_exit() {
             "error: token gho_leaked_secret is invalid",
         ),
     ] {
-        let answer = resolve(
-            provider,
-            |_| None,
-            true,
-            |_| ready(output(code, "unused-secret", stderr)),
-        )
-        .await;
+        let answer = command_result(provider, output(code, "unused-secret", stderr)).await;
         if provider == Brave && code == 44 {
             assert!(answer.unwrap().is_none());
         } else {
@@ -217,13 +218,7 @@ async fn failed_children_withhold_output_and_report_the_exit() {
 #[tokio::test(start_paused = true)]
 async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence() {
     for provider in [Parallel, Brave, GitHub, Slack] {
-        let answer = resolve(
-            provider,
-            |_| None,
-            true,
-            |_| ready(Err(io::ErrorKind::NotFound.into())),
-        )
-        .await;
+        let answer = command_result(provider, Err(io::ErrorKind::NotFound.into())).await;
         assert!(answer.is_err());
         let start = Instant::now();
         let answer = resolve(
@@ -247,46 +242,36 @@ async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence()
 
 #[tokio::test]
 async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_absence() {
-    for provider in [GitHub, Slack] {
-        let token = resolve(
-            provider,
-            |_| None,
-            true,
-            |_| ready(output(0, b" \xffx\n", "")),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(token.expose(), "�x");
-        let result = resolve(provider, |_| None, true, |_| ready(output(44, "", ""))).await;
-        match provider {
-            GitHub => assert!(
+    for provider in [GitHub, Slack, Brave, Parallel] {
+        let result = command_result(provider, output(44, "", "")).await;
+        if provider == GitHub {
+            assert!(
                 result
                     .unwrap_err()
                     .to_string()
                     .ends_with("credential command exited with code 44")
-            ),
-            Slack => assert!(result.unwrap().is_none()),
-            _ => unreachable!(),
+            );
+        } else {
+            assert!(result.unwrap().is_none());
         }
+    }
+    for provider in [GitHub, Slack] {
+        let token = command_result(provider, output(0, b" \xffx\n", ""))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(token.expose(), "�x");
     }
 }
 
 #[tokio::test]
-async fn search_keychain_reports_absent_only_when_the_item_is_missing() {
+async fn search_keychain_rejects_failed_commands_and_unusable_keys() {
     for (provider, key) in [(Parallel, PARALLEL_KEY), (Brave, KEY)] {
-        let missing = resolve(provider, |_| None, true, |_| ready(output(44, "", ""))).await;
-        assert!(missing.unwrap().is_none());
         for (exit, bytes) in [(1, &b""[..]), (0, b" \n"), (0, &[0xff])] {
-            let failure = resolve(
-                provider,
-                |_| None,
-                true,
-                |_| ready(output(exit, bytes, "private-keychain-error")),
-            )
-            .await
-            .unwrap_err()
-            .to_string();
+            let failure = command_result(provider, output(exit, bytes, "private-keychain-error"))
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(failure.contains(key), "{failure}");
             assert!(!failure.contains("private-keychain-error"), "{failure}");
         }
