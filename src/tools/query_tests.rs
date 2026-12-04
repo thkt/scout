@@ -444,6 +444,8 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
     let server = mock_server_or_skip!("tools::localized_search");
     let english = json!({"url":"https://docs.cloud.google.com/doc?id=1&hl=en","title":"English","description":"English snippet"});
     let japanese = json!({"url":"https://docs.cloud.google.com/doc?hl=ja&id=1","title":"日本語","description":"日本語の説明"});
+    let mut encoded_japanese = japanese.clone();
+    encoded_japanese["url"] = json!("https://docs.cloud.google.com/doc?%68l=ja&id=1");
     let extra = [
         "https://cloud.google.com/other?hl=ja",
         "https://docs.cloud.google.com/doc?hl=ja&id=2",
@@ -454,6 +456,7 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
     for (first, later, section) in [
         (&japanese, &english, "engineering"),
         (&english, &japanese, "research"),
+        (&encoded_japanese, &english, "encoded"),
     ] {
         let article =
             format!("https://www.anthropic.com/{section}/demystifying-evals-for-ai-agents");
