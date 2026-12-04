@@ -149,6 +149,26 @@ fn forced_js_reports_the_missing_selected_lightpanda_executable() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("SCOUT_LIGHTPANDA"));
 }
 
+#[cfg(feature = "js-rendering")]
+#[test]
+fn forced_js_reports_an_unusable_profile_directory_as_an_io_error() {
+    let Some((proxy, _, handle)) = common::spawn_content_proxy(Some(b"text/html"), b"") else {
+        return;
+    };
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = common::scout_with_clean_env()
+        .env("HTTP_PROXY", proxy)
+        .env("SCOUT_LIGHTPANDA", "/bin/sh")
+        .env("TMPDIR", file.path())
+        .args(["fetch", "--js", "http://scout-audit.example/article"])
+        .output()
+        .unwrap();
+    handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(74), "{stderr}");
+    assert!(stderr.contains("create browser profile dir"), "{stderr}");
+}
+
 #[test]
 fn pdf_text_is_extracted_through_the_cli() {
     if let Some((markdown, _)) = fetch(
