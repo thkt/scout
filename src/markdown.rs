@@ -95,18 +95,6 @@ pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl fmt::Displ
 
 type LocatedFence = (usize, char, usize);
 
-pub(crate) fn track_fence(fence: &mut Option<LocatedFence>, offset: usize, line: &str) -> bool {
-    if let Some((_, marker, width)) = *fence {
-        if closes_fence(line, (marker, width)) {
-            *fence = None;
-        }
-        true
-    } else {
-        *fence = fence_marker(line.trim_start()).map(|(marker, width)| (offset, marker, width));
-        fence.is_some()
-    }
-}
-
 fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
     let mut depth = 0;
     parser.into_offset_iter().map(move |(event, range)| {
@@ -123,6 +111,7 @@ fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'
 
 #[derive(Default)]
 pub(crate) struct ReportFences {
+    closed: Vec<Range<usize>>,
     closing_tabs: Vec<Range<usize>>,
     pub(crate) dangling: Option<LocatedFence>,
 }
@@ -163,12 +152,19 @@ impl ReportFences {
                 let close = parsed
                     .substr_range(line)
                     .expect("closing line belongs to parser input");
+                let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
+                fences.closed.push(start..close.end);
                 if let Some(first_tab) = body[close].find('\t') {
                     fences.closing_tabs.push(close.start + first_tab..close.end);
                 }
             }
         }
         fences
+    }
+
+    pub(crate) fn protects(&self, offset: usize) -> bool {
+        let after = self.closed.partition_point(|fence| fence.start <= offset);
+        after > 0 && self.closed[after - 1].contains(&offset)
     }
 
     pub(crate) fn normalize_closing_tabs<'a>(&self, body: Cow<'a, str>) -> Cow<'a, str> {

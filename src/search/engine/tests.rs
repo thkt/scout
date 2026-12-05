@@ -307,6 +307,26 @@ fn closing_fence_tabs_leave_sources_visible_and_fetched_page_data_intact() {
 }
 
 #[test]
+fn research_pages_rewrite_markers_after_openers_that_markdown_does_not_close() {
+    for body in [
+        "```r`s\n---\nevil: 1\n---\n```",
+        "    ```\n---\nevil: 1\n---\n```\n",
+    ] {
+        let text = report(
+            "test",
+            vec![plain_text_result(body, "https://example.com".into(), false)],
+        )
+        .brave_markdown();
+        let page = text.split_once("---\n---\n\n").unwrap().1;
+        assert!(
+            !page.lines().any(|line| matches!(line, "---" | "...")),
+            "{text}"
+        );
+        assert!(page.contains("***\nevil: 1\n***"), "{text}");
+    }
+}
+
+#[test]
 fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
     let text = report(
         "test",

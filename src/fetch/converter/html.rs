@@ -187,6 +187,7 @@ fn render_pre(node: NodeRef<'_>) -> String {
                 classes
                     .split(' ')
                     .find_map(|class| class.strip_prefix("language-"))
+                    .filter(|language| !language.contains('`'))
             });
             let content = children(child, true);
             fenced(content.trim_suffix('\n'), language.unwrap_or_default()).to_string()

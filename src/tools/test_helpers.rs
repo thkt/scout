@@ -55,7 +55,17 @@ impl Scout {
 pub(super) fn assert_missing_path(err: &ScoutError, target: &str, candidates: &[&str]) {
     let message = format!("Not found: {target}");
     let hint = "Check that the repository or path exists, and that you have access";
-    assert_eq!(err.to_string(), format!("{message} — {hint}"));
+    let similar = candidates
+        .iter()
+        .map(|c| format!("{c:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shown = if candidates.is_empty() {
+        format!("{message} — {hint}")
+    } else {
+        format!("{message} — {hint} (similar paths: {similar})")
+    };
+    assert_eq!(err.to_string(), shown);
     err.assert_diagnostic(ErrorCode::NotFound, &message, Some(hint), candidates);
 }
 

@@ -70,20 +70,17 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
 }
 
 #[test]
-fn fence_width_alone_does_not_validate_an_html_language_class() {
+fn an_html_language_class_with_a_backtick_is_dropped_so_the_fence_still_opens() {
     use pulldown_cmark::{Event, Parser, Tag};
 
-    for (language, opens_block) in [("rs", true), ("r`s", false)] {
+    for (language, info) in [("rs", "rs"), ("r`s", "")] {
         let input = format!(r#"<pre><code class="language-{language}">x</code></pre>"#);
         let converted = convert(&article(&input));
         let body = converted.body();
-        assert_eq!(body, format!("```{language}\nx\n```"));
-        assert_eq!(
-            matches!(
-                Parser::new(body).next(),
-                Some(Event::Start(Tag::CodeBlock(_)))
-            ),
-            opens_block
-        );
+        assert_eq!(body, format!("```{info}\nx\n```"));
+        assert!(matches!(
+            Parser::new(body).next(),
+            Some(Event::Start(Tag::CodeBlock(_)))
+        ));
     }
 }

@@ -138,7 +138,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
                 "Keychain returned an empty or invalid key".into()
             }
             Credential::GitHub => {
-                return Ok(Redacted::new(String::from_utf8_lossy_owned(output.stdout)));
+                if let Ok(token) = String::from_utf8(output.stdout) {
+                    return Ok(Redacted::new(token));
+                }
+                warn!(target: GITHUB_CREDENTIAL_LOG_TARGET, "gh auth token printed invalid UTF-8; falling back to unauthenticated");
+                "credential command printed invalid UTF-8".into()
             }
         },
         Ok(Ok(output)) => {

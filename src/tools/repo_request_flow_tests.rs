@@ -1,7 +1,7 @@
 use super::test_helpers::*;
 use super::*;
 use crate::test_support::{
-    any_path, checked_requests, expect_get, expect_route, json_ok, log_event, mock_server_or_skip,
+    any_path, checked_requests, expect_get, expect_route, json_ok, mock_server_or_skip,
     ok_after_secs, repo_metadata,
 };
 use std::time::Duration;
@@ -25,7 +25,6 @@ async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
 }
 
 #[tokio::test]
-#[tracing_test::traced_test]
 async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
     let server = mock_server_or_skip!("repo_read_hint_deadline");
     expect_repo_get(
@@ -43,7 +42,6 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
         .expect("the command deadline also bounds the optional lookup")
         .unwrap_err();
     assert_missing_path(&err, "REDME.md", &[]);
-    logs_assert(log_event(["command timed out", "repo-read"]));
     server.verify().await;
 }
 

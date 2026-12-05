@@ -19,7 +19,7 @@ theorem cut_bound (n budget floor lineEnd : Nat)
 -- nonempty input. Which prefix survives depends on the complete line endings and UTF-8 positions.
 
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
--- ends at positive byte offset n+1. The old Option<String> tracks any edit.
+-- ends at positive byte offset n+1. A nonzero cursor records that an edit occurred.
 def copiedThrough (initial : Nat) : List (Option Nat) → Nat
   | [] => initial
   | e :: rest => copiedThrough (e.elim initial (· + 1)) rest
@@ -49,11 +49,6 @@ theorem xhtml_cursor_progress (pos skipped next size : Nat)
     (found : pos + skipped < size) (advanced : pos + skipped + 1 ≤ next) (bound : next ≤ size) :
     next ≤ size ∧ size - next < size - pos := by omega
 
--- After recognizing a closing "</", the old scanner resumed its next
--- '<' search at '/'. Starting just beyond '/' reaches the same candidate.
-theorem xhtml_after_closing_slash (tail : List UInt8) :
-    firstLt (47 :: tail) = (firstLt tail).map (· + 1) := rfl
-
 theorem xhtml_known_closer (names : List α) (accepts : α → Bool) (tag : α)
     (known : tag ∈ names)
     (unique : ∀ a ∈ names, ∀ b ∈ names, accepts a → accepts b → a = b) :
@@ -75,13 +70,6 @@ inductive NetworkKind | timeout | temporary | unknown deriving DecidableEq
 
 def networkKind (timeout connect decode io : Bool) : NetworkKind :=
   if timeout then .timeout else if connect then .temporary else if decode && io then .temporary else .unknown
-
--- Both expressions use the same observations of the reqwest error, including repeated timeout checks.
-theorem network_classification_agrees (timeout connect decode io : Bool) :
-    (if timeout then NetworkKind.timeout else if connect || timeout || (decode && io)
-      then .temporary else .unknown) =
-    networkKind timeout connect decode io := by
-  cases timeout <;> cases connect <;> cases decode <;> cases io <;> decide
 
 -- Exit-code contract for a transport failure: timeouts take priority; a
 -- connection failure or interrupted decode is temporary; the residual class
@@ -130,13 +118,6 @@ theorem retry_after_first_limit (slots : Nat) (hint : Option Nat) (later : Nat �
     1 < attempts again (slots + 1) ↔ ∀ s ∈ hint, s ≤ 300 := by
   cases hint <;> simp [retry_reaches]
 
--- Fetcher::page: the second rendering site is enabled only when the first was skipped.
-def browserSites (early raw thin : Bool) :=
-  early.toNat + (!early && !raw && thin).toNat
-
-theorem at_most_one_render (early raw thin : Bool) : browserSites early raw thin ≤ 1 := by
-  cases early <;> cases raw <;> cases thin <;> decide
-
 -- fetch_pages fills one slot per attempted source. The list models a completed
 -- collection in input order, including failed fetches.
 theorem research_accounts_for_each (outcomes : List Bool) :
@@ -144,18 +125,6 @@ theorem research_accounts_for_each (outcomes : List Bool) :
   induction outcomes with
   | nil => rfl
   | cons b rest ih => cases b <;> simp_all <;> omega
-
--- Scout::research after the selected search client is available. fetch_pages returns a
--- report even if individual pages fail. The model concerns completed awaits.
-theorem research_dispatch (lookup : Except ε α) (pages : α → β)
-    (degradable : ε → Bool) (failed : ε → β) :
-    (match lookup.map pages with
-     | .ok report => Except.ok report
-     | .error e => if degradable e then .ok (failed e) else .error e) =
-    (match lookup with
-     | .ok sources => .ok (pages sources)
-     | .error e => if degradable e then .ok (failed e) else .error e) := by
-  cases lookup <;> rfl
 
 -- Each Rust push appends to the two wire arrays. A consumer reading index i
 -- must get the message AND reason for the same original event, in emission order.
@@ -248,17 +217,6 @@ def labeledDecode {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
   else if bom then (result .bom).map declared
   else (result .guess).map fun (e, t) => (if e = utf8 then none else some e, t)
 
--- The previous caller projected (source, encoding, text) to the displayed
--- label and text. This equality also preserves the exact selected error.
-theorem repo_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
-    (label : enc → String) (canonical : ∀ e, label e = "utf-8" ↔ e = utf8)
-    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
-    (labeledDecode utf8 hint bom result).map (fun (e, t) => (e.map label, t)) =
-      (result (decodePath hint bom)).map (fun (e, t) =>
-        (if decodePath hint bom = .guess ∧ label e = "utf-8" then none else some (label e), t)) := by
-  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
-    simp_all [labeledDecode, decodePath, Except.map] <;> split <;> rfl
-
 theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) (t : text) :
     labeledDecode utf8 hint bom result = .ok (none, t) ↔
@@ -293,17 +251,11 @@ theorem filter_selection (xs : List α) (p : α → Bool) : Selection p xs (xs.f
     · exact .skip h ih
     · exact .keep h ih
 
--- The path and glob predicates describe the matchers' answers for each entry.
+-- Vec::retain visits entries in order with the combined predicate. The path
+-- and glob predicates describe the matchers' answers for each entry.
 theorem tree_selection (xs : List α) (blob path glob : α → Bool) :
-    Selection (fun x => blob x && path x && glob x) xs (((xs.filter blob).filter path).filter glob) := by
-  simpa [Bool.and_comm, Bool.and_left_comm, Bool.and_assoc] using
-    filter_selection xs (fun x => blob x && path x && glob x)
-
--- In-place Vec::retain visits entries in order with the combined predicate.
-theorem tree_retain_agrees (xs : List α) (blob path glob : α → Bool) :
-    xs.filter (fun x => blob x && path x && glob x) =
-      (((xs.filter blob).filter path).filter glob) := by
-  simp [Bool.and_comm, Bool.and_left_comm]
+    Selection (fun x => treeKeep (blob x) (path x) (glob x)) xs
+      (xs.filter fun x => treeKeep (blob x) (path x) (glob x)) := filter_selection ..
 
 -- research: sources paired with completed outcomes in input-rank order.
 -- Only the top depth are attempted. Repeated sources retain their occurrences.
@@ -423,59 +375,6 @@ def signalState (replace : Bool) (receivers : Nat) (old : Bool) :=
 example : signalState false 0 false = false := rfl
 theorem sticky_interrupt (receivers : Nat) (old : Bool) :
     signalState true receivers old = true := by simp [signalState]
-
--- Each event supplies the line offset and the open state after track_fence.
-def savedOpener (opened : Bool) (saved : Option Nat) : List (Nat × Bool) → Option Nat
-  | [] => saved
-  | (pos, after) :: rest =>
-    let next := match opened, after with
-      | false, true => some pos
-      | true, false => none
-      | _, _ => saved
-    savedOpener after next rest
-
-def candidateOpener (opened : Bool) (pos : Nat) : List (Nat × Bool) → Option Nat
-  | [] => if opened then some pos else none
-  | (offset, after) :: rest => candidateOpener after (if opened then pos else offset) rest
-
-theorem candidate_opener_agrees (events : List (Nat × Bool)) (opened : Bool) (pos : Nat) :
-    candidateOpener opened pos events =
-      savedOpener opened (if opened then some pos else none) events := by
-  induction events generalizing opened pos with
-  | nil => rfl
-  | cons item rest ih =>
-    obtain ⟨offset, after⟩ := item
-    cases opened <;> cases after <;> simp [candidateOpener, savedOpener, ih]
-
--- A returned offset comes from a real line opener, assuming any incoming open
--- state already held a valid offset. In conservative_dangling_start, the scan
--- starts closed; each offset is zero or follows an ASCII CR or LF.
-theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Bool))
-    (lines : ∀ e ∈ events, valid e.1) (opened : Bool) (pos : Nat)
-    (initial : opened = true → valid pos) (k : Nat)
-    (result : candidateOpener opened pos events = some k) : valid k := by
-  induction events generalizing opened pos with
-  | nil => cases opened <;> simp_all [candidateOpener]
-  | cons e rest ih =>
-    obtain ⟨offset, after⟩ := e
-    apply ih (fun e h => lines e (List.mem_cons_of_mem _ h)) after
-      (if opened then pos else offset) _ result
-    intro _
-    cases opened
-    · exact lines (offset, after) (by simp)
-    · exact initial rfl
-
--- finish_report_body takes independent offsets from track_fence and the Markdown
--- parser. Four-space indentation can make only the conservative scan see an opener.
-def rewriteStart (fetched : Bool) (conservative actual : Option Nat) :=
-  ((conservative.map (fun start => if fetched then start else 0)).toList ++ actual.toList).min?
-
-theorem rewrite_start_cases (fetched : Bool) (c a : Option Nat) :
-    rewriteStart fetched c a = (match c, a with
-      | some i, some j => some (if fetched then min i j else 0)
-      | some i, none => some (if fetched then i else 0)
-      | none, a => a) := by
-  cases fetched <;> cases c <;> cases a <;> simp [rewriteStart, List.min?]
 
 -- Each line is either copied or has a recognized three-byte marker and a
 -- suffix whose bytes are kept or discarded. LF separator counts are unchanged.
@@ -792,27 +691,6 @@ theorem shared_visible_extract (xs : List (Nat × Symbol)) (start : Option Nat) 
     obtain ⟨offset, x⟩ := head
     cases start <;> cases x <;> simp [sharedVisible, emitted, step, ih]
 
--- Previous loop, with k+1 characters still needed. The counter advanced
--- only on the emitting branch and returned immediately at the threshold.
-def oldThin (inside : Bool) (k : Nat) : List Symbol → Bool
-  | [] => true
-  | x :: xs =>
-    let (next, keep) := step inside x
-    if keep then
-      match k with
-      | 0 => false
-      | k' + 1 => oldThin next k' xs
-    else oldThin next k xs
-
--- nth(k).is_none() in the new scanner. For every suffix and initial scan
--- state it agrees with the early return, including at the exact threshold.
-theorem nth_agrees (xs : List Symbol) (inside : Bool) (k : Nat) :
-    oldThin inside k xs = ((emitted inside xs)[k]?).isNone := by
-  induction xs generalizing inside k with
-  | nil => simp [oldThin, emitted]
-  | cons x xs ih =>
-    cases inside <;> cases x <;> cases k <;> simp [oldThin, emitted, step, ih]
-
 theorem thin_iff (rawFallback : Bool) (xs : List Symbol) :
     (rawFallback || ((emitted false xs)[49]?).isNone) = true ↔
       rawFallback = true ∨ (emitted false xs).length < 50 := by
@@ -825,7 +703,7 @@ example :
     let html := "<i title=\" >" ++ String.ofList (List.replicate 50 'x') ++ "\"></i>"
     let xs := html.toList.map fun c => match c with
       | '<' => Symbol.lt | '>' => .gt | ' ' => .space | _ => .other
-    oldThin false 49 xs = false := by decide
+    ((emitted false xs)[49]?).isNone = false := by decide
 
 end ExtractText
 
@@ -841,21 +719,6 @@ theorem stdin_probe_exact (cap : Nat) (bytes : List UInt8) :
   by_cases h : bytes.length ≤ cap
   · simp [stdinProbe, h, List.take_of_length_le (by omega : bytes.length ≤ cap+1)] <;> omega
   · simp [stdinProbe, h, Nat.min_eq_left (by omega : cap+1 ≤ bytes.length)]
-
--- Reference behavior of the former rank sort. A sorted permutation with
--- unique input ranks reproduces the original order, independent of stability.
-theorem research_restores_order (expected actual : List (Nat × α))
-    (same : actual.Perm expected)
-    (sorted : actual.Pairwise (fun a b => a.1 ≤ b.1))
-    (ranked : expected.Pairwise (fun a b => a.1 ≤ b.1))
-    (unique : ∀ a ∈ expected, ∀ b ∈ expected, a.1 = b.1 → a = b) :
-    actual = expected :=
-  same.eq_of_pairwise (fun a b ha hb ab ba =>
-    unique a (same.subset ha) b hb (Nat.le_antisymm ab ba)) sorted ranked
-
-theorem overview_filter_after_fallback (page : Except ε (List α)) (keep : α → Bool) :
-    ((page.map (List.filter keep)).toOption.getD []) = (page.toOption.getD []).filter keep := by
-  cases page <;> rfl
 
 -- repo-overview asks for one mixed issues page, then drops pull requests.
 -- True denotes an ordinary issue. Even five available issues need not appear.

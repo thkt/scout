@@ -13,10 +13,10 @@ const AGENT_METADATA: &str = r#"<meta name="agent:endpoint" content="http://exam
 
 #[tokio::test]
 #[ignore = "requires Lightpanda and access to example.com"]
-async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endpoint() {
-    for (body, replaced, keeps_endpoint) in [
-        (SCRIPT_SHELL, "Loading shell", false),
-        (THIN_ARTICLE, "Brief note.", true),
+async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint() {
+    for (body, replaced) in [
+        (SCRIPT_SHELL, "Loading shell"),
+        (THIN_ARTICLE, "Brief note."),
     ] {
         let html = body.replace("</head>", &format!("{AGENT_METADATA}</head>"));
         let opts = PageOptions {
@@ -34,9 +34,8 @@ async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endp
             markdown.contains("Example Domain") && !markdown.contains(replaced),
             "{markdown}"
         );
-        assert_eq!(
-            markdown.contains("http://example.com/search?q={query}"),
-            keeps_endpoint,
+        assert!(
+            !markdown.contains("http://example.com/search?q={query}"),
             "{markdown}"
         );
     }
