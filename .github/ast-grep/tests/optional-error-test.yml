@@ -3,6 +3,12 @@ valid:
   - "fn load() -> Result<Client, LookupError> { todo!() }"
   - "fn load() -> Result<Option<Client>, LookupError> { todo!() }"
   - "fn load() -> Option<Result<Client, LookupError>> { todo!() }"
+  - "type MaybeClient = std::result::Result<core::option::Option<Client>, LookupError>;"
+  - "type CustomResult = domain::Result<Client, Option<LookupError>>;"
+  - "type CustomOption = Result<Client, domain::Option<LookupError>>;"
 invalid:
   - "fn load() -> Result<Client, Option<LookupError>> { todo!() }"
   - "let load = async || -> Result<_, Option<LookupError>> { todo!() };"
+  - "type Load = std::result::Result<Client, Option<LookupError>>;"
+  - "type Load = Result<Client, core::option::Option<LookupError>>;"
+  - "type Load = ::core::result::Result<Client, ::std::option::Option<LookupError>>;"

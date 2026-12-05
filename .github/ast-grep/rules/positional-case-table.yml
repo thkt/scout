@@ -1,11 +1,17 @@
 id: positional-case-table
 language: rust
 severity: warning
-message: A case table with five or more positional fields hides which value is which. Give the cases named fields in a struct, or split the test by behavior.
+message: This loop unpacks five or more positional fields. Consider naming the fields in a struct.
 rule:
-  kind: tuple_pattern
   inside:
     kind: for_expression
     field: pattern
-  has:
-    nthChild: 5
+    stopBy:
+      not: { kind: reference_pattern }
+  any:
+    - pattern:
+        context: 'for ($$A, $$B, $$C, $$D, $$E) in rows {}'
+        selector: tuple_pattern
+    - pattern:
+        context: 'for ($$A, $$B, $$C, $$D, $$E, $$$REST) in rows {}'
+        selector: tuple_pattern
