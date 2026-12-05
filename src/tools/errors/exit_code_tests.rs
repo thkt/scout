@@ -1,11 +1,9 @@
-use crate::test_support::{expect_get, json_ok, test_client};
-use std::assert_matches;
+use crate::test_support::{expect_get, test_client};
 
 use super::*;
 use crate::fetch::RejectedImageType;
 use crate::github::GitHubError;
 use crate::parallel::ParallelError;
-use crate::retry::RetryPolicy;
 
 #[test]
 fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
@@ -57,13 +55,6 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
         (FetchError::DnsResolution("failed".into()), TempFailure),
         (FetchError::Timeout("timed out".into()), Timeout),
     ]);
-    check([
-        (SlackError::TokenNotSet, UsageError),
-        (SlackError::TokenWrongType, UsageError),
-        (SlackError::Decode("schema".into()), Internal),
-        (SlackError::RateLimited { retry_after: None }, TempFailure),
-        (SlackError::Timeout("timed out".into()), Timeout),
-    ]);
     let parse = serde_json::from_str::<serde_json::Value>("not json").unwrap_err();
     check([
         (BraveError::ApiKeyNotSet, UsageError),
@@ -109,7 +100,6 @@ async fn refused_connections_are_retryable_and_service_clients_redact_the_url() 
     check::<BraveError>("brave", true).await;
     check::<GitHubError>("github", true).await;
     check::<ParallelError>("parallel", true).await;
-    check::<SlackError>("slack", true).await;
     check::<FetchError>("fetch_error_http_connection_refused", false).await;
 }
 
@@ -129,7 +119,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         expect_get(
             &server,
             "/",
-            5,
+            4,
             ResponseTemplate::new(200).set_body_string(body),
         )
         .await;
@@ -148,42 +138,9 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
             GitHubError::Network(decode_error().await).into(),
             BraveError::Network(decode_error().await).into(),
             ParallelError::Network(decode_error().await).into(),
-            SlackError::Network(decode_error().await).into(),
         ] {
             error.assert_kind(ErrorCode::Unknown);
         }
         server.verify().await;
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint() {
-    use crate::slack::{SlackClient, parse_slack_url};
-    use crate::test_support::mock_server_or_skip;
-
-    let server = mock_server_or_skip!("errors::slack_persistent_internal_error");
-    expect_get(
-        &server,
-        "/conversations.history",
-        u64::from(RetryPolicy::DEFAULT.max_retries) + 1,
-        json_ok(serde_json::json!({"ok": false, "error": "internal_error"})),
-    )
-    .await;
-
-    let client = SlackClient::with_base_url(test_client(), &server.uri(), RetryPolicy::DEFAULT);
-    let url = parse_slack_url("https://acme.slack.com/archives/C1/p1000000001")
-        .expect("valid slack permalink parses");
-    let result = client.fetch_message(&url).await;
-    let err = match result {
-        Err(e) => e,
-        Ok(_) => panic!("internal_error persisting past every retry attempt must still fail"),
-    };
-    assert_matches!(
-        err,
-        SlackError::Api { ref error } if error == "internal_error",
-        "expected the persistent internal_error to propagate, got: {err:?}"
-    );
-    let error = ScoutError::from(err);
-    assert!(error.next_step().unwrap().contains("Retry"), "{error}");
-    error.assert_kind(ErrorCode::TempFailure);
 }

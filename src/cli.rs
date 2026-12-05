@@ -14,7 +14,7 @@ use crate::{emit_error, stdout_exit};
 #[command(
     name = "scout",
     version,
-    about = "Web search, page and Slack thread fetching, and GitHub repository exploration",
+    about = "Web search, page fetching, and GitHub repository exploration",
     after_help = "\
 Exit codes:
   0    Success
@@ -37,8 +37,6 @@ Environment:
   GITHUB_TOKEN                  Optional for GitHub commands (higher rate limits)
   GH_TOKEN                      Read when GITHUB_TOKEN is unset; `gh auth token` is
                                 tried after both
-  SLACK_TOKEN                   Optional. User OAuth token (xoxp-…) required for Slack URLs.
-                                When unset, macOS reads the Keychain item of this service name
   SCOUT_NO_KEYCHAIN             Set to 1 to skip the Keychain lookup
   HTTPS_PROXY, HTTP_PROXY,      Route fetch through this proxy (lowercase names also
   ALL_PROXY                     read). The proxy then resolves hostnames; scout
@@ -48,7 +46,6 @@ Tuning (override built-in timeouts and retry budget):
   SCOUT_FETCH_TIMEOUT_SECS      fetch wall-clock budget per URL (default 95, range 1-600)
   SCOUT_SEARCH_TIMEOUT_SECS     search wall-clock budget (default 45, range 1-600)
   SCOUT_RESEARCH_TIMEOUT_SECS   research wall-clock budget (default 45, range 1-600)
-  SCOUT_SLACK_TIMEOUT_SECS      slack fetch wall-clock budget (default 60, range 1-600)
   SCOUT_GITHUB_TIMEOUT_SECS     repo-tree/repo-read/repo-overview wall-clock budget
                                 (default 180, range 1-600)
   SCOUT_MAX_RETRIES             retries on transient API failures, on top of the

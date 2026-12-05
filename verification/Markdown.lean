@@ -66,7 +66,7 @@ theorem note_precedes_partial_line (fragment notes : List UInt8) (next : Option 
     simp [nearestComplete, notLF, notCR, ih _ restOk]
 
 -- README reuses a final LF as the first newline before its byte-count note.
--- Fetch and Slack supply both LFs after their retained body.
+-- Fetch supplies both LFs after their retained body.
 theorem readme_note_separator (body note : List UInt8) :
     body ++ (if body.getLast? = some 10 then [10] else [10, 10]) ++ note =
       body ++ (10 :: 10 :: note).drop (if body.getLast? = some 10 then 1 else 0) := by

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
@@ -9,17 +8,16 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
-use crate::envelope::{CommandOutput, DegradedReason};
+use crate::envelope::CommandOutput;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelError, SearchRefill};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::search::{Provider, normalize_sources};
-use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
 use super::params::{FetchParams, QUERY, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
-use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, fetch_output, input};
+use super::{Scout, ScoutError, fetch_output, input};
 
 impl Scout {
     pub(super) async fn search(
@@ -141,21 +139,6 @@ impl Scout {
     pub(super) async fn fetch(&self, params: FetchParams) -> Result<CommandOutput, ScoutError> {
         let [url] = input::resolve([(params.url, "url", URL)]).await?;
 
-        if let Some(slack_url) = parse_slack_url(&url) {
-            for (set, flag) in [
-                (params.js, "--js"),
-                (params.raw, "--raw"),
-                (params.output.is_some(), "--output"),
-            ] {
-                if set {
-                    return Err(ScoutError::user_error(format!(
-                        "{flag} does not apply to a Slack permalink; remove it"
-                    )));
-                }
-            }
-            return self.fetch_slack(slack_url).await;
-        }
-
         info!(url = %RedactedLogUrl(&url), js = params.js, raw = params.raw, "fetch");
 
         if let Some(path) = params.output {
@@ -224,54 +207,6 @@ impl Scout {
             Err(FetchError::no_response_within(fetch_timeout))
         })
     }
-
-    async fn fetch_slack(&self, slack_url: SlackUrl<'_>) -> Result<CommandOutput, ScoutError> {
-        let workspace = slack_url.workspace();
-        let channel = slack_url.channel();
-        info!(%workspace, %channel, "fetch (slack)");
-        let fetch_failed = |error: SlackError| {
-            warn!(%workspace, %channel, %error, "slack fetch failed");
-            ScoutError::from(error)
-        };
-        let fetch = async {
-            let client = self.slack().await?;
-            client.fetch_message(&slack_url).await.map_err(fetch_failed)
-        };
-        let budget = self.config.slack_timeout;
-        let outcome = timeout(budget, fetch).await.map_err(|_| {
-            let seconds = budget.as_secs();
-            warn!(
-                %workspace,
-                %channel,
-                timeout_secs = seconds,
-                "slack fetch timed out"
-            );
-            fetch_failed(SlackError::Timeout(format!(
-                "no response within {seconds}s"
-            )))
-        })??;
-        info!(%workspace, %channel, "fetch (slack) complete");
-
-        let truncated = truncate_slack_output(&outcome.markdown, MAX_FETCH_OUTPUT_BYTES);
-        let output_truncated = truncated.is_some();
-
-        let mut degradation = outcome.degradation;
-        let body = truncated.unwrap_or(outcome.markdown);
-        let markdown = insert_preamble_notes(body, degradation.notes());
-
-        if output_truncated {
-            degradation.push(
-                "Output truncated at the size cap; trailing content is omitted.",
-                DegradedReason::SlackOutputTruncated,
-            );
-        }
-
-        let data = serde_json::json!({
-            "url": slack_url.raw_url,
-            "markdown": markdown,
-        });
-        Ok(CommandOutput::with_degradation(markdown, data, degradation))
-    }
 }
 
 pub(super) fn to_data_value<T: serde::Serialize>(
@@ -280,17 +215,4 @@ pub(super) fn to_data_value<T: serde::Serialize>(
 ) -> Result<serde_json::Value, ScoutError> {
     serde_json::to_value(value)
         .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
-}
-
-pub(super) fn insert_preamble_notes(mut markdown: String, notes: &[Cow<'static, str>]) -> String {
-    const FRONTMATTER_END: &str = "---\n\n";
-    if notes.is_empty() {
-        return markdown;
-    }
-    let preamble = format!("> Note: {}\n\n", notes.join(" "));
-    let insert_at = markdown
-        .find(FRONTMATTER_END)
-        .map_or(0, |idx| idx + FRONTMATTER_END.len());
-    markdown.insert_str(insert_at, &preamble);
-    markdown
 }

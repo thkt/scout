@@ -58,7 +58,6 @@ fn rate_limits_preserve_the_delay_and_the_service_specific_hint() {
         for class in [
             BraveError::RateLimited { retry_after: delay }.classify(),
             ParallelError::RateLimited { retry_after: delay }.classify(),
-            SlackError::RateLimited { retry_after: delay }.classify(),
         ] {
             assert_eq!(class.kind, ErrorCode::TempFailure);
             assert_eq!(class.retry_after, delay);
@@ -107,17 +106,6 @@ fn http_status_table_is_answered_identically_across_backends() {
             FetchError::Status(status).into(),
         ] {
             error.assert_kind(kind);
-        }
-        if !(200..300).contains(&status) {
-            assert_eq!(
-                SlackError::Server(status).classify().kind,
-                if (400..500).contains(&status) {
-                    kind
-                } else {
-                    ErrorCode::TempFailure
-                },
-                "{status}"
-            );
         }
     }
 }

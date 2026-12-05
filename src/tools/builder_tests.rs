@@ -1,4 +1,4 @@
-use super::test_helpers::{failed_lookup, mount_overview, mount_slack_history, scout_with_slack};
+use super::test_helpers::{failed_lookup, mount_overview};
 use super::*;
 use crate::classify::Classify;
 use crate::envelope::ErrorCode;
@@ -65,32 +65,6 @@ async fn github_fixture_honors_the_clock_and_retry_budget() {
         err.assert_kind(ErrorCode::TempFailure);
         server.verify().await;
     }
-}
-
-#[tokio::test]
-async fn slack_permalink_fetch_reaches_the_injected_endpoint_without_a_slack_token() {
-    let server = mock_server_or_skip!("tools::scout_builder_slack_seam");
-    mount_slack_history(
-        &server,
-        serde_json::json!({"type": "message", "text": "hello from wiremock", "ts": "1773819598.273499"}),
-    )
-    .await;
-
-    let scout = scout_with_slack(&server.uri());
-
-    let result = scout
-        .run_cli([
-            "fetch",
-            "https://team.slack.com/archives/C123/p1773819598273499",
-        ])
-        .await;
-    let output =
-        result.expect("injected slack endpoint must serve fetch_slack without SLACK_TOKEN");
-    assert!(
-        output.markdown().contains("hello from wiremock"),
-        "fetch output must carry the wiremock message body, got: {}",
-        output.markdown()
-    );
 }
 
 #[tokio::test]
@@ -204,14 +178,12 @@ async fn overlapping_first_uses_share_one_authenticated_client_per_service() {
         let answers = [
             (Credential::Brave, Some("key-from-source")),
             (Credential::Parallel, Some("parallel-from-source")),
-            (Credential::Slack, Some("xoxp-from-source")),
         ];
         let (scout, remaining) =
             scripted_scout(answers.into_iter().flat_map(|a| repeat_n(a, attempts)));
-        assert_eq!(remaining(), 3 * attempts);
+        assert_eq!(remaining(), answers.len() * attempts);
         check(|| scout.brave(), cancel).await;
         check(|| scout.parallel(), cancel).await;
-        check(|| scout.slack(), cancel).await;
         assert_eq!(remaining(), 0);
     }
 }
@@ -221,9 +193,6 @@ async fn required_credentials_are_resolved_again_after_an_error() {
     let (scout, remaining) = scripted_scout([
         (Credential::Brave, None),
         (Credential::Brave, Some("key-from-source")),
-        (Credential::Slack, None),
-        (Credential::Slack, Some("xoxb-from-source")),
-        (Credential::Slack, Some("xoxp-from-source")),
     ]);
     let err = scout
         .run_cli(["search", "rust", "--provider", "brave"])
@@ -231,16 +200,11 @@ async fn required_credentials_are_resolved_again_after_an_error() {
         .unwrap_err();
     assert_eq!(err.error_kind(), ErrorCode::UsageError);
     scout.brave().await.unwrap();
-    for _ in 0..2 {
-        let err = scout.slack().await.map(|_| ()).unwrap_err();
-        assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    }
-    scout.slack().await.unwrap();
     assert_eq!(remaining(), 0);
 }
 
 #[tokio::test]
-async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
+async fn repo_and_fetch_never_resolve_a_secret() {
     let server = mock_server_or_skip!("tools::builder_no_secret");
     mount_overview(
         &server,
@@ -286,21 +250,14 @@ async fn for_test_resolves_no_secret() {
 
     let brave = scout.brave().await.unwrap_err();
     std::assert_matches!(brave, BraveError::ApiKeyNotSet);
-    let slack = scout.slack().await.map(|_| ()).unwrap_err();
 
     assert_eq!(brave.classify().kind, ErrorCode::UsageError);
-    assert_eq!(slack.error_kind(), ErrorCode::UsageError);
 }
 
 #[tokio::test]
-async fn github_and_slack_keep_their_existing_behavior_when_credential_lookup_fails() {
+async fn github_uses_anonymous_access_when_credential_lookup_fails() {
     let server = mock_server_or_skip!("builder::github_lookup_unavailable");
     let mut scout = scout_with_source(failed_lookup(Credential::GitHub));
     scout.github().await;
     assert!(github_authorization(&mut scout, &server).await.is_none());
-
-    let scout = scout_with_source(failed_lookup(Credential::Slack));
-    let error = scout.slack().await.map(|_| ()).unwrap_err();
-    assert_eq!(error.error_kind(), ErrorCode::UsageError);
-    assert!(error.message().contains("SLACK_TOKEN"));
 }

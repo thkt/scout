@@ -13,7 +13,6 @@ mod retry;
 mod search;
 mod secret_source;
 mod signals;
-mod slack;
 #[cfg(test)]
 mod test_support;
 mod tools;

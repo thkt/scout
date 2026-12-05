@@ -1,6 +1,5 @@
-use crate::test_support::http_fixture::{Route, with_routes};
 use crate::test_support::{
-    any_path, expect_get, expect_route, json_ok, mount_get, repo_metadata, test_client_builder,
+    any_path, expect_get, expect_route, json_ok, repo_metadata, test_client_builder,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -75,38 +74,6 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
     let mut repo = repo_metadata("owner/repo");
     repo["topics"] = serde_json::Value::Null;
     expect_get(server, "/repos/owner/repo", 1, json_ok(repo)).await;
-}
-
-pub(super) async fn mount_slack_history(server: &MockServer, message: serde_json::Value) {
-    let body = serde_json::json!({"ok": true, "messages": [message]});
-    mount_get(server, "/conversations.history", json_ok(body)).await;
-}
-
-pub(super) async fn fetch_slack_with_names(
-    url: &str,
-    messages: Route<'_>,
-    channel_waits_for: &[&str],
-) -> Result<CommandOutput, ScoutError> {
-    use serde_json::json;
-
-    let channel = json!({"ok": true, "channel": {"name": "general"}});
-    let user = json!({"ok": true, "user": {"real_name": "Alice"}});
-    let routes = [
-        messages,
-        ("/conversations.info", channel, channel_waits_for),
-        ("/users.info", user, &[]),
-    ];
-    with_routes(&routes, async |uri| {
-        scout_with_slack(&uri).run_cli(["fetch", url]).await
-    })
-    .await
-}
-
-pub(super) fn scout_with_slack(endpoint: &str) -> Scout {
-    let mut scout = ScoutBuilder::default().build();
-    scout.slack =
-        SlackClient::with_base_url(scout.http.clone(), endpoint, scout.config.retry).into();
-    scout
 }
 
 impl Scout {

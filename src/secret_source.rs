@@ -24,7 +24,6 @@ const GITHUB_CREDENTIAL_LOG_TARGET: &str = "scout::token_source";
 pub(crate) enum Credential {
     Brave,
     Parallel,
-    Slack,
     GitHub,
 }
 
@@ -33,7 +32,6 @@ impl Credential {
         match self {
             Self::Parallel => &["PARALLEL_API_KEY"],
             Self::Brave => &["BRAVE_SEARCH_API_KEY"],
-            Self::Slack => &["SLACK_TOKEN"],
             Self::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
         }
     }
@@ -139,7 +137,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
                 }
                 "Keychain returned an empty or invalid key".into()
             }
-            Credential::GitHub | Credential::Slack => {
+            Credential::GitHub => {
                 return Ok(Redacted::new(String::from_utf8_lossy_owned(output.stdout)));
             }
         },

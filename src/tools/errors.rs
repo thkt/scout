@@ -15,8 +15,6 @@ use crate::fetch::FetchError;
 use crate::github::GitHubError;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
-#[cfg(test)]
-use crate::slack::SlackError;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ScoutError {

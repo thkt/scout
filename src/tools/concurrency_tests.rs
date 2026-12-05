@@ -1,7 +1,6 @@
-use super::test_helpers::{fetch_slack_with_names, mount_slack_history, scout_with_slack};
 use crate::test_support::{
     body_ok, expect_get, expect_route, get_route, https_fixture_client, json_ok,
-    mock_server_or_skip, mount_get, ok_after_secs, redirect,
+    mock_server_or_skip, redirect,
 };
 use std::process::ExitCode;
 use std::time::Duration;
@@ -12,58 +11,6 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::query_param;
 
 use super::*;
-use crate::envelope::ErrorCode;
-
-#[tokio::test]
-async fn slack_fetch_overlaps_channel_and_message_resolution() {
-    let fetch = fetch_slack_with_names(
-        "https://team.slack.com/archives/C123/p1111111111222222",
-        (
-            "/conversations.history",
-            json!({"ok": true, "messages": [
-                {"user": "U1", "text": "Hello <@U2>", "ts": "1111111111.222222"}
-            ]}),
-            &["/conversations.info"],
-        ),
-        &["/users.info"],
-    );
-    let result = timeout(Duration::from_secs(5), fetch)
-        .await
-        .expect("channel lookup must overlap both history and user lookups")
-        .unwrap();
-    assert!(result.markdown().contains("channel: \"#general\""));
-    assert!(result.markdown().contains("author: \"Alice\""));
-    assert!(result.markdown().contains("Hello @Alice"));
-    assert_eq!(serde_json::to_value(result).unwrap()["degraded"], false);
-}
-
-#[tokio::test]
-async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
-    let server = mock_server_or_skip!("hotpaths::missing_slack_target");
-    mount_slack_history(
-        &server,
-        json!({"user": "U1", "text": "Neighbouring message", "ts": "1111111111.000000"}),
-    )
-    .await;
-    mount_get(
-        &server,
-        "/conversations.info",
-        json_ok(json!({"ok": true, "channel": {"name": "general"}})),
-    )
-    .await;
-    expect_get(&server, "/users.info", 0, ok_after_secs(30)).await;
-    let mut scout = scout_with_slack(&server.uri());
-    scout.config.slack_timeout = Duration::from_millis(200);
-    let err = scout
-        .run_cli([
-            "fetch",
-            "https://team.slack.com/archives/C123/p1111111111222222",
-        ])
-        .await
-        .unwrap_err();
-    err.assert_kind(ErrorCode::NotFound);
-    assert!(err.message().contains("1111111111.222222"));
-}
 
 #[tokio::test]
 async fn research_preserves_rank_and_depth_through_real_clients() {

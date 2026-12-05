@@ -79,7 +79,6 @@ fn build_scout(
         not_found_candidates,
         secrets: Secrets::default(),
         github: OnceCell::new(),
-        slack: OnceCell::new(),
         brave: OnceCell::new(),
         parallel: OnceCell::new(),
         #[cfg(test)]

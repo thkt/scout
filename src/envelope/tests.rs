@@ -41,10 +41,6 @@ fn degraded_reason_serializes_screaming_snake_case() {
         (ReadabilityFallback, "READABILITY_FALLBACK"),
         (BraveSearchFailed, "BRAVE_SEARCH_FAILED"),
         (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
-        (SlackThreadTruncated, "SLACK_THREAD_TRUNCATED"),
-        (SlackUsersCapped, "SLACK_USERS_CAPPED"),
-        (SlackOutputTruncated, "SLACK_OUTPUT_TRUNCATED"),
-        (SlackLookupFailed, "SLACK_LOOKUP_FAILED"),
         (DecodeUncertain, "DECODE_UNCERTAIN"),
     ];
     for (reason, expected) in pairs {

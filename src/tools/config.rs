@@ -17,7 +17,6 @@ pub(super) struct RuntimeConfig {
     pub(super) fetch_timeout: Duration,
     pub(super) search_timeout: Duration,
     pub(super) research_timeout: Duration,
-    pub(super) slack_timeout: Duration,
     pub(super) github_timeout: Duration,
     pub(super) retry: RetryPolicy,
 }
@@ -57,7 +56,6 @@ impl RuntimeConfig {
             fetch_timeout, fetch_timeout_secs, "SCOUT_FETCH_TIMEOUT_SECS", 95;
             search_timeout, search_timeout_secs, "SCOUT_SEARCH_TIMEOUT_SECS", 45;
             research_timeout, research_timeout_secs, "SCOUT_RESEARCH_TIMEOUT_SECS", 45;
-            slack_timeout, slack_timeout_secs, "SCOUT_SLACK_TIMEOUT_SECS", 60;
             github_timeout, github_timeout_secs, "SCOUT_GITHUB_TIMEOUT_SECS", 180;
         }
     }
@@ -107,15 +105,14 @@ mod tests {
 
     use super::*;
 
-    const OVERRIDES: [(&str, &str); 6] = [
+    const OVERRIDES: [(&str, &str); 5] = [
         ("SCOUT_FETCH_TIMEOUT_SECS", "120"),
         ("SCOUT_SEARCH_TIMEOUT_SECS", "102"),
         ("SCOUT_RESEARCH_TIMEOUT_SECS", "103"),
-        ("SCOUT_SLACK_TIMEOUT_SECS", "104"),
         ("SCOUT_GITHUB_TIMEOUT_SECS", "200"),
         ("SCOUT_MAX_RETRIES", "3"),
     ];
-    const DEFAULTS: [u64; 6] = [95, 45, 45, 60, 180, 2];
+    const DEFAULTS: [u64; 5] = [95, 45, 45, 180, 2];
 
     fn load(settings: &[(&str, &str)]) -> Result<RuntimeConfig, ScoutError> {
         RuntimeConfig::from_env_with(|key| {
@@ -127,17 +124,16 @@ mod tests {
         })
     }
 
-    fn assert_settings(cfg: RuntimeConfig, expected: [u64; 6]) {
-        let [fetch, search, research, slack, github, retries] = expected;
+    fn assert_settings(cfg: RuntimeConfig, expected: [u64; 5]) {
+        let [fetch, search, research, github, retries] = expected;
         assert_eq!(
             [
                 cfg.fetch_timeout,
                 cfg.search_timeout,
                 cfg.research_timeout,
-                cfg.slack_timeout,
                 cfg.github_timeout
             ],
-            [fetch, search, research, slack, github].map(Duration::from_secs)
+            [fetch, search, research, github].map(Duration::from_secs)
         );
         assert_eq!(u64::from(cfg.retry.max_retries), retries);
     }

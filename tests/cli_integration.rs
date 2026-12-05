@@ -94,16 +94,6 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
             hint: "URL must include scheme and host",
         },
         Case {
-            args: [
-                "fetch",
-                "https://team.slack.com/archives/C123/p1111111111222222",
-            ],
-            exit: 64,
-            code: "USAGE_ERROR",
-            message: "SLACK_TOKEN is not set — export a User OAuth token (xoxp-…)",
-            hint: r#"Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w"#,
-        },
-        Case {
             args: ["repo-tree", "no-slash-here"],
             exit: 65,
             code: "DATA_ERROR",

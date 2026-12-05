@@ -20,7 +20,6 @@ fn root_help_documents_the_public_contract() {
         "BRAVE_SEARCH_API_KEY",
         "GITHUB_TOKEN",
         "GH_TOKEN",
-        "SLACK_TOKEN",
         "SCOUT_NO_KEYCHAIN",
         "HTTPS_PROXY",
         "HTTP_PROXY",
@@ -28,7 +27,6 @@ fn root_help_documents_the_public_contract() {
         "SCOUT_FETCH_TIMEOUT_SECS",
         "SCOUT_SEARCH_TIMEOUT_SECS",
         "SCOUT_RESEARCH_TIMEOUT_SECS",
-        "SCOUT_SLACK_TIMEOUT_SECS",
         "SCOUT_GITHUB_TIMEOUT_SECS",
         "SCOUT_MAX_RETRIES",
     ] {

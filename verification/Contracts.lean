@@ -10,11 +10,6 @@ namespace Scout
 -- floor_char_boundary and the ASCII line endings give valid UTF-8 boundaries.
 def cut (length budget lineEnd : Nat) := if length ≤ budget then length else lineEnd
 
--- truncate_slack_output returns early when the source fits, so both of its
--- calls to line_bounded_prefix use budgets strictly smaller than the source.
-theorem slack_cut_agrees (n budget lineEnd : Nat) (h : budget < n) :
-    cut n budget lineEnd = lineEnd := by simp [cut, Nat.not_le_of_lt h]
-
 theorem cut_bound (n budget floor lineEnd : Nat)
     (hf : floor ≤ budget) (hl : lineEnd ≤ floor) : cut n budget lineEnd ≤ budget := by
   unfold cut
@@ -22,31 +17,6 @@ theorem cut_bound (n budget floor lineEnd : Nat)
 
 -- A numeric bound alone would also admit returning zero for every truncated
 -- nonempty input. Which prefix survives depends on the complete line endings and UTF-8 positions.
-
--- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
--- before endPos: the reported line already contains the opening markers.
--- This assumes the parser offsets identify that fence in the source prefix.
--- Its width fits in the source string, so width + 2 fits usize; Nat subtraction models saturating_sub.
-theorem slack_cut_decreases (budget endPos start width reduced : Nat)
-    (he : endPos ≤ budget) (hs : start < endPos)
-    (noRoom : budget - endPos < width + 2)
-    (hr : reduced ≤ budget - (width + 2)) :
-    max start reduced < endPos := by omega
-
--- The body budget includes LF, ASCII markers and LF. The truncation note is appended afterwards.
-theorem slack_closed_body_fits (budget endPos width : Nat)
-    (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
-    endPos + 1 + width + 1 ≤ budget := by omega
-
--- The parser saw a nonempty opening fence, so the retained prefix cannot
--- be empty. Both fee comparisons then admit exactly the same prefix.
-theorem slack_prefix_budget (budget endPos start width : Nat)
-    (bounded : endPos ≤ budget) (opened : start < endPos) :
-    endPos ≤ budget - (width + 2) ↔ width + 2 ≤ budget - endPos := by omega
-
--- Without the opener precondition, saturating subtraction would admit an
--- empty prefix even when the closing marker itself cannot fit.
-example : 0 ≤ 1 - (3 + 2 : Nat) ∧ ¬ (3 + 2 ≤ 1 - (0 : Nat)) := by decide
 
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
 -- ends at positive byte offset n+1. The old Option<String> tracks any edit.
@@ -430,14 +400,6 @@ theorem snippet_before_transport_error (room : Nat) (eof : Bool) (chunks : List 
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
 example : '�'.utf8Size > 1 := by decide
 
--- Bounded page iteration: MoreWithoutCursor terminates even on the last page.
-inductive PageAction | done | missing | cap | next deriving DecidableEq
-def replyPage (more cursor last : Bool) :=
-  if !more then PageAction.done else if !cursor then .missing else if last then .cap else .next
-theorem page_continues_iff (m c l : Bool) :
-    replyPage m c l = .next ↔ m = true ∧ c = true ∧ l = false := by
-  cases m <;> cases c <;> cases l <;> decide
-
 -- A single stdin buffer can be consumed at most once across any number of args.
 def stdinUses (available : Bool) : List Bool → Nat
   | [] => 0
@@ -704,7 +666,7 @@ theorem prefix_offsets_preserved (chars : List Char) (k : Nat) (tabs : Bool := f
       split <;> simp_all [cr_width] <;> decide
 
 -- A slice that already fits can end with a partial line. This witness explains
--- why reusing the Slack cut rule elsewhere needs the truncation precondition.
+-- why selecting the last complete line requires a truncation precondition.
 example : cut 3 3 2 ≠ 2 := by decide
 
 -- tools::typo: each admitted DP computation spends its full rectangular
@@ -890,48 +852,6 @@ theorem research_restores_order (expected actual : List (Nat × α))
     actual = expected :=
   same.eq_of_pairwise (fun a b ha hb ab ba =>
     unique a (same.subset ha) b hb (Nat.le_antisymm ab ba)) sorted ranked
-
--- Slack conversations.replies, across all received pages. Missing timestamps
--- are kept on every occurrence; known timestamps identify the first payload.
-def slackKeep (seen : List Nat) : List (Option Nat × α) → List (Option Nat × α)
-  | [] => []
-  | (none, v) :: xs => (none, v) :: slackKeep seen xs
-  | (some t, v) :: xs =>
-      if t ∈ seen then slackKeep seen xs else (some t, v) :: slackKeep (t :: seen) xs
-
--- Carrying the timestamp set across a page boundary preserves payload order.
-def rememberTimestamp (seen : List Nat) (row : Option Nat × α) : List Nat :=
-  match row.1 with
-  | none => seen
-  | some t => if t ∈ seen then seen else t :: seen
-
-theorem slack_page_boundary (page rest : List (Option Nat × α)) (seen : List Nat) :
-    slackKeep seen (page ++ rest) =
-      slackKeep seen page ++ slackKeep (page.foldl rememberTimestamp seen) rest := by
-  induction seen, page using slackKeep.induct <;>
-    simp_all [slackKeep, rememberTimestamp]
-
-theorem slack_first_payload (xs : List (Option Nat × α)) (t : Nat) (seen : List Nat) :
-    (slackKeep seen xs).filter (fun x => x.1 == some t) =
-      (if t ∈ seen then [] else (xs.filter (fun x => x.1 == some t)).take 1) := by
-  induction seen, xs using slackKeep.induct with
-  | case3 seen k v xs known ih | case4 seen k v xs known ih =>
-    by_cases same : k = t <;> simp_all [slackKeep, Ne.symm] <;> assumption
-  | _ => simp_all [slackKeep]
-
--- The authors-then-mentions scan uses the same seen.insert step, with
--- every ID present. Truncating its result cannot schedule a second lookup.
-theorem slack_lookup_once (ids : List Nat) (id cap : Nat) :
-    let selected := slackKeep [] (ids.map (fun k => (some k, ())))
-    (((selected.take cap).filter (fun x => x.1 == some id)).length) ≤ 1 := by
-  dsimp only
-  apply Nat.le_trans ((List.take_sublist cap _).filter _).length_le
-  rw [slack_first_payload]
-  exact List.length_take_le 1 _
-
-theorem slack_untimed (xs : List (Option Nat × α)) (seen : List Nat) :
-    (slackKeep seen xs).filter (fun x => x.1.isNone) = xs.filter (fun x => x.1.isNone) := by
-  induction seen, xs using slackKeep.induct <;> simp_all [slackKeep]
 
 theorem overview_filter_after_fallback (page : Except ε (List α)) (keep : α → Bool) :
     ((page.map (List.filter keep)).toOption.getD []) = (page.toOption.getD []).filter keep := by

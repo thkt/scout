@@ -16,10 +16,6 @@ macro_rules! command_help {
     (github) => {
         "  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos."
     };
-    (slack) => {
-        "  SLACK_TOKEN  Required when the URL is a Slack permalink. User OAuth token (xoxp-…).
-               When unset, macOS reads the Keychain item of this service name."
-    };
     ($env:ident, $examples:literal) => {
         concat!(
             "Examples:\n",
@@ -76,14 +72,13 @@ pub(crate) struct SearchParams {
 }
 
 #[derive(Args)]
-#[command(after_help = command_help!(slack,
-"  scout fetch https://example.com
+#[command(after_help = "Examples:
+  scout fetch https://example.com
   scout fetch https://example.com --js
   scout fetch https://example.com --raw
   scout fetch https://example.com/logo.png --output logo.png
-  scout fetch https://acme.slack.com/archives/C123/p1700000000000000
   echo \"https://example.com\" | scout fetch
-  scout fetch -"))]
+  scout fetch -")]
 pub(crate) struct FetchParams {
     /// URL to fetch (HTTP or HTTPS). If the initial HTTP request returns 500, retry once over HTTPS.
     #[arg(value_name = URL)]
@@ -191,7 +186,7 @@ mod tests {
         let mut checked = 0;
         for (name, required) in [
             ("search", &["BRAVE_SEARCH_API_KEY"][..]),
-            ("fetch", &["SLACK_TOKEN"]),
+            ("fetch", &["--output"]),
             ("research", &["BRAVE_SEARCH_API_KEY"]),
             (
                 "repo-tree",
@@ -218,8 +213,9 @@ mod tests {
                 "{name}: {response}"
             );
             let help = response.to_string();
-            for text in ["Examples:", "Environment:"]
+            for text in ["Examples:"]
                 .into_iter()
+                .chain((name != "fetch").then_some("Environment:"))
                 .chain(required.iter().copied())
             {
                 assert!(help.contains(text), "{name} help missing {text}: {help}");

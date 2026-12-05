@@ -310,9 +310,12 @@ mod tests {
                 .map(|segment| segment.replace('\r', "\n"))
                 .collect::<Vec<_>>()
                 .join("\r\n");
-            let slack = normalize_lone_cr(&input);
-            assert_eq!(slack, line_endings, "{input:?}");
-            assert_eq!(matches!(slack, Cow::Borrowed(_)), input == line_endings);
+            let normalized = normalize_lone_cr(&input);
+            assert_eq!(normalized, line_endings, "{input:?}");
+            assert_eq!(
+                matches!(normalized, Cow::Borrowed(_)),
+                input == line_endings
+            );
             let mut expected = String::new();
             for line in line_endings.split_inclusive(['\r', '\n']) {
                 let body = line.trim_end_matches(['\r', '\n']);

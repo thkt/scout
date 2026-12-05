@@ -1,5 +1,5 @@
 use super::*;
-use Credential::{Brave, GitHub, Parallel, Slack};
+use Credential::{Brave, GitHub, Parallel};
 use std::cell::{Cell, RefCell};
 use std::future::{Ready, pending, ready};
 use std::os::unix::process::ExitStatusExt;
@@ -8,7 +8,6 @@ use tokio::time::{Instant, sleep};
 
 const PARALLEL_KEY: &str = "PARALLEL_API_KEY";
 const KEY: &str = "BRAVE_SEARCH_API_KEY";
-const TOKEN: &str = "SLACK_TOKEN";
 const DISABLE: &str = "SCOUT_NO_KEYCHAIN";
 
 const GITHUB: &str = "GITHUB_TOKEN";
@@ -60,7 +59,6 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
         };
     for (provider, key, raw) in [
         (Brave, KEY, "from-env"),
-        (Slack, TOKEN, " xoxp-user "),
         (Parallel, PARALLEL_KEY, "parallel-env"),
         (GitHub, GITHUB, "test-token-from-env"),
     ] {
@@ -101,15 +99,12 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
         (Parallel, &[][..], "from-parallel-keychain"),
         (Brave, &[], "from-keychain\n"),
         (Brave, &[(KEY, "   ")], "from-keychain\n"),
-        (Slack, &[], " \n"),
-        (Slack, &[(DISABLE, "0")], "xoxp-user\n"),
         (GitHub, &[], "gho_abc123\n"),
         (GitHub, &[(DISABLE, "1")], "  \n"),
     ] {
         let reads: &[&str] = match provider {
             Parallel => &[PARALLEL_KEY, DISABLE],
             Brave => &[KEY, DISABLE],
-            Slack => &[TOKEN, DISABLE],
             GitHub => &[GITHUB, GH],
         };
         let observed = RefCell::default();
@@ -188,7 +183,7 @@ async fn failed_children_withhold_output_and_report_the_exit() {
 
 #[tokio::test(start_paused = true)]
 async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence() {
-    for provider in [Parallel, Brave, GitHub, Slack] {
+    for provider in [Parallel, Brave, GitHub] {
         let answer = command_result(provider, Err(io::ErrorKind::NotFound.into())).await;
         assert!(answer.is_err());
         let start = Instant::now();
@@ -213,7 +208,7 @@ async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence()
 
 #[tokio::test]
 async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_absence() {
-    for provider in [GitHub, Slack, Brave, Parallel] {
+    for provider in [GitHub, Brave, Parallel] {
         let result = command_result(provider, output(44, "", "")).await;
         if provider == GitHub {
             assert!(
@@ -226,13 +221,11 @@ async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_abse
             assert!(result.unwrap().is_none());
         }
     }
-    for provider in [GitHub, Slack] {
-        let token = command_result(provider, output(0, b" \xffx\n", ""))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(token.expose(), "�x");
-    }
+    let token = command_result(GitHub, output(0, b" \xffx\n", ""))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose(), "�x");
 }
 
 #[tokio::test]

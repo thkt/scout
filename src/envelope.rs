@@ -15,10 +15,6 @@ pub(crate) enum DegradedReason {
     ReadabilityFallback,
     BraveSearchFailed,
     ParallelSearchFailed,
-    SlackThreadTruncated,
-    SlackUsersCapped,
-    SlackOutputTruncated,
-    SlackLookupFailed,
     DecodeUncertain,
 }
 

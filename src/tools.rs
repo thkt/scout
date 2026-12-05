@@ -33,7 +33,6 @@ use crate::parallel::{ParallelClient, ParallelError};
 #[cfg(test)]
 use crate::secret_source::SecretSource;
 use crate::secret_source::{Credential, Secrets};
-use crate::slack::SlackClient;
 use crate::yaml::truncate_and_reneutralize;
 
 #[cfg(test)]
@@ -52,7 +51,6 @@ pub(crate) struct Scout {
     #[cfg(test)]
     parallel_endpoint: Option<String>,
     github: OnceCell<GitHubClient>,
-    slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
     secrets: Secrets,
     not_found_candidates: bool,
@@ -100,16 +98,6 @@ impl Scout {
         ParallelError,
         parallel_endpoint
     );
-
-    async fn slack(&self) -> Result<&SlackClient, ScoutError> {
-        self.slack
-            .get_or_try_init(|| async {
-                let token = self.secrets.optional_token(Credential::Slack).await;
-                SlackClient::from_secret(self.http.clone(), token, self.config.retry)
-                    .map_err(ScoutError::from)
-            })
-            .await
-    }
 
     async fn with_github_timeout(
         &self,
@@ -208,7 +196,5 @@ mod query_tests;
 mod repo_io_tests;
 #[cfg(test)]
 mod repo_request_flow_tests;
-#[cfg(test)]
-mod slack_fetch_tests;
 #[cfg(test)]
 mod test_helpers;

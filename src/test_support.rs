@@ -243,18 +243,6 @@ pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
 
-pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
-    mount_get(
-        server,
-        "/users.info",
-        json_ok(serde_json::json!({
-            "ok": true,
-            "user": {"real_name": "Someone"}
-        })),
-    )
-    .await;
-}
-
 pub(crate) fn log_event<const N: usize>(
     fields: [&str; N],
 ) -> impl Fn(&[&str]) -> Result<(), String> {
