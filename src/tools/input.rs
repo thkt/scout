@@ -29,7 +29,7 @@ async fn read_args<const N: usize>(
         .iter()
         .any(|(value, _, _)| value.as_deref().map_or(!terminal, |arg| arg == "-"));
     let mut remaining = Some(if needs_stdin {
-        // why-not: spawn_blocking; runtime shutdown waits for its blocking workers, so a stalled stdin read would outlive deadlines and signals
+        // why-not: a stalled stdin read on a spawn_blocking worker would keep the runtime from shutting down
         let (sender, receiver) = oneshot::channel();
         let read_error = |e| ScoutError::user_error(format!("failed to read stdin: {e}"));
         thread::Builder::new()

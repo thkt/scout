@@ -49,7 +49,6 @@ pub(crate) struct Fetcher {
     client: Client,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
-    // why-not: a Notify loses a shutdown sent before a fetch subscribes; watch keeps the last value
     cancel: watch::Sender<bool>,
 }
 

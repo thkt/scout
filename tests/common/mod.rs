@@ -193,7 +193,7 @@ pub(crate) fn with_raw_response(command: &mut Command, response: &[u8]) -> Optio
 fn serve_proxy(name: &str, response: Vec<u8>, delay: Duration) -> Option<CountedServer> {
     loopback::spawn_accept_loop(name, 1, move |stream| {
         thread::sleep(delay);
-        // why-not: propagating this write error fails the timeout tests, which close the connection first
+        // why-not: a timed-out client may close the connection before the proxy writes its response
         let _ = stream.write_all(&response);
         Ok(())
     })
