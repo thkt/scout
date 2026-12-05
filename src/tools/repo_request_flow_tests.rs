@@ -1,7 +1,7 @@
 use super::test_helpers::*;
 use super::*;
 use crate::test_support::{
-    any_path, checked_requests, expect_get, expect_route, log_event, mock_server_or_skip,
+    any_path, checked_requests, expect_get, expect_route, json_ok, log_event, mock_server_or_skip,
     ok_after_secs, repo_metadata,
 };
 use std::time::Duration;
@@ -45,6 +45,24 @@ async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadlin
     assert_missing_path(&err, "REDME.md", &[]);
     logs_assert(log_event(["command timed out", "repo-read"]));
     server.verify().await;
+}
+
+#[tokio::test]
+async fn missing_blob_after_a_successful_contents_request_keeps_its_error_and_skips_hints() {
+    let server = mock_server_or_skip!("repo_read_missing_blob");
+    expect_repo_get(
+        &server,
+        "contents/README.md",
+        json_ok(serde_json::json!({"sha": "abc", "content": ""})),
+    )
+    .await;
+    expect_repo_get(&server, "git/blobs/abc", ResponseTemplate::new(404)).await;
+    let err = scout_with_github(&server.uri())
+        .run_cli(["repo-read", "owner/repo", "README.md"])
+        .await
+        .unwrap_err();
+    assert_missing_path(&err, "/repos/owner/repo/git/blobs/abc", &[]);
+    checked_requests(&server, 2).await;
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
@@ -56,10 +56,11 @@ impl Scout {
     pub(super) async fn repo_read(
         &self,
         params: RepoReadParams,
-        missing: &mut Option<ScoutError>,
     ) -> Result<CommandOutput, ScoutError> {
-        let [repository, path] =
-            input::resolve([params.repo.into_input(), (params.path, "path", FILE_PATH)]).await?;
+        let deadline = Instant::now() + self.config.github_timeout;
+        let expired = |_| self.github_timeout_error("repo-read");
+        let inputs = input::resolve([params.repo.into_input(), (params.path, "path", FILE_PATH)]);
+        let [repository, path] = timeout_at(deadline, inputs).await.map_err(expired)??;
 
         let repo = github::parse_repo(&repository)?;
 
@@ -70,26 +71,29 @@ impl Scout {
         let line_range = parse_option(params.lines.as_deref(), github::parse_line_range)?;
         let hint = parse_option(params.encoding.as_deref(), EncodingHint::parse)?;
 
-        let github = self.github().await;
-
-        let contents = match github.get_contents(repo, path, ref_.as_ref()).await {
-            Ok(c) => c,
-            Err(github::GitHubError::NotFound(_)) => {
-                let err = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
-                if !self.not_found_candidates {
-                    return Err(err);
-                }
-                *missing = Some(err);
-                let candidates = collect_path_candidates(github, repo, ref_, path.as_str()).await;
-                return Err(missing
-                    .take()
-                    .expect("missing path recorded before lookup")
-                    .with_candidates(candidates));
+        let fetch = async {
+            let github = self.github().await;
+            let encoded = match github.get_contents(repo, path, ref_.as_ref()).await {
+                Ok(contents) => Some(github.file_body(repo, contents).await?),
+                Err(github::GitHubError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
+            Ok((github, encoded))
+        };
+        let (github, encoded) = timeout_at(deadline, fetch).await.map_err(expired)??;
+        let Some(encoded) = encoded else {
+            let missing = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
+            if !self.not_found_candidates {
+                return Err(missing);
             }
-            Err(e) => return Err(ScoutError::from(e)),
+            let lookup = collect_path_candidates(github, repo, ref_, path.as_str());
+            let candidates = timeout_at(deadline, lookup)
+                .await
+                .map_err(expired)
+                .unwrap_or_default();
+            return Err(missing.with_candidates(candidates));
         };
 
-        let encoded = github.file_body(repo, contents).await?;
         let (encoding, text) = github::decode_content(encoded, hint)?;
         let label = encoding.map(|e| e.name().to_ascii_lowercase());
         let (total, content) =

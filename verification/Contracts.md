@@ -79,11 +79,21 @@ stateDiagram-v2
     Reap --> [*]: return saved result
 ```
 
-The diagram follows the normally polled future after spawn. Dropping the
-future instead runs the process owner's drop handler. The Stateright
-`command_reply_event_orderings` test explores the separate command-reply gate
-with two interceptions. It includes a reachable counterexample to returning a
-stored successful reply immediately. An interception can still fail. Removing either zero-count check in a disposable copy yielded a counterexample. Ignoring pending acknowledgments returned while one request was still awaiting its reply. Ignoring DNS checks returned while one request was still being checked. [Browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs)
+The diagram follows the normally polled future after spawn. Dropping the future instead runs the process owner's drop handler. The [browser fixtures](../src/fetch/cdp/launch/cdp_integration_tests.rs) exercise process cleanup. During navigation, each CDP command waits for its own reply and for outstanding interception work.
+
+```mermaid
+stateDiagram-v2
+    [*] --> AwaitReply
+    AwaitReply --> Ready: matching success and no pending work
+    AwaitReply --> Held: matching success with pending work
+    Held --> Held: DNS checks or interception acknowledgments remain
+    Held --> Ready: both pending collections empty
+    AwaitReply --> Failed: command or dispatch fails
+    Held --> Failed: dispatch fails after saved success
+    Ready --> [*]: decode saved reply
+```
+
+Pending work can arrive before or after the matching reply. For example, if an interception acknowledgment reports an error after a successful command reply was saved, the command fails. The [Stateright model](../src/fetch/cdp/connection/command_model.rs) explores two interceptions. Removing either zero-count check yielded a counterexample: returning while an acknowledgment or a DNS check was still outstanding. The [connection test](../src/fetch/cdp/connection/tests.rs) exercises the late failure in Rust.
 
 ## Shared modules and remaining boundaries
 
@@ -100,6 +110,7 @@ stored successful reply immediately. An interception can still fail. Removing ei
 ```mermaid
 stateDiagram-v2
     [*] --> Validate
+    Validate --> Timeout: deadline while reading input
     Validate --> Rejected: invalid local option
     Validate --> RequestFile: options valid
     RequestFile --> Timeout: budget expires before observed result
@@ -109,7 +120,7 @@ stateDiagram-v2
     LookupHints --> Missing: hints complete, fail, or run out of time
 ```
 
-`Timeout` exits 124. `Missing` exits 66 for the original path. A completed hint lookup may attach candidates; a failed or expired lookup attaches none. The budget also covers earlier input and credential resolution. The proof starts at the pending primary operation and treats the observed ordering of events as input.
+Input, credentials, file retrieval and optional hints share one absolute deadline. Only a 404 from the contents request starts hint lookup. A fallback blob error remains a primary error. `Timeout` exits 124. `Missing` exits 66 for the original path. Hints also have a five-second cap. A failed or expired lookup attaches no candidates. The proof starts at the pending primary operation and takes the observed event order as input.
 
 ## Heading and fence transitions
 

@@ -117,14 +117,19 @@ impl Scout {
         fut: impl Future<Output = Result<CommandOutput, ScoutError>>,
     ) -> Result<CommandOutput, ScoutError> {
         let budget = self.config.github_timeout;
-        timeout(budget, fut).await.unwrap_or_else(|_| {
-            warn!(
-                command = label,
-                timeout_secs = budget.as_secs(),
-                "command timed out"
-            );
-            Err(ScoutError::timeout(label, budget, None))
-        })
+        timeout(budget, fut)
+            .await
+            .unwrap_or_else(|_| Err(self.github_timeout_error(label)))
+    }
+
+    fn github_timeout_error(&self, label: &str) -> ScoutError {
+        let budget = self.config.github_timeout;
+        warn!(
+            command = label,
+            timeout_secs = budget.as_secs(),
+            "command timed out"
+        );
+        ScoutError::timeout(label, budget, None)
     }
 
     async fn run_search(
@@ -161,12 +166,7 @@ impl Scout {
                 self.with_github_timeout("repo-tree", self.repo_tree(params))
                     .await
             }
-            Command::RepoRead(params) => {
-                let mut missing = None;
-                self.with_github_timeout("repo-read", self.repo_read(params, &mut missing))
-                    .await
-                    .map_err(|error| missing.unwrap_or(error))
-            }
+            Command::RepoRead(params) => self.repo_read(params).await,
             Command::RepoOverview(params) => {
                 self.with_github_timeout("repo-overview", self.repo_overview(params))
                     .await
