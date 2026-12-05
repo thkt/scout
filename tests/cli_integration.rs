@@ -78,40 +78,47 @@ fn non_utf8_arguments_fail_parsing_and_unrelated_non_utf8_env_keeps_the_url_erro
 
 #[test]
 fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_formats() {
-    for (args, exit, code, message, hint) in [
-        (
-            ["fetch", "not-a-valid-url"],
-            65,
-            "DATA_ERROR",
-            "invalid URL: relative URL without a base",
-            "URL must include scheme and host",
-        ),
-        (
-            [
+    struct Case {
+        args: [&'static str; 2],
+        exit: i32,
+        code: &'static str,
+        message: &'static str,
+        hint: &'static str,
+    }
+    for case in [
+        Case {
+            args: ["fetch", "not-a-valid-url"],
+            exit: 65,
+            code: "DATA_ERROR",
+            message: "invalid URL: relative URL without a base",
+            hint: "URL must include scheme and host",
+        },
+        Case {
+            args: [
                 "fetch",
                 "https://team.slack.com/archives/C123/p1111111111222222",
             ],
-            64,
-            "USAGE_ERROR",
-            "SLACK_TOKEN is not set — export a User OAuth token (xoxp-…)",
-            r#"Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w"#,
-        ),
-        (
-            ["repo-tree", "no-slash-here"],
-            65,
-            "DATA_ERROR",
-            "Invalid repository format: expected 'owner/repo', got 'no-slash-here'",
-            "Use 'owner/repo' format, e.g., 'facebook/react'",
-        ),
-        (
-            ["search", "test query"],
-            64,
-            "USAGE_ERROR",
-            "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
-            "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
-        ),
+            exit: 64,
+            code: "USAGE_ERROR",
+            message: "SLACK_TOKEN is not set — export a User OAuth token (xoxp-…)",
+            hint: r#"Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a "$USER" -U -w"#,
+        },
+        Case {
+            args: ["repo-tree", "no-slash-here"],
+            exit: 65,
+            code: "DATA_ERROR",
+            message: "Invalid repository format: expected 'owner/repo', got 'no-slash-here'",
+            hint: "Use 'owner/repo' format, e.g., 'facebook/react'",
+        },
+        Case {
+            args: ["search", "test query"],
+            exit: 64,
+            code: "USAGE_ERROR",
+            message: "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
+            hint: "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
+        },
     ] {
-        let keys: &[Option<&str>] = if args[0] == "search" {
+        let keys: &[Option<&str>] = if case.args[0] == "search" {
             &[None, Some("   ")]
         } else {
             &[None]
@@ -122,9 +129,14 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
                 if let Some(value) = key {
                     cmd.env("BRAVE_SEARCH_API_KEY", value);
                 }
-                let output = cmd.args(prefix).args(args).args(suffix).output().unwrap();
+                let output = cmd
+                    .args(prefix)
+                    .args(case.args)
+                    .args(suffix)
+                    .output()
+                    .unwrap();
                 let json = prefix.or(suffix).is_some();
-                assert_diagnostic(&output, json, exit, code, message, hint);
+                assert_diagnostic(&output, json, case.exit, case.code, case.message, case.hint);
             }
         }
     }

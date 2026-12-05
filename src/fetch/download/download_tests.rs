@@ -90,12 +90,17 @@ async fn response_charset_uses_the_unquoted_parameter_and_recovers_mislabeled_bo
     let lossy = String::from_utf8_lossy(WINDOWS_1252_HTML);
     let utf8 = "text/html; charset=utf-8";
     let quoted = r#"text/plain; name="x;charset=windows-1252"; charset=UTF-8"#;
-    for (route, content_type, bytes, expected, uncertain) in [
-        ("/quoted", quoted, "£".as_bytes(), "£", false),
-        ("/mojibake", utf8, WINDOWS_1252_HTML, lossy.as_ref(), true),
-        ("/sjis", utf8, sjis.as_ref(), japanese, false),
+    for (route, response, expected, uncertain) in [
+        ("/quoted", body_ok("£".as_bytes(), quoted), "£", false),
+        (
+            "/mojibake",
+            body_ok(WINDOWS_1252_HTML, utf8),
+            lossy.as_ref(),
+            true,
+        ),
+        ("/sjis", body_ok(sjis.as_ref(), utf8), japanese, false),
     ] {
-        expect_get(&server, route, 1, body_ok(bytes, content_type)).await;
+        expect_get(&server, route, 1, response).await;
         let (_, _, body) = download_default(&server, route).await.unwrap();
         assert_eq!(body.uncertain, uncertain, "{route}");
         assert_eq!(body.text, expected, "{route}");

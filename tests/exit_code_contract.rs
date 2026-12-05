@@ -60,21 +60,26 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
 
 #[test]
 fn proxied_status_selects_exit_and_json_code() {
-    for (key, timeout, status, exit, code) in [
-        ("HTTP_PROXY", None, 404, 66, "NOT_FOUND"),
-        ("HTTP_PROXY", None, 403, 64, "USAGE_ERROR"),
-        ("HTTP_PROXY", None, 400, 65, "DATA_ERROR"),
-        ("HTTP_PROXY", None, 503, 75, "TEMP_FAILURE"),
-        ("ALL_PROXY", Some("5"), 404, 66, "NOT_FOUND"),
+    let statuses = [
+        (404, 66, "NOT_FOUND"),
+        (403, 64, "USAGE_ERROR"),
+        (400, 65, "DATA_ERROR"),
+        (503, 75, "TEMP_FAILURE"),
+    ];
+    for (key, timeout, cases) in [
+        ("HTTP_PROXY", None, statuses.as_slice()),
+        ("ALL_PROXY", Some("5"), &[(404, 66, "NOT_FOUND")]),
     ] {
-        let mut cmd = fetch_command();
-        if let Some(timeout) = timeout {
-            cmd.env("SCOUT_FETCH_TIMEOUT_SECS", timeout);
+        for &(status, exit, code) in cases {
+            let mut cmd = fetch_command();
+            if let Some(timeout) = timeout {
+                cmd.env("SCOUT_FETCH_TIMEOUT_SECS", timeout);
+            }
+            let server =
+                common::spawn_http_proxy(status, Duration::ZERO, None, b"upstream response body");
+            let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, key, server));
+            assert_cli_failure(&output, exit, code, &format!("{key} status {status}"));
         }
-        let server =
-            common::spawn_http_proxy(status, Duration::ZERO, None, b"upstream response body");
-        let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, key, server));
-        assert_cli_failure(&output, exit, code, &format!("{key} status {status}"));
     }
 }
 

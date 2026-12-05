@@ -262,18 +262,24 @@ mod tests {
         large.push(serde_json::json!({"path": "last-directory", "type": "tree"}));
 
         let scout = scout_with_github(&server.uri());
-        for (ref_, target, tree, truncated, candidates) in [
+        let tree_response =
+            |tree, truncated| json_ok(json!({ "tree": tree, "truncated": truncated }));
+        for (ref_, target, response, candidates) in [
             (
                 "small",
                 "REDME.md",
-                small.clone(),
-                false,
+                tree_response(small.clone(), false),
                 &["README.md", "REDAME.md", "REDME.mx"][..],
             ),
-            ("long", long_path.as_str(), long, false, &[]),
-            ("full", "REDME.md", full, false, &["README.md"]),
-            ("large", "REDME.md", large, false, &[]),
-            ("truncated", "REDME.md", small, true, &[]),
+            ("long", long_path.as_str(), tree_response(long, false), &[]),
+            (
+                "full",
+                "REDME.md",
+                tree_response(full, false),
+                &["README.md"],
+            ),
+            ("large", "REDME.md", tree_response(large, false), &[]),
+            ("truncated", "REDME.md", tree_response(small, true), &[]),
         ] {
             expect_repo_get(
                 &server,
@@ -281,12 +287,7 @@ mod tests {
                 ResponseTemplate::new(404),
             )
             .await;
-            expect_repo_get(
-                &server,
-                &format!("git/trees/{ref_}?recursive=1"),
-                json_ok(serde_json::json!({"tree": tree, "truncated": truncated})),
-            )
-            .await;
+            expect_repo_get(&server, &format!("git/trees/{ref_}?recursive=1"), response).await;
             let err = scout
                 .run_cli(["repo-read", "owner/repo", target, "--ref", ref_])
                 .await
