@@ -1,5 +1,3 @@
-use std::iter::from_fn;
-
 use super::extractor::{ExtractedArticle, Extraction};
 use super::find_ascii_ci;
 
@@ -13,11 +11,9 @@ const SPA_ROOT_IDS: &[&str] = &[
 ];
 
 pub(super) fn is_js_dependent(html: &str) -> bool {
-    if !has_thin_body(html) {
-        return false;
-    }
-    find_ascii_ci(html.as_bytes(), b"<script").is_some()
-        || SPA_ROOT_IDS.iter().any(|p| html.contains(p))
+    has_thin_body(html)
+        && (find_ascii_ci(html.as_bytes(), b"<script").is_some()
+            || SPA_ROOT_IDS.iter().any(|id| html.contains(id)))
 }
 
 fn has_thin_body(html: &str) -> bool {
@@ -46,35 +42,29 @@ fn has_thin_body(html: &str) -> bool {
 }
 
 fn visible_text(html: &str, skip_script_style: bool) -> impl Iterator<Item = char> {
-    let mut chars = html.chars();
+    let mut tag_start = None;
     let mut hidden = false;
-    from_fn(move || {
-        while let Some(ch) = chars.next() {
-            if ch != '<' {
-                if !hidden {
-                    return Some(ch);
-                }
-                continue;
-            }
-            let (tag, rest) = chars.as_str().split_once('>')?;
-            chars = rest.chars();
-            if skip_script_style {
-                let name = tag
-                    .rsplit('<')
-                    .next()
-                    .unwrap_or_default()
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
-                    .next()
-                    .unwrap_or_default();
-                let bare = name.strip_prefix('/').unwrap_or(name);
-                if bare.eq_ignore_ascii_case("script") || bare.eq_ignore_ascii_case("style") {
-                    hidden = !name.starts_with('/');
+    html.char_indices().filter_map(move |(offset, ch)| {
+        match ch {
+            '<' => tag_start = Some(offset + 1),
+            '>' if let Some(start) = tag_start.take() => {
+                if skip_script_style {
+                    let tag: &str = &html[start..offset];
+                    let name = tag
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
+                        .next()
+                        .unwrap_or_default();
+                    let bare = name.strip_prefix('/').unwrap_or(name);
+                    if bare.eq_ignore_ascii_case("script") || bare.eq_ignore_ascii_case("style") {
+                        hidden = !name.starts_with('/');
+                    }
                 }
             }
+            _ if tag_start.is_none() && !hidden => return Some(ch),
+            _ => {}
         }
         None
     })
-    .fuse()
 }
 
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
@@ -110,45 +100,30 @@ mod tests {
 
     #[test]
     fn all_spa_frameworks_detected() {
-        for id in [
-            r#"id="root""#,
-            r#"id="app""#,
-            r#"id="__next""#,
-            r#"id="__nuxt""#,
-        ] {
-            let html = format!("<html><body><div {id}></div></body></html>");
+        for id in ["root", "app", "__next", "__nuxt"] {
+            let html = format!(r#"<html><body><div id="{id}"></div></body></html>"#);
             assert!(is_js_dependent(&html), "{html}");
         }
     }
 
     #[test]
     fn thin_pages_with_script_evidence_request_rendering() {
-        let rich = "x".repeat(200);
-        for (html, needs_js) in [
-            (
-                r#"<html><HEAD><SCRIPT src="bundle.js"></SCRIPT></HEAD>
-        <BODY><div class="app"></div></BODY></html>"#,
-                true,
-            ),
-            (
-                r#"<html><body><article>
+        let shell = r#"<html><HEAD><SCRIPT src="bundle.js"></SCRIPT></HEAD>
+        <BODY><div class="app"></div></BODY></html>"#;
+        let article = r#"<html><body><article>
         <h1>Title</h1><p>Long paragraph with enough content to exceed
         the threshold of one hundred characters easily.</p>
-        </article></body></html>"#,
-                false,
-            ),
-            (
-                r#"<html><head><script src="bundle.js"></script></head>
-        <body><div class="app"></div></body></html>"#,
-                true,
-            ),
-            (
-                &format!(
-                    r#"<html><head><script src="app.js"></script></head>
+        </article></body></html>"#;
+        let rich = "x".repeat(200);
+        let rich_shell = format!(
+            r#"<html><head><script src="app.js"></script></head>
             <body><div id="root"><p>{rich}</p></div></body></html>"#
-                ),
-                false,
-            ),
+        );
+        for (html, needs_js) in [
+            (shell, true),
+            (article, false),
+            (&shell.to_ascii_lowercase(), true),
+            (&rich_shell, false),
             ("<html><body><p>short</p></body></html>", false),
             (
                 r#"<div id="root"></div><script src="app.js"></script>"#,
@@ -215,33 +190,25 @@ mod tests {
 
     #[test]
     fn thin_extract_depends_on_the_source_and_visible_characters() {
+        use Extraction::{RawFallback, Readability};
+
         let rich = format!("<p>{}</p>", "x".repeat(100));
         let at_threshold = format!("<p>{}</p>", "x".repeat(50));
         let below_threshold = format!("<p>{}</p>", "x".repeat(49));
         let padded = format!("<p>{}</p>", " x ".repeat(30));
+        let cjk = format!("{}<tag>\u{2003}", "猫".repeat(49));
+        let markup = r#"<div class="very-long-class-name"><span>ab</span></div>"#;
         for (content, extraction, thin) in [
-            ("<p>short</p>", Extraction::RawFallback, true),
-            (&rich, Extraction::RawFallback, true),
-            ("<p>hi</p>", Extraction::Readability, true),
-            (&rich, Extraction::Readability, false),
-            (&at_threshold, Extraction::Readability, false),
-            (&below_threshold, Extraction::Readability, true),
-            (
-                &format!("{}<tag>\u{2003}>", "猫".repeat(49)),
-                Extraction::Readability,
-                false,
-            ),
-            (
-                &format!("{}<tag>\u{2003}<unfinished", "猫".repeat(49)),
-                Extraction::Readability,
-                true,
-            ),
-            (
-                r#"<div class="very-long-class-name"><span>ab</span></div>"#,
-                Extraction::Readability,
-                true,
-            ),
-            (&padded, Extraction::Readability, true),
+            ("<p>short</p>", RawFallback, true),
+            (&rich, RawFallback, true),
+            ("<p>hi</p>", Readability, true),
+            (&rich, Readability, false),
+            (&at_threshold, Readability, false),
+            (&below_threshold, Readability, true),
+            (&format!("{cjk}>"), Readability, false),
+            (&format!("{cjk}<unfinished"), Readability, true),
+            (markup, Readability, true),
+            (&padded, Readability, true),
         ] {
             let article = ExtractedArticle {
                 title: None,

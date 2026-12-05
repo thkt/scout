@@ -59,14 +59,14 @@ attempt fails. The filesystem supplies executability and canonicalization result
 
 ### Render thresholds before and after extraction
 
-Both rendering heuristics read text up to `<`, skip through the first following `>`, and resume at the next character. EOF inside a tag ends the scan. A `>` outside a tag is ordinary text. In malformed input such as `<bad<script>`, the last `<` starts the name used for script/style detection.
+Both rendering heuristics skip from `<` through the next `>`. Scout scans once, remembering the most recent opener. EOF inside a tag ends the scan. A `>` outside a tag is ordinary text. In malformed input such as `<bad<script>`, the last `<` starts the name used for script/style detection.
 
 | Decision | Text that counts | Threshold |
 | --- | --- | --- |
 | Before extraction, is the body thin? | Hide script/style contents. Count Unicode scalars, with one space for each internal whitespace run. | Below 100. This pre-extraction trigger also requires a script or SPA marker. |
 | After extraction, is the article thin? | Skip markup and Unicode whitespace. Script/style contents count like other text. | Below 50. Raw fallback always counts as thin. |
 
-`VisibleText.tag_scan_agrees` proves that skipping whole tags emits the same scalars as the previous character loop for every finite input and initial visibility, given the same tag classifier. `ExtractText.nth_agrees` and `ExtractText.thin_iff` establish the post-extraction threshold. Rust tests exercise the classifier, malformed tags and both thresholds. [Scan equivalence](Render.lean), [threshold proofs](Contracts.lean) and [implementation and tests](../src/fetch/rendering_heuristics.rs).
+`VisibleText.tag_scan_agrees` proves that the single-pass scanner emits the same scalars as skipping whole tags for every finite input and initial visibility, given the same tag classifier. `ExtractText.nth_agrees` and `ExtractText.thin_iff` establish the post-extraction threshold. Rust tests exercise the classifier, malformed tags and both thresholds. [Scan equivalence](Render.lean), [threshold proofs](Contracts.lean) and [implementation and tests](../src/fetch/rendering_heuristics.rs).
 
 A quoted attribute can contain `>`. For example, an otherwise empty
 `<i title=">…"></i>` with 50 letters in place of the ellipsis reaches the

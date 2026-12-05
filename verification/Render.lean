@@ -276,52 +276,29 @@ end Scout.TableRows
 
 namespace Scout.VisibleText
 
--- A completed tag updates visibility. A reversed buffer represents the
--- characters after the most recent '<' in the character-at-a-time scanner.
-variable (classify : List Char → Bool → Bool)
+-- The tag text is stored in reverse. The span scanner keeps nested '<'
+-- until close, while the character scanner discards the old tag at each '<'.
+private def sinceLastOpener (rev : List Char) := rev.takeWhile (· != '<')
 
-private def byChar (hidden : Bool) (tag : Option (List Char)) : List Char → List Char
+private def scan (keepWholeTag : Bool) (classify : List Char → Bool → Bool)
+    (hidden : Bool) (tag : Option (List Char)) : List Char → List Char
   | [] => []
   | c :: cs =>
-    if c = '<' then byChar hidden (some []) cs
-    else match tag with
-      | some rev => if c = '>' then byChar (classify rev.reverse hidden) none cs
-                    else byChar hidden (some (c :: rev)) cs
-      | none => if hidden then byChar hidden none cs else c :: byChar hidden none cs
+    let next hidden tag := scan keepWholeTag classify hidden tag cs
+    match tag with
+    | none => if c = '<' then next hidden (some [])
+              else if hidden then next hidden none else c :: next hidden none
+    | some rev =>
+      if c = '>' then next (classify (if keepWholeTag then sinceLastOpener rev else rev).reverse hidden) none
+      else next hidden (some (if !keepWholeTag && c == '<' then [] else c :: rev))
 
--- split_once('>') consumes through the first close. rsplit('<') selects
--- only the suffix following the last opener in that span.
-mutual
-  private def byTag (hidden : Bool) : List Char → List Char
-    | [] => []
-    | c :: cs => if c = '<' then skipTag hidden [] cs
-                 else if hidden then byTag hidden cs else c :: byTag hidden cs
-
-  private def skipTag (hidden : Bool) (rev : List Char) : List Char → List Char
-    | [] => []
-    | c :: cs => if c = '>' then
-                   byTag (classify ((rev.takeWhile (· != '<')).reverse) hidden) cs
-                 else skipTag hidden (c :: rev) cs
-end
-
-theorem tag_scan_agrees (cs : List Char) (hidden : Bool) :
-    byTag classify hidden cs = byChar classify hidden none cs := by
-  suffices h : ∀ h, byTag classify h cs = byChar classify h none cs ∧
-      ∀ rev, skipTag classify h rev cs =
-        byChar classify h (some (rev.takeWhile (· != '<'))) cs from (h hidden).1
-  induction cs with
-  | nil => intro h; exact ⟨rfl, fun _ => rfl⟩
+theorem tag_scan_agrees (cs : List Char) (classify : List Char → Bool → Bool)
+    (hidden : Bool) (tag : Option (List Char) := none) :
+    scan true classify hidden tag cs = scan false classify hidden (tag.map sinceLastOpener) cs := by
+  induction cs generalizing hidden tag with
+  | nil => rfl
   | cons c cs ih =>
-    intro h
-    constructor
-    · by_cases lt : c = '<'
-      · simpa [byTag, byChar, lt] using (ih h).2 []
-      · cases h <;> simp [byTag, byChar, lt, (ih _).1]
-    · intro rev
-      by_cases lt : c = '<'
-      · simpa [skipTag, byChar, lt] using (ih h).2 (c :: rev)
-      · by_cases gt : c = '>'
-        · simp [skipTag, byChar, gt, (ih _).1]
-        · simpa [skipTag, byChar, lt, gt] using (ih h).2 (c :: rev)
+    cases tag <;> by_cases opens : c = '<' <;> by_cases closes : c = '>' <;>
+      simp [scan, ih, sinceLastOpener, opens, closes]
 
 end Scout.VisibleText
