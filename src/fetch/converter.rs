@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::extractor::{ExtractedArticle, Extraction};
 use crate::envelope::DegradedReason;
 use crate::markdown::shift_headings;
-use crate::yaml::{neutralize_outside_fences, write_yaml_str, write_yaml_str_whole};
+use crate::yaml::{neutralize_yaml_markers, write_yaml_str, write_yaml_str_whole};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct FetchResult {
@@ -141,7 +141,7 @@ fn format_body(fields: &str, markdown: &str) -> String {
     } else {
         Cow::Borrowed(markdown)
     };
-    let body = neutralize_outside_fences(&markdown, None);
+    let body = neutralize_yaml_markers(&markdown);
 
     format!("---\n{fields}---\n\n{body}")
 }

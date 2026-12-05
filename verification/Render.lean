@@ -3,18 +3,6 @@
 -- not the result of Readability extraction or endpoint discovery.
 namespace Scout.Render
 
--- Historical model of discovery by command name followed by absolute installation paths.
-theorem first_browser_in_platform_order (commands paths : List α)
-    (absolute : α → Bool) (which installed : α → Option β)
-    (relativeNames : ∀ x ∈ commands, absolute x = false)
-    (absolutePaths : ∀ x ∈ paths, absolute x = true) :
-    (commands ++ paths).findSome? (fun x => if absolute x then installed x else which x) =
-      (commands.findSome? which).or (paths.findSome? installed) := by
-  rw [List.findSome?_append]
-  congr 1
-  · induction commands <;> simp_all [List.findSome?]
-  · induction paths <;> simp_all [List.findSome?]
-
 -- Lightpanda uses the explicit override first. Otherwise it picks the first
 -- executable on PATH and canonicalizes only that entry.
 def lightpandaPath (override : Option α) (dirs : List α) (executable : α → Bool)
@@ -39,9 +27,11 @@ inductive Source where
   | downloaded | rendered
   deriving DecidableEq
 
+-- source is the document used for extraction and, when requested, for
+-- endpoint lookup. Plain text skips the lookup.
 structure Page where
-  article : Source
-  endpointDocument : Option Source
+  source : Source
+  endpointLookup : Bool
   decodeUncertain : Bool
   deriving DecidableEq
 
@@ -50,54 +40,53 @@ structure Trace where
   page : Option Page -- none means an explicit rendering error
   deriving DecidableEq
 
-def page (body metadata : Source) (agent uncertain : Bool) : Option Page :=
-  some ⟨body, if agent then some metadata else none, uncertain⟩
-
--- The two old call sites, in execution order. A successful early attempt
--- replaces the whole HTML document. A successful late attempt replaces only
--- the article. Neither disabled code path calls the browser.
-def twoSites (browser : Browser) (forced plain shell raw thin agent uncertain : Bool) : Trace :=
-  let original := page .downloaded .downloaded agent uncertain
+-- extracted records that the downloaded document already has an article. A
+-- missing article defers extraction until after the browser attempt. A
+-- successful render replaces the document and discards that article.
+def dispatch (browser : Browser) (forced plain shell raw thin agent uncertain : Bool) : Trace :=
   if forced && browser == .disabled then ⟨0, none⟩
-  else if plain && !forced then ⟨0, some ⟨.downloaded, none, uncertain⟩⟩
-  else if forced || shell then
-    match browser with
-    | .disabled => ⟨0, original⟩
-    | .fails => ⟨1, if forced then none else original⟩
-    | .succeeds => ⟨1, page .rendered .rendered agent false⟩
-  else if !raw && thin then
-    match browser with
-    | .disabled => ⟨0, original⟩
-    | .fails => ⟨1, original⟩
-    | .succeeds => ⟨1, page .rendered .downloaded agent false⟩
-  else ⟨0, original⟩
-
--- The single call site. A missing article defers extraction; a cached article
--- permits a render only for a thin automatic extraction. A successful render
--- with a cached article leaves the document used for endpoint discovery intact.
-def oneSite (browser : Browser) (forced plain shell raw thin agent uncertain : Bool) : Trace :=
-  if forced && browser == .disabled then ⟨0, none⟩
-  else if plain && !forced then ⟨0, some ⟨.downloaded, none, uncertain⟩⟩
+  else if plain && !forced then ⟨0, some ⟨.downloaded, false, uncertain⟩⟩
   else
-    let cached : Option Source := if forced || shell then none else some .downloaded
-    let attempt := cached.isNone || (!raw && thin)
-    let called := attempt && browser != .disabled
+    let extracted := !(forced || shell)
+    let called := (!extracted || (!raw && thin)) && browser != .disabled
     let success := called && browser == .succeeds
-    let document := if success && cached.isNone then Source.rendered else .downloaded
-    let article := if success && cached.isSome then some .rendered else cached
-    ⟨called.toNat, if called && browser == .fails && forced then none
-      else page (article.getD document) document agent (uncertain && !success)⟩
+    ⟨called.toNat, if called && !success && forced then none
+      else some ⟨if success then .rendered else .downloaded, agent, uncertain && !success⟩⟩
 
-theorem same_dispatch (browser forced plain shell raw thin agent uncertain) :
-    twoSites browser forced plain shell raw thin agent uncertain =
-    oneSite browser forced plain shell raw thin agent uncertain := by
+theorem at_most_one_render (browser forced plain shell raw thin agent uncertain) :
+    (dispatch browser forced plain shell raw thin agent uncertain).browserCalls ≤ 1 := by
   cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases uncertain <;> rfl
+    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
 
--- A successful late render can deliver content from a different document
--- than the one inspected for the site's advertised search endpoint.
-example : oneSite .succeeds false false false false true true true =
-    ⟨1, some ⟨.rendered, some .downloaded, false⟩⟩ := rfl
+theorem call_iff (browser forced plain shell raw thin agent uncertain) :
+    (dispatch browser forced plain shell raw thin agent uncertain).browserCalls = 1 ↔
+      browser ≠ .disabled ∧
+        (forced = true ∨ (plain = false ∧ (shell = true ∨ (raw = false ∧ thin = true)))) := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
+
+theorem explicit_failure_iff (browser forced plain shell raw thin agent uncertain) :
+    (dispatch browser forced plain shell raw thin agent uncertain).page = none ↔
+      forced = true ∧ browser ≠ .succeeds := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
+
+-- The rendered document supplies the page exactly when the one browser call
+-- succeeds. It then serves extraction and endpoint lookup alike.
+theorem rendered_iff (browser forced plain shell raw thin agent uncertain) :
+    let trace := dispatch browser forced plain shell raw thin agent uncertain
+    trace.page.map Page.source = some .rendered ↔
+      trace.browserCalls = 1 ∧ browser = .succeeds := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
+
+theorem render_clears_uncertainty (browser forced plain shell raw thin agent uncertain)
+    (page : Page)
+    (returned : (dispatch browser forced plain shell raw thin agent uncertain).page = some page) :
+    page.decodeUncertain = (uncertain && page.source == .downloaded) := by
+  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
+    cases raw <;> cases thin <;> cases uncertain <;> simp_all [dispatch] <;>
+    subst returned <;> rfl
 
 -- The list renderer counts direct list items; other DOM children do not enter this sequence.
 def incrementMarker (limit start : Nat) : Nat → Nat
@@ -110,46 +99,15 @@ theorem list_marker_at (limit start n : Nat) (bounded : start ≤ limit) :
   | zero => simp [incrementMarker, Nat.min_eq_right bounded]
   | succ n ih => simp only [incrementMarker, ih]; omega
 
--- At a non-verbatim child boundary, the old renderer removed excess line
--- feeds from the left fragment first, then skipped the excess on the right.
--- The new renderer gives the right fragment up to two slots before the left.
-theorem child_boundary_slices (bodyLen left right : Nat) :
-    let excess := left + right - 2
-    let dropLeft := min left excess
-    bodyLen + left - dropLeft = min (bodyLen + left) (bodyLen + (2 - right)) ∧
-      excess - dropLeft = right - 2 := by
-  dsimp
-  omega
-
 -- The scanner supplies one Boolean per visible character (true for whitespace).
--- Tags and skipped script/style text produce no events.
-def eagerThin (limit count : Nat) (inWhitespace : Bool) : List Bool → Bool
-  | [] => true
-  | true :: rest => eagerThin limit (count + (!inWhitespace).toNat) true rest
-  | false :: rest => count + 1 < limit && eagerThin limit (count + 1) false rest
-
+-- Tags and skipped script/style text produce no events. A whitespace run counts
+-- once, when the next visible character arrives. Leading whitespace is free.
 def pendingThin (limit count : Nat) (pending : Bool) : List Bool → Bool
   | [] => true
   | true :: rest => pendingThin limit count (count != 0) rest
   | false :: rest =>
     let next := count + 1 + pending.toNat
     next < limit && pendingThin limit next false rest
-
--- The old counter included the pending space. It suppressed leading whitespace
--- by starting in the same state as a whitespace run.
-theorem thin_scan_agrees (limit : Nat) (events : List Bool) (n : Nat) (p : Bool)
-    (valid : n = 0 → p = false) :
-    eagerThin limit (n + p.toNat) (n == 0 || p) events =
-      pendingThin limit n p events := by
-  induction events generalizing n p with
-  | nil => rfl
-  | cons space rest ih =>
-    cases space <;> cases n <;> cases p <;>
-      simp_all [eagerThin, pendingThin, ← ih]
-
-theorem thin_from_empty (limit : Nat) (events : List Bool) :
-    eagerThin limit 0 true events = pendingThin limit 0 false events :=
-  thin_scan_agrees limit events 0 false (by simp)
 
 -- At 99 visible letters, trailing whitespace alone cannot trigger the threshold.
 example : pendingThin 100 99 false [true] = true := rfl
@@ -208,54 +166,11 @@ theorem never_extract_same_source_twice (browser forced plain shell raw thin) :
 theorem last_extraction_supplies_html (browser forced plain shell raw thin agent uncertain)
     (html : plain && !forced = false) :
     (extractionInputs browser forced plain shell raw thin).getLast? =
-      ((oneSite browser forced plain shell raw thin agent uncertain).page.map Page.article) := by
+      ((dispatch browser forced plain shell raw thin agent uncertain).page.map Page.source) := by
   cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> simp_all [oneSite, extractionInputs, page]
+    cases raw <;> cases thin <;> simp_all [dispatch, extractionInputs]
 
 end Scout.Render
-
-namespace Scout.TableCell
-
--- The renderer classifies each scalar before escaping one table cell.
-inductive Token | cr | lf | space | tab | pipe | slash | other (c : Char)
-  deriving DecidableEq
-
-def padding : Token → Bool
-  | .cr | .lf | .space | .tab => true
-  | _ => false
-
-def emit : Token → List Token
-  | .cr => []
-  | .lf => [.space]
-  | .pipe => [.slash, .pipe]
-  | c => [c]
-
--- Reversing the escaped token handles right trimming, including the pipe
--- that emits two distinct non-padding characters.
-def oriented (back : Bool) (c : Token) :=
-  if back then (emit c).reverse else emit c
-
-theorem skip_padding (back : Bool) (xs : List Token) :
-    (xs.dropWhile padding).flatMap (oriented back) =
-      (xs.flatMap (oriented back)).dropWhile padding := by
-  induction xs with
-  | nil => rfl
-  | cons c tail ih =>
-    cases back <;> cases c <;> simp_all [oriented, emit, padding, List.dropWhile]
-
-theorem trim_commutes (xs : List Token) :
-    (((xs.dropWhile padding).reverse.dropWhile padding).reverse.flatMap emit) =
-      ((((xs.flatMap emit).dropWhile padding).reverse.dropWhile padding).reverse) := by
-  have rev (ys : List Token) :
-      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse :=
-    List.reverse_flatMap.symm
-  apply List.reverse_inj.mp
-  rw [← rev, List.reverse_reverse, skip_padding true, rev]
-  have front : (xs.dropWhile padding).flatMap emit = (xs.flatMap emit).dropWhile padding :=
-    skip_padding false xs
-  simpa only [List.reverse_reverse] using congrArg (fun ys : List Token => ys.reverse.dropWhile padding) front
-
-end Scout.TableCell
 
 namespace Scout.TableRows
 
@@ -273,32 +188,3 @@ theorem collect_header_step (inHead : α → Bool) (rows : List α) (row : α) :
     all_goals grind
 
 end Scout.TableRows
-
-namespace Scout.VisibleText
-
--- The tag text is stored in reverse. The span scanner keeps nested '<'
--- until close, while the character scanner discards the old tag at each '<'.
-private def sinceLastOpener (rev : List Char) := rev.takeWhile (· != '<')
-
-private def scan (keepWholeTag : Bool) (classify : List Char → Bool → Bool)
-    (hidden : Bool) (tag : Option (List Char)) : List Char → List Char
-  | [] => []
-  | c :: cs =>
-    let next hidden tag := scan keepWholeTag classify hidden tag cs
-    match tag with
-    | none => if c = '<' then next hidden (some [])
-              else if hidden then next hidden none else c :: next hidden none
-    | some rev =>
-      if c = '>' then next (classify (if keepWholeTag then sinceLastOpener rev else rev).reverse hidden) none
-      else next hidden (some (if !keepWholeTag && c == '<' then [] else c :: rev))
-
-theorem tag_scan_agrees (cs : List Char) (classify : List Char → Bool → Bool)
-    (hidden : Bool) (tag : Option (List Char) := none) :
-    scan true classify hidden tag cs = scan false classify hidden (tag.map sinceLastOpener) cs := by
-  induction cs generalizing hidden tag with
-  | nil => rfl
-  | cons c cs ih =>
-    cases tag <;> by_cases opens : c = '<' <;> by_cases closes : c = '>' <;>
-      simp [scan, ih, sinceLastOpener, opens, closes]
-
-end Scout.VisibleText

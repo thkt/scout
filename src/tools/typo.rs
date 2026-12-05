@@ -12,28 +12,27 @@ async fn osa_distance_chars(a: &[char], b: &[char]) -> usize {
         return m.max(n);
     }
 
-    let mut columns: Vec<_> = (0..=n).map(|j| [0, j, 0]).collect();
-    let mut rows = [0, 1, 2];
+    let mut rows = [vec![0; n + 1], (0..=n).collect(), vec![0; n + 1]];
     for i in 1..=m {
         if i % DP_ROWS_PER_YIELD == 0 {
             yield_now().await;
         }
-        let [older, previous, current] = rows;
-        columns[0][current] = i;
+        let [older, previous, current] = &mut rows;
+        current[0] = i;
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            columns[j][current] = (columns[j][previous] + 1)
-                .min(columns[j - 1][current] + 1)
-                .min(columns[j - 1][previous] + cost);
+            current[j] = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
 
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                columns[j][current] = columns[j][current].min(columns[j - 2][older] + 1);
+                current[j] = current[j].min(older[j - 2] + 1);
             }
         }
         rows.rotate_left(1);
     }
 
-    columns[n][rows[1]]
+    rows[1][n]
 }
 
 pub(super) async fn closest_matches<'a>(

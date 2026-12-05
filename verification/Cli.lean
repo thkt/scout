@@ -73,20 +73,6 @@ theorem first_invalid_discards_overrides (before : List (Option α)) (err : ε)
   rw [configStartup, List.mapM_append, read_valid_settings, List.mapM_cons]
   rfl
 
-inductive WriteOutcome | written | brokenPipe | failed
-  deriving DecidableEq
-
--- emit_success used to test for a written partial result before calling stdout_exit.
--- The single match also preserves whether the IO_ERROR diagnostic is emitted.
-theorem stdout_exit_agrees (write : WriteOutcome) (degraded : Bool) :
-    (match write with
-     | .written => (if degraded then 1 else 0, false)
-     | .brokenPipe => (0, false)
-     | .failed => (74, true)) =
-    (if write == .written && degraded then (1, false)
-     else if write == .failed then (74, true) else (0, false)) := by
-  cases write <;> cases degraded <;> decide
-
 -- Model the optional fields between message and retryable in a JSON diagnostic.
 -- Text escaping and the literal field names are checked against the Rust serializer.
 inductive DiagnosticField | hint (text : String) | candidates (values : List String)

@@ -32,6 +32,13 @@ impl fmt::Display for ScoutError {
         if let Some(hint) = &self.next_step {
             write!(f, " — {hint}")?;
         }
+        if let Some((first, rest)) = self.candidates.split_first() {
+            write!(f, " (similar paths: {first:?}")?;
+            for candidate in rest {
+                write!(f, ", {candidate:?}")?;
+            }
+            write!(f, ")")?;
+        }
         if self.code.is_retryable() {
             write!(f, " (temporary failure; retry may succeed)")?;
         }
@@ -189,6 +196,10 @@ impl ScoutError {
         if let Some(hint) = &self.next_step {
             expected.push_str(" — ");
             expected.push_str(hint);
+        }
+        if !self.candidates.is_empty() {
+            let quoted: Vec<_> = self.candidates.iter().map(|c| format!("{c:?}")).collect();
+            expected.push_str(&format!(" (similar paths: {})", quoted.join(", ")));
         }
         if retryable {
             expected.push_str(" (temporary failure; retry may succeed)");

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
@@ -83,14 +83,9 @@ impl Scout {
         let (github, encoded) = timeout_at(deadline, fetch).await.map_err(expired)??;
         let Some(encoded) = encoded else {
             let missing = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
-            if !self.not_found_candidates {
-                return Err(missing);
-            }
+            let hint_deadline = deadline.min(Instant::now() + CANDIDATE_FETCH_TIMEOUT);
             let lookup = collect_path_candidates(github, repo, ref_, path.as_str());
-            let candidates = timeout_at(deadline, lookup)
-                .await
-                .map_err(expired)
-                .unwrap_or_default();
+            let candidates = timeout_at(hint_deadline, lookup).await.unwrap_or_default();
             return Err(missing.with_candidates(candidates));
         };
 
@@ -174,28 +169,23 @@ async fn collect_path_candidates(
     ref_: Option<GitRef>,
     target: &str,
 ) -> Vec<String> {
-    let fut = async {
-        let tree = match github.get_tree(repo, ref_).await {
-            Ok((_, tree)) => tree,
-            Err((operation, e)) => {
-                warn!(%e, "candidate fetch: {operation} failed");
-                return Vec::new();
-            }
-        };
-        if tree.truncated || tree.tree.len() > MAX_CANDIDATE_TREE_ENTRIES {
+    let tree = match github.get_tree(repo, ref_).await {
+        Ok((_, tree)) => tree,
+        Err((operation, e)) => {
+            warn!(%e, "candidate fetch: {operation} failed");
             return Vec::new();
         }
-        let entries = tree
-            .tree
-            .iter()
-            .filter(|e| matches!(e.entry_type, github::types::EntryType::Blob))
-            .map(|e| e.path.as_str())
-            .filter(|path| RepoPath::accepts(path));
-        typo::closest_matches(target, entries, CANDIDATE_MAX_DISTANCE, CANDIDATE_TOP_N).await
     };
-    timeout(CANDIDATE_FETCH_TIMEOUT, fut)
-        .await
-        .unwrap_or_default()
+    if tree.truncated || tree.tree.len() > MAX_CANDIDATE_TREE_ENTRIES {
+        return Vec::new();
+    }
+    let entries = tree
+        .tree
+        .iter()
+        .filter(|e| matches!(e.entry_type, github::types::EntryType::Blob))
+        .map(|e| e.path.as_str())
+        .filter(|path| RepoPath::accepts(path));
+    typo::closest_matches(target, entries, CANDIDATE_MAX_DISTANCE, CANDIDATE_TOP_N).await
 }
 
 async fn fetch_readme(
@@ -298,20 +288,6 @@ mod tests {
                 .unwrap_err();
             assert_missing_path(&err, target, candidates);
         }
-    }
-
-    #[tokio::test]
-    async fn repo_read_not_found_skips_candidate_lookup_when_candidates_are_not_rendered() {
-        let server = mock_server_or_skip!("repo_read_skips_candidates");
-        expect_repo_get(&server, "contents/REDME.md", ResponseTemplate::new(404)).await;
-        let mut scout = scout_with_github(&server.uri());
-        scout.not_found_candidates = false;
-        let err = scout
-            .run_cli(["repo-read", "owner/repo", "REDME.md"])
-            .await
-            .unwrap_err();
-        assert_missing_path(&err, "REDME.md", &[]);
-        checked_requests(&server, 1).await;
     }
 
     async fn run_overview(

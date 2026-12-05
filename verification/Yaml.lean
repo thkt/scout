@@ -87,68 +87,18 @@ end Scout.YamlScalar
 
 namespace Scout.YamlMarkers
 
--- track_fence only installs markers of width ≥ 3. For a closed scanner the
--- empty portion of an LF chunk has no opener; for an open scanner its zero
--- marker bytes cannot meet the opening width. Split CRLF therefore consumes
--- its second delimiter byte without changing fence state or marker content.
-def emptyChunk (state : Option Nat) : Option Nat :=
-  match state with
-  | none => none
-  | some width => if width ≤ 0 then none else some width
-
-theorem crlf_empty_chunk_preserves (state : Option Nat)
-    (opened : ∀ w, state = some w → 3 ≤ w) : emptyChunk state = state := by
-  cases state with
-  | none => rfl
-  | some w => simpa [emptyChunk] using (show ¬ w ≤ 0 from by have := opened w rfl; omega)
-
--- The lexer supplies the line's byte offset, its candidate opening marker
--- and whether it closes the currently open marker. A Nat stands for a
--- marker together with its width. When inside a fence, an opener is ignored.
-structure Line where
-  offset : Nat
-  opener : Option Nat
-  closes : Bool
-
-def separate (state : Option Nat × Nat) (line : Line) : Option Nat × Nat :=
-  match state.1 with
-  | none => (line.opener, line.offset)
-  | some marker => (if line.closes then none else some marker, state.2)
-
-def located (state : Option (Nat × Nat)) (line : Line) : Option (Nat × Nat) :=
-  match state with
-  | none => line.opener.map (line.offset, ·)
-  | some openFence => if line.closes then none else some openFence
-
-def pack (state : Option Nat × Nat) := state.1.map (state.2, ·)
-
-theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
-    pack (lines.foldl separate state) = lines.foldl located (pack state) := by
-  symm
-  apply List.foldl_hom pack
-  intro ⟨marker, start⟩ line
-  cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
-
-def readmeScan (force : Line → Bool) (state : Option (Nat × Nat)) :
-    List Line → Option (Nat × Nat) × List Bool
-  | [] => (state, [])
-  | line :: rest =>
-    let next := readmeScan force (located state line) rest
-    let outside := state.isNone && line.opener.isNone
-    (next.1, (outside || force line) :: next.2)
-
--- Set all to the final scanner's isSome. Forcing every line before rendering
--- then gives the same decisions as overriding all marks after the scan.
-theorem readme_deferred_override (lines : List Line) (force : Line → Bool)
-    (state : Option (Nat × Nat)) (all : Bool) :
-    readmeScan (fun l => all || force l) state lines =
-      (lines.foldl located state, (readmeScan force state lines).2.map (all || ·)) := by
-  induction lines generalizing state with
-  | nil => simp [readmeScan]
-  | cons line rest ih =>
-    simp only [readmeScan, List.foldl_cons, List.map_cons]
-    rw [ih (located state line)]
-    cases all <;> simp
+-- truncate_and_reneutralize and the fetched report body rewrite from the line
+-- where the Markdown parser opened the fence that the cut left unclosed. Selecting lines by position gives the same
+-- lines as rewriting the suffix that starts at that line.
+theorem rewrite_from_opener (rewrite : α → α) (before after : List α) :
+    (before ++ after).mapIdx (fun i line => if before.length ≤ i then rewrite line else line) =
+      before ++ after.map rewrite := by
+  rw [List.mapIdx_append]
+  congr 1
+  · exact List.ext_getElem (by simp) fun i h _ => by
+      have : ¬ before.length ≤ i := by simpa using h
+      simp [this]
+  · simp [List.mapIdx_eq_iff]
 
 -- A selected marker consumes its classified span. All other bytes, including
 -- retained suffixes and line endings, form runs of verbatim input.

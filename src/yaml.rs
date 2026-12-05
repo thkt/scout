@@ -1,11 +1,12 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-use crate::markdown::{ReportFences, track_fence, truncate_with_note};
+use crate::markdown::{ReportFences, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
-    rewrite_markers(body, |_, _| true)
+    let fences = ReportFences::observe(body);
+    rewrite_markers(body, |offset| !fences.protects(offset))
 }
 
 fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -17,13 +18,10 @@ fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> String {
+fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> String {
     let mut out = String::with_capacity(body.len());
     let mut copied = 0;
     for (offset, line) in marker_lines(body) {
-        if !rewrite(offset, line) {
-            continue;
-        }
         let suffix = line
             .strip_prefix("---")
             .or_else(|| line.strip_prefix("..."));
@@ -32,6 +30,9 @@ fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> 
             Some(rest) if rest.starts_with([' ', '\t']) => 3,
             _ => continue,
         };
+        if !rewrite(offset) {
+            continue;
+        }
         out.push_str(&body[copied..offset]);
         out.push_str("***");
         copied = offset + width;
@@ -40,62 +41,43 @@ fn rewrite_markers(body: &str, mut rewrite: impl FnMut(usize, &str) -> bool) -> 
     out
 }
 
-pub(crate) fn neutralize_outside_fences(body: &str, force_from: Option<usize>) -> String {
-    let mut fence = None;
-    let out = rewrite_markers(body, |offset, line| {
-        !track_fence(&mut fence, offset, line) || force_from.is_some_and(|start| offset >= start)
-    });
-    if fence.is_some() {
-        return neutralize_yaml_markers(body);
-    }
-    out
-}
-
-fn conservative_dangling_start(body: &str) -> Option<usize> {
-    let mut fence = None;
-    for (offset, line) in marker_lines(body) {
-        track_fence(&mut fence, offset, line);
-    }
-    fence.map(|(start, _, _)| start)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum ReportBody {
     Fetched,
     Readme,
 }
 
+impl ReportFences {
+    fn exposes(&self, kind: ReportBody) -> impl Fn(usize) -> bool {
+        move |offset| match kind {
+            ReportBody::Fetched => self.dangling.is_some_and(|(start, ..)| offset >= start),
+            ReportBody::Readme => !self.protects(offset),
+        }
+    }
+}
+
 pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
     let fences = ReportFences::observe(body);
-    let parser_start = fences.dangling.map(|(start, _, _)| start);
-    let mut out = match kind {
-        ReportBody::Readme => neutralize_outside_fences(body, parser_start),
-        ReportBody::Fetched => {
-            let start = conservative_dangling_start(body)
-                .into_iter()
-                .chain(parser_start)
-                .min();
-            let normalized = fences.normalize_closing_tabs(Cow::Borrowed(body));
-            let Some(start) = start else {
-                return normalized;
-            };
-            rewrite_markers(&normalized, |offset, _| offset >= start)
-        }
+    let body = match kind {
+        ReportBody::Fetched => fences.normalize_closing_tabs(Cow::Borrowed(body)),
+        ReportBody::Readme => Cow::Borrowed(body),
     };
+    let mut out = rewrite_markers(&body, fences.exposes(kind));
     fences.close_dangling(&mut out);
     Cow::Owned(out)
 }
 
 pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Cow<'_, str> {
-    let mut truncated = match truncate_with_note(&s, max_bytes) {
-        Cow::Borrowed(_) => return s,
-        Cow::Owned(truncated) => truncated,
-    };
-    if let Some(start) = conservative_dangling_start(&truncated) {
-        let suffix = neutralize_yaml_markers(&truncated[start..]);
-        truncated.replace_range(start.., &suffix);
+    match truncate_with_note(&s, max_bytes) {
+        Cow::Borrowed(_) => s,
+        Cow::Owned(truncated) => {
+            let fences = ReportFences::observe(&truncated);
+            Cow::Owned(rewrite_markers(
+                &truncated,
+                fences.exposes(ReportBody::Fetched),
+            ))
+        }
     }
-    Cow::Owned(truncated)
 }
 
 const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
@@ -153,7 +135,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marker_edits_copy_original_gaps_and_visit_every_chunk() {
+    fn marker_edits_copy_original_gaps_around_each_line_ending() {
         let lines = [
             ("猫", "猫"),
             ("---", "***"),
@@ -168,33 +150,10 @@ mod tests {
             for (last, _) in lines {
                 for ending in ["\n", "\r", "\r\n"] {
                     let body = format!("{first}{ending}{last}");
-                    let mut visited = Vec::new();
-                    let out = rewrite_markers(&body, |offset, line| {
-                        visited.push((offset, line.to_owned()));
-                        offset == 0
-                    });
+                    let out = rewrite_markers(&body, |offset| offset == 0);
                     assert_eq!(out, format!("{replacement}{ending}{last}"));
-                    let mut expected = vec![(0, first.to_owned())];
-                    if ending == "\r\n" {
-                        expected.push((first.len() + 1, String::new()));
-                    }
-                    if !last.is_empty() {
-                        expected.push((first.len() + ending.len(), last.to_owned()));
-                    }
-                    assert_eq!(visited, expected);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn open_fence_location_is_the_line_start_in_original_bytes() {
-        for newline in ["\r", "\n", "\r\n"] {
-            let before = ["猫", "```", "---", "```", ""].join(newline);
-            let body = format!("{before}  ~~~~{newline}~~~{newline}...");
-            assert_eq!(conservative_dangling_start(&body), Some(before.len()));
-            let closed = format!("{body}{newline}  ~~~~");
-            assert_eq!(conservative_dangling_start(&closed), None);
         }
     }
 
@@ -225,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn truncation_rewrites_only_from_the_last_unclosed_fence() {
+    fn truncation_rewrites_markers_inside_a_fence_the_cut_leaves_open() {
         let kept = "猫\n~~~\n---\n~~~\n````\n```\n... \t\n";
         let body = format!("{kept}discard");
         let expected = format!(
@@ -237,6 +196,41 @@ mod tests {
             truncate_and_reneutralize(body.as_str().into(), kept.len()),
             expected
         );
+    }
+
+    #[test]
+    fn markers_stay_verbatim_only_inside_fences_that_markdown_closes() {
+        for (source, expected) in [
+            (
+                "```r`s\n---\nevil: 1\n---\n```",
+                "```r`s\n***\nevil: 1\n***\n```",
+            ),
+            (
+                "    ```\n---\nevil: 1\n---\n```\n",
+                "    ```\n***\nevil: 1\n***\n```\n",
+            ),
+            ("```\n---\n```\n...\n", "```\n---\n```\n***\n"),
+            ("```\n---\n", "```\n***\n"),
+            ("````\n```\n---\n````\n...", "````\n```\n---\n````\n***"),
+            ("---\n```\ncode\n```\n...", "***\n```\ncode\n```\n***"),
+            (
+                "---  \n雪\n```\n...\t\n```\n--- keep\n~~~",
+                "***\n雪\n```\n...\t\n```\n*** keep\n~~~",
+            ),
+            (
+                "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail",
+                "```\n---\n...\n```\n*** outside\n```` ``` ```` before marker\n*** tail",
+            ),
+        ] {
+            for eol in ["\n", "\r\n", "\r"] {
+                let body = source.replace('\n', eol);
+                assert_eq!(
+                    neutralize_yaml_markers(&body),
+                    expected.replace('\n', eol),
+                    "{body:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -308,61 +302,15 @@ mod tests {
             ] {
                 let source = format!("{marker}{suffix}");
                 assert_eq!(neutralize_yaml_markers(&source), kept);
-                assert_eq!(neutralize_outside_fences(&source, None), kept);
             }
         }
         for source in ["  ---", "a --- b", "----", "...foo", "plain"] {
             assert_eq!(neutralize_yaml_markers(source), source);
-            assert_eq!(neutralize_outside_fences(source, None), source);
         }
         assert_eq!(
             neutralize_yaml_markers("before\n---\nmiddle\n...\nafter"),
             "before\n***\nmiddle\n***\nafter"
         );
-    }
-
-    #[test]
-    fn only_a_balanced_fence_protects_markers_before_the_forced_suffix() {
-        for (source, expected) in [
-            ("```yaml\n---\nfoo", "```yaml\n***\nfoo"),
-            ("```\n---\n```\n...\nafter", "```\n---\n```\n***\nafter"),
-            ("---\n```\ncode\n```\n...", "***\n```\ncode\n```\n***"),
-            ("````\n```\n---\n````\n...", "````\n```\n---\n````\n***"),
-            (
-                "```\n---\n...\n```\n--- outside\n```` ``` ```` before marker\n... tail",
-                "```\n***\n***\n```\n*** outside\n```` ``` ```` before marker\n*** tail",
-            ),
-        ] {
-            for eol in ["\n", "\r\n", "\r"] {
-                let body = source.replace('\n', eol);
-                let expected = expected.replace('\n', eol);
-                for start in [None, Some(body.len())] {
-                    assert_eq!(
-                        neutralize_outside_fences(&body, start),
-                        expected,
-                        "{body:?}"
-                    );
-                }
-            }
-        }
-        for eol in ["\n", "\r\n", "\r"] {
-            let lines = ["---  ", "雪", "```", "...\t", "```", "--- keep", "~~~"];
-            let expected = ["***", "雪", "```", "***", "```", "*** keep", "~~~"];
-            let body = lines.join(eol);
-            assert_eq!(neutralize_outside_fences(&body, None), expected.join(eol));
-            let closed = format!("{body}{eol}~~~");
-            for start in marker_lines(&closed).map(|(offset, _)| offset) {
-                let mut after = expected;
-                if start > closed.find("...").unwrap() {
-                    after[3] = "...\t";
-                }
-                assert_eq!(
-                    neutralize_outside_fences(&closed, Some(start)),
-                    format!("{}{eol}~~~", after.join(eol)),
-                    "{closed:?}, {start}"
-                );
-            }
-        }
     }
 
     #[test]

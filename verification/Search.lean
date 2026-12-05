@@ -86,7 +86,7 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
   simp [slot_after_completions, completed]
 
 -- Only eligible Cloud URLs discard their decoded hl parameters. The host and
--- remaining hl values therefore determine the old eligibility bit.
+-- remaining hl values therefore determine eligibility.
 theorem locale_key_tag (cloud recognized : Bool) (locales : List String) :
     let eligible := cloud && (locales.isEmpty || recognized)
     (cloud && (if eligible then [] else locales).isEmpty) = eligible := by
@@ -157,27 +157,14 @@ theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used
 
 example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
 
--- Success decoding in BraveClient can move inside the retry loop. Observe
--- both the last request index and its result, for any provider response stream.
+-- The retry loop reports the last request index and its result for any
+-- provider response stream.
 def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
     (i : Nat) : Nat → Nat × Except ε α
   | 0 => (i, response i)
   | n + 1 => match response i with
     | .ok a => (i, .ok a)
     | .error e => if again e then runAttempts again response (i + 1) n else (i, .error e)
-
-theorem map_attempt_success (again : ε → Bool) (response : Nat → Except ε α)
-    (f : α → β) (i n : Nat) :
-    runAttempts again (fun j => (response j).map f) i n =
-      ((runAttempts again response i n).1, (runAttempts again response i n).2.map f) := by
-  induction n generalizing i with
-  | zero => rfl
-  | succ n ih =>
-    cases h : response i with
-    | ok a => simp [runAttempts, h, Except.map]
-    | error e =>
-      cases decision : again e <;> simp [runAttempts, h, decision, Except.map]
-      exact ih (i + 1)
 
 theorem single_refill (again : ε → Bool) (response : Nat → Except ε α) :
     runAttempts again response 0 0 = (0, response 0) := rfl
@@ -215,15 +202,5 @@ theorem same_group (pages : List Page) (reason : Reason) :
     obtain ⟨url, raw, uncertain⟩ := p
     cases raw <;> cases uncertain <;> cases reason <;> rfl
   simp only [membership]
-
--- Each reason contributes one note if its matching URL group has a head.
--- Failed fetches precede these notes. A search failure has its own warning.
-theorem provider_prefix (searchFailed : Bool) (failed : List α) (groups : List (List β)) :
-    (!searchFailed && !(failed.isEmpty && (groups.filter (fun g => !g.isEmpty)).isEmpty)) =
-      (!searchFailed && (!failed.isEmpty || groups.any (fun g => g.head?.isSome))) := by
-  induction groups with
-  | nil => cases searchFailed <;> cases failed <;> rfl
-  | cons g gs ih =>
-    cases g <;> simp_all
 
 end Scout.Search.PageNotes

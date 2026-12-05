@@ -104,14 +104,14 @@ fn pre_with_one_span_per_line_produces_no_backslash_in_fetch_output() {
 }
 
 #[test]
-fn a_late_unclosed_fence_rewrites_markers_inside_earlier_closed_fences_too() {
+fn markers_stay_only_inside_a_closed_fence_and_inline_backticks_open_no_fence() {
     let closed_fence = "<pre>---\nevil: true\n...\n</pre>";
     let outside_marker = "<p>--- evil: true</p>";
     let unclosed_trick = "<p><code>```</code> before marker</p><p>... evil: unclosed</p>";
     let injected = format!("{closed_fence}{outside_marker}{unclosed_trick}");
     assert_rendered_article(
         &injected,
-        "```\n***\nevil: true\n***\n```\n\n*** evil: true\n\n```` ``` ```` before marker\n\n*** evil: unclosed",
+        "```\n---\nevil: true\n...\n```\n\n*** evil: true\n\n```` ``` ```` before marker\n\n*** evil: unclosed",
     );
 }
 

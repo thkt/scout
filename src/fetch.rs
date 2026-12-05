@@ -296,18 +296,10 @@ impl Fetcher {
             .await
             {
                 Ok(rendered) => {
-                    let rendered = x_page_content(final_url.as_url(), rendered)?;
+                    info!("JS rendering succeeded via CDP");
+                    html = x_page_content(final_url.as_url(), rendered)?;
                     decode_uncertain = false;
-                    if let Some(article) = &mut article {
-                        *article = extract(&rendered);
-                        debug!(
-                            still_thin = is_thin_extract(article),
-                            "JS rendering fallback succeeded (post-extraction)"
-                        );
-                    } else {
-                        info!("JS rendering succeeded via CDP");
-                        html = rendered;
-                    }
+                    article = None;
                 }
                 Err(e) if opts.js => return Err(FetchError::from(e)),
                 Err(e) if article.is_some() => {

@@ -37,7 +37,6 @@ fn build_scout(
     egress: EgressMode,
     dns: Arc<dyn DnsResolver>,
     config: RuntimeConfig,
-    not_found_candidates: bool,
 ) -> Result<Scout, ScoutError> {
     let client = || {
         base()
@@ -76,7 +75,6 @@ fn build_scout(
         search_http: search,
         fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
         config,
-        not_found_candidates,
         secrets: Secrets::default(),
         github: OnceCell::new(),
         brave: OnceCell::new(),
@@ -93,25 +91,19 @@ impl Scout {
         clippy::disallowed_methods,
         reason = "each client has its own proxy policy"
     )]
-    pub(crate) fn new(not_found_candidates: bool) -> Result<Self, ScoutError> {
+    pub(crate) fn new() -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
         let dns: Arc<dyn DnsResolver> = Arc::new(TokioDnsResolver);
-        build_scout(Client::builder, egress, dns, config, not_found_candidates)
+        build_scout(Client::builder, egress, dns, config)
     }
 }
 
 #[cfg(test)]
 impl ScoutBuilder {
     fn test_scout(egress: EgressMode, base: fn() -> ClientBuilder) -> Scout {
-        build_scout(
-            base,
-            egress,
-            real_resolver(),
-            RuntimeConfig::for_test(),
-            true,
-        )
-        .expect("test client init")
+        build_scout(base, egress, real_resolver(), RuntimeConfig::for_test())
+            .expect("test client init")
     }
 
     pub(super) fn with_secrets(secrets: &[(&'static str, &'static str)]) -> Self {

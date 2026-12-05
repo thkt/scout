@@ -16,7 +16,7 @@ An explicit provider choice consults only that provider. Automatic selection tri
 
 Within each comparison group, the direct-hit bit from the first retained row at a destination suffices for later checks. `search_retains_in_order` and `search_stdout_roundtrip` cover empty URLs, CR/LF filtering, order and line framing. The Rust tests for parsing, HTTPS conversion and deduplication include `auto_search_keeps_distinct_query_values_without_a_language_filter`, `search_prefers_english_cloud_docs_and_removes_anthropic_spm` and `confirmed_aliases_preserve_rank_and_refill_research_depth`. [Search proofs](Search.lean) and [query tests](../src/tools/query_tests.rs).
 
-A Parallel search with fewer than ten distinct results and time remaining makes one optional refill. Research uses the first batch. The refill objective includes earlier URLs that fit within 5,000 UTF-8 bytes. [Search.lean](Search.lean) proves this bound for any sequence of URL lengths starting from a prefix within budget. Its retry model shows that a zero retry budget returns the first response and that mapping a successful Brave response inside the loop preserves the last request index and the mapped result for every response stream. The [Parallel wire tests](../src/parallel/tests.rs) check that an oversized URL leaves room for a later exact fit and that even an immediate retry hint receives only one refill request.
+A Parallel search with fewer than ten distinct results and time remaining makes one optional refill. Research uses the first batch. The refill objective includes earlier URLs that fit within 5,000 UTF-8 bytes. [Search.lean](Search.lean) proves this bound for any sequence of URL lengths starting from a prefix within budget. Its retry model shows that a zero retry budget returns the first response. The [Parallel wire tests](../src/parallel/tests.rs) check that an oversized URL leaves room for a later exact fit and that even an immediate retry hint receives only one refill request.
 
 **Research sources.** Select up to `depth` unique sources. Fetch over HTTPS. List successes and failures in rank order within each group. Given the selected input list, `research_selection` and `research_accounts_for_each` cover prefix selection and accounting, and `all_slots_ready` covers completion order. The [TLS fixture test](../src/tools/concurrency_tests.rs) exercises deduplication before selection, out-of-order completion and rejection of redirects to HTTP. The [browser request tests](../src/fetch/cdp/connection/tests.rs) exercise the HTTPS rule for intercepted requests.
 
@@ -34,7 +34,7 @@ A successful `fetch --output` creates a new file with the received image bytes. 
 
 ### Fetch rendering decisions
 
-A fetch renders at most once (`at_most_one_render`). The first applicable row gives the browser action. Endpoint lookup runs only when requested on the extraction path. Using downloaded content preserves its decode-uncertainty flag. A successful render clears it. Fetch reports fallback or uncertain decoding. Plain text preserves literal heading syntax.
+A fetch renders at most once (`at_most_one_render`). The first applicable row gives the browser action. Endpoint lookup runs only when requested on the extraction path. Using downloaded content preserves its decode-uncertainty flag. A successful render clears it and replaces the downloaded document for both extraction and endpoint lookup. Fetch reports fallback or uncertain decoding. Plain text preserves literal heading syntax.
 
 | Condition | Browser action | On success | On failure |
 | --- | --- | --- | --- |
@@ -42,16 +42,18 @@ A fetch renders at most once (`at_most_one_render`). The first applicable row gi
 | PDF | No call | Return the text extracted by Poppler. The [CLI media-type test](../tests/fetch_media_type.rs) extracts Latin and Japanese text from one bilingual PDF fixture. | If pdftotext is missing, direct fetch exits 74. Research records a failed URL. |
 | Source text, automatic mode | No call | Keep the literal body. Skip endpoint lookup. | — |
 | Explicit JS, or an HTML page detected as JS-dependent | Render before extraction. | Extract content and look up the endpoint in the rendered document. | Explicit mode returns the error. Automatic mode uses the downloaded document for both. |
-| Automatic mode with a thin extraction, raw mode off | Render after extraction. | Extract content from the rendered document. Look up the endpoint in the downloaded document. | Keep the original extraction and downloaded document. |
+| Automatic mode with a thin extraction, raw mode off | Render after extraction. | Extract content and look up the endpoint in the rendered document. | Keep the original extraction and downloaded document. |
 | Other HTML | No call | Use the downloaded document for both. | — |
 
 On the extraction path, Scout checks X login screens before it decides whether to render and again after a successful render. An X login path, recognized login title or login button returns a login error. With the sign-up heading, only an article linking to the requested path proceeds to extraction. These checks can end the fetch even in automatic mode. [Dispatch](../src/fetch.rs) and [X page tests](../src/fetch/fetch_page_tests.rs).
 
 With the feature disabled, an automatic render takes its fallback without
-calling the browser. `Scout.Render.same_dispatch` proves that the Lean models of the old and new
-dispatch logic produce the same call count, page or error, source documents,
-and decode uncertainty for each combination of inputs. The model takes media
+calling the browser. `Scout.Render.dispatch` models the decision with media
 classification, the two heuristics and the browser outcome as inputs.
+`call_iff` states when the browser is called. `rendered_iff` shows that the
+rendered document supplies the page exactly when that call succeeds.
+`explicit_failure_iff` limits errors to explicit mode. `render_clears_uncertainty`
+ties the decode flag to the document used.
 For executable discovery, `lightpanda_override` and `lightpanda_first_executable`
 prove which path receives the canonicalization attempt, including when that
 attempt fails. The filesystem supplies executability and canonicalization results.
@@ -66,7 +68,7 @@ Both rendering heuristics skip from `<` through the next `>`. Scout scans once, 
 | Before extraction, is the body thin? | Hide script/style contents. Count Unicode scalars, with one space for each internal whitespace run. | Below 100. This pre-extraction trigger also requires a script or SPA marker. |
 | After extraction, is the article thin? | Skip markup and Unicode whitespace. Script/style contents count like other text. | Below 50. Raw fallback always counts as thin. |
 
-`VisibleText.tag_scan_agrees` proves that the single-pass scanner emits the same scalars as skipping whole tags for every finite input and initial visibility, given the same tag classifier. `ExtractText.nth_agrees` and `ExtractText.thin_iff` establish the post-extraction threshold. Rust tests exercise the classifier, malformed tags and both thresholds. [Scan equivalence](Render.lean), [threshold proofs](Contracts.lean) and [implementation and tests](../src/fetch/rendering_heuristics.rs).
+`ExtractText.thin_iff` establishes the post-extraction threshold. Rust tests exercise the classifier, malformed tags and both thresholds. [Threshold proof](Contracts.lean) and [implementation and tests](../src/fetch/rendering_heuristics.rs).
 
 A quoted attribute can contain `>`. For example, an otherwise empty
 `<i title=">…"></i>` with 50 letters in place of the ellipsis reaches the
@@ -136,17 +138,16 @@ stateDiagram-v2
     [*] --> Primary: resolve input and validate options
     Primary --> Timeout: deadline before primary result
     Primary --> [*]: input error, file or other primary result
-    Primary --> Missing: contents 404 with hints disabled
-    Primary --> Hints: contents 404 with hints enabled
+    Primary --> Hints: contents 404
     Hints --> Missing: include candidates on success
     Hints --> Missing: no candidates on failure or deadline
 ```
 
-A failed fallback blob request keeps its own primary error. Hint lookup has an additional five-second cap. In [RepoRead.lean](RepoRead.lean), `known_missing_survives` preserves the original path across every modeled event sequence. `deadline_at_each_stage` proves the two deadline outcomes starting with the pending primary operation and a supplied event order. The [request-flow tests](../src/tools/repo_request_flow_tests.rs) exercise both exit codes and a missing fallback blob.
+A failed fallback blob request keeps its own primary error. Markdown and JSON modes report the same candidates: the text diagnostic appends them as quoted Rust string literals after the hint, and JSON adds a `candidates` array. Hint lookup ends at the command deadline or after five seconds, whichever comes first. In [RepoRead.lean](RepoRead.lean), `known_missing_survives` preserves the original path across every modeled event sequence. `deadline_at_each_stage` proves the two deadline outcomes starting with the pending primary operation and a supplied event order. The [request-flow tests](../src/tools/repo_request_flow_tests.rs) exercise both exit codes and a missing fallback blob.
 
 `suggested_path_readable` proves that every hint passes the path parser after ranking and truncation. The 4,096-entry cap applies to the whole tree. `candidate_tree_bound` shows that filtering for readable blobs leaves the matcher within the same bound. The handler tests both 4,096 and 4,097 entries containing directories. [Candidate tests](../src/tools/repo.rs).
 
-A successful read returns the inclusive line interval and its encoding label (`repo_line_at`, `repo_window_count`, `repo_decode_agrees`). `dp_budget` bounds the spelling matcher. `encoding_intent_ambiguous` refutes universal recovery of intended text from bytes alone. The same bytes `C2 A3` decode to `£` under UTF-8 and `Â£` under Windows-1252. Both explicit decodes succeed in `decoding_priority_and_metadata`. Numbered line rendering also discards the distinction between `a\r\nb\r\n` and `a\nb`.
+A successful read returns the inclusive line interval and its encoding label (`repo_line_at`, `repo_window_count`, `repo_label_absent_iff`). `dp_budget` bounds the spelling matcher. `encoding_intent_ambiguous` refutes universal recovery of intended text from bytes alone. The same bytes `C2 A3` decode to `£` under UTF-8 and `Â£` under Windows-1252. Both explicit decodes succeed in `decoding_priority_and_metadata`. Numbered line rendering also discards the distinction between `a\r\nb\r\n` and `a\nb`.
 
 ### repo-overview
 
@@ -154,9 +155,9 @@ A metadata failure stops the command. After metadata succeeds, the README reques
 
 Optional failures produce paired notes and reasons in README, issues, pulls, releases order regardless of completion order (`failed_sections`, `overview_failure_order`, `notes_and_reasons`). Discarding the encoding label preserves the decoder’s text or error (`repo_readme_decode_agrees`). [Overview proofs](Contracts.lean).
 
-Issue labels retain their order, including empty names, before the optional author. The README appears last. Nesting its headings preserves intervening code given disjoint parser-supplied edit ranges (`heading_gap_preserved`). A truncated README’s final LF, if present, supplies the first newline before the byte count. Parser tests check that all three list headings survive a truncated README comment, CR-only fence lines and a tab after a closing fence. [Label and separator proofs](Markdown.lean), [formatting tests](../src/github/format/overview_tests.rs) and [issue #641](https://github.com/thkt/scout/issues/641).
+Issue labels retain their order, including empty names, before the optional author. The README appears last. Nesting its headings preserves intervening code given disjoint parser-supplied edit ranges (`heading_gap_preserved`). A truncated README’s final LF, if present, supplies the first newline before the byte count. Parser tests check that all three list headings survive a truncated README comment, CR-only fence lines and a tab after a closing fence. [Separator proof](Markdown.lean), [formatting tests](../src/github/format/overview_tests.rs) and [issue #641](https://github.com/thkt/scout/issues/641).
 
-`overview_filter_after_fallback` proves filtering after the empty-list fallback preserves the selected rows on success and failure. `overview_first_page` bounds ordinary issues by the size of the first mixed page. The adjacent witness has five PRs followed by five ordinary issues and returns zero issues. The bound assumes the API respects the requested page size. The [command test](../src/tools/repo.rs) serves five PRs on the first issues page and checks empty JSON issues, no Markdown issues heading, and exactly one issues request. The README documents that no replacement page is fetched.
+`overview_first_page` bounds ordinary issues by the size of the first mixed page. The adjacent witness has five PRs followed by five ordinary issues and returns zero issues. The bound assumes the API respects the requested page size. The [command test](../src/tools/repo.rs) serves five PRs on the first issues page and checks empty JSON issues, no Markdown issues heading, and exactly one issues request. The README documents that no replacement page is fetched.
 
 `unseen_suffix_ambiguous` gives a precise limit to completeness claims.
 A consumer observing only the first *n* rows gets the same input from a list
@@ -177,19 +178,20 @@ The heading editor copies gaps between parser-supplied ranges (`heading_gap_pres
 | Top-level Setext heading with soft line breaks | Emit one ATX heading and fold the title lines. Within a multiline code span, fold each CR and LF to one space and retain adjacent whitespace. [Lean](Markdown.lean) proves this byte mapping preserves length and is idempotent. The [README test](../src/github/format/overview_tests.rs) compares the parsed code before and after nesting. Escape a literal trailing hash run that would become a closing delimiter. |
 | Setext heading with an explicit hard break | Preserve its source. For example, `a␠␠\nb\n---` keeps level two even with an offset of two. A single ATX line cannot encode that break using its original Markdown spelling. |
 
-The parser supplies heading ranges. The conservative YAML scan has a separate purpose and accepts additional apparent openers. Once open, a fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean theorem `closes_fence_iff` starts after whitespace separation. Rust regression cases cover the separation itself.
+The Markdown parser supplies heading ranges and fenced code blocks. A fence closes only on up to three leading ASCII spaces, the opening marker repeated at least its original width, and optional trailing spaces, tabs or CR. A shorter run, a different marker, or trailing text keeps it open. The Lean theorem `closes_fence_iff` starts after whitespace separation. Rust regression cases cover the separation itself.
 
-| Conservative fence state at EOF | Position of a recognized YAML marker | README output |
-| --- | --- | --- |
-| Open | Anywhere | Rewrite the marker. |
-| Closed | At or after the Markdown parser’s unclosed fence opener | Rewrite the marker. |
-| Closed | Before that opener, or the parser found none | Keep markers inside a fence and rewrite those outside. |
+A recognized YAML marker line stays verbatim only inside a top-level fenced code block that the parser closes. Every other marker line becomes `***`, including lines inside a fence left open at EOF, lines after an invalid opener such as a backtick info string, and lines after a four-space-indented pseudo-opener. The converter applies this rule to each fetched body, and README output applies it to the whole README.
 
-The renderer can defer the whole-document decision until the scan ends. The final fence state and the per-line rewrite choices agree with a separate preliminary scan. [Lean proof](Yaml.lean) and [README counterexamples](../src/github/format/overview_tests.rs).
+| Output | Markers rewritten after formatting |
+| --- | --- |
+| README in repo overview | Every marker outside a closed fence. |
+| Fetched page in research, truncated fetch output | Every marker from the line where the parser opened the fence that the cut left unclosed. |
+
+The fetched-page row relies on two facts. First, the converter already rewrote every marker outside a closed fence. Second, CommonMark determines block structure line by line, so a fence closed before the cut is also closed in the full body ([CommonMark 0.31.2, Appendix A, Phase 1](https://spec.commonmark.org/0.31.2/#phase-1-block-structure)). The cut can therefore expose markers only inside the fence whose closing line it removed. `rewrite_from_opener` shows that selecting lines by position equals rewriting that suffix. The frontmatter precedes every fence, so this rule keeps its delimiters. [Lean proof](Yaml.lean), [marker tests](../src/yaml.rs) and [README tests](../src/github/format/overview_tests.rs).
 
 `Markdown.cut_prefers_complete` in [Markdown.lean](Markdown.lean) models the reverse search from the UTF-8 cut. A bare CR ends a line. A CR immediately before an LF outside the budget cannot end a complete CRLF pair. A bounded test checks the selected prefix against every legal byte cut for mixed line endings and multibyte characters. `Markdown.read_escaped` proves that decoding the formatter's escaped delimiters recovers the original bytes modulo CR/LF folding. Rust parser tests check displayed labels and destinations with backslashes or literal named and numeric character references. Research query and source fixtures retain the visible type parameters in `Vec<T>`. HTML conversion fixtures check parsed link and image attributes after the HTML and Markdown parsing stages.
 
-Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks. A backtick in an HTML language class can prevent a Markdown fence from opening even when it is wider than every body run. [Converter counterexample](../src/fetch/converter/pre_tests.rs)
+Fence repair analyzes normalized line endings and trailing tabs. When embedding a fetched page in research, scout replaces tabs on recognized closing fences with spaces. The parser regression checks that a tilde fence closed by three tildes and a tab leaves the following `## Sources` visible as a level-two heading. Tabs in the code itself, standalone plain-text fetch output, and the fetched page’s Markdown in research JSON keep their original spelling. An unfinished HTML comment in arbitrary plain text can still extend into following sections. The fence model only describes fenced code blocks. The converter drops an HTML language class that contains a backtick, because CommonMark forbids a backtick in a backtick fence’s info string. The fence then opens with an empty info string. [Converter test](../src/fetch/converter/pre_tests.rs)
 
 For HTML tables, a row is eligible when it has at least one direct cell. The first eligible row in a `thead` becomes the header. All other eligible rows keep their order. Without an explicit header, only an all-`th` first row can supply one. Lean proves the explicit-header rule after every row, and Rust tests exercise the DOM selection, fallback and padding. [Proof](Render.lean) and [renderer tests](../src/fetch/converter/table_tests.rs).
 
@@ -205,7 +207,7 @@ Bounded metadata keeps a prefix of up to 450 UTF-8 source bytes and 900 escaped 
 
 **Startup configuration.** Read each timeout in declaration order, then the retry count. The first invalid setting ends startup with exit 64 and no override events. After the last success, emit one INFO event per changed numeric value in read order. [CLI proofs](Cli.lean) establish `first_invalid_discards_overrides` and `valid_overrides_in_order` given each read’s result. [Rust tests](../src/tools/config.rs) exercise numeric parsing, key order and emitted events.
 
-**Credentials and retries.** `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and fallback. `credential_reads` proves the lookup visits keys in order through the first usable value, or visits every key if all are absent. [`retry_wait_bounded`](retry_delay.rs) bounds each admitted sleep at 300 seconds, including provider hints. The credential input has already been trimmed and validated. A second harness checks equivalence to the previous backoff for every `u32` attempt and every sample in the original range. OS scheduling and request duration are outside these checks.
+**Credentials and retries.** `credential_precedence` and `credentials_exhausted` characterize the first usable environment value and fallback. `credential_reads` proves the lookup visits keys in order through the first usable value, or visits every key if all are absent. [`retry_wait_bounded`](retry_delay.rs) bounds each admitted sleep at 300 seconds, including provider hints. Without a hint, attempt *n* below ten waits at least 500·2ⁿ ms and less than twice that, capped at 300 seconds. The credential input has already been trimmed and validated. A `gh auth token` output that is not valid UTF-8 counts as a failed lookup, so GitHub requests proceed unauthenticated. OS scheduling and request duration are outside these checks.
 
 `retry_after_first_limit` proves when a second request follows a rate limit. A 301-second hint stops retries even with budget left. [Kani](retry_delay.rs) verifies the Rust delay decision. `retry_reaches`, `retry_budget` and `expired_hint` cover the budget and clock. The secret-source tests use injected commands and clocks. No live credential-store or wall-clock guarantee.
 
@@ -223,7 +225,7 @@ Bounded metadata keeps a prefix of up to 450 UTF-8 source bytes and 900 escaped 
 
 Interrupt notification stays set (`sticky_interrupt`). `transport_exit_contract` covers transport exit classification. Clap, OS signals, write failures and scheduling lack an end-to-end proof. In success JSON, `degraded_wire_agrees` ties the degraded flag and the presence of reasons to at least one appended reason. This relies on append-only `Degradation` and Serde’s empty-vector omission.
 
-The [process-level exit tests](../tests/exit_code_contract.rs) fetch valid and mislabeled text through a local proxy and check stdout and exit 0 or 1 in both output formats. With pdftotext absent from PATH, they check empty stdout, a JSON diagnostic on stderr, and exit 74. [Writer tests](../src/lib.rs) inject a broken pipe and a storage error. The Lean theorem `stdout_exit_agrees` checks equivalence of the old and new exit decisions for both degradation states and all three write outcomes, including emission of the write-error diagnostic.
+The [process-level exit tests](../tests/exit_code_contract.rs) fetch valid and mislabeled text through a local proxy and check stdout and exit 0 or 1 in both output formats. With pdftotext absent from PATH, they check empty stdout, a JSON diagnostic on stderr, and exit 74. [Writer tests](../src/lib.rs) inject a broken pipe and a storage error.
 
 When a signal and command are both ready, the scheduler supplies the winner. The browser cleanup fixture exercises cancellation, the shutdown deadline, and the resulting process exit status. [Cli.lean](Cli.lean) proves that only an exact `--json` before the first `--` affects usage-error formatting. The executable regression in `tests/cli_integration/display.rs` covers both an option following a parse error and a positional spelling after the delimiter.
 

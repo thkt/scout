@@ -207,7 +207,7 @@ async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence()
 }
 
 #[tokio::test]
-async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_absence() {
+async fn github_rejects_invalid_utf8_tokens_and_only_keychain_treats_exit_44_as_absence() {
     for provider in [GitHub, Brave, Parallel] {
         let result = command_result(provider, output(44, "", "")).await;
         if provider == GitHub {
@@ -221,11 +221,19 @@ async fn optional_tokens_decode_lossily_and_only_keychain_treats_exit_44_as_abse
             assert!(result.unwrap().is_none());
         }
     }
-    let token = command_result(GitHub, output(0, b" \xffx\n", ""))
+    let failure = command_result(GitHub, output(0, b" \xffx\n", ""))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failure.ends_with("credential command printed invalid UTF-8"),
+        "{failure}"
+    );
+    let token = command_result(GitHub, output(0, b" gho_x\n", ""))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(token.expose(), "�x");
+    assert_eq!(token.expose(), "gho_x");
 }
 
 #[tokio::test]

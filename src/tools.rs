@@ -53,7 +53,6 @@ pub(crate) struct Scout {
     github: OnceCell<GitHubClient>,
     config: RuntimeConfig,
     secrets: Secrets,
-    not_found_candidates: bool,
 }
 
 macro_rules! search_client {

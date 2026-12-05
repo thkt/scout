@@ -463,10 +463,10 @@ fn container_fences_keep_the_readme_separate_from_lists() {
 #[test]
 fn truncated_fences_keep_overview_sections_independent() {
     let mut report = overview_with_lists();
-    let invalid_fence_syntax_still_gets_the_whole_body_yaml_defense =
+    let invalid_opener_leaves_later_markers_outside_any_fence =
         "```\n---\n```\n\n```` ``` ```` before marker\n... tail";
-    let output = report.render_readme(invalid_fence_syntax_still_gets_the_whole_body_yaml_defense);
-    assert!(output.contains("```\n***\n```"));
+    let output = report.render_readme(invalid_opener_leaves_later_markers_outside_any_fence);
+    assert!(output.contains("```\n---\n```"));
     assert!(output.ends_with("*** tail\n\n"));
     for (opening, readme, closing) in long_fenced_blocks(2500) {
         let total = readme.len();
