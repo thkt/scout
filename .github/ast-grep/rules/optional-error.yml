@@ -1,0 +1,8 @@
+id: optional-error
+language: rust
+severity: warning
+message: An `Option` error type leaves the meaning of `None` to the reader. Name each failure in an enum.
+rule:
+  pattern:
+    context: 'type A = Result<$T, Option<$E>>;'
+    selector: generic_type

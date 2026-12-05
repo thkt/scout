@@ -1,0 +1,4 @@
+ruleDirs:
+  - .github/ast-grep/rules
+testConfigs:
+  - testDir: .github/ast-grep/tests

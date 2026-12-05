@@ -1,0 +1,9 @@
+id: positional-case-table
+valid:
+  - "for (input, expected) in cases {}"
+  - "for (a, b, c, d) in cases {}"
+  - "for case in cases {}"
+  - "let (a, b, c, d, e) = row;"
+invalid:
+  - "for (a, b, c, d, e) in cases {}"
+  - "for (url, author, text, replies, context, body) in [(1, 2, 3, 4, 5, 6)] {}"

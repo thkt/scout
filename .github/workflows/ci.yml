@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The added-code check compares the merge commit with its base parent.
+          fetch-depth: 2
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -90,6 +92,19 @@ jobs:
             echo "$hits"
             exit 1
           fi
+
+      - name: Install ast-grep
+        run: npm install --global @ast-grep/cli@0.51.3
+
+      - name: Lint rule fixtures
+        run: ast-grep test --skip-snapshot-tests
+
+      - name: Comment check
+        run: ast-grep scan --filter '^(unexplained-comment|doc-comment-outside-cli)$' src tests verification
+
+      - name: Added code check
+        if: github.event_name == 'pull_request'
+        run: bash .github/scripts/check-added-code.sh HEAD^1
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 20

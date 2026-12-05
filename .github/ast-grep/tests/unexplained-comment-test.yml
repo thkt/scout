@@ -1,0 +1,12 @@
+id: unexplained-comment
+valid:
+  - "// why-not: the server resets the socket before the client reads"
+  - "// source: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3"
+  - "/// Search query\nstruct Query;"
+  - "//! Crate documentation"
+  - "const URL: &str = \"https://example.com\";"
+invalid:
+  - "// Publish arrival before waiting."
+  - "let total = 1; // counted once"
+  - "// why-not"
+  - "/* counted once */ let total = 1;"

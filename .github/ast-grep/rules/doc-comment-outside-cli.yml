@@ -1,0 +1,10 @@
+id: doc-comment-outside-cli
+language: rust
+severity: error
+message: Doc comments are reserved for the clap help text in `src/cli.rs` and `src/tools/params.rs`. State the intent in a name, a type or a test name.
+ignores:
+  - src/cli.rs
+  - src/tools/params.rs
+rule:
+  kind: line_comment
+  regex: '^//[/!]'

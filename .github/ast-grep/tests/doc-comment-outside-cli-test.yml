@@ -1,0 +1,7 @@
+id: doc-comment-outside-cli
+valid:
+  - "// why-not: the server resets the socket before the client reads"
+  - "const URL: &str = \"https://example.com\";"
+invalid:
+  - "/// Search query\nstruct Query;"
+  - "//! Crate documentation"

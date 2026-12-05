@@ -1,0 +1,11 @@
+id: positional-case-table
+language: rust
+severity: warning
+message: A case table with five or more positional fields hides which value is which. Give the cases named fields in a struct, or split the test by behavior.
+rule:
+  kind: tuple_pattern
+  inside:
+    kind: for_expression
+    field: pattern
+  has:
+    nthChild: 5

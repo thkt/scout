@@ -1,0 +1,8 @@
+id: optional-error
+valid:
+  - "fn load() -> Result<Client, LookupError> { todo!() }"
+  - "fn load() -> Result<Option<Client>, LookupError> { todo!() }"
+  - "fn load() -> Option<Result<Client, LookupError>> { todo!() }"
+invalid:
+  - "fn load() -> Result<Client, Option<LookupError>> { todo!() }"
+  - "let load = async || -> Result<_, Option<LookupError>> { todo!() };"

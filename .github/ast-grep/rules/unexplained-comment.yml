@@ -1,0 +1,10 @@
+id: unexplained-comment
+language: rust
+severity: error
+message: Comments are limited to `// why-not:` and `// source:`. State the intent in a name, a type or a test name.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  not:
+    regex: '^//(/|!|\s*(why-not|source):\s)'
