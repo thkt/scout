@@ -1,0 +1,11 @@
+id: optional-error
+language: rust
+severity: warning
+message: Give Err(None) a name so callers can tell which failure it represents.
+rule:
+  pattern:
+    context: 'type A = $RESULT<$T, $OPTION<$E>>;'
+    selector: generic_type
+constraints:
+  RESULT: { regex: '^((::)?(std|core)::result::)?Result$' }
+  OPTION: { regex: '^((::)?(std|core)::option::)?Option$' }

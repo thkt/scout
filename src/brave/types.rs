@@ -27,65 +27,46 @@ impl WebSearchResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::log_events;
 
     #[test]
     fn search_results_keep_url_and_title_and_default_the_missing_description() {
         use serde_json::json;
-        for (body, url, title, description) in [
-            (
-                json!({"web":{"results":[{"url":"https://example.com","title":"Example","description":"snippet"}]}}),
-                "https://example.com",
-                "Example",
-                "snippet",
-            ),
-            (
-                json!({"web":{"results":[{"url":"https://example.com","title":"Example"}]}}),
-                "https://example.com",
-                "Example",
-                "",
-            ),
-            (
-                json!({"type":"search","mixed":{"main":[]},"web":{"type":"search","results":[
-                    {"url":"https://a.com","title":"A","description":"d","extra_field":"ignored"}
-                ]}}),
-                "https://a.com",
-                "A",
-                "d",
-            ),
-        ] {
-            let response: WebSearchResponse = serde_json::from_str(&body.to_string()).unwrap();
-            assert_eq!(
-                serde_json::to_value(response.into_results()).unwrap(),
-                json!([
-                    {"url":url, "title":title, "description":description}
-                ])
-            );
+        for (url, title) in [("https://example.com", "Example"), ("https://a.com", "A")] {
+            for description in [None, Some("snippet"), Some("d")] {
+                let mut row = json!({"url":url, "title":title});
+                if let Some(text) = description {
+                    row["description"] = json!(text);
+                }
+                let plain = json!({"web":{"results":[row]}});
+                row["extra_field"] = json!("ignored");
+                let extended = json!({"type":"search","mixed":{"main":[]},"web":{"type":"search","results":[row]}});
+                for body in [plain, extended] {
+                    let response: WebSearchResponse =
+                        serde_json::from_str(&body.to_string()).unwrap();
+                    let expected = json!([{"url":url, "title":title, "description":description.unwrap_or_default()}]);
+                    assert_eq!(
+                        serde_json::to_value(response.into_results()).unwrap(),
+                        expected
+                    );
+                }
+            }
         }
     }
 
     #[tracing_test::traced_test]
     #[test]
-    fn missing_web_object_warns() {
-        let parsed: WebSearchResponse = serde_json::from_str("{}").unwrap();
-
-        assert!(parsed.into_results().is_empty());
-        assert!(
-            logs_contain("no `web` object"),
-            "a missing web object must be visible to the operator"
-        );
-    }
-
-    #[tracing_test::traced_test]
-    #[test]
-    fn genuinely_empty_results_do_not_warn() {
-        let body = r#"{"web": {"results": []}}"#;
-        let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
-
-        assert!(parsed.into_results().is_empty());
-        assert!(
-            !logs_contain("no `web` object"),
-            "an ordinary empty search must not warn"
-        );
+    fn empty_results_warn_only_if_the_web_object_is_absent() {
+        for (body, warnings) in [
+            (r#"{"web":{"results":[]}}"#, 0),
+            (r#"{"web":{}}"#, 0),
+            ("{}", 1),
+            (r#"{"web":null}"#, 2),
+        ] {
+            let parsed: WebSearchResponse = serde_json::from_str(body).unwrap();
+            assert!(parsed.into_results().is_empty());
+            logs_assert(log_events(["no `web` object"], warnings..=warnings));
+        }
     }
 
     #[test]

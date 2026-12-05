@@ -10,11 +10,6 @@ namespace Scout
 -- floor_char_boundary and the ASCII line endings give valid UTF-8 boundaries.
 def cut (length budget lineEnd : Nat) := if length ≤ budget then length else lineEnd
 
--- truncate_slack_output returns early when the source fits, so both of its
--- calls to line_bounded_prefix use budgets strictly smaller than the source.
-theorem slack_cut_agrees (n budget lineEnd : Nat) (h : budget < n) :
-    cut n budget lineEnd = lineEnd := by simp [cut, Nat.not_le_of_lt h]
-
 theorem cut_bound (n budget floor lineEnd : Nat)
     (hf : floor ≤ budget) (hl : lineEnd ≤ floor) : cut n budget lineEnd ≤ budget := by
   unfold cut
@@ -22,31 +17,6 @@ theorem cut_bound (n budget floor lineEnd : Nat)
 
 -- A numeric bound alone would also admit returning zero for every truncated
 -- nonempty input. Which prefix survives depends on the complete line endings and UTF-8 positions.
-
--- Each nonterminal pass in truncate_slack_output has a dangling opener strictly
--- before endPos: the reported line already contains the opening markers.
--- This assumes the parser offsets identify that fence in the source prefix.
--- Its width fits in the source string, so width + 2 fits usize; Nat subtraction models saturating_sub.
-theorem slack_cut_decreases (budget endPos start width reduced : Nat)
-    (he : endPos ≤ budget) (hs : start < endPos)
-    (noRoom : budget - endPos < width + 2)
-    (hr : reduced ≤ budget - (width + 2)) :
-    max start reduced < endPos := by omega
-
--- The body budget includes LF, ASCII markers and LF. The truncation note is appended afterwards.
-theorem slack_closed_body_fits (budget endPos width : Nat)
-    (he : endPos ≤ budget) (fits : width + 2 ≤ budget - endPos) :
-    endPos + 1 + width + 1 ≤ budget := by omega
-
--- The parser saw a nonempty opening fence, so the retained prefix cannot
--- be empty. Both fee comparisons then admit exactly the same prefix.
-theorem slack_prefix_budget (budget endPos start width : Nat)
-    (bounded : endPos ≤ budget) (opened : start < endPos) :
-    endPos ≤ budget - (width + 2) ↔ width + 2 ≤ budget - endPos := by omega
-
--- Without the opener precondition, saturating subtraction would admit an
--- empty prefix even when the closing marker itself cannot fit.
-example : 0 ≤ 1 - (3 + 2 : Nat) ∧ ¬ (3 + 2 ≤ 1 - (0 : Nat)) := by decide
 
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
 -- ends at positive byte offset n+1. The old Option<String> tracks any edit.
@@ -67,20 +37,10 @@ def firstLt : List UInt8 → Option Nat
 
 theorem first_lt_after_prefix (pre tail : List UInt8) (clear : 60 ∉ pre) :
     firstLt (pre ++ 60 :: tail) = some pre.length := by
-  induction pre with
-  | nil => simp [firstLt]
-  | cons b bs ih =>
-    have hb : b ≠ 60 := fun h => clear (by simp [h])
-    have hbs : 60 ∉ bs := fun h => clear (List.mem_cons_of_mem _ h)
-    simp [firstLt, hb, ih hbs]
+  induction pre <;> simp_all [firstLt, ne_comm]
 
 theorem first_lt_absent (bytes : List UInt8) : firstLt bytes = none ↔ 60 ∉ bytes := by
-  induction bytes with
-  | nil => simp [firstLt]
-  | cons b rest ih =>
-    by_cases h : b = 60
-    · simp [h, firstLt]
-    · simp [firstLt, h, Ne.symm h, ih]
+  induction bytes using firstLt.induct <;> simp_all [firstLt, ne_comm]
 
 -- pos + skipped identifies an ASCII '<'. For an ordinary recognized tag, the
 -- closing-tag search resumes at or beyond the byte following the start tag.
@@ -93,6 +53,16 @@ theorem xhtml_cursor_progress (pos skipped next size : Nat)
 -- '<' search at '/'. Starting just beyond '/' reaches the same candidate.
 theorem xhtml_after_closing_slash (tail : List UInt8) :
     firstLt (47 :: tail) = (firstLt tail).map (· + 1) := rfl
+
+theorem xhtml_known_closer (names : List α) (accepts : α → Bool) (tag : α)
+    (known : tag ∈ names)
+    (unique : ∀ a ∈ names, ∀ b ∈ names, accepts a → accepts b → a = b) :
+    names.find? accepts = some tag ↔ accepts tag := by
+  refine ⟨List.find?_some, fun hit => ?_⟩
+  cases result : names.find? accepts with
+  | none => exact absurd hit (List.find?_eq_none.mp result tag known)
+  | some found =>
+    rw [unique found (List.mem_of_find?_eq_some result) tag known (List.find?_some result) hit]
 
 -- Classification::from_reqwest follows a finite Error::source chain. Each
 -- element records whether the cause downcasts to std::io::Error.
@@ -148,23 +118,17 @@ theorem retry_reaches (again : Nat → Bool) (budget i : Nat) :
     cases i with
     | zero => have := (retry_budget again (n+1)).1; simp; omega
     | succ i =>
-      constructor
-      · intro h
-        have enabled : again n = true := by
-          cases h' : again n <;> simp_all [attempts] <;> omega
-        simp [attempts, enabled] at h
-        obtain ⟨bound, earlier⟩ := (ih i).mp (by omega)
-        refine ⟨by omega, ?_⟩
-        intro j hj
-        cases j with
-        | zero => simpa using enabled
-        | succ k => simpa [Nat.sub_sub, Nat.add_comm] using earlier k (by omega)
-      · rintro ⟨bound, earlier⟩
-        have enabled := earlier 0 (by omega)
-        simp at enabled
-        have tail : i < attempts again n := (ih i).mpr ⟨by omega, fun j hj => by
-          simpa [Nat.sub_sub, Nat.add_comm] using earlier (j+1) (by omega)⟩
-        simp [attempts, enabled]; omega
+      rw [Nat.forall_lt_succ_left]
+      cases enabled : again n
+      · simp [attempts, enabled]
+      · simpa [attempts, enabled, Nat.add_comm 1, Nat.sub_sub] using ih i
+
+-- Given one or more retry slots, a rate-limited first response starts a second
+-- request exactly when its Retry-After fits the scheduler's 300-second cap.
+theorem retry_after_first_limit (slots : Nat) (hint : Option Nat) (later : Nat → Bool) :
+    let again := fun i => if i = slots then hint.all (· ≤ 300) else later i
+    1 < attempts again (slots + 1) ↔ ∀ s ∈ hint, s ≤ 300 := by
+  cases hint <;> simp [retry_reaches]
 
 -- Fetcher::page: the second rendering site is enabled only when the first was skipped.
 def browserSites (early raw thin : Bool) :=
@@ -229,9 +193,7 @@ theorem repo_line_at (xs : List α) (start stop offset : Nat) (positive : 0 < st
     ((xs.take stop).drop (start-1))[offset]? =
       (if start + offset ≤ stop then xs[start + offset - 1]? else none) := by
   rw [List.getElem?_drop, List.getElem?_take]
-  by_cases h : start + offset ≤ stop
-  · rw [ite_eq_left (by omega), ite_eq_left h, show start - 1 + offset = start + offset - 1 by omega]
-  · simp [h, show ¬ start - 1 + offset < stop by omega]
+  grind
 
 -- parse_repo: both splitn(3, '/') and split('/') expose the same first two
 -- fields, including empty ones. Neither parser inspects the remaining fields.
@@ -252,14 +214,11 @@ def repoSlug (fields : List String) : Option (String × String) :=
 theorem repo_slug_contract (fields : List String) (owner name : String) :
     repoSlug fields = some (owner, name) ↔
       (∃ tail, fields = owner :: name :: tail) ∧ repoName owner ∧ repoName name := by
-  cases fields with
-  | nil => simp [repoSlug, repoName]
-  | cons first rest =>
-    cases rest with
-    | nil => simp [repoSlug, repoName]
-    | cons second tail =>
-      simp [repoSlug]
-      grind
+  match fields with
+  | [] | [_] => simp [repoSlug, repoName]
+  | _ :: _ :: _ =>
+    simp [repoSlug]
+    grind
 
 -- A GitHub repository identifier shown to a user should be reusable as the
 -- positional argument identifying that same repository.
@@ -269,12 +228,10 @@ def reusableRepoDisplay (input : String) : Prop :=
 
 theorem repo_display_counterexample : ¬ reusableRepoDisplay "o/r.git.git" := by
   intro reusable
-  have parsed : repoSlug (repoFields "o/r.git.git") = some ("o", "r.git") := by cbv
-  have next := reusable "o" "r.git" parsed
-  have different : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
-  change repoSlug (repoFields "o/r.git") = some ("o", "r.git") at next
-  rw [different] at next
-  contradiction
+  have roundTrip : repoSlug (repoFields "o/r.git") = some ("o", "r.git") :=
+    reusable "o" "r.git" (by cbv)
+  have parsed : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
+  simp [parsed] at roundTrip
 
 inductive RepoDecodePath | hint | bom | guess deriving DecidableEq
 
@@ -299,23 +256,22 @@ theorem repo_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (labeledDecode utf8 hint bom result).map (fun (e, t) => (e.map label, t)) =
       (result (decodePath hint bom)).map (fun (e, t) =>
         (if decodePath hint bom = .guess ∧ label e = "utf-8" then none else some (label e), t)) := by
-  cases hint <;> cases bom <;> simp [labeledDecode, decodePath, canonical]
-  · cases result .guess with
-    | error => rfl
-    | ok p => by_cases h : p.1 = utf8 <;> simp [Except.map, h]
-  · cases result .bom <;> rfl
-  all_goals cases result .hint <;> rfl
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map] <;> split <;> rfl
 
 theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) (t : text) :
     labeledDecode utf8 hint bom result = .ok (none, t) ↔
       hint = false ∧ bom = false ∧ result .guess = .ok (utf8, t) := by
-  cases hint <;> cases bom <;> simp [labeledDecode]
-  · cases result .guess with
-    | error => simp [Except.map]
-    | ok p => obtain ⟨e, body⟩ := p; by_cases h : e = utf8 <;> simp [Except.map, h]
-  · cases result .bom <;> simp [Except.map]
-  all_goals cases result .hint <;> simp [Except.map]
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map] <;> grind
+
+theorem repo_readme_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
+    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
+    (labeledDecode utf8 hint bom result).map Prod.snd =
+      (result (decodePath hint bom)).map Prod.snd := by
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map]
 
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob
@@ -372,6 +328,17 @@ theorem failed_sections (sections : List (α × Bool)) :
   | nil => rfl
   | cons pair tail ih => obtain ⟨r, b⟩ := pair; cases b <;> simp [sectionReasons, ih]
 
+-- Joining by section fixes the output order even when the failures arrive in another order.
+theorem overview_failure_order [DecidableEq α] (order arrivals reordered : List α)
+    (same : arrivals.Perm reordered) :
+    sectionReasons (order.map fun r => (r, !arrivals.contains r)) =
+      order.filter (fun r => reordered.contains r) := by
+  induction order with
+  | nil => rfl
+  | cons r rest ih =>
+    have eq := same.contains_eq (a := r)
+    cases h : arrivals.contains r <;> simp_all [sectionReasons]
+
 -- fetch --output promises the original bytes up to the download limit.
 -- The transport here reaches EOF without error. The initial head and declared
 -- length have passed their own guards. Empty chunks and any chunking are allowed.
@@ -395,36 +362,58 @@ theorem complete_body_or_reject (cap : Nat) (head : List UInt8) (chunks : List (
       rw [ih (head ++ chunk) (by simp; omega)]
       simp [List.append_assoc]
 
+-- Given clean EOF, changing chunk boundaries preserves size rejection and the
+-- parser's complete result (including its own error on malformed JSON).
+theorem capped_json_chunking (cap : Nat) (a b : List (List UInt8))
+    (sameBytes : a.flatten = b.flatten) (parse : List UInt8 → Except ε α) :
+    (readChunks cap [] a).map parse = (readChunks cap [] b).map parse := by
+  simp only [complete_body_or_reject cap [] _ (Nat.zero_le _), List.nil_append, sameBytes]
+
 -- read_body_snippet applies this step before lossy UTF-8 decoding. Termination
 -- additionally needs EOF, a read error, or enough bytes to reach the cap.
 theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length ≤ cap) :
     body ++ chunk.take (cap - body.length) = (body ++ chunk).take cap := by
   rw [List.take_append, List.take_of_length_le bounded]
 
+-- eof distinguishes a clean end from a transport error after the last chunk.
+def readSnippet (room : Nat) (eof : Bool) : List (List UInt8) → Option (List UInt8)
+  | [] => if room = 0 ∨ eof then some [] else none
+  | chunk :: rest => if room = 0 then some [] else
+      (chunk.take room ++ ·) <$> readSnippet (room - chunk.length) eof rest
+
+theorem snippet_before_transport_error (room : Nat) (eof : Bool) (chunks : List (List UInt8)) :
+    readSnippet room eof chunks =
+      if room ≤ chunks.flatten.length ∨ eof then some (chunks.flatten.take room) else none := by
+  induction chunks generalizing room with
+  | nil => simp [readSnippet]
+  | cons chunk rest ih =>
+    by_cases zero : room = 0
+    · simp [zero, readSnippet]
+    · have fits : room - chunk.length ≤ rest.flatten.length ↔
+          room ≤ chunk.length + rest.flatten.length := by omega
+      simp only [readSnippet, zero, ite_false, ih, fits, List.flatten_cons, List.length_append,
+        List.take_append]
+      split <;> rfl
+
 -- A post-copy check can reject an oversized accumulator. UTF-8 loss replacement
 -- can also expand a one-byte diagnostic (U+FFFD is three bytes).
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
 example : '�'.utf8Size > 1 := by decide
 
--- Bounded page iteration: MoreWithoutCursor terminates even on the last page.
-inductive PageAction | done | missing | cap | next deriving DecidableEq
-def replyPage (more cursor last : Bool) :=
-  if !more then PageAction.done else if !cursor then .missing else if last then .cap else .next
-theorem page_continues_iff (m c l : Bool) :
-    replyPage m c l = .next ↔ m = true ∧ c = true ∧ l = false := by
-  cases m <;> cases c <;> cases l <;> decide
-
 -- A single stdin buffer can be consumed at most once across any number of args.
 def stdinUses (available : Bool) : List Bool → Nat
   | [] => 0
   | wants :: rest => if wants then (if available then 1 + stdinUses false rest else 0) else stdinUses available rest
-theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
+theorem stdin_uses_exact (a : Bool) (xs : List Bool) :
+    stdinUses a xs = (a && xs.contains true).toNat := by
   induction xs generalizing a with
-  | nil => simp [stdinUses]
-  | cons w rest ih =>
-    have h := ih false
-    have k := ih true
-    cases w <;> cases a <;> simp_all [stdinUses]
+  | nil => cases a <;> rfl
+  | cons w rest ih => cases a <;> cases w <;> simp [stdinUses, ih]
+theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
+  rw [stdin_uses_exact]
+  cases a <;> cases xs.contains true <;> decide
+-- Resolving repository and path independently would offer the same buffer twice.
+example : stdinUses true [true, true] = 1 ∧ stdinUses true [true] + stdinUses true [true] = 2 := by decide
 
 -- Old watch::Sender::send stores nothing at zero receivers. send_replace stores
 -- the new value for any receiver count. No transition resets it during a run.
@@ -460,7 +449,7 @@ theorem candidate_opener_agrees (events : List (Nat × Bool)) (opened : Bool) (p
 
 -- A returned offset comes from a real line opener, assuming any incoming open
 -- state already held a valid offset. In conservative_dangling_start, the scan
--- starts closed; each offset is zero or follows an ASCII LF.
+-- starts closed; each offset is zero or follows an ASCII CR or LF.
 theorem candidate_opener_valid (valid : Nat → Prop) (events : List (Nat × Bool))
     (lines : ∀ e ∈ events, valid e.1) (opened : Bool) (pos : Nat)
     (initial : opened = true → valid pos) (k : Nat)
@@ -643,20 +632,41 @@ theorem remaining_cr (c : Char) (next : Option Char) :
     normalizeCR c next = '\r' ↔ c = '\r' ∧ next = some '\n' := by
   by_cases hc : c = '\r' <;> by_cases hn : next = some '\n' <;> simp [normalizeCR, hc, hn]
 
-def normalizedChars : List Char → List Char
-  | [] => []
-  | c :: cs => normalizeCR c cs.head? :: normalizedChars cs
+-- The reverse scan carries one bit: after spaces and tabs, the suffix begins
+-- with CR, LF, or EOF. Its recurrence uses the unmodified source character.
+def horizontal (c : Char) := c == ' ' || c == '\t'
+def lineEnd (c : Char) := c == '\r' || c == '\n'
+def trailingPadding (cs : List Char) := ((cs.dropWhile horizontal).head?).all lineEnd
 
-theorem prefix_offsets_preserved (chars : List Char) (k : Nat) :
-    ((normalizedChars chars).take k).map Char.utf8Size =
+theorem trailing_step (c : Char) (cs : List Char) :
+    trailingPadding (c :: cs) = (lineEnd c || (trailingPadding cs && horizontal c)) := by
+  by_cases h : horizontal c = true
+  · have e : lineEnd c = false := by
+      simp [horizontal] at h
+      rcases h with rfl | rfl <;> decide
+    simp [trailingPadding, List.dropWhile, h, e]
+  · simp [trailingPadding, List.dropWhile, h]
+
+def normalizedChars (tabs : Bool) : List Char → List Char
+  | [] => []
+  | c :: cs =>
+    (if tabs && trailingPadding cs && c == '\t' then ' ' else normalizeCR c cs.head?) ::
+      normalizedChars tabs cs
+
+theorem prefix_offsets_preserved (chars : List Char) (k : Nat) (tabs : Bool := false) :
+    ((normalizedChars tabs chars).take k).map Char.utf8Size =
     (chars.take k).map Char.utf8Size := by
   induction chars generalizing k with
   | nil => simp [normalizedChars]
   | cons c cs ih =>
-    cases k <;> simp [normalizedChars, cr_width, ih]
+    cases k with
+    | zero => rfl
+    | succ k =>
+      simp only [normalizedChars, List.take_succ_cons, List.map_cons, ih]
+      split <;> simp_all [cr_width] <;> decide
 
 -- A slice that already fits can end with a partial line. This witness explains
--- why reusing the Slack cut rule elsewhere needs the truncation precondition.
+-- why selecting the last complete line requires a truncation precondition.
 example : cut 3 3 2 ≠ 2 := by decide
 
 -- tools::typo: each admitted DP computation spends its full rectangular
@@ -843,63 +853,9 @@ theorem research_restores_order (expected actual : List (Nat × α))
   same.eq_of_pairwise (fun a b ha hb ab ba =>
     unique a (same.subset ha) b hb (Nat.le_antisymm ab ba)) sorted ranked
 
--- Slack conversations.replies, across all received pages. Missing timestamps
--- are kept on every occurrence; known timestamps identify the first payload.
-def slackKeep (seen : List Nat) : List (Option Nat × α) → List (Option Nat × α)
-  | [] => []
-  | (none, v) :: xs => (none, v) :: slackKeep seen xs
-  | (some t, v) :: xs =>
-      if t ∈ seen then slackKeep seen xs else (some t, v) :: slackKeep (t :: seen) xs
-
--- Carrying the timestamp set across a page boundary preserves payload order.
-def rememberTimestamp (seen : List Nat) (row : Option Nat × α) : List Nat :=
-  match row.1 with
-  | none => seen
-  | some t => if t ∈ seen then seen else t :: seen
-
-theorem slack_page_boundary (page rest : List (Option Nat × α)) (seen : List Nat) :
-    slackKeep seen (page ++ rest) =
-      slackKeep seen page ++ slackKeep (page.foldl rememberTimestamp seen) rest := by
-  induction page generalizing seen with
-  | nil => simp [slackKeep]
-  | cons row page ih =>
-    obtain ⟨key, v⟩ := row
-    cases key with
-    | none => simp [slackKeep, rememberTimestamp, ih]
-    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, rememberTimestamp, h, ih]
-
-theorem slack_first_payload (xs : List (Option Nat × α)) (t : Nat) (seen : List Nat) :
-    (slackKeep seen xs).filter (fun x => x.1 == some t) =
-      (if t ∈ seen then [] else (xs.filter (fun x => x.1 == some t)).take 1) := by
-  induction xs generalizing seen with
-  | nil => simp [slackKeep]
-  | cons x xs ih =>
-    obtain ⟨key, v⟩ := x
-    cases key with
-    | none => simp [slackKeep, ih]
-    | some k =>
-      by_cases same : k = t <;> by_cases known : k ∈ seen <;>
-        simp_all [slackKeep, Ne.symm]
-
--- The authors-then-mentions scan uses the same seen.insert step, with
--- every ID present. Truncating its result cannot schedule a second lookup.
-theorem slack_lookup_once (ids : List Nat) (id cap : Nat) :
-    let selected := slackKeep [] (ids.map (fun k => (some k, ())))
-    (((selected.take cap).filter (fun x => x.1 == some id)).length) ≤ 1 := by
-  dsimp only
-  apply Nat.le_trans ((List.take_sublist cap _).filter _).length_le
-  rw [slack_first_payload]
-  exact List.length_take_le 1 _
-
-theorem slack_untimed (xs : List (Option Nat × α)) (seen : List Nat) :
-    (slackKeep seen xs).filter (fun x => x.1.isNone) = xs.filter (fun x => x.1.isNone) := by
-  induction xs generalizing seen with
-  | nil => rfl
-  | cons x xs ih =>
-    obtain ⟨key, v⟩ := x
-    cases key with
-    | none => simp [slackKeep, ih]
-    | some k => by_cases h : k ∈ seen <;> simp [slackKeep, h, ih]
+theorem overview_filter_after_fallback (page : Except ε (List α)) (keep : α → Bool) :
+    ((page.map (List.filter keep)).toOption.getD []) = (page.toOption.getD []).filter keep := by
+  cases page <;> rfl
 
 -- repo-overview asks for one mixed issues page, then drops pull requests.
 -- True denotes an ordinary issue. Even five available issues need not appear.
@@ -958,10 +914,15 @@ def sniffHead (head : List UInt8) (chunks : List (List UInt8)) :
 
 theorem sniff_conserves_bytes (head : List UInt8) (chunks : List (List UInt8)) :
     (sniffHead head chunks).1 ++ (sniffHead head chunks).2.flatten = head ++ chunks.flatten := by
-  induction chunks generalizing head with
-  | nil => simp [sniffHead]
-  | cons x xs ih =>
-    by_cases h : head.length < 12 <;> simp [sniffHead, h, ih]
+  induction head, chunks using sniffHead.induct <;>
+    simp [sniffHead, *, List.append_assoc]
+
+theorem sniff_signature_prefix (head : List UInt8) (chunks : List (List UInt8)) :
+    (sniffHead head chunks).1.take 12 = (head ++ chunks.flatten).take 12 := by
+  induction head, chunks using sniffHead.induct with
+  | case3 head chunk rest full =>
+    simp [sniffHead, full, List.take_append, Nat.sub_eq_zero_of_le (Nat.le_of_not_gt full)]
+  | _ => simp_all [sniffHead]
 
 theorem sniff_overshoot (extra : Nat) :
     (sniffHead [] [List.replicate (12 + extra) 0]).1.length = 12 + extra := by
@@ -989,12 +950,9 @@ def acceptReply (id : Nat) (session : Option Nat) (saved : Option Nat) (r : Comm
 theorem unrelated_replies_preserve (id session saved) (rs : List CommandReply)
     (foreign : ∀ r ∈ rs, ¬ (r.id = id ∧ r.session = session)) :
     rs.foldl (acceptReply id session) saved = saved := by
-  induction rs with
-  | nil => rfl
-  | cons r rs ih =>
-    have miss := foreign r (by simp)
-    simp only [List.foldl_cons, acceptReply, miss, ↓reduceIte]
-    exact ih (fun q h => foreign q (by simp [h]))
+  apply rs.foldlRecOn (motive := (· = saved)) _ rfl
+  intro _ unchanged reply member
+  simp [acceptReply, foreign reply member, unchanged]
 
 def readyReply (saved : Option Nat) (checks interceptions : Nat) :=
   if interceptions = 0 ∧ checks = 0 then saved else none
@@ -1004,11 +962,31 @@ theorem command_returns_iff (saved checks interceptions value) :
     saved = some value ∧ checks = 0 ∧ interceptions = 0 := by
   by_cases h : interceptions = 0 ∧ checks = 0 <;> simp_all [readyReply, and_comm]
 
+theorem loopback_first_response_error (responses : List (Option ε)) (earlier : Option ε) :
+    responses.foldl Option.or earlier = earlier.or (responses.findSome? id) := by
+  induction responses generalizing earlier with
+  | nil => cases earlier <;> rfl
+  | cons response rest ih =>
+    simp only [List.foldl_cons, ih]
+    cases earlier <;> cases response <;> rfl
+
 -- Secrets are abstract opaque values. Each entry is the result *after*
 -- Redacted::new rejects missing/blank values and trims the rest. The fallback
 -- decision here is its resulting value, not a claim the command was executed.
 def firstSecret (fallback : Option α) (values : List (Option α)) :=
   (values.findSome? id).or fallback
+
+theorem credential_reads (keys seen : List α) (read : α → Option β) :
+    let lookup (key : α) : StateM (List α) (Option β) := fun trace => (read key, trace ++ [key])
+    (keys.findSomeM? lookup).run seen =
+      (keys.findSome? read, seen ++ keys.take (keys.findIdx (fun k => (read k).isSome) + 1)) := by
+  induction keys generalizing seen with
+  | nil => simp; rfl
+  | cons k ks ih =>
+    cases h : read k <;>
+      simp [List.findSomeM?, List.findSome?, List.findIdx_cons, h, StateT.run, bind,
+        StateT.bind, pure, StateT.pure]
+    simpa [StateT.run, List.append_assoc] using ih (seen ++ [k])
 
 theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
     firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by

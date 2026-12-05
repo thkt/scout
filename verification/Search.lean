@@ -6,7 +6,7 @@ inductive Provider where
   | brave | parallel
   deriving DecidableEq
 
--- Availability at Scout::search_client, including an already initialized
+-- Availability during search provider selection, including an already initialized
 -- client. A failed credential lookup is distinct from a successful lookup
 -- returning no usable key. The consulted list need not entail keychain I/O.
 inductive Key where
@@ -53,6 +53,17 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
+theorem ordered_lookup (requested parallel brave) :
+    (resolve requested parallel brave).2 =
+      let key := fun p => if p == Provider.brave then brave else parallel
+      let candidates := requested.elim [.parallel, .brave] List.singleton
+      match candidates.find? (fun p => key p != .missing) with
+      | some p => chooseOne p (key p)
+      | none => requested.elim .bothMissing Choice.missing := by
+  cases requested with
+  | none => cases parallel <;> cases brave <;> decide
+  | some p => cases p <;> cases parallel <;> cases brave <;> decide
+
 -- A rank identifies an occurrence in the selected prefix, even for equal URLs.
 -- A completion writes its own rank. Its outcome includes both page errors and timeouts.
 def fillSlots (outcome : Fin n → α) (slots : Fin n → Option α) :
@@ -74,6 +85,13 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
     fillSlots outcome (fun _ => none) order j = some (outcome j) := by
   simp [slot_after_completions, completed]
 
+-- Only eligible Cloud URLs discard their decoded hl parameters. The host and
+-- remaining hl values therefore determine the old eligibility bit.
+theorem locale_key_tag (cloud recognized : Bool) (locales : List String) :
+    let eligible := cloud && (locales.isEmpty || recognized)
+    (cloud && (if eligible then [] else locales).isEmpty) = eligible := by
+  cases cloud <;> cases locales <;> cases recognized <;> rfl
+
 -- For one normalized Cloud-docs key (default English, explicit English, or Japanese),
 -- the first row fixes the rank. Only a Japanese row leaves that slot open.
 def preferEnglish (current : Bool × α) : List (Bool × α) → Bool × α
@@ -90,6 +108,18 @@ theorem first_english_at_original_rank (current : Bool × α) (rows : List (Bool
     obtain ⟨nextEn, nextPayload⟩ := row
     cases en <;> cases nextEn <;> simp [preferEnglish, List.find?, ih]
 
+theorem candidate_group_enabled (eligible : α → Bool) (members : List α) (prior : Bool) :
+    members.foldl (fun seen row => seen || eligible row) prior = (prior || members.any eligible) := by
+  induction members generalizing prior with
+  | nil => simp
+  | cons row rest ih => simp [ih, Bool.or_assoc]
+
+theorem canonical_agreement (http : α → Prop) (first : α) (rest : List (Option α)) :
+    (http first ∧ ∀ u ∈ rest, u = some first) ↔
+      ∀ u ∈ some first :: rest, ∃ target, u = some target ∧ http target ∧ target = first := by
+  simp
+  grind
+
 def destinationMatches (slugOnly currentDirect priorDirect : Bool) :=
   !slugOnly || currentDirect || priorDirect
 
@@ -100,10 +130,57 @@ theorem shared_destination (prior : List Bool) (slugOnly direct : Bool) :
       prior.any (destinationMatches slugOnly direct) := by
   cases slugOnly <;> cases direct <;> cases prior <;> simp [destinationMatches] <;> rfl
 
+-- A retained row cannot change a previous destination flag. If either row was
+-- direct, the shared destination would already have rejected the new row.
+theorem retained_destination_keeps_first (prior : Option Bool) (slugOnly direct : Bool)
+    (kept : prior.any (destinationMatches slugOnly direct) = false) :
+    (prior.getD false || direct) = prior.getD direct := by
+  cases prior with
+  | none => simp
+  | some p => cases slugOnly <;> cases direct <;> cases p <;> simp_all [destinationMatches]
+
 -- Three same-slug sources share a destination and have no canonical links.
 -- Two redirects can each match the direct source without matching each other.
 theorem slug_match_nontransitive : let same := destinationMatches true
     same false true ∧ same true false ∧ ¬ same false false := by decide
+
+-- Each accepted URL costs its UTF-8 length and one newline in the refill objective.
+def appendUrlBytes (cap used url : Nat) :=
+  if used + url < cap then used + 1 + url else used
+
+theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used ≤ cap) :
+    used ≤ urls.foldl (appendUrlBytes cap) used ∧ urls.foldl (appendUrlBytes cap) used ≤ cap := by
+  apply urls.foldlRecOn (motive := fun n => used ≤ n ∧ n ≤ cap) _ ⟨Nat.le_refl _, fits⟩
+  intro n bounds url _
+  unfold appendUrlBytes
+  split <;> omega
+
+example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
+
+-- Success decoding in BraveClient can move inside the retry loop. Observe
+-- both the last request index and its result, for any provider response stream.
+def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
+    (i : Nat) : Nat → Nat × Except ε α
+  | 0 => (i, response i)
+  | n + 1 => match response i with
+    | .ok a => (i, .ok a)
+    | .error e => if again e then runAttempts again response (i + 1) n else (i, .error e)
+
+theorem map_attempt_success (again : ε → Bool) (response : Nat → Except ε α)
+    (f : α → β) (i n : Nat) :
+    runAttempts again (fun j => (response j).map f) i n =
+      ((runAttempts again response i n).1, (runAttempts again response i n).2.map f) := by
+  induction n generalizing i with
+  | zero => rfl
+  | succ n ih =>
+    cases h : response i with
+    | ok a => simp [runAttempts, h, Except.map]
+    | error e =>
+      cases decision : again e <;> simp [runAttempts, h, decision, Except.map]
+      exact ih (i + 1)
+
+theorem single_refill (again : ε → Bool) (response : Nat → Except ε α) :
+    runAttempts again response 0 0 = (0, response 0) := rfl
 
 end Scout.Search
 

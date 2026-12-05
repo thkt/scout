@@ -35,14 +35,9 @@ def knowsMissing (p : String) : Phase → Prop
 
 theorem known_missing_survives (p : String) (phase : Phase) (events : List Event)
     (known : knowsMissing p phase) : knowsMissing p (events.foldl step phase) := by
-  induction events generalizing phase with
-  | nil => exact known
-  | cons e rest ih =>
-    apply ih
-    cases phase with
-    | requesting => contradiction
-    | lookingUp q => cases e <;> exact known
-    | finished result => cases e <;> exact known
+  apply events.foldlRecOn step known
+  intro state preserved event _
+  cases state <;> cases event <;> first | exact preserved | contradiction
 
 theorem deadline_at_each_stage (p : String) :
     step .requesting .deadline = .finished .timeout ∧
@@ -74,6 +69,14 @@ theorem tree_request_order (explicit defaultReply : Option String) :
         (explicit.or defaultReply).toList.map TreeRequest.tree := by
   cases explicit <;> cases defaultReply <;> rfl
 
+-- The CLI checks an explicit ref before issuing requests. A metadata reply
+-- can supply a branch that the same CLI would reject as an override.
+theorem rejected_ref_only_from_metadata (accepts : String → Bool) (explicit reply : Option String)
+    (name : String) (rejected : accepts name = false) :
+    TreeRequest.tree name ∈ (if explicit.all accepts then treeRequests explicit reply else []) ↔
+      explicit = none ∧ reply = some name := by
+  cases explicit <;> cases reply <;> grind [treeRequests]
+
 -- A key ranks a candidate by distance and then input position. Inserting
 -- into the retained prefix suffices even if smaller keys arrive later.
 private def insertKey (x : Nat) : List Nat → List Nat
@@ -95,16 +98,19 @@ private theorem insert_prefix (k x : Nat) (xs : List Nat) :
 theorem bounded_ranking_matches_full (k : Nat) (keys initial : List Nat) :
     keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k) =
       (keys.foldl (fun all x => insertKey x all) initial).take k := by
-  induction keys generalizing initial with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.foldl_cons, insert_prefix]
-    exact ih _
+  apply List.foldl_hom (List.take k)
+  intro kept x
+  exact insert_prefix k x kept
 
 -- At most 4,096 entries reach the matcher. This representation gives the
 -- model the lexicographic comparison used by Rust without sorting path text.
 theorem rank_orders_distance_then_position (d e i j : Nat) (hi : i < 4096) (hj : j < 4096) :
     d * 4096 + i < e * 4096 + j ↔ d < e ∨ (d = e ∧ i < j) := by omega
+
+-- partition_point compares only distances: every retained candidate arrived
+-- before the new one, including when the two paths have equal distance.
+theorem earlier_rank_precedes (d e i j : Nat) (earlier : i < j) (bounded : j < 4096) :
+    d * 4096 + i < e * 4096 + j ↔ d ≤ e := by omega
 
 theorem bounded_ranking_count (k : Nat) (keys initial : List Nat) :
     (keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k)).length ≤ k := by
@@ -155,5 +161,11 @@ theorem same_rows_after_any_rotation (steps : List (Row → Row → Row))
   | cons step rest ih =>
     simp only [slotRun, ih]
     cases older <;> rfl
+
+theorem reused_slots_agree (first : Row → Row) (steps : List (Row → Row → Row))
+    (a b : Slot → Row) (seed : a .second = b .second) :
+    slotRun ((fun _ row => first row) :: steps) a .first =
+    slotRun ((fun _ row => first row) :: steps) b .first := by
+  simp only [same_rows_after_any_rotation, logical, next, logicalRun, seed]
 
 end Scout.RepoRead.DistanceRows

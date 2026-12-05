@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::{borrow::Cow, mem};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -14,24 +15,20 @@ pub(crate) enum DegradedReason {
     ReadabilityFallback,
     BraveSearchFailed,
     ParallelSearchFailed,
-    SlackThreadTruncated,
-    SlackUsersCapped,
-    SlackOutputTruncated,
-    SlackLookupFailed,
     DecodeUncertain,
 }
 
 #[derive(Debug, Default, Serialize)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct Degradation {
-    notes: Vec<String>,
+    notes: Vec<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     degraded_reasons: Vec<DegradedReason>,
 }
 
 impl Degradation {
-    pub(crate) fn push(&mut self, message: String, reason: DegradedReason) {
-        self.notes.push(message);
+    pub(crate) fn push(&mut self, message: impl Into<Cow<'static, str>>, reason: DegradedReason) {
+        self.notes.push(message.into());
         self.degraded_reasons.push(reason);
     }
 
@@ -39,12 +36,12 @@ impl Degradation {
         self.notes.is_empty()
     }
 
-    pub(crate) fn notes(&self) -> &[String] {
+    pub(crate) fn notes(&self) -> &[Cow<'static, str>] {
         &self.notes
     }
 
     #[cfg(test)]
-    pub(crate) fn into_parts(self) -> (Vec<String>, Vec<DegradedReason>) {
+    pub(crate) fn into_parts(self) -> (Vec<Cow<'static, str>>, Vec<DegradedReason>) {
         (self.notes, self.degraded_reasons)
     }
 }
@@ -80,8 +77,7 @@ impl CommandOutput {
 
     pub(crate) fn render(mut self, json_mode: bool) -> String {
         if json_mode {
-            // Release the alternate rendering before allocating the JSON string.
-            self.markdown = String::new();
+            drop(mem::take(&mut self.markdown));
             to_json_line(&self)
         } else {
             self.markdown
@@ -105,7 +101,7 @@ impl CommandOutput {
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[cfg_attr(test, derive(PartialEq, Eq, clap::ValueEnum))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[repr(u8)]
 pub(crate) enum ErrorCode {

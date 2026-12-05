@@ -1,12 +1,13 @@
 use super::test_helpers::*;
-use crate::test_support::{json_ok, mock_server_or_skip};
-use wiremock::matchers::{method, path_regex};
-use wiremock::{Mock, ResponseTemplate};
+use crate::test_support::{
+    assert_request_targets, checked_requests, expect_get, json_ok, mock_server_or_skip,
+};
+use serde_json::json;
 
 #[tokio::test]
 async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
     let server = mock_server_or_skip!("tools::repo_read_encoding_hint");
-    let scout = scout_with_github("http://localhost:0", &server.uri());
+    let scout = scout_with_github(&server.uri());
     for (base64, hint, body, label) in [
         (
             "Y2Fm6Q==",
@@ -18,35 +19,40 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         ("77u/QQ==", None, "A", Some("utf-8")),
         ("77u/QQ==", Some("utf8"), "\u{feff}A", Some("utf-8")),
     ] {
-        server.reset().await;
-        Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/owner/repo/contents/"))
-            .respond_with(json_ok(serde_json::json!({
-                "sha": "abc123", "content": base64
-            })))
-            .mount(&server)
-            .await;
-
         let mut args = vec!["repo-read", "owner/repo", "test.txt"];
         if let Some(hint) = hint {
             args.extend(["--encoding", hint]);
         }
-        let result = scout.run(cli_command(args)).await.unwrap();
+        let numbered = format!("    1\t{body}");
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
-        assert_eq!(
-            result.markdown(),
-            format!("test.txt (1 lines){suffix}\n\n```\n    1\t{body}\n```")
-        );
-        assert_eq!(
-            result.data().to_string(),
-            serde_json::json!({
-                "path": "test.txt",
-                "total_lines": 1,
-                "content": format!("    1\t{body}"),
-                "encoding": label,
-            })
-            .to_string()
-        );
+        let data =
+            json!({"path":"test.txt", "total_lines":1, "content":numbered, "encoding":label});
+        let targets = [
+            "/repos/owner/repo/contents/test.txt",
+            "/repos/owner/repo/git/blobs/abc123",
+        ];
+        for (content, expected) in [
+            (Some(base64), &targets[..1]),
+            (None, targets.as_slice()),
+            (Some(""), targets.as_slice()),
+        ] {
+            server.reset().await;
+            let mut entry = json!({"sha": "abc123"});
+            if let Some(inline) = content {
+                entry["content"] = json!(inline);
+            }
+            expect_get(&server, targets[0], 1, json_ok(entry)).await;
+            if let [_, blob] = expected {
+                expect_get(&server, *blob, 1, json_ok(json!({"content":base64}))).await;
+            }
+            let result = scout.run_cli(args.iter().copied()).await.unwrap();
+            assert_request_targets(&server, expected).await;
+            assert_eq!(
+                result.markdown(),
+                format!("test.txt (1 lines){suffix}\n\n```\n{numbered}\n```")
+            );
+            assert_eq!(result.data().to_string(), data.to_string());
+        }
     }
 }
 
@@ -56,109 +62,84 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
 
     mount_repo_info(&server).await;
 
-    Mock::given(method("GET"))
-        .and(path_regex(r"^/repos/owner/repo/git/trees/"))
-        .respond_with(json_ok(serde_json::json!({
-            "tree": [
-                {"path": "src/main.rs", "type": "blob", "size": 100},
-                {"path": "src/lib.rs", "type": "blob", "size": 200},
-                {"path": "README.md", "type": "blob", "size": 50},
-                {"path": "Cargo.toml", "type": "blob", "size": 80},
-            ],
-            "truncated": false
-        })))
-        .mount(&server)
+    let tree = json_ok(json!({
+        "tree": [
+            {"path": "src/main.rs", "type": "blob", "size": 100},
+            {"path": "src/lib.rs", "type": "blob", "size": 200},
+            {"path": "README.md", "type": "blob", "size": 50},
+            {"path": "Cargo.toml", "type": "blob", "size": 80},
+        ],
+        "truncated": false
+    }));
+    for branch in ["main", "release%231"] {
+        expect_repo_get(
+            &server,
+            &format!("git/trees/{branch}?recursive=1"),
+            tree.clone(),
+        )
         .await;
+    }
 
-    let s = scout_with_github("http://localhost:0", &server.uri());
+    let s = scout_with_github(&server.uri());
     let result = s
-        .run(cli_command(["repo-tree", "owner/repo", "--path", "src/"]))
+        .run_cli(["repo-tree", "owner/repo", "--path", "src/"])
         .await
         .unwrap();
     assert_eq!(
         result.markdown(),
         "owner/repo (ref: main)\nfiles: 2\n\n```\nsrc/main.rs (100 B)\nsrc/lib.rs (200 B)\n```\n"
     );
-    assert_eq!(
-        result.data(),
-        &serde_json::json!({
-            "owner": "owner", "repo": "repo", "ref": "main", "truncated": false,
-            "entries": [
-                {"path": "src/main.rs", "type": "blob", "size": 100},
-                {"path": "src/lib.rs", "type": "blob", "size": 200}
-            ]
-        })
+    let wire = concat!(
+        r#"{"data":{"entries":[{"path":"src/main.rs","size":100,"type":"blob"},"#,
+        r#"{"path":"src/lib.rs","size":200,"type":"blob"}],"owner":"owner","ref":"main","#,
+        r#""repo":"repo","truncated":false},"degraded":false,"notes":[]}"#
     );
-    assert_eq!(
-        result.clone().render(true),
-        concat!(
-            r#"{"data":{"entries":[{"path":"src/main.rs","size":100,"type":"blob"},"#,
-            r#"{"path":"src/lib.rs","size":200,"type":"blob"}],"owner":"owner","ref":"main","#,
-            r#""repo":"repo","truncated":false},"degraded":false,"notes":[]}"#
-        )
-    );
+    let expected: serde_json::Value = serde_json::from_str(wire).unwrap();
+    assert_eq!(result.data(), &expected["data"]);
+    assert_eq!(result.render(true), wire);
     let explicit = s
-        .run(cli_command([
-            "repo-tree",
-            "owner/repo",
-            "--ref",
-            "release#1",
-        ]))
+        .run_cli(["repo-tree", "owner/repo", "--ref", "release#1"])
         .await
         .unwrap();
     assert_eq!(explicit.data()["ref"], "release#1");
-    let requests = server.received_requests().await.unwrap();
-    let routes: Vec<_> = requests
-        .iter()
-        .map(|r| &r.url[url::Position::BeforePath..])
-        .collect();
-    assert_eq!(
-        routes,
-        [
+    assert_request_targets(
+        &server,
+        &[
             "/repos/owner/repo",
             "/repos/owner/repo/git/trees/main?recursive=1",
             "/repos/owner/repo/git/trees/release%231?recursive=1",
-        ]
-    );
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn invalid_repo_options_fail_before_any_request() {
     let server = mock_server_or_skip!("invalid_repo_options");
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-
-    let scout = scout_with_github("http://localhost:0", &server.uri());
-    let read = |flag, value| {
-        cli_command([
-            "repo-read",
-            "owner/repo",
-            "missing.txt",
-            "--ref",
-            "main",
-            flag,
-            value,
-        ])
-    };
-    for (cmd, expected) in [
+    let scout = scout_with_github(&server.uri());
+    let read = ["repo-read", "owner/repo", "missing.txt", "--ref", "main"];
+    let tree = ["repo-tree", "owner/repo", "--ref", "main"];
+    for (cmd, option, expected) in [
+        (&read[..3], ["--ref", "release?1"], "Invalid ref: release?1"),
+        (&tree[..2], ["--ref", "release?1"], "Invalid ref: release?1"),
+        (tree.as_slice(), ["--pattern", "["], "Invalid glob pattern:"),
         (
-            cli_command(["repo-tree", "owner/repo", "--ref", "main", "--pattern", "["]),
-            "Invalid glob pattern:",
-        ),
-        (
-            read("--encoding", "not-a-charset"),
+            read.as_slice(),
+            ["--encoding", "not-a-charset"],
             "Unknown encoding: 'not-a-charset'. Valid examples: utf-8, shift_jis, euc-jp, gbk",
         ),
         (
-            read("--lines", "not-a-range"),
+            read.as_slice(),
+            ["--lines", "not-a-range"],
             "Invalid line range: 'not-a-range'",
         ),
     ] {
-        let err = scout.run(cmd).await.unwrap_err();
-        assert_eq!(err.exit_code(), 65, "{err}");
+        let err = scout
+            .run_cli(cmd.iter().copied().chain(option))
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_kind().exit_code(), 65, "{err}");
         assert!(err.message().starts_with(expected), "{err}");
     }
-    assert!(server.received_requests().await.unwrap().is_empty());
+    checked_requests(&server, 0).await;
 }

@@ -1,22 +1,18 @@
 #[cfg(test)]
+use futures_util::future::{BoxFuture, ready};
+#[cfg(test)]
 use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
-#[cfg(test)]
-use std::pin::Pin;
 use std::process::Output;
-#[cfg(test)]
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::brave::client::API_KEY_VAR;
 use crate::redacted::Redacted;
-use crate::slack::TOKEN_VAR;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SECURITY_BIN: &str = "/usr/bin/security";
@@ -28,7 +24,6 @@ const GITHUB_CREDENTIAL_LOG_TARGET: &str = "scout::token_source";
 pub(crate) enum Credential {
     Brave,
     Parallel,
-    Slack,
     GitHub,
 }
 
@@ -36,10 +31,15 @@ impl Credential {
     fn env_names(self) -> &'static [&'static str] {
         match self {
             Self::Parallel => &["PARALLEL_API_KEY"],
-            Self::Brave => &[API_KEY_VAR],
-            Self::Slack => &[TOKEN_VAR],
+            Self::Brave => &["BRAVE_SEARCH_API_KEY"],
             Self::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
         }
+    }
+
+    fn env_secret<S: Into<String>>(self, read: impl Fn(&str) -> Option<S>) -> Option<Redacted> {
+        self.env_names()
+            .iter()
+            .find_map(|name| Redacted::new(read(name)?))
     }
 }
 
@@ -60,18 +60,16 @@ impl SecretLookupError {
 }
 
 #[cfg(test)]
-pub(crate) type SecretFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<Redacted>, SecretLookupError>> + Send + 'a>>;
-
-#[cfg(test)]
-pub(crate) trait SecretSource: Send + Sync {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_>;
-}
+pub(crate) type SecretSource = Box<
+    dyn Fn(Credential) -> BoxFuture<'static, Result<Option<Redacted>, SecretLookupError>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Default)]
 pub(crate) struct Secrets {
     #[cfg(test)]
-    pub(crate) source: Option<Arc<dyn SecretSource>>,
+    pub(crate) source: Option<SecretSource>,
 }
 
 impl Secrets {
@@ -81,7 +79,7 @@ impl Secrets {
     ) -> Result<Option<Redacted>, SecretLookupError> {
         #[cfg(test)]
         if let Some(source) = &self.source {
-            return source.fetch(credential).await;
+            return source(credential).await;
         }
         resolve(
             credential,
@@ -98,19 +96,12 @@ impl Secrets {
 }
 
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct StaticSecretSource(pub HashMap<&'static str, &'static str>);
-
-#[cfg(test)]
-impl SecretSource for StaticSecretSource {
-    fn fetch(&self, credential: Credential) -> SecretFuture<'_> {
-        Box::pin(async move {
-            Ok(credential
-                .env_names()
-                .iter()
-                .find_map(|name| Redacted::new(*self.0.get(name)?)))
-        })
-    }
+pub(crate) fn fixed_secrets(entries: &[(&'static str, &'static str)]) -> SecretSource {
+    let values: HashMap<_, _> = entries.iter().copied().collect();
+    Box::new(move |credential| {
+        let key = credential.env_secret(|name| values.get(name).copied());
+        Box::pin(ready(Ok(key)))
+    })
 }
 
 async fn resolve<Fut: Future<Output = io::Result<Output>>>(
@@ -119,15 +110,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     keychain_supported: bool,
     run: impl FnOnce(Command) -> Fut,
 ) -> Result<Option<Redacted>, SecretLookupError> {
-    let names = credential.env_names();
-    if let Some(secret) = names
-        .iter()
-        .find_map(|name| env_reader(name).and_then(Redacted::new))
-    {
+    if let Some(secret) = credential.env_secret(&env_reader) {
         return Ok(Some(secret));
     }
 
-    let name = names[0];
+    let name = credential.env_names()[0];
     let (program, args): (_, &[&str]) = match credential {
         Credential::GitHub => ("gh", &["auth", "token"]),
         _ if !keychain_supported
@@ -150,7 +137,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
                 }
                 "Keychain returned an empty or invalid key".into()
             }
-            Credential::GitHub | Credential::Slack => {
+            Credential::GitHub => {
                 return Ok(Redacted::new(String::from_utf8_lossy_owned(output.stdout)));
             }
         },

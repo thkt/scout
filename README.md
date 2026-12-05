@@ -2,7 +2,7 @@
 
 # scout
 
-A CLI for reading web pages and Slack threads and exploring GitHub repositories. Search returns source URLs. Pages and research reports are available as Markdown.
+A CLI for reading web pages and exploring GitHub repositories. Search returns source URLs. Pages and research reports are available as Markdown.
 
 ## Install
 
@@ -24,13 +24,15 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 | Command | Purpose | Example |
 | --- | --- | --- |
 | `search` | List source URLs | `scout search "Rust async runtime"` |
-| `fetch` | Read a web page or Slack thread | `scout fetch https://doc.rust-lang.org/book/` |
+| `fetch` | Read a web page | `scout fetch https://doc.rust-lang.org/book/` |
 | `research` | Fetch the top results into one report | `scout research "Rust async runtime" --depth 3` |
 | `repo-tree` | List matching files | `scout repo-tree thkt/scout --pattern "*.rs"` |
 | `repo-read` | Read a file or line range | `scout repo-read thkt/scout README.md --lines 1-10` |
 | `repo-overview` | Show metadata, issues, PRs, releases and README | `scout repo-overview thkt/scout` |
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
+
+Use Slack MCP to read Slack threads.
 
 ## Credentials and search providers
 
@@ -44,13 +46,13 @@ Parallel `search` returns up to ten distinct sources. If fewer remain after dedu
 
 When results from the same site share a title or differ only in the query string, scout requests the candidate pages directly. Matching canonical links or final URLs confirm a duplicate for those pairs. Scout also checks same-site results with the same final path segment (slug). For slug-only pairs, both canonical links must point to the same URL on that site and retain the slug, or one result must resolve to the other result’s URL. The first result keeps its rank, and inconclusive checks leave both URLs in the list. These checks make no additional search-provider requests. `research` uses the same HTML it downloads for the report.
 
-On macOS, scout looks up search keys and `SLACK_TOKEN` in Keychain under the variable name when the environment value is unset or blank. To register the Parallel key at a password prompt, run:
+On macOS, scout looks up search keys in Keychain under the variable name when the environment value is unset or blank. To register the Parallel key at a password prompt, run:
 
 ```sh
 security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w
 ```
 
-Slack permalinks require a user OAuth token in `SLACK_TOKEN`. For GitHub authentication, scout tries `GITHUB_TOKEN`, `GH_TOKEN`, then `gh auth token`.
+For GitHub authentication, scout tries `GITHUB_TOKEN`, `GH_TOKEN`, then `gh auth token`.
 
 ## Scripting
 
@@ -79,4 +81,4 @@ Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other s
 | 130 | Interrupted by SIGINT (128 + 2; e.g. Ctrl-C) |
 | 143 | Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default) |
 
-[CLI contracts and verification scope](verification/Scope.md) · [MIT license](LICENSE)
+[CLI contracts and verification scope](verification/Contracts.md) · [MIT license](LICENSE)

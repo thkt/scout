@@ -1,7 +1,6 @@
-use crate::test_support::{expect_get, mock_server_or_skip};
-use wiremock::ResponseTemplate;
+use crate::test_support::{body_ok, expect_get, mock_server_or_skip};
 
-use super::test_helpers::{cli_command, scout_reaching};
+use super::test_helpers::scout_reaching;
 
 #[tokio::test]
 async fn interrupted_image_fetch_writes_no_file() {
@@ -10,19 +9,15 @@ async fn interrupted_image_fetch_writes_no_file() {
         &server,
         "/picture.png",
         1,
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "image/png")
-            .set_body_bytes(b"\x89PNG\r\n\x1a\n pixels".to_vec()),
+        body_ok(b"\x89PNG\r\n\x1a\n pixels".as_slice(), "image/png"),
     )
     .await;
-    let addr = *server.address();
-    let scout = scout_reaching(addr);
+    let (scout, url) = scout_reaching(&server, "/picture.png");
     let dir = tempfile::tempdir().unwrap();
     let saved = dir.path().join("saved.png");
-    let url = format!("http://scout-test.example:{}/picture.png", addr.port());
-    let command = cli_command(["fetch", &url, "--output", saved.to_str().unwrap()]);
+    let fetch = scout.run_cli(["fetch", &url, "--output", saved.to_str().unwrap()]);
 
-    let (result, ()) = tokio::join!(scout.run(command), async {
+    let (result, ()) = tokio::join!(fetch, async {
         scout.cancel_handle().send_replace(true);
     });
 

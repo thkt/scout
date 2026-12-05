@@ -1,54 +1,51 @@
-use super::test_helpers::{article, assert_bodies, convert};
+use super::test_helpers::{article, assert_bodies, assert_body, convert};
 
 #[test]
 fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
+    for (inner, text) in [
+        ("plain text", "plain text"),
+        ("fn main() {}", "fn main() {}"),
+        (r"\ * _ ` [ ] end", r"\ * _ ` [ ] end"),
+        ("`hello", "`hello"),
+        ("<!-- c -->`hello", "`hello"),
+        ("abc\n\\` def", "abc\n\\` def"),
+        ("\\`hello", "\\`hello"),
+        ("<span>`x`</span>", "`x`"),
+        ("abc<span>X</span>`def", "abcX`def"),
+        ("<span>abc</span>`def", "abc`def"),
+        (
+            "<span>line1\n</span><span>line2\n</span><span>line3</span>",
+            "line1\nline2\nline3",
+        ),
+        (
+            "<span data-line=\"1\">line1\n</span><span data-line=\"2\">line2\n</span><span data-line=\"3\">line3</span>",
+            "line1\nline2\nline3",
+        ),
+        ("line1<br>line2", "line1  \nline2"),
+        ("<mark>a_b*c</mark>", "a_b*c"),
+        ("<span>line1\n</span>line2", "line1\nline2"),
+    ] {
+        for contents in [inner.to_owned(), format!("<code>{inner}</code>")] {
+            assert_body(
+                &format!("<pre>{contents}</pre>"),
+                &format!("```\n{text}\n```"),
+            );
+        }
+    }
+    for contents in ["a ``` b", "<code>a ``` b</code>"] {
+        assert_body(&format!("<pre>{contents}</pre>"), "````\na ``` b\n````");
+    }
+    for (parent, child, lang, text) in [
+        ("", " class=\"language-rust\"", "rust", "fn main() {}"),
+        (" class=\"language-rust\"", "", "rust", "x"),
+        (" class=\"language-rust\"", " class=\"\"", "", "x"),
+    ] {
+        assert_body(
+            &format!("<pre{parent}><code{child}>{text}</code></pre>"),
+            &format!("```{lang}\n{text}\n```"),
+        );
+    }
     assert_bodies(&[
-        (
-            r"<pre><code>\ * _ ` [ ] end</code></pre>",
-            "```\n\\ * _ ` [ ] end\n```",
-        ),
-        ("<pre><code>a ``` b</code></pre>", "````\na ``` b\n````"),
-        ("<pre>a ``` b</pre>", "````\na ``` b\n````"),
-        (
-            r#"<pre><code class="language-rust">fn main() {}</code></pre>"#,
-            "```rust\nfn main() {}\n```",
-        ),
-        (
-            r#"<pre class="language-rust"><code>x</code></pre>"#,
-            "```rust\nx\n```",
-        ),
-        (
-            r#"<pre class="language-rust"><code class="">x</code></pre>"#,
-            "```\nx\n```",
-        ),
-        ("<pre>plain text</pre>", "```\nplain text\n```"),
-        (
-            "<pre><code>fn main() {}</code></pre>",
-            "```\nfn main() {}\n```",
-        ),
-        ("<pre>`hello</pre>", "```\n`hello\n```"),
-        ("<pre><!-- c -->`hello</pre>", "```\n`hello\n```"),
-        ("<pre>abc\n\\` def</pre>", "```\nabc\n\\` def\n```"),
-        ("<pre>\\`hello</pre>", "```\n\\`hello\n```"),
-        ("<pre><span>`x`</span></pre>", "```\n`x`\n```"),
-        ("<pre>abc<span>X</span>`def</pre>", "```\nabcX`def\n```"),
-        ("<pre><span>abc</span>`def</pre>", "```\nabc`def\n```"),
-        (
-            "<pre><span>line1\n</span><span>line2\n</span><span>line3</span></pre>",
-            "```\nline1\nline2\nline3\n```",
-        ),
-        (
-            "<pre><span data-line=\"1\">line1\n</span>\
-         <span data-line=\"2\">line2\n</span>\
-         <span data-line=\"3\">line3</span></pre>",
-            "```\nline1\nline2\nline3\n```",
-        ),
-        ("<pre>line1<br>line2</pre>", "```\nline1  \nline2\n```"),
-        ("<pre><mark>a_b*c</mark></pre>", "```\na_b*c\n```"),
-        (
-            "<pre><span>line1\n</span>line2</pre>",
-            "```\nline1\nline2\n```",
-        ),
         (
             "<p><code><span>line1\n</span>line2</code></p>",
             "`line1 line2`",
@@ -79,7 +76,7 @@ fn fence_width_alone_does_not_validate_an_html_language_class() {
     for (language, opens_block) in [("rs", true), ("r`s", false)] {
         let input = format!(r#"<pre><code class="language-{language}">x</code></pre>"#);
         let converted = convert(&article(&input));
-        let body = converted.markdown().strip_prefix("---\n---\n\n").unwrap();
+        let body = converted.body();
         assert_eq!(body, format!("```{language}\nx\n```"));
         assert_eq!(
             matches!(

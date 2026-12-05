@@ -1,11 +1,11 @@
 use reqwest::Response;
-use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION, ToStrError};
 use tracing::{debug, warn};
 
 use super::PageIdentity;
 use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 use super::ssrf::{RedactedLogUrl, ValidatedUrl, ssrf_check};
-use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES};
+use super::{FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES, RejectedImageType};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{decode_clean, detect};
 
@@ -59,20 +59,15 @@ impl Fetcher {
 
     pub(crate) async fn page_identity(&self, url: &str) -> Result<PageIdentity, FetchError> {
         let download = self.download(url, true).await?;
-        let mime = download
-            .response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
+        let mime = content_type(&download.response)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if PageFormat::from_content_type(mime) != Ok(PageFormat::Html) {
             return Ok(PageIdentity::new(download.url.as_url(), None));
         }
-        let (url, _, body) = download.page().await?;
-        Ok(PageIdentity::new(
-            url.as_url(),
-            (!body.uncertain).then_some(body.text.as_str()),
-        ))
+        let (url, format, body) = download.page().await?;
+        Ok(body.identity(&url, format))
     }
 
     async fn follow_redirects(
@@ -145,17 +140,13 @@ impl Fetcher {
 impl FinalResponse {
     pub(super) async fn page(self) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
         let Self { url, response } = self;
-        let header = match response
-            .headers()
-            .get(CONTENT_TYPE)
-            .map(HeaderValue::to_str)
-        {
-            Some(Ok(header)) => header,
-            None => {
+        let header = match content_type(&response) {
+            Ok(Some(header)) => header,
+            Ok(None) => {
                 debug!(url = %RedactedLogUrl(url.as_str()), "no Content-Type header, proceeding as text");
                 ""
             }
-            Some(Err(_)) => {
+            Err(_) => {
                 warn!(url = %RedactedLogUrl(url.as_str()), "Content-Type header is not valid ASCII, proceeding as text");
                 ""
             }
@@ -176,11 +167,9 @@ impl FinalResponse {
     pub(super) async fn image(self, js: bool) -> Result<DownloadedImage, FetchError> {
         let Self { url, mut response } = self;
         let content_length = response.content_length();
-        let header = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .map_or(Ok(""), HeaderValue::to_str)
-            .map_err(|_| FetchError::NotAnImage(DeclaredType::NotAscii))?;
+        let header = content_type(&response)
+            .map_err(|_| FetchError::NotAnImage(RejectedImageType::NotAscii))?
+            .unwrap_or_default();
         let mime = essence(header);
 
         let mut head = Vec::new();
@@ -189,18 +178,17 @@ impl FinalResponse {
             format
         } else {
             let declared = if mime.is_empty() {
-                DeclaredType::Missing
+                RejectedImageType::Missing
             } else {
-                DeclaredType::Media(mime.to_owned())
+                RejectedImageType::Media(mime.to_owned())
             };
             if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
                 return Err(FetchError::NotAnImage(declared));
             }
-            while head.len() < LONGEST_SIGNATURE_BYTES {
-                match response.chunk().await? {
-                    Some(chunk) => head.extend_from_slice(&chunk),
-                    None => break,
-                }
+            while head.len() < LONGEST_SIGNATURE_BYTES
+                && let Some(chunk) = response.chunk().await?
+            {
+                head.extend_from_slice(&chunk);
             }
             ImageFormat::from_signature(&head).ok_or(FetchError::NotAnImage(declared))?
         };
@@ -221,6 +209,14 @@ impl FinalResponse {
             bytes,
         })
     }
+}
+
+fn content_type(response: &Response) -> Result<Option<&str>, ToStrError> {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .map(HeaderValue::to_str)
+        .transpose()
 }
 
 fn extract_charset(content_type: &str) -> Option<String> {
@@ -255,6 +251,13 @@ fn extract_charset(content_type: &str) -> Option<String> {
 pub(super) struct DecodedBody {
     pub(super) text: String,
     pub(super) uncertain: bool,
+}
+
+impl DecodedBody {
+    pub(super) fn identity(&self, url: &ValidatedUrl, format: PageFormat) -> PageIdentity {
+        let html = (format == PageFormat::Html && !self.uncertain).then_some(self.text.as_str());
+        PageIdentity::new(url.as_url(), html)
+    }
 }
 
 async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {

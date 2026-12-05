@@ -4,6 +4,11 @@ fn convert(html: &str) -> String {
     markdown(&parse(html))
 }
 
+#[track_caller]
+fn assert_markdown(html: &str, expected: &str) {
+    assert_eq!(convert(html), expected, "{html:?}");
+}
+
 #[test]
 fn nested_raw_text_emits_each_visible_leaf_once() {
     fn old(node: dom_query::NodeRef<'_>, returned_bytes: &mut usize) -> String {
@@ -73,23 +78,6 @@ fn preformatted_children_preserve_raw_text_and_normalize_element_boundaries() {
 }
 
 #[test]
-fn renders_inline_formatting_and_link_destinations() {
-    let html = r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#;
-    assert_eq!(
-        convert(html),
-        r"Hello **bold *and italic***. [Link](https://example.com/a\(b\)) ![an \[image\]](https://example.com/image.png)"
-    );
-}
-
-#[test]
-fn image_alt_preserves_one_space_at_each_edge_and_non_ascii_spaces() {
-    assert_eq!(
-        convert("<img src='a' alt=' \t文\u{a0}\u{3000}字\n\x0c'>"),
-        "![ 文\u{a0}\u{3000}字 ](a)"
-    );
-}
-
-#[test]
 fn renders_nested_lists_and_ordered_start() {
     let markdown =
         convert("<ol start=3><li>first<ul><li>nested</li></ul></li><li>second</li></ol>");
@@ -119,36 +107,56 @@ fn list_numbers_count_only_items_and_saturate() {
 }
 
 #[test]
-fn renders_blockquotes() {
-    assert_eq!(
-        convert("<blockquote><p>one <em>two</em></p><p>three</p></blockquote>"),
-        "> one *two*\n> \n> three"
-    );
-}
-
-#[test]
-fn preserves_math_spans_outside_preformatted_content() {
-    assert_eq!(
-        convert(
-            r#"<p><span class="math math-inline">a_b</span> <span class="math math-display">c_d</span></p><pre><span class="math math-inline">a_b</span></pre>"#
+fn html_fragments_render_exact_markdown() {
+    for (html, expected) in [
+        (
+            r#"<p>Hello <strong>bold <em>and italic</em></strong>. <a href="https://example.com/a(b)" title="omit">Link</a> <img src="https://example.com/image.png" alt="an [image]"></p>"#,
+            r"Hello **bold *and italic***. [Link](https://example.com/a\(b\)) ![an \[image\]](https://example.com/image.png)",
         ),
-        "$a_b$ $$c_d$$\n\n```\na_b\n```"
-    );
-}
-
-#[test]
-fn suppresses_inert_content() {
-    assert_eq!(
-        convert(
-            "<p>visible<!-- secret --><template>secret</template></p><pre>x<template>secret</template>y</pre>"
+        (
+            "<img src='a' alt=' \t文\u{a0}\u{3000}字\n\x0c'>",
+            "![ 文\u{a0}\u{3000}字 ](a)",
         ),
-        "visible\n\n```\nxy\n```"
-    );
+        (
+            "<blockquote><p>one <em>two</em></p><p>three</p></blockquote>",
+            "> one *two*\n> \n> three",
+        ),
+        (
+            r#"<p><span class="math math-inline">a_b</span> <span class="math math-display">c_d</span></p><pre><span class="math math-inline">a_b</span></pre>"#,
+            "$a_b$ $$c_d$$\n\n```\na_b\n```",
+        ),
+        (
+            "<p>visible<!-- secret --><template>secret</template></p><pre>x<template>secret</template>y</pre>",
+            "visible\n\n```\nxy\n```",
+        ),
+        (
+            "<pre>prefix<code>x</code>suffix</pre><p>after</p>",
+            "prefix\n\n```\nx\n```\n\nsuffix\n\nafter",
+        ),
+        (
+            "<pre><span># main.rs</span><code class=\"language-rust\">a\n</code><button>Copy</button></pre>",
+            "\\# main.rs\n\n```rust\na\n```\n\nCopy",
+        ),
+        (
+            "<p><span class=\"math math-inline\">x\n\n# H\n\n[c](javascript:alert(1))</span></p>",
+            r"x # H \[c\](javascript:alert(1))",
+        ),
+        (
+            r#"<p><span class="math math-inline">a&lt;b&gt;c</span></p>"#,
+            r"a\<b>c",
+        ),
+        ("<p> # not a heading</p>", r"\# not a heading"),
+        ("<p>\n  > not a quote</p>", r"\> not a quote"),
+        ("<p> - not an item</p>", r"\- not an item"),
+        ("<p> + not an item</p>", r"\+ not an item"),
+        ("<p> 1. not an item</p>", r"1\. not an item"),
+    ] {
+        assert_markdown(html, expected);
+    }
 }
 
 #[test]
 fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
-    let check = |html: &str, expected: &str| assert_eq!(convert(html), expected, "HTML: {html}");
     for (tags, marker) in [
         (&["strong", "b"][..], "**"),
         (&["em", "i"][..], "*"),
@@ -166,7 +174,7 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
                 (" hello ", "hello"),
                 ("a <em>b</em> c", "a *b* c"),
             ] {
-                check(
+                assert_markdown(
                     &format!("<p>before <{tag}>{source}</{tag}> after</p>"),
                     &format!("before {marker}{body}{marker} after"),
                 );
@@ -190,136 +198,104 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
         "details",
         "summary",
     ] {
-        check(
+        assert_markdown(
             &format!("<{tag}>one</{tag}><{tag}>two</{tag}>"),
             "one\n\ntwo",
+        );
+    }
+    for (before, after) in [("before", "after"), ("x", "y")] {
+        for (source, code) in [
+            ("hello", "hello"),
+            (" hello ", "  hello  "),
+            ("a <em>b</em> c", "a *b* c"),
+            (" a ", "  a  "),
+            ("a\nb", "a b"),
+            ("a<br>b", "a   b"),
+        ] {
+            assert_markdown(
+                &format!("<p>{before} <code>{source}</code> {after}</p>"),
+                &format!("{before} `{code}` {after}"),
+            );
+        }
+    }
+    for level in 1..=6 {
+        let marker = "#".repeat(level);
+        assert_markdown(
+            &format!("<h{level}>one</h{level}><h{level}>two</h{level}>"),
+            &format!("{marker} one\n\n{marker} two"),
         );
     }
     let cases: Vec<(String, String)> =
         serde_json::from_str(include_str!("compatibility.json")).expect("compatibility fixtures");
     for (html, expected) in cases {
-        check(&html, &expected);
+        assert_markdown(&html, &expected);
     }
-}
-
-#[test]
-fn escapes_block_markers_after_leading_whitespace() {
-    for (html, expected) in [
-        ("<p> # not a heading</p>", r"\# not a heading"),
-        ("<p>\n  > not a quote</p>", r"\> not a quote"),
-        ("<p> - not an item</p>", r"\- not an item"),
-        ("<p> + not an item</p>", r"\+ not an item"),
-        ("<p> 1. not an item</p>", r"1\. not an item"),
-    ] {
-        assert_eq!(convert(html), expected, "HTML: {html}");
-    }
-}
-
-#[test]
-fn fences_pre_once_when_code_has_sibling_text() {
-    assert_eq!(
-        convert("<pre>prefix<code>x</code>suffix</pre><p>after</p>"),
-        "prefix\n\n```\nx\n```\n\nsuffix\n\nafter"
-    );
-    assert_eq!(
-        convert(
-            "<pre><span># main.rs</span><code class=\"language-rust\">a\n</code><button>Copy</button></pre>"
-        ),
-        "\\# main.rs\n\n```rust\na\n```\n\nCopy"
-    );
 }
 
 #[test]
 fn renders_non_http_scheme_links_as_inert_text() {
-    for (html, expected) in [
+    for (href, label, expected) in [
+        ("javascript:alert(1)", "x", r"x (javascript:alert\(1\))"),
         (
-            r#"<a href="javascript:alert(1)">x</a>"#,
-            r"x (javascript:alert\(1\))",
-        ),
-        (
-            r#"<a href=" JaVa&#9;Script:alert(1)">x</a>"#,
+            " JaVa&#9;Script:alert(1)",
+            "x",
             r"x (JaVaScript:alert\(1\))",
         ),
+        ("data:text/html,hi", "x", "x (data:text/html,hi)"),
+        ("mailto:a@example.com", "x", "x (mailto:a@example.com)"),
+        ("javascript:alert(1)", "", ""),
         (
-            r#"<a href="data:text/html,hi">x</a>"#,
-            "x (data:text/html,hi)",
-        ),
-        (
-            r#"<a href="mailto:a@example.com">x</a>"#,
-            "x (mailto:a@example.com)",
-        ),
-        (r#"<a href="javascript:alert(1)"></a>"#, ""),
-        (
-            r#"<a href="x:<javascript:alert`1`>">t</a>"#,
+            "x:<javascript:alert`1`>",
+            "t",
             "t (x:%3Cjavascript:alert%601%60%3E)",
         ),
-        (
-            r#"<a href="HTTPS://example.com/">x</a>"#,
-            "[x](HTTPS://example.com/)",
-        ),
-        (r#"<a href="/docs/a:b">x</a>"#, "[x](/docs/a:b)"),
-        (r##"<a href="#frag">x</a>"##, "[x](#frag)"),
+        ("HTTPS://example.com/", "x", "[x](HTTPS://example.com/)"),
+        ("/docs/a:b", "x", "[x](/docs/a:b)"),
+        ("#frag", "x", "[x](#frag)"),
     ] {
-        assert_eq!(convert(html), expected, "HTML: {html}");
+        assert_markdown(&format!(r#"<a href="{href}">{label}</a>"#), expected);
     }
 }
 
 #[test]
-fn math_span_with_markdown_structure_is_escaped() {
-    assert_eq!(
-        convert(
-            "<p><span class=\"math math-inline\">x\n\n# H\n\n[c](javascript:alert(1))</span></p>"
-        ),
-        r"x # H \[c\](javascript:alert(1))"
-    );
-    assert_eq!(
-        convert(r#"<p><span class="math math-inline">a&lt;b&gt;c</span></p>"#),
-        r"a\<b>c"
-    );
-}
-
-#[test]
 fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
-    for (html, expected) in [
+    assert_eq!(
+        document_title(&parse("<svg><title>Diagram only</title></svg>")),
+        None
+    );
+    for (head, expected) in [
+        ("<title>My Page</title>", Some("My Page")),
+        ("<title></title>", None),
+        ("", None),
+        ("<title data-x='>'>Published</title>", Some("Published")),
+        ("<title>First</title><title>Second</title>", Some("First")),
         (
-            "<html><head><title>My Page</title></head><body></body></html>",
-            Some("My Page"),
-        ),
-        (
-            "<html><head><title></title></head><body></body></html>",
-            None,
-        ),
-        ("<html><head></head><body></body></html>", None),
-        ("<svg><title>Diagram only</title></svg>", None),
-        (
-            "<head><title data-x='>'>Published</title></head>",
-            Some("Published"),
-        ),
-        (
-            "<head><title>First</title><title>Second</title></head>",
-            Some("First"),
-        ),
-        (
-            r#"<html><head><title lang="en">Attributed Title</title></head></html>"#,
+            r#"<title lang="en">Attributed Title</title>"#,
             Some("Attributed Title"),
         ),
-        (
-            "<html><head><title>日本語タイトル</title></head><body></body></html>",
-            Some("日本語タイトル"),
-        ),
-        (
-            "<html><head><TITLE>My Title</TITLE></head><body>İİİ</body></html>",
-            Some("My Title"),
-        ),
-        ("<html><head><title>&nbsp;</title></head></html>", None),
+        ("<title>日本語タイトル</title>", Some("日本語タイトル")),
+        ("<TITLE>My Title</TITLE>", Some("My Title")),
+        ("<title>&nbsp;</title>", None),
     ] {
-        assert_eq!(document_title(&parse(html)).as_deref(), expected, "{html}");
+        assert_title_in_document(head, expected);
+    }
+}
+
+fn assert_title_in_document(head: &str, expected: Option<&str>) {
+    let head = format!("<head>{head}</head>");
+    for html in [
+        head.clone(),
+        format!("<html>{head}</html>"),
+        format!("<html>{head}<body></body></html>"),
+        format!("<html>{head}<body>İİİ</body></html>"),
+    ] {
+        assert_eq!(document_title(&parse(&html)).as_deref(), expected, "{html}");
     }
 }
 
 #[test]
 fn raw_title_decodes_character_references() {
-    let cases = [
+    for (input, expected) in [
         ("R&D", "R&D"),
         ("AT&T rules", "AT&T rules"),
         ("&", "&"),
@@ -333,14 +309,8 @@ fn raw_title_decodes_character_references() {
         ("Tom &amp; Jerry &lt;3", "Tom & Jerry <3"),
         ("&copy; 2026", "\u{a9} 2026"),
         ("Wait&hellip;", "Wait\u{2026}"),
-    ];
-    for (input, expected) in cases {
-        let html = format!("<html><head><title>{input}</title></head></html>");
-        assert_eq!(
-            document_title(&parse(&html)).as_deref(),
-            Some(expected),
-            "input: {input}"
-        );
+    ] {
+        assert_title_in_document(&format!("<title>{input}</title>"), Some(expected));
     }
 }
 
@@ -362,7 +332,7 @@ fn raw_math_requires_one_class_and_exactly_one_text_child() {
         ("", "<em>x</em>", "*x*"),
     ] {
         let html = format!("<span class='math math-inline'{extra}>{children}</span>");
-        assert_eq!(convert(&html), expected, "{html}");
+        assert_markdown(&html, expected);
     }
 }
 
@@ -552,6 +522,6 @@ fn math_span_uses_dom_ancestry_independently_of_whitespace_mode() {
             "|  |\n| --- |\n| `a_b` |",
         ),
     ] {
-        assert_eq!(convert(&format!("{open}{span}{close}")), expected);
+        assert_markdown(&format!("{open}{span}{close}"), expected);
     }
 }

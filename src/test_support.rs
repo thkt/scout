@@ -1,17 +1,57 @@
-use std::io::{self, Write};
+use std::fmt::Debug;
+use std::io::Write;
 use std::net::TcpStream;
+use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder};
-use wiremock::{MockServer, Respond, ResponseTemplate, Times};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockBuilder, MockServer, Respond, ResponseTemplate, Times};
 
 use crate::fetch::{DnsResolver, TokioDnsResolver};
 
+use crate::search::SearchResult;
+
 pub(crate) mod http_fixture;
+
+macro_rules! fixture_endpoint {
+    ($field:ident, $invalid:literal) => {
+        pub(crate) fn with_test_endpoint(mut self, endpoint: Option<&str>) -> Self {
+            if let Some(url) = endpoint {
+                self.$field = reqwest::Url::parse(url).expect($invalid);
+            }
+            self
+        }
+    };
+}
+pub(crate) use fixture_endpoint;
+
+pub(crate) fn search_result(url: impl Into<String>, title: &str) -> SearchResult {
+    SearchResult {
+        url: url.into(),
+        title: title.into(),
+        description: String::new(),
+    }
+}
+
+pub(crate) fn repo_metadata(slug: &str) -> serde_json::Value {
+    serde_json::json!({
+        "full_name": slug,
+        "description": null,
+        "html_url": format!("https://github.com/{slug}"),
+        "default_branch": "main",
+        "language": null,
+        "stargazers_count": 0,
+        "forks_count": 0,
+        "open_issues_count": 0,
+        "license": null,
+    })
+}
 
 pub(crate) fn real_resolver() -> Arc<dyn DnsResolver> {
     Arc::new(TokioDnsResolver)
@@ -101,7 +141,6 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     )
 }
 
-/// All strings of at most `max_len` characters over the supplied alphabet, including empty.
 pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut start = 0;
@@ -116,50 +155,161 @@ pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) ->
     words
 }
 
-pub(crate) fn markdown_prose_and_code(markdown: &str) -> (String, String) {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    let (mut prose, mut code) = (String::new(), String::new());
-    let mut in_code = false;
+pub(crate) fn markdown_headings(output: &str, rank: HeadingLevel) -> Vec<&str> {
+    Parser::new(output)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Heading { level, .. }) if level == rank => {
+                Some(output[range].trim_end())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[track_caller]
+pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
+    let (body, note) = output
+        .rsplit_once("\n\n(truncated: showing ")
+        .expect("truncation note");
+    let (shown, bytes) = note
+        .strip_suffix(" bytes)")
+        .unwrap()
+        .split_once(" / ")
+        .unwrap();
+    assert_eq!(bytes, total.to_string());
+    let count = shown.parse::<usize>().unwrap();
+    assert_eq!(shown, count.to_string());
+    assert!(count < total);
+    (body, count)
+}
+
+pub(crate) fn long_fenced_blocks(
+    lines: usize,
+) -> impl Iterator<Item = (&'static str, String, &'static str)> {
+    let padding = "let x = 1;\n".repeat(lines);
+    [
+        ("```rust", "~~~", "```"),
+        ("~~~~rust", "~~~", "~~~~"),
+        ("`````rust", "````", "`````"),
+        ("   ```rust", "``` not a close", "```"),
+    ]
+    .into_iter()
+    .map(move |(opening, decoy, closing)| {
+        let body = format!("{opening}\n{decoy}\n---\n...\n{padding}\n{closing}\n");
+        (opening, body, closing)
+    })
+}
+
+pub(crate) fn markdown_prose_and_blocks(markdown: &str) -> (String, Vec<String>) {
+    let mut prose = String::new();
+    let mut blocks = Vec::new();
+    let mut block = None;
     for event in Parser::new(markdown) {
         match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
-            Event::Text(text) if in_code => code.push_str(&text),
-            Event::Text(text) => prose.push_str(&text),
+            Event::Start(Tag::CodeBlock(_)) => block = Some(String::new()),
+            Event::End(TagEnd::CodeBlock) => blocks.push(block.take().unwrap()),
+            Event::Text(text) => block.as_mut().unwrap_or(&mut prose).push_str(&text),
             _ => {}
         }
     }
-    (prose, code)
+    (prose, blocks)
+}
+
+pub(crate) fn redirect(location: &'static str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("Location", location)
+}
+
+pub(crate) fn ok_after_secs(seconds: u64) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_delay(Duration::from_secs(seconds))
+}
+
+pub(crate) const WINDOWS_1252_HTML: &[u8] = b"<html><body><p>It\x92s a fine day, isn\x92t it? \
+    \x93Quoted\x94 text and an \x97 em dash, with plenty more prose.</p></body></html>";
+
+pub(crate) fn rate_limited_after(seconds: u64) -> ResponseTemplate {
+    ResponseTemplate::new(429).insert_header("Retry-After", seconds.to_string())
+}
+
+pub(crate) fn bytes_ok(bytes: Vec<u8>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_bytes(bytes)
+}
+
+pub(crate) fn body_ok(body: impl Into<Vec<u8>>, content_type: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(body.into(), content_type)
 }
 
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
 
-pub(crate) async fn mount_users_info_resolving(server: &MockServer) {
-    mount_get(
-        server,
-        "/users.info",
-        json_ok(serde_json::json!({
-            "ok": true,
-            "user": {"real_name": "Someone"}
-        })),
-    )
-    .await;
+pub(crate) fn log_event<const N: usize>(
+    fields: [&str; N],
+) -> impl Fn(&[&str]) -> Result<(), String> {
+    log_events(fields, 1..)
 }
 
-pub(crate) fn get_route(route: impl Into<String>) -> wiremock::MockBuilder {
-    use wiremock::matchers::{method, path};
-    wiremock::Mock::given(method("GET")).and(path(route))
+pub(crate) fn log_events<const N: usize>(
+    fields: [&str; N],
+    expected: impl RangeBounds<usize> + Debug,
+) -> impl Fn(&[&str]) -> Result<(), String> {
+    move |lines| {
+        let count = lines
+            .iter()
+            .filter(|line| fields.iter().all(|field| line.contains(field)))
+            .count();
+        if expected.contains(&count) {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected {expected:?} events containing {fields:?}, got {count}: {lines:?}"
+            ))
+        }
+    }
 }
 
-pub(crate) async fn expect_retry(
+pub(crate) async fn recorded_requests(server: &MockServer) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .expect("test server must record all requests")
+}
+
+pub(crate) async fn checked_requests(server: &MockServer, total: usize) -> Vec<wiremock::Request> {
+    server.verify().await;
+    let requests = recorded_requests(server).await;
+    assert_eq!(
+        requests.len(),
+        total,
+        "unexpected request count at {}",
+        server.uri()
+    );
+    requests
+}
+
+pub(crate) async fn assert_request_targets(server: &MockServer, expected: &[&str]) {
+    let requests = checked_requests(server, expected.len()).await;
+    let targets: Vec<_> = requests
+        .iter()
+        .map(|r| &r.url[url::Position::BeforePath..])
+        .collect();
+    assert_eq!(targets, expected);
+}
+
+pub(crate) fn any_path(verb: &'static str) -> MockBuilder {
+    Mock::given(method(verb))
+}
+
+pub(crate) fn get_route(route: impl Into<String>) -> MockBuilder {
+    any_path("GET").and(path(route))
+}
+
+pub(crate) async fn expect_sequence(
     server: &MockServer,
-    route: impl Fn() -> wiremock::MockBuilder,
-    first: ResponseTemplate,
-    second: ResponseTemplate,
+    route: impl Fn() -> MockBuilder,
+    responses: impl IntoIterator<Item = ResponseTemplate>,
 ) {
-    for response in [first, second] {
+    for response in responses {
         route()
             .respond_with(response)
             .up_to_n_times(1)
@@ -167,6 +317,15 @@ pub(crate) async fn expect_retry(
             .mount(server)
             .await;
     }
+}
+
+pub(crate) async fn expect_retried_get(
+    server: &MockServer,
+    path: &str,
+    first: ResponseTemplate,
+    success: serde_json::Value,
+) {
+    expect_sequence(server, || get_route(path), [first, json_ok(success)]).await;
 }
 
 pub(crate) async fn mount_get(
@@ -183,7 +342,16 @@ pub(crate) async fn expect_get(
     count: impl Into<Times>,
     response: impl Respond + 'static,
 ) {
-    get_route(path)
+    expect_route(server, get_route(path), count, response).await;
+}
+
+pub(crate) async fn expect_route(
+    server: &MockServer,
+    route: MockBuilder,
+    count: impl Into<Times>,
+    response: impl Respond + 'static,
+) {
+    route
         .respond_with(response)
         .expect(count)
         .mount(server)
@@ -191,7 +359,7 @@ pub(crate) async fn expect_get(
 }
 
 mod loopback;
-use loopback::{bind_loopback, join_server_thread_with_deadline};
+use loopback::bind_loopback;
 pub(crate) use loopback::{join_server_thread, spawn_accept_loop};
 
 fn warn_loopback_skip(test_name: &str) {
@@ -200,10 +368,7 @@ fn warn_loopback_skip(test_name: &str) {
 
 macro_rules! mock_server_or_skip {
     ($name:expr) => {
-        match $crate::test_support::try_spawn_mock_server($name).await {
-            Some(server) => server,
-            None => return,
-        }
+        $crate::loopback_or_return!($crate::test_support::try_spawn_mock_server($name).await)
     };
 }
 pub(crate) use mock_server_or_skip;
@@ -213,51 +378,47 @@ pub(crate) async fn try_spawn_mock_server(test_name: &str) -> Option<MockServer>
     Some(MockServer::builder().listener(listener).start().await)
 }
 
-pub(crate) fn spawn_mid_stream_drop_server(accept_count: usize) -> Option<loopback::CountedServer> {
-    spawn_accept_loop("spawn_mid_stream_drop_server", accept_count, |stream| {
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello")
+pub(crate) fn spawn_raw_response(
+    name: &str,
+    connections: usize,
+    response: impl AsRef<[u8]> + Send + 'static,
+) -> Option<loopback::CountedServer> {
+    spawn_accept_loop(name, connections, move |stream| {
+        stream.write_all(response.as_ref())
     })
 }
 
-pub(crate) fn spawn_close_delimited_body_server(
-    body_size: usize,
-) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let (addr, _counter, handle) =
-        spawn_accept_loop("spawn_close_delimited_body_server", 1, move |stream| {
-            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")?;
-            stream.write_all(&vec![b'x'; body_size])
-        })?;
-    Some((addr, handle))
+pub(crate) async fn with_dropped_body(attempts: usize, check: impl AsyncFnOnce(String)) {
+    let (url, counter, handle) = crate::loopback_or_return!(spawn_raw_response(
+        "mid-stream body drop",
+        attempts,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello",
+    ));
+    check(url).await;
+    assert_eq!(counter.load(Ordering::SeqCst), attempts);
+    join_server_thread(handle);
 }
 
-pub(crate) fn spawn_declared_length_no_body_server(
-    declared_len: usize,
-) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let (addr, _counter, handle) =
-        spawn_accept_loop("spawn_declared_length_no_body_server", 1, move |stream| {
-            stream.write_all(
-                format!("HTTP/1.1 200 OK\r\nContent-Length: {declared_len}\r\n\r\n").as_bytes(),
-            )
-        })?;
-    Some((addr, handle))
-}
+mod article;
+pub(crate) use article::readable_article;
 
-pub(crate) fn spawn_forward_proxy(body: &str) -> Option<(String, JoinHandle<io::Result<()>>)> {
-    let body = body.to_owned();
-    let (addr, _counter, handle) = spawn_accept_loop("spawn_forward_proxy", 1, move |stream| {
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream.write_all(response.as_bytes())
-    })?;
-    Some((addr, handle))
+pub(crate) const PROXIED_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
+        enough to clear the thin-body and thin-extract thresholds so the JS \
+        rendering fallback path is never taken in this proxied fetch test.</p>\
+        </body></html>";
+
+pub(crate) fn spawn_forward_proxy(body: &str) -> Option<loopback::CountedServer> {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    spawn_raw_response("spawn_forward_proxy", 1, response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::io;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use tracing_test::traced_test;
@@ -310,92 +471,73 @@ mod tests {
 
     #[test]
     fn accept_loop_keeps_accepting_after_a_failed_response_and_returns_the_first_error() {
-        let accept_count = 3;
-        let Some((addr, counter, handle)) = spawn_accept_loop(
-            "accept_loop_keeps_accepting_after_a_failed_response_and_returns_the_first_error",
-            accept_count,
-            |_stream: &mut TcpStream| -> io::Result<()> { Err(io::Error::other("respond failed")) },
-        ) else {
-            return;
-        };
-
-        let host = addr
-            .strip_prefix("http://")
-            .expect("spawn_accept_loop should return an http:// URL");
-        for _ in 0..accept_count {
-            let _ = TcpStream::connect(host);
+        let attempt = Cell::new(0);
+        let (addr, counter, handle) =
+            crate::loopback_or_return!(spawn_accept_loop("first response error", 3, move |_| {
+                let n = attempt.get();
+                attempt.set(n + 1);
+                match n {
+                    0 => Err(io::Error::other("first response failed")),
+                    1 => Ok(()),
+                    _ => Err(io::Error::other("last response failed")),
+                }
+            },));
+        let host = addr.strip_prefix("http://").unwrap();
+        for _ in 0..3 {
+            drop(TcpStream::connect(host).unwrap());
         }
-
-        let error = handle
-            .join()
-            .expect("server thread should not panic")
-            .unwrap_err();
-        assert_eq!(error.to_string(), "respond failed");
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            accept_count,
-            "accept loop should keep accepting connections after a respond error"
-        );
+        let error = handle.join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "first response failed");
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
     }
 
     #[test]
-    #[should_panic(expected = "accept_count")]
     fn accept_count_exceeding_client_connections_panics_naming_accept_count_after_deadline() {
-        let Some((addr, _counter, handle)) = spawn_accept_loop(
-            "accept_count_exceeding_client_connections_panics_naming_accept_count_after_deadline",
-            2,
-            |_stream: &mut TcpStream| -> io::Result<()> { Ok(()) },
-        ) else {
-            return;
-        };
-
-        let host = addr
-            .strip_prefix("http://")
-            .expect("spawn_accept_loop should return an http:// URL");
-        let _ = TcpStream::connect(host);
-
-        join_server_thread_with_deadline(handle, Duration::from_millis(200));
-    }
-
-    #[test]
-    fn finished_server_thread_returns_before_deadline_elapses() {
-        let handle = thread::spawn(|| -> io::Result<()> { Ok(()) });
-
-        let deadline = Duration::from_secs(5);
-        let started = Instant::now();
-        join_server_thread_with_deadline(handle, deadline);
-
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "a finished server thread should join immediately, not wait out the {deadline:?} deadline; took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn server_thread_err_panics_with_existing_message_before_deadline() {
-        let handle =
-            thread::spawn(|| -> io::Result<()> { Err(io::Error::other("respond failed")) });
-
-        let deadline = Duration::from_secs(5);
+        let (addr, _, handle) =
+            crate::loopback_or_return!(spawn_accept_loop("accept deadline", 2, |_| Ok(())));
+        let host = addr.strip_prefix("http://").unwrap();
+        drop(TcpStream::connect(host).unwrap());
+        let deadline = Duration::from_millis(200);
         let started = Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            join_server_thread_with_deadline(handle, deadline);
+            loopback::wait_for_server(&handle, deadline)
         }));
         let elapsed = started.elapsed();
+        drop(TcpStream::connect(host).unwrap());
+        join_server_thread(handle);
+        assert!(elapsed >= deadline);
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<String>()
+                .unwrap()
+                .contains("accept_count")
+        );
+    }
 
-        let panic_payload = result.expect_err("respond Err should panic, not return Ok");
-        let message = panic_payload
-            .downcast_ref::<String>()
-            .expect("expect's panic payload is a formatted String");
-        assert!(
-            message.contains("server thread should not fail while writing the response"),
-            "panic message should keep the existing respond-Err diagnostic, got: {message}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "respond-Err panic should fire immediately, not wait out the {deadline:?} deadline; took {elapsed:?}"
-        );
+    #[test]
+    fn completed_servers_report_success_or_the_write_error_before_the_deadline() {
+        for fails in [false, true] {
+            let handle = thread::spawn(move || {
+                if fails {
+                    Err(io::Error::other("respond failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            let started = Instant::now();
+            let result = catch_unwind(AssertUnwindSafe(|| join_server_thread(handle)));
+            assert!(started.elapsed() < Duration::from_millis(500));
+            if fails {
+                let error = result.unwrap_err();
+                let message = error.downcast_ref::<String>().unwrap();
+                assert!(
+                    message.contains("server thread should not fail while writing the response")
+                );
+            } else {
+                result.unwrap();
+            }
+        }
     }
 }
 

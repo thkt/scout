@@ -28,14 +28,7 @@ def fit (cost : α → Nat) : Nat → List α → List α
 
 theorem fit_cost (cost : α → Nat) (xs : List α) (room : Nat) :
     ((fit cost room xs).map cost).sum ≤ room := by
-  induction xs generalizing room with
-  | nil => simp [fit]
-  | cons x xs ih =>
-    by_cases h : cost x ≤ room
-    · simp only [fit, ite_eq_left h, List.map_cons, List.sum_cons]
-      have := ih (room - cost x)
-      omega
-    · simp [fit, h]
+  induction room, xs using fit.induct cost <;> simp [fit, *] <;> omega
 
 theorem fit_preserves_fitting (cost : α → Nat) (xs : List α) (room : Nat)
     (fits : (xs.map cost).sum ≤ room) : fit cost room xs = xs := by
@@ -131,12 +124,31 @@ def pack (state : Option Nat × Nat) := state.1.map (state.2, ·)
 
 theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
     pack (lines.foldl separate state) = lines.foldl located (pack state) := by
+  symm
+  apply List.foldl_hom pack
+  intro ⟨marker, start⟩ line
+  cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
+
+def readmeScan (force : Line → Bool) (state : Option (Nat × Nat)) :
+    List Line → Option (Nat × Nat) × List Bool
+  | [] => (state, [])
+  | line :: rest =>
+    let next := readmeScan force (located state line) rest
+    let outside := state.isNone && line.opener.isNone
+    (next.1, (outside || force line) :: next.2)
+
+-- Set all to the final scanner's isSome. Forcing every line before rendering
+-- then gives the same decisions as overriding all marks after the scan.
+theorem readme_deferred_override (lines : List Line) (force : Line → Bool)
+    (state : Option (Nat × Nat)) (all : Bool) :
+    readmeScan (fun l => all || force l) state lines =
+      (lines.foldl located state, (readmeScan force state lines).2.map (all || ·)) := by
   induction lines generalizing state with
-  | nil => rfl
+  | nil => simp [readmeScan]
   | cons line rest ih =>
-    simp only [List.foldl_cons, ih]
-    obtain ⟨marker, start⟩ := state
-    cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
+    simp only [readmeScan, List.foldl_cons, List.map_cons]
+    rw [ih (located state line)]
+    cases all <;> simp
 
 -- A selected marker consumes its classified span. All other bytes, including
 -- retained suffixes and line endings, form runs of verbatim input.

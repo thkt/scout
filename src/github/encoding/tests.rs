@@ -7,23 +7,21 @@ fn decoding_priority_and_metadata() {
     let sjis: &[u8] = b"\x83\x65\x83\x58\x83\x67";
     let source = "// Copyright 2026 Example Corp.\n// Licensed under MIT\nfn main() {\n    let msg = \"テスト\";\n}\n";
     let (mixed, _, _) = encoding_rs::SHIFT_JIS.encode(source);
-    for (bytes, hint, text, encoding_label) in [
+    let utf8 = "日本語と emoji 🎉 と café";
+    let pound = "£".as_bytes();
+    let bom = b"\xef\xbb\xbfA";
+    for (bytes, hint, text, label) in [
         (sjis, Some("shift_jis"), "テスト", Some("shift_jis")),
-        (b"\xc2\xa3", Some("utf-8"), "£", Some("utf-8")),
-        (
-            b"\xc2\xa3",
-            Some("windows-1252"),
-            "Â£",
-            Some("windows-1252"),
-        ),
+        (pound, Some("utf-8"), "£", Some("utf-8")),
+        (pound, Some("windows-1252"), "Â£", Some("windows-1252")),
         (
             b"\xc6\xfc\xcb\xdc\xb8\xec",
             Some("euc-jp"),
             "日本語",
             Some("euc-jp"),
         ),
-        (b"\xef\xbb\xbfA", Some("UTF-8"), "\u{feff}A", Some("utf-8")),
-        (b"\xef\xbb\xbfA", None, "A", Some("utf-8")),
+        (bom, Some("UTF-8"), "\u{feff}A", Some("utf-8")),
+        (bom, None, "A", Some("utf-8")),
         (b"A\0", Some("UTF-16LE"), "A", Some("utf-16le")),
         (b"\xfe\xff\0A\0B", None, "AB", Some("utf-16be")),
         (b"\xfe\xff\0H\0i", None, "Hi", Some("utf-16be")),
@@ -32,23 +30,13 @@ fn decoding_priority_and_metadata() {
         (b"\x1b$B%F%9%H\x1b(B", None, "テスト", Some("iso-2022-jp")),
         (b"", None, "", None),
         (b"plain ascii\n", None, "plain ascii\n", None),
-        (
-            "日本語と emoji 🎉 と café".as_bytes(),
-            None,
-            "日本語と emoji 🎉 と café",
-            None,
-        ),
+        (utf8.as_bytes(), None, utf8, None),
     ] {
-        let result = decode_bytes(
-            bytes.to_vec(),
-            hint.map(|label| EncodingHint::parse(label).unwrap()),
-        )
-        .unwrap();
-        assert_eq!(
-            (result.text.as_str(), result.encoding_label.as_deref()),
-            (text, encoding_label),
-            "{bytes:?} {hint:?}"
-        );
+        let parsed = hint.map(|label| EncodingHint::parse(label).unwrap());
+        let (encoding, actual) = decode_content(STANDARD.encode(bytes), parsed).unwrap();
+        assert_eq!(actual, text, "{bytes:?} {hint:?}");
+        let name = encoding.map(|e| e.name().to_ascii_lowercase());
+        assert_eq!(name.as_deref(), label, "{bytes:?} {hint:?}");
     }
 }
 
@@ -115,8 +103,8 @@ fn content_decodes_from_plain_and_line_wrapped_base64() {
         "aGVs\u{a0}bG8g\u{2003}d29y\tbGQ=",
     ] {
         assert_eq!(
-            decode_content(encoded.into(), None).unwrap().text,
-            "hello world"
+            decode_content(encoded.into(), None).unwrap(),
+            (None, "hello world".to_owned())
         );
     }
 }
@@ -134,8 +122,8 @@ fn detected_and_explicit_utf8_reuse_the_decoded_file_buffer() {
     for hint in [None, Some(EncodingHint::parse("utf-8").unwrap())] {
         let input = "雪�".repeat(175_000).into_bytes();
         let pointer = input.as_ptr();
-        let decoded = decode_bytes(input, hint).unwrap();
-        assert_eq!(decoded.text.as_ptr(), pointer);
-        assert_eq!(decoded.encoding_label.as_deref(), hint.map(|_| "utf-8"));
+        let (encoding, text) = decode_bytes(input, hint).unwrap();
+        assert_eq!(text.as_ptr(), pointer);
+        assert_eq!(encoding, hint.map(|_| encoding_rs::UTF_8));
     }
 }

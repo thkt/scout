@@ -3,8 +3,7 @@
 -- not the result of Readability extraction or endpoint discovery.
 namespace Scout.Render
 
--- A probe abstracts the observed which result or the path-existence result.
--- The platform supplies command names first, then absolute installation paths.
+-- Historical model of discovery by command name followed by absolute installation paths.
 theorem first_browser_in_platform_order (commands paths : List α)
     (absolute : α → Bool) (which installed : α → Option β)
     (relativeNames : ∀ x ∈ commands, absolute x = false)
@@ -13,14 +12,24 @@ theorem first_browser_in_platform_order (commands paths : List α)
       (commands.findSome? which).or (paths.findSome? installed) := by
   rw [List.findSome?_append]
   congr 1
-  · induction commands with
-    | nil => rfl
-    | cons x xs ih =>
-      simp_all [List.findSome?]
-  · induction paths with
-    | nil => rfl
-    | cons x xs ih =>
-      simp_all [List.findSome?]
+  · induction commands <;> simp_all [List.findSome?]
+  · induction paths <;> simp_all [List.findSome?]
+
+-- Lightpanda uses the explicit override first. Otherwise it picks the first
+-- executable on PATH and canonicalizes only that entry.
+def lightpandaPath (override : Option α) (dirs : List α) (executable : α → Bool)
+    (canonical : α → Option β) : Option β :=
+  (override.orElse fun _ => dirs.find? executable).bind canonical
+
+theorem lightpanda_override (p : α) (dirs : List α) (executable : α → Bool)
+    (canonical : α → Option β) :
+    lightpandaPath (some p) dirs executable canonical = canonical p := rfl
+
+theorem lightpanda_first_executable (before after : List α) (p : α) (executable : α → Bool)
+    (canonical : α → Option β) (skip : ∀ q ∈ before, executable q = false)
+    (hit : executable p = true) :
+    lightpandaPath none (before ++ p :: after) executable canonical = canonical p := by
+  simp [lightpandaPath, List.find?_append, List.find?_eq_none.mpr (by simpa using skip), hit]
 
 inductive Browser where
   | disabled | fails | succeeds
@@ -135,21 +144,8 @@ theorem thin_scan_agrees (limit : Nat) (events : List Bool) (n : Nat) (p : Bool)
   induction events generalizing n p with
   | nil => rfl
   | cons space rest ih =>
-    cases space
-    · simp only [eagerThin, pendingThin]
-      have next := ih (n + 1 + p.toNat) false (by omega)
-      rw [show n + p.toNat + 1 = n + 1 + p.toNat by omega]
-      have positive : n + 1 + p.toNat ≠ 0 := by omega
-      have hz : (n + 1 + p.toNat == 0) = false := beq_eq_false_iff_ne.mpr positive
-      simpa [hz] using
-        congrArg (fun b => decide (n + 1 + p.toNat < limit) && b) next
-    · cases n with
-      | zero =>
-        have hp := valid rfl
-        subst p
-        simpa [eagerThin, pendingThin] using ih 0 false (by simp)
-      | succ k =>
-        cases p <;> simpa [eagerThin, pendingThin] using ih (k + 1) true (by simp)
+    cases space <;> cases n <;> cases p <;>
+      simp_all [eagerThin, pendingThin, ← ih]
 
 theorem thin_from_empty (limit : Nat) (events : List Bool) :
     eagerThin limit 0 true events = pendingThin limit 0 false events :=
@@ -251,10 +247,8 @@ theorem trim_commutes (xs : List Token) :
     (((xs.dropWhile padding).reverse.dropWhile padding).reverse.flatMap emit) =
       ((((xs.flatMap emit).dropWhile padding).reverse.dropWhile padding).reverse) := by
   have rev (ys : List Token) :
-      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse := by
-    induction ys with
-    | nil => rfl
-    | cons h t ih => simp [List.flatMap_append, ih, oriented]
+      ys.reverse.flatMap (oriented true) = (ys.flatMap emit).reverse :=
+    List.reverse_flatMap.symm
   apply List.reverse_inj.mp
   rw [← rev, List.reverse_reverse, skip_padding true, rev]
   have front : (xs.dropWhile padding).flatMap emit = (xs.flatMap emit).dropWhile padding :=
@@ -262,3 +256,49 @@ theorem trim_commutes (xs : List Token) :
   simpa only [List.reverse_reverse] using congrArg (fun ys : List Token => ys.reverse.dropWhile padding) front
 
 end Scout.TableCell
+
+namespace Scout.TableRows
+
+-- The DOM walker supplies only nonempty rows. After each prefix the saved header
+-- is its first thead row and the body contains every other row in source order.
+theorem collect_header_step (inHead : α → Bool) (rows : List α) (row : α) :
+    let header := rows.find? inHead
+    let body := rows.eraseP inHead
+    (if inHead row && header.isNone then (some row, body) else (header, body ++ [row])) =
+      ((rows ++ [row]).find? inHead, (rows ++ [row]).eraseP inHead) := by
+  induction rows with
+  | nil => cases h : inHead row <;> simp [h]
+  | cons first rest ih =>
+    cases h : inHead first <;> cases k : inHead row <;> simp [h, k] at ih ⊢
+    all_goals grind
+
+end Scout.TableRows
+
+namespace Scout.VisibleText
+
+-- The tag text is stored in reverse. The span scanner keeps nested '<'
+-- until close, while the character scanner discards the old tag at each '<'.
+private def sinceLastOpener (rev : List Char) := rev.takeWhile (· != '<')
+
+private def scan (keepWholeTag : Bool) (classify : List Char → Bool → Bool)
+    (hidden : Bool) (tag : Option (List Char)) : List Char → List Char
+  | [] => []
+  | c :: cs =>
+    let next hidden tag := scan keepWholeTag classify hidden tag cs
+    match tag with
+    | none => if c = '<' then next hidden (some [])
+              else if hidden then next hidden none else c :: next hidden none
+    | some rev =>
+      if c = '>' then next (classify (if keepWholeTag then sinceLastOpener rev else rev).reverse hidden) none
+      else next hidden (some (if !keepWholeTag && c == '<' then [] else c :: rev))
+
+theorem tag_scan_agrees (cs : List Char) (classify : List Char → Bool → Bool)
+    (hidden : Bool) (tag : Option (List Char) := none) :
+    scan true classify hidden tag cs = scan false classify hidden (tag.map sinceLastOpener) cs := by
+  induction cs generalizing hidden tag with
+  | nil => rfl
+  | cons c cs ih =>
+    cases tag <;> by_cases opens : c = '<' <;> by_cases closes : c = '>' <;>
+      simp [scan, ih, sinceLastOpener, opens, closes]
+
+end Scout.VisibleText

@@ -1,4 +1,3 @@
-// Run with: kani verification/image_signature.rs
 #[path = "../src/fetch/image_format.rs"]
 mod image_format;
 

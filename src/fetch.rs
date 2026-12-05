@@ -14,11 +14,11 @@ pub(crate) use ssrf::{
     DnsResolver, EgressMode, RedactedLogUrl, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
 #[cfg(test)]
-pub(crate) use ssrf::{FailingDnsResolver, StaticDnsResolver};
+pub(crate) use ssrf::{StaticDnsResolver, failing_dns, unexpected_dns};
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fmt, io};
 
 use reqwest::Client;
 use tokio::sync::watch;
@@ -31,7 +31,7 @@ use crate::envelope::ErrorCode;
 use cdp::launch::fetch_with_cdp;
 use converter::{FetchResult, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
-use download::{DecodedBody, PageFormat};
+use download::PageFormat;
 use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
@@ -49,7 +49,6 @@ pub(crate) struct Fetcher {
     client: Client,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
-    // why-not: a Notify loses a shutdown sent before a fetch subscribes; watch keeps the last value
     cancel: watch::Sender<bool>,
 }
 
@@ -102,7 +101,7 @@ pub(crate) enum FetchError {
     TooLarge,
 
     #[error("--output saves PNG, JPEG, GIF, or WebP only; response content type is {0}")]
-    NotAnImage(DeclaredType),
+    NotAnImage(RejectedImageType),
 
     #[error("response body is not {0} data")]
     ImageSignatureMismatch(&'static str),
@@ -127,32 +126,25 @@ impl FetchError {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum DeclaredType {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RejectedImageType {
+    #[error("missing")]
     Missing,
+    #[error("not valid ASCII")]
     NotAscii,
+    #[error("{0}")]
     Media(String),
-}
-
-impl fmt::Display for DeclaredType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing => f.write_str("missing"),
-            Self::NotAscii => f.write_str("not valid ASCII"),
-            Self::Media(mime) => f.write_str(mime),
-        }
-    }
 }
 
 impl Classify for FetchError {
     fn classify(&self) -> Classification {
-        let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
+        let data_error = |hint| ErrorCode::DataError.with_hint(hint);
         match self {
-            Self::PdfTool(_) => Classification::from(ErrorCode::IoError),
-            Self::UnreadablePdf => Classification::from(ErrorCode::DataError),
-            Self::LoginRequired => Classification::from(ErrorCode::UsageError),
-            Self::BrowserNotFound(_) => Classification::from(ErrorCode::UsageError),
-            Self::HttpsRequired => Classification::from(ErrorCode::DataError),
+            Self::PdfTool(_) => ErrorCode::IoError.into(),
+            Self::UnreadablePdf | Self::HttpsRequired | Self::RedirectMissingLocation => {
+                ErrorCode::DataError.into()
+            }
+            Self::LoginRequired | Self::BrowserNotFound(_) => ErrorCode::UsageError.into(),
             Self::InvalidScheme => data_error("URL must use http:// or https://"),
             Self::InvalidUrl(_) => data_error("URL must include scheme and host"),
             Self::InternalHost => {
@@ -164,7 +156,7 @@ impl Classify for FetchError {
             Self::UnsupportedContentType(_) => {
                 data_error("URL must serve HTML, text or PDF content")
             }
-            Self::NotAnImage(DeclaredType::Media(mime))
+            Self::NotAnImage(RejectedImageType::Media(mime))
                 if PageFormat::from_content_type(mime).is_err() =>
             {
                 data_error("scout fetches text, XML, PDF, and PNG, JPEG, GIF or WebP images only")
@@ -174,22 +166,27 @@ impl Classify for FetchError {
                 data_error("the server sent content that does not match its Content-Type")
             }
             Self::ImageWithJs => data_error("remove --js; an image is saved as the server sent it"),
-            Self::RedirectMissingLocation => Classification::from(ErrorCode::DataError),
             Self::TooLarge => data_error("fetch a smaller resource"),
             Self::TooManyRedirects(_) => {
                 data_error("URL has too many redirects; check for a redirect loop")
             }
-            Self::Status(code @ (401 | 403)) => Classification::from_http_status(*code)
-                .with_hint("URL requires authentication that scout does not support"),
-            Self::Status(code @ 404) => Classification::from_http_status(*code)
-                .with_hint("Check that the URL is correct and the resource exists"),
-            Self::Status(code) => Classification::from_http_status(*code),
+            Self::Status(code) => {
+                let class = Classification::from_http_status(*code);
+                let hint = match class.kind {
+                    ErrorCode::UsageError => {
+                        "URL requires authentication that scout does not support"
+                    }
+                    ErrorCode::NotFound => "Check that the URL is correct and the resource exists",
+                    _ => return class,
+                };
+                class.kind.with_hint(hint)
+            }
             Self::Timeout(_) => Classification::timeout_retry(),
-            Self::DnsResolution(_) => Classification::from(ErrorCode::TempFailure)
+            Self::DnsResolution(_) => ErrorCode::TempFailure
                 .with_hint("Check the URL's domain name and your DNS resolver"),
             Self::Http(re) => Classification::from_reqwest(re),
             #[cfg(any(test, feature = "js-rendering"))]
-            Self::BrowserFailed(_) => Classification::from(ErrorCode::IoError),
+            Self::BrowserFailed(_) => ErrorCode::IoError.into(),
         }
     }
 }
@@ -255,16 +252,9 @@ impl Fetcher {
         }
 
         let (final_url, format, body) = self.download(url, opts.https_only).await?.page().await?;
-        let DecodedBody {
-            text: html,
-            uncertain: decode_uncertain,
-        } = body;
-        let identity = compare.then(|| {
-            PageIdentity::new(
-                final_url.as_url(),
-                (format == PageFormat::Html && !decode_uncertain).then_some(html.as_str()),
-            )
-        });
+        let identity = compare.then(|| body.identity(&final_url, format));
+        let html = body.text;
+        let decode_uncertain = body.uncertain;
         if format == PageFormat::Pdf || (format == PageFormat::SourceText && !opts.js) {
             return Ok((
                 plain_text_result(&html, final_url.into_string(), decode_uncertain),
@@ -309,8 +299,6 @@ impl Fetcher {
                     let rendered = x_page_content(final_url.as_url(), rendered)?;
                     decode_uncertain = false;
                     if let Some(article) = &mut article {
-                        // Post-extraction fallback replaces the article only. Endpoint
-                        // discovery below still reads the downloaded document.
                         *article = extract(&rendered);
                         debug!(
                             still_thin = is_thin_extract(article),
@@ -368,22 +356,21 @@ impl PageIdentity {
                 .select("head base[href]")
                 .attr("href")
                 .and_then(|href| final_url.join(&href).ok());
+            let base = base.as_ref().unwrap_or(final_url);
             let links = doc.select("head link[rel~=canonical i][href]");
-            let mut canonical = None;
-            for link in links.nodes() {
+            let mut targets = links.nodes().iter().map(|link| {
                 let href = link.attr("href")?;
-                if href.trim().is_empty() {
-                    return None;
+                let href = href.trim();
+                if href.is_empty() {
+                    None
+                } else {
+                    base.join(href).ok()
                 }
-                let url = base.as_ref().unwrap_or(final_url).join(href.trim()).ok()?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || canonical.as_ref().is_some_and(|prev| prev != &url)
-                {
-                    return None;
-                }
-                canonical = Some(url);
-            }
-            canonical
+            });
+            let first = targets.next()??;
+            (matches!(first.scheme(), "http" | "https")
+                && targets.all(|url| url.as_ref() == Some(&first)))
+            .then_some(first)
         });
         Self {
             final_url: final_url.clone(),
@@ -467,13 +454,13 @@ mod page_identity_tests {
                 format!("canonical{sep}next"),
             ] {
                 let head = format!("<link rel='{rel}' href='/article'>");
-                let identity = PageIdentity::new(&base, Some(&head));
-                assert_eq!(
-                    identity.canonical,
-                    sep.is_ascii_whitespace()
-                        .then(|| base.join("/article").unwrap()),
-                    "{rel:?}"
-                );
+                let expected = sep
+                    .is_ascii_whitespace()
+                    .then(|| base.join("/article").unwrap());
+                let canonical = |html: &str| PageIdentity::new(&base, Some(html)).canonical;
+                assert_eq!(canonical(&head), expected, "{rel:?}");
+                let repeated = format!("{head}<link rel='{rel}' href=' ./article '>");
+                assert_eq!(canonical(&repeated), expected, "{rel:?}");
             }
         }
     }

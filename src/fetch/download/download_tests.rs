@@ -2,7 +2,10 @@ use std::assert_matches;
 use std::io::Write;
 use std::sync::Arc;
 
-use crate::test_support::{expect_get, mock_server_or_skip, mount_get, no_redirect_client};
+use crate::test_support::{
+    WINDOWS_1252_HTML, body_ok, expect_get, expect_route, log_event, mock_server_or_skip,
+    mount_get, no_redirect_client, redirect,
+};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use wiremock::{MockServer, ResponseTemplate};
@@ -45,20 +48,38 @@ async fn download_default(
     get(server, path).await?.page().await
 }
 
+impl FinalResponse {
+    async fn read_body_for_test(self, image: bool) -> Result<(), FetchError> {
+        if image {
+            self.image(false).await.map(drop)
+        } else {
+            self.page().await.map(drop)
+        }
+    }
+}
+
 #[tokio::test]
-async fn a_successful_html_response_returns_its_url_and_text() {
+async fn page_preserves_the_url_and_body_and_classifies_by_content_type() {
     let server = mock_server_or_skip!("fetch::download");
-    mount_get(
-        &server,
-        "/page",
-        ResponseTemplate::new(200).set_body_string("<html><body><p>hello</p></body></html>"),
-    )
-    .await;
-
-    let (url, _, body) = download_default(&server, "/page").await.unwrap();
-
-    assert!(url.as_str().contains("/page"));
-    assert!(body.text.contains("hello"));
+    let html = "<html><head><link rel='canonical' href='/original'></head><body><p>hello</p></body></html>";
+    for (path, mime, expected_format) in [
+        ("/plain", "text/plain", PageFormat::SourceText),
+        ("/page", "text/html", PageFormat::Html),
+    ] {
+        for suffix in [b"".as_slice(), b"\xff"] {
+            server.reset().await;
+            let bytes = [html.as_bytes(), suffix].concat();
+            expect_get(&server, path, 1, body_ok(bytes.clone(), mime)).await;
+            let (url, format, body) = download_default(&server, path).await.unwrap();
+            assert_eq!(url.as_str(), format!("{}{path}", server.uri()));
+            assert_eq!(format, expected_format);
+            assert_eq!(body.text, String::from_utf8_lossy(&bytes));
+            assert_eq!(body.uncertain, !suffix.is_empty());
+            let canonical = (path == "/page" && suffix.is_empty())
+                .then(|| url.as_url().join("/original").unwrap());
+            assert_eq!(body.identity(&url, format).canonical, canonical);
+        }
+    }
 }
 
 #[tokio::test]
@@ -66,25 +87,20 @@ async fn response_charset_uses_the_unquoted_parameter_and_recovers_mislabeled_bo
     let server = mock_server_or_skip!("fetch::download_charset");
     let japanese = "<html><body><p>これはシフトジスでエンコードされた日本語の本文です。誤ったラベルが付いていても検知で復元されます。十分な長さの文章を用意します。</p></body></html>";
     let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(japanese);
-    let mut windows = b"<html><body><p>It\x92s a fine day, isn\x92t it? ".to_vec();
-    windows.extend_from_slice(
-        b"\x93Quoted\x94 text and an \x97 em dash, with plenty more prose.</p></body></html>",
-    );
-    let lossy = String::from_utf8_lossy(&windows);
+    let lossy = String::from_utf8_lossy(WINDOWS_1252_HTML);
     let utf8 = "text/html; charset=utf-8";
     let quoted = r#"text/plain; name="x;charset=windows-1252"; charset=UTF-8"#;
-    for (route, content_type, bytes, expected, uncertain) in [
-        ("/quoted", quoted, "£".as_bytes(), "£", false),
-        ("/mojibake", utf8, &windows, lossy.as_ref(), true),
-        ("/sjis", utf8, sjis.as_ref(), japanese, false),
+    for (route, response, expected, uncertain) in [
+        ("/quoted", body_ok("£".as_bytes(), quoted), "£", false),
+        (
+            "/mojibake",
+            body_ok(WINDOWS_1252_HTML, utf8),
+            lossy.as_ref(),
+            true,
+        ),
+        ("/sjis", body_ok(sjis.as_ref(), utf8), japanese, false),
     ] {
-        expect_get(
-            &server,
-            route,
-            1,
-            ResponseTemplate::new(200).set_body_raw(bytes.to_vec(), content_type),
-        )
-        .await;
+        expect_get(&server, route, 1, response).await;
         let (_, _, body) = download_default(&server, route).await.unwrap();
         assert_eq!(body.uncertain, uncertain, "{route}");
         assert_eq!(body.text, expected, "{route}");
@@ -123,19 +139,11 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
             ResponseTemplate::new(200).set_body_string("HTTPS body"),
         ),
         ("/unavailable", ResponseTemplate::new(500)),
-        (
-            "/redirect",
-            ResponseTemplate::new(302)
-                .insert_header("location", "http://article.example/elsewhere"),
-        ),
+        ("/redirect", redirect("http://article.example/elsewhere")),
     ] {
         for (server, reply) in [(&http, ResponseTemplate::new(500)), (&https, response)] {
-            get_route(route)
-                .and(query_param("id", "12"))
-                .respond_with(reply)
-                .expect(1)
-                .mount(server)
-                .await;
+            let route = get_route(route).and(query_param("id", "12"));
+            expect_route(server, route, 1, reply).await;
         }
         let result = fetcher
             .download(&format!("http://article.example{route}?id=12"), false)
@@ -152,13 +160,7 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
     }
     let route = "/at-cap";
     expect_get(&http, route, 1, ResponseTemplate::new(500)).await;
-    expect_get(
-        &https,
-        route,
-        1,
-        ResponseTemplate::new(302).insert_header("location", "/next"),
-    )
-    .await;
+    expect_get(&https, route, 1, redirect("/next")).await;
     expect_get(&https, "/next", 0, ResponseTemplate::new(200)).await;
     let url = ValidatedUrl::for_test("http://article.example/at-cap");
     assert_matches!(
@@ -175,18 +177,11 @@ async fn oversized_page_and_png_bodies_are_rejected() {
     png.resize(MAX_RESPONSE_BYTES + 1, 0);
     for (route, body) in [
         ("/huge", ResponseTemplate::new(200).set_body_string(text)),
-        (
-            "/huge.png",
-            ResponseTemplate::new(200).set_body_raw(png, "image/png"),
-        ),
+        ("/huge.png", body_ok(png, "image/png")),
     ] {
         expect_get(&server, route, 1, body).await;
         let response = get(&server, route).await.unwrap();
-        let result = if route.ends_with(".png") {
-            response.image(false).await.map(|_| ())
-        } else {
-            response.page().await.map(|_| ())
-        };
+        let result = response.read_body_for_test(route.ends_with(".png")).await;
         assert_matches!(result, Err(FetchError::TooLarge), "{route}");
     }
 }
@@ -198,9 +193,7 @@ async fn binary_content_types_are_rejected_with_the_unsupported_content_type_mes
         mount_get(
             &server,
             "/binary",
-            ResponseTemplate::new(200)
-                .insert_header("content-type", content_type)
-                .set_body_bytes(b"\x89PNG\r\n\x1a\n".to_vec()),
+            body_ok(b"\x89PNG\r\n\x1a\n".as_slice(), content_type),
         )
         .await;
 
@@ -225,18 +218,14 @@ async fn redirect_policy_blocks_private_hosts_before_page_or_image_download() {
         (local, "8.8.8.8", proxy),
     ] {
         let server = mock_server_or_skip!("fetch::download");
-        let redirect = ResponseTemplate::new(302).insert_header("location", location);
-        expect_get(&server, "/redir", 2, redirect).await;
+        expect_get(&server, "/redir", 2, redirect(location)).await;
         for image in [false, true] {
             let result = async {
                 let dns = ssrf::StaticDnsResolver::single(ip);
-                let response =
-                    follow(&server, "/redir", dns, mode.clone(), FETCH_MAX_REDIRECTS).await?;
-                if image {
-                    response.image(false).await.map(|_| ())
-                } else {
-                    response.page().await.map(|_| ())
-                }
+                follow(&server, "/redir", dns, mode.clone(), FETCH_MAX_REDIRECTS)
+                    .await?
+                    .read_body_for_test(image)
+                    .await
             }
             .await;
             assert_matches!(
@@ -255,21 +244,19 @@ async fn exceeding_the_redirect_cap_warns_with_chain_length_cap_and_final_url() 
     mount_get(
         &server,
         "/redir",
-        ResponseTemplate::new(302).insert_header(
-            "location",
-            "https://EXAMPLE.com:443/base/../next?q=one#section",
-        ),
+        redirect("https://EXAMPLE.com:443/base/../next?q=one#section"),
     )
     .await;
 
     let at_cap = |resolver| follow(&server, "/redir", resolver, ssrf::EgressMode::Direct, 0);
     let result = at_cap(public_resolver()).await;
     assert_matches!(result, Err(FetchError::TooManyRedirects(0)));
-    assert!(logs_contain("redirect cap exceeded"));
-    assert!(logs_contain("redirect_chain_length"));
-    assert!(logs_contain("max_redirects"));
-    assert!(logs_contain("final_url"));
-    assert!(logs_contain("https://example.com/next?q=one#section"));
+    logs_assert(log_event([
+        "redirect cap exceeded",
+        "redirect_chain_length=1",
+        "max_redirects=0",
+        "final_url=https://example.com/next?q=one#section",
+    ]));
 
     let empty_dns = at_cap(ssrf::StaticDnsResolver(Vec::new())).await;
     assert_matches!(empty_dns, Err(FetchError::DnsResolution(detail))

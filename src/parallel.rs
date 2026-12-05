@@ -1,22 +1,17 @@
-use std::time::Duration;
-
 use bytes::Bytes;
 use reqwest::{Client, Url};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_body_capped};
+use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::classify::{Classification, Classify};
-#[cfg(test)]
-use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
-use crate::retry::{RetryPolicy, parse_retry_after};
-use crate::search::Lang;
-use crate::search::{SearchResult, is_search_url_line};
+use crate::retry::RetryPolicy;
+use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult, is_search_url_line};
 use crate::secret_source::SecretLookupError;
 
 const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
+const MAX_OBJECTIVE_BYTES: usize = 5000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ParallelError {
@@ -43,17 +38,17 @@ crate::redacted::redact_request_url!(ParallelError);
 impl Classify for ParallelError {
     fn classify(&self) -> Classification {
         match self {
-            Self::CredentialLookup(_) => Classification::from(ErrorCode::IoError),
-            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::CredentialLookup(_) => ErrorCode::IoError.into(),
+            Self::ApiKeyNotSet => ErrorCode::UsageError.with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => ErrorCode::UsageError.with_hint(
                 "Verify PARALLEL_API_KEY (environment variable or macOS Keychain item) at https://platform.parallel.ai/",
             ),
-            Self::RateLimited { retry_after } => Classification::transient_retry().with_retry_after(*retry_after),
+            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Http(status) => Classification::from_http_status(*status),
             Self::Network(error) => Classification::from_reqwest(error),
-            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::from(ErrorCode::Internal),
+            Self::ResponseTooLarge | Self::ParseJson(_) => ErrorCode::Internal.into(),
         }
     }
 }
@@ -94,10 +89,7 @@ impl ParallelClient {
     }
 
     #[cfg(test)]
-    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.endpoint = Url::parse(base_url).expect("valid mock search URL");
-        self
-    }
+    crate::test_support::fixture_endpoint!(endpoint, "valid mock search URL");
 
     pub(crate) async fn search(
         &self,
@@ -105,19 +97,24 @@ impl ParallelClient {
         lang: Lang,
         refill: Option<SearchRefill<'_>>,
     ) -> Result<(Vec<SearchResult>, Option<String>), ParallelError> {
-        let mut payload = json!({ "mode": "fast", "search_queries": [query] });
-        match lang {
-            Lang::Ja => payload["objective"] = "Prefer sources written in Japanese.".into(),
-            Lang::En => payload["objective"] = "Prefer sources written in English.".into(),
-            Lang::Auto => {}
+        #[derive(Serialize)]
+        #[serde(tag = "mode", rename = "fast")]
+        struct Payload<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            objective: Option<&'a str>,
+            search_queries: [&'a str; 1],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            session_id: Option<&'a str>,
         }
-        if let Some(ref refill) = refill {
-            if let Some(session_id) = refill.session_id {
-                payload["session_id"] = session_id.into();
-            }
+        let language = match lang {
+            Lang::Ja => Some("Prefer sources written in Japanese."),
+            Lang::En => Some("Prefer sources written in English."),
+            Lang::Auto => None,
+        };
+        let objective = refill.as_ref().map(|refill| {
             let mut objective =
                 String::from("Find additional distinct pages relevant to the original search.");
-            if let Some(language) = payload["objective"].as_str() {
+            if let Some(language) = language {
                 objective.push(' ');
                 objective.push_str(language);
             }
@@ -125,15 +122,19 @@ impl ParallelClient {
                 objective.push_str(" Prefer pages other than the following URLs:");
             }
             for source in refill.previous {
-                // Bound the instructions even when result URLs are very long.
-                if objective.len() + source.url.len() < 5000 {
+                if objective.len() + source.url.len() < MAX_OBJECTIVE_BYTES {
                     objective.push('\n');
                     objective.push_str(&source.url);
                 }
             }
-            payload["objective"] = objective.into();
-        }
-        let body = Bytes::from(payload.to_string());
+            objective
+        });
+        let payload = Payload {
+            objective: objective.as_deref().or(language),
+            search_queries: [query],
+            session_id: refill.as_ref().and_then(|r| r.session_id),
+        };
+        let body = Bytes::from(serde_json::to_vec(&payload).expect("strings serialize to JSON"));
         let response = if refill.is_some() {
             self.send_request(body).await?
         } else {
@@ -159,7 +160,7 @@ impl ParallelClient {
             .header("x-api-key", self.api_key.expose())
             .header("Content-Type", "application/json")
             .body(body)
-            .timeout(Duration::from_secs(20))
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         match response.status().as_u16() {
@@ -167,16 +168,18 @@ impl ParallelClient {
             401 | 403 => return Err(ParallelError::Unauthorized),
             429 => {
                 return Err(ParallelError::RateLimited {
-                    retry_after: parse_retry_after(response.headers(), self.retry.clock),
+                    retry_after: self.retry.retry_after(response.headers()),
                 });
             }
             status => return Err(ParallelError::Http(status)),
         }
-        let bytes = read_body_capped(response, MAX_API_RESPONSE_BYTES, || {
-            ParallelError::ResponseTooLarge
-        })
-        .await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json_capped(
+            response,
+            MAX_API_RESPONSE_BYTES,
+            || ParallelError::ResponseTooLarge,
+            ParallelError::ParseJson,
+        )
+        .await
     }
 }
 

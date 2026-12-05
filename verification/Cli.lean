@@ -50,6 +50,29 @@ theorem read_iff (terminal : Bool) (args : List Positional) :
 -- resolver state a read failure is observable before the omission diagnostic.
 example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
 
+-- A validated setting supplies an optional INFO event. from_env_with reads in
+-- declaration order and publishes these events only after the last success.
+def configStartup (settings : List (Except ε (Option α))) :
+    Except ε (List (Option α)) × List α :=
+  let result := settings.mapM id
+  (result, match result with
+    | .ok values => values.filterMap id
+    | .error _ => [])
+
+private theorem read_valid_settings (settings : List (Option α)) :
+    (settings.map (Except.ok (ε := ε))).mapM id = Except.ok settings := by
+  induction settings <;> simp_all <;> rfl
+
+theorem valid_overrides_in_order (settings : List (Option α)) :
+    configStartup (ε := ε) (settings.map Except.ok) = (.ok settings, settings.filterMap id) := by
+  rw [configStartup, read_valid_settings]
+
+theorem first_invalid_discards_overrides (before : List (Option α)) (err : ε)
+    (rest : List (Except ε (Option α))) :
+    configStartup (before.map Except.ok ++ .error err :: rest) = (.error err, []) := by
+  rw [configStartup, List.mapM_append, read_valid_settings, List.mapM_cons]
+  rfl
+
 inductive WriteOutcome | written | brokenPipe | failed
   deriving DecidableEq
 
@@ -63,5 +86,19 @@ theorem stdout_exit_agrees (write : WriteOutcome) (degraded : Bool) :
     (if write == .written && degraded then (1, false)
      else if write == .failed then (74, true) else (0, false)) := by
   cases write <;> cases degraded <;> decide
+
+-- Model the optional fields between message and retryable in a JSON diagnostic.
+-- Text escaping and the literal field names are checked against the Rust serializer.
+inductive DiagnosticField | hint (text : String) | candidates (values : List String)
+  deriving DecidableEq
+
+def optionalFields (hint : Option String) (choices : List String) : List DiagnosticField :=
+  (hint.map .hint).toList ++ (if choices.isEmpty then [] else [.candidates choices])
+
+theorem optional_fields_injective (h k : Option String) (xs ys : List String) :
+    optionalFields h xs = optionalFields k ys ↔ h = k ∧ xs = ys := by
+  cases h <;> cases k <;> cases xs <;> cases ys <;> simp [optionalFields]
+
+example : optionalFields (some "") [""] ≠ optionalFields none [] := by decide
 
 end Scout.Cli

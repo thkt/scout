@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::extractor::{ExtractedArticle, Extraction};
 use crate::envelope::DegradedReason;
 use crate::markdown::shift_headings;
-use crate::yaml::{neutralize_yaml_markers_outside_fences, write_yaml_str, write_yaml_str_whole};
+use crate::yaml::{neutralize_outside_fences, write_yaml_str, write_yaml_str_whole};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct FetchResult {
@@ -38,46 +38,34 @@ impl FetchResult {
             .any(|record| record.reason == DegradedReason::ReadabilityFallback)
     }
 
-    #[cfg(test)]
-    pub(crate) fn decode_uncertain(&self) -> bool {
-        self.decode_uncertain
-    }
-
     pub(crate) fn degradations(&self) -> impl Iterator<Item = &'static PageDegradation> {
         PAGE_DEGRADATIONS.iter().filter(|d| (d.applies_to)(self))
     }
 
-    pub(crate) fn push_markdown_notes(&self, out: &mut String) {
-        for degradation in self.degradations() {
-            out.push_str(degradation.markdown);
-        }
-    }
-
     #[cfg(test)]
-    pub(crate) fn for_test(url: String, markdown: String, used_raw_fallback: bool) -> Self {
+    pub(crate) fn for_test(
+        url: &str,
+        markdown: impl Into<String>,
+        used_raw_fallback: bool,
+        decode_uncertain: bool,
+    ) -> Self {
         Self {
-            url,
-            markdown,
+            url: url.into(),
+            markdown: markdown.into(),
             html_extraction: Some(if used_raw_fallback {
                 Extraction::RawFallback
             } else {
                 Extraction::Readability
             }),
-            decode_uncertain: false,
+            decode_uncertain,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_decode_uncertain(mut self, decode_uncertain: bool) -> Self {
-        self.decode_uncertain = decode_uncertain;
-        self
     }
 }
 
 pub(crate) struct PageDegradation {
     pub(crate) reason: DegradedReason,
     pub(crate) applies_to: fn(&FetchResult) -> bool,
-    markdown: &'static str,
+    pub(crate) markdown: &'static str,
     pub(crate) fetch_note: &'static str,
     pub(crate) research_url_prefix: &'static str,
     pub(crate) research_url_suffix: &'static str,
@@ -153,7 +141,7 @@ fn format_body(fields: &str, markdown: &str) -> String {
     } else {
         Cow::Borrowed(markdown)
     };
-    let body = neutralize_yaml_markers_outside_fences(&markdown);
+    let body = neutralize_outside_fences(&markdown, None);
 
     format!("---\n{fields}---\n\n{body}")
 }

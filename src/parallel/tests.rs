@@ -1,59 +1,114 @@
-use crate::test_support::{expect_retry, json_ok, mock_server_or_skip, test_client};
+use crate::test_support::{
+    any_path, bytes_ok, checked_requests, expect_route, expect_sequence, json_ok,
+    mock_server_or_skip, rate_limited_after, search_result, test_client,
+};
+use serde_json::json;
 use std::assert_matches;
 
-use wiremock::matchers::method;
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{MockServer, ResponseTemplate};
 
 use super::*;
 
 fn client_at(uri: &str) -> ParallelClient {
-    ParallelClient::new(
+    let client = ParallelClient::new(
         test_client(),
         Redacted::new("parallel-test").unwrap(),
-        RetryPolicy::new(2, Clock::System),
-    )
-    .at_base_url(uri)
+        RetryPolicy::DEFAULT,
+    );
+    assert_eq!(
+        client.endpoint.as_str(),
+        "https://api.parallel.ai/v1/search"
+    );
+    client.with_test_endpoint(Some(uri))
+}
+
+async fn expect_post(server: &MockServer, count: u64, response: ResponseTemplate) {
+    expect_route(server, any_path("POST"), count, response).await;
 }
 
 #[tokio::test]
-async fn rate_limit_preserves_retry_after_and_skips_an_excessive_wait() {
-    let server = mock_server_or_skip!("parallel::rate_limit");
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "301"))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let error = client_at(&server.uri())
-        .search("docs", Lang::Auto, None)
+async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_newline() {
+    let server = mock_server_or_skip!("parallel::objective_bytes");
+    expect_post(&server, 1, json_ok(json!({"results":[]}))).await;
+    let prefix = "Find additional distinct pages relevant to the original search. Prefer pages other than the following URLs:";
+    let mut fitting = "https://example.com/猫/".to_owned();
+    fitting.push_str(&"x".repeat(5000 - prefix.len() - 1 - fitting.len()));
+    let previous = [format!("{fitting}x"), fitting.clone()].map(|url| search_result(url, ""));
+    let refill = SearchRefill {
+        previous: &previous,
+        session_id: None,
+    };
+    client_at(&server.uri())
+        .search("docs", Lang::Auto, Some(refill))
         .await
-        .unwrap_err();
-    let classification = error.classify();
-    assert_eq!(classification.kind, ErrorCode::TempFailure);
-    assert_eq!(classification.retry_after, Some(301));
+        .unwrap();
+    let request = &checked_requests(&server, 1).await[0];
+    let payload: serde_json::Value = request.body_json().unwrap();
+    assert_eq!(payload["objective"], format!("{prefix}\n{fitting}"));
+}
+
+#[tokio::test]
+async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget_or_refill_is_single_attempt() {
+    let server = mock_server_or_skip!("parallel::rate_limit");
+    let client = client_at(&server.uri());
+    for (seconds, refill) in [
+        (301, None),
+        (
+            0,
+            Some(SearchRefill {
+                previous: &[],
+                session_id: None,
+            }),
+        ),
+    ] {
+        server.reset().await;
+        expect_post(&server, 1, rate_limited_after(seconds)).await;
+        let error = client.search("docs", Lang::Auto, refill).await.unwrap_err();
+        assert_matches!(error, ParallelError::RateLimited { retry_after } if retry_after == Some(seconds));
+        let classification = error.classify();
+        assert_eq!(classification.kind, ErrorCode::TempFailure);
+        assert_eq!(classification.retry_after, Some(seconds));
+        server.verify().await;
+    }
 }
 
 #[tokio::test]
 async fn retry_replays_identical_serialized_query_and_headers() {
-    let server = mock_server_or_skip!("parallel::replay");
-    expect_retry(
-        &server,
-        || Mock::given(method("POST")),
-        ResponseTemplate::new(429).insert_header("Retry-After", "0"),
-        json_ok(json!({"results":[]})),
-    )
-    .await;
-    client_at(&server.uri())
-        .search("cat \"猫\"\n", Lang::Ja, None)
-        .await
-        .unwrap();
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
-    let expected = r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["cat \"猫\"\n"]}"#;
-    for request in requests {
-        assert_eq!(request.body, expected.as_bytes());
-        assert_eq!(request.headers["content-type"], "application/json");
-        assert_eq!(request.headers["x-api-key"], "parallel-test");
+    let server = mock_server_or_skip!("parallel::wire_requests");
+    let client = client_at(&server.uri());
+    for (query, quoted, retry) in [
+        ("é\t\\\"猫", r#""é\t\\\"猫""#, false),
+        ("cat \"猫\"\n", r#""cat \"猫\"\n""#, true),
+    ] {
+        for (lang, objective) in [
+            (Lang::Auto, ""),
+            (
+                Lang::En,
+                r#","objective":"Prefer sources written in English.""#,
+            ),
+            (
+                Lang::Ja,
+                r#","objective":"Prefer sources written in Japanese.""#,
+            ),
+        ] {
+            let expected = format!(r#"{{"mode":"fast"{objective},"search_queries":[{quoted}]}}"#);
+            server.reset().await;
+            let success = json_ok(json!({"results":[]}));
+            let limited = retry.then(|| rate_limited_after(0));
+            expect_sequence(
+                &server,
+                || any_path("POST"),
+                limited.into_iter().chain([success]),
+            )
+            .await;
+            client.search(query, lang, None).await.unwrap();
+            let requests = checked_requests(&server, 1 + usize::from(retry)).await;
+            for request in requests {
+                assert_eq!(request.body, expected.as_bytes());
+                assert_eq!(request.headers["content-type"], "application/json");
+                assert_eq!(request.headers["x-api-key"], "parallel-test");
+            }
+        }
     }
 }
 
@@ -71,11 +126,7 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
         (true, vec![b'x'; MAX_API_RESPONSE_BYTES + 1]),
     ] {
         server.reset().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
-            .expect(1)
-            .mount(&server)
-            .await;
+        expect_post(&server, 1, bytes_ok(body)).await;
         let error = client.search("docs", Lang::Auto, None).await.unwrap_err();
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         if oversized {
@@ -90,14 +141,12 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
 #[tokio::test]
 async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines() {
     let server = mock_server_or_skip!("parallel::source_output");
-    Mock::given(method("POST"))
-        .respond_with(json_ok(json!({"results":[
+    expect_post(&server, 1, json_ok(json!({"results":[
             {"url":"", "title":"Discard", "excerpts":[]},
             {"url":"https://one.example/%0A", "title":null, "excerpts":["first excerpt","second excerpt"]},
             {"url":"https://bad.example/\nsecond", "title":"Discard", "excerpts":[]},
             {"url":"https://bad.example/\rsecond", "title":"Discard", "excerpts":[]}
-        ]})))
-        .expect(1).mount(&server).await;
+        ]}))).await;
 
     let (results, _) = client_at(&server.uri())
         .search("docs", Lang::Auto, None)
@@ -107,26 +156,4 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
     assert_eq!(results[0].url, "https://one.example/%0A");
     assert!(results[0].title.is_empty());
     assert_eq!(results[0].description, "first excerpt\n\nsecond excerpt");
-}
-
-#[tokio::test]
-async fn objective_and_query_bytes_follow_the_selected_language() {
-    let server = mock_server_or_skip!("parallel::wire_language");
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"results":[]}"#))
-        .expect(3)
-        .mount(&server)
-        .await;
-    let client = client_at(&server.uri());
-    for lang in [Lang::Auto, Lang::En, Lang::Ja] {
-        client.search("é\t\\\"猫", lang, None).await.unwrap();
-    }
-    let requests = server.received_requests().await.unwrap();
-    for (request, expected) in requests.iter().zip([
-        r#"{"mode":"fast","search_queries":["é\t\\\"猫"]}"#,
-        r#"{"mode":"fast","objective":"Prefer sources written in English.","search_queries":["é\t\\\"猫"]}"#,
-        r#"{"mode":"fast","objective":"Prefer sources written in Japanese.","search_queries":["é\t\\\"猫"]}"#,
-    ]) {
-        assert_eq!(request.body, expected.as_bytes());
-    }
 }

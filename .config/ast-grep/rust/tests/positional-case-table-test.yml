@@ -1,0 +1,14 @@
+id: positional-case-table
+valid:
+  - "for (input, expected) in cases {}"
+  - "for (a, b, c, d) in cases {}"
+  - "for case in cases {}"
+  - "let (a, b, c, d, e) = row;"
+  - "for (a, /* units */ b, c, d,) in cases {}"
+  - "for &((a, b, c, d, e), expected) in cases {}"
+invalid:
+  - "for (a, b, c, d, e) in cases {}"
+  - "for (url, author, text, replies, context, body) in [(1, 2, 3, 4, 5, 6)] {}"
+  - "for (a, b, c, d, _) in cases {}"
+  - "for &(a, b, c, d, e) in &cases {}"
+  - "for &mut (a, b, _, d, e, f,) in &mut cases {}"

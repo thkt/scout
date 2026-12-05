@@ -1,21 +1,27 @@
 use super::*;
-use crate::github::{
-    parse_repo,
-    types::{EntryType, TreeEntry},
-};
+use crate::github::parse_repo;
+use serde_json::json;
+
+pub(super) fn tree_markdown(
+    repo: &str,
+    entries: &[(&str, Option<u64>)],
+    truncated: bool,
+) -> String {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|(path, size)| json!({"type":"blob", "path":path, "size":size}))
+        .collect();
+    let tree: TreeResponse =
+        serde_json::from_value(json!({"tree":rows, "truncated":truncated})).unwrap();
+    tree.markdown(parse_repo(repo).unwrap(), "main")
+}
 
 #[test]
 fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
-    let repo = parse_repo("owner/repo").unwrap();
-    let entry = |path: &str, size| TreeEntry {
-        path: path.into(),
-        entry_type: EntryType::Blob,
-        size,
-    };
-    let main = entry("src/main.rs", Some(1024));
-    let readme = entry("README.md", Some(256));
-    let draft = entry("docs/[draft](old).md", None);
-    let backticks = entry("weird/```name.md", None);
+    let main = ("src/main.rs", Some(1024));
+    let readme = ("README.md", Some(256));
+    let draft = ("docs/[draft](old).md", None);
+    let backticks = ("weird/```name.md", None);
     for (entries, expected) in [
         (
             [main, readme],
@@ -27,11 +33,7 @@ fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
         ),
     ] {
         assert_eq!(
-            TreeResponse {
-                tree: Vec::from(entries),
-                truncated: false
-            }
-            .markdown(repo, "main"),
+            tree_markdown("owner/repo", &entries, false),
             format!("owner/repo (ref: main)\nfiles: 2\n\n{expected}")
         );
     }
@@ -39,11 +41,7 @@ fn tree_lists_raw_paths_and_sizes_inside_one_fence() {
 
 #[test]
 fn empty_truncated_tree_reports_the_truncation() {
-    let output = TreeResponse {
-        tree: Vec::new(),
-        truncated: true,
-    }
-    .markdown(parse_repo("o/r").unwrap(), "main");
+    let output = tree_markdown("o/r", &[], true);
     assert!(output.contains("truncated"));
 }
 
@@ -58,26 +56,12 @@ fn path_runs_alone_select_the_same_fence_as_the_formatted_rows() {
                 (Some(1024), " (1.0 KB)"),
                 (Some(u64::MAX), " (17592186044416.0 MB)"),
             ] {
-                let tree = TreeResponse {
-                    tree: [left, right]
-                        .map(|path| TreeEntry {
-                            path: path.to_owned(),
-                            entry_type: EntryType::Blob,
-                            size,
-                        })
-                        .into(),
-                    truncated: false,
-                };
-                let mut rows = String::new();
-                for entry in &tree.tree {
-                    rows.push_str(&entry.path);
-                    rows.push_str(suffix);
-                    rows.push('\n');
-                }
+                let entries = [(left, size), (right, size)];
+                let rows = format!("{left}{suffix}\n{right}{suffix}\n");
                 let run = rows.split(|c| c != '`').map(str::len).max().unwrap_or(0);
                 let fence = "`".repeat(run.max(2) + 1);
                 assert_eq!(
-                    tree.markdown(parse_repo("o/r").unwrap(), "main"),
+                    tree_markdown("o/r", &entries, false),
                     format!("o/r (ref: main)\nfiles: 2\n\n{fence}\n{rows}{fence}\n")
                 );
             }

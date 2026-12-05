@@ -3,7 +3,7 @@ name = "scout"
 version = "3.0.4"
 edition = "2024"
 rust-version = "1.100"
-description = "CLI tool for web search (Parallel and Brave Search), page and Slack thread fetching, and GitHub repository exploration"
+description = "CLI tool for web search (Parallel and Brave Search), page fetching, and GitHub repository exploration"
 license = "MIT"
 repository = "https://github.com/thkt/scout"
 
@@ -62,8 +62,10 @@ js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 flate2 = "1"
 # `poll!` in tests.
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
-# `Response::json` is banned in production (clippy.toml); only retry tests call it.
+# `Response::json` is banned in production (clippy.toml); tests use it to produce real reqwest errors.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 shlex = "2"
 stateright = "0.31"

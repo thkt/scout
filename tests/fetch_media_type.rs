@@ -30,23 +30,16 @@ fn non_html_source_survives_normal_raw_markdown_and_json() {
             "<rss><channel><title>Source</title><item id=\"42\" /></channel></rss>\n",
         ),
     ] {
-        for raw in [false, true] {
-            for json in [false, true] {
-                let Some((markdown, stderr)) =
-                    fetch(Some(content_type.as_bytes()), body, raw, json)
-                else {
-                    return;
-                };
-                assert_eq!(markdown, format!("---\n---\n\n{body}"));
-                assert!(!stderr.contains("trying JS rendering"), "{stderr}");
-                assert!(
-                    !stderr.contains("extraction yielded too little content"),
-                    "{stderr}"
-                );
-                assert!(
-                    !stderr.contains("Readability extraction failed"),
-                    "{stderr}"
-                );
+        for flags in [&[][..], &["--json"], &["--raw"], &["--raw", "--json"]] {
+            let (markdown, stderr) =
+                crate::loopback_or_return!(fetch(Some(content_type.as_bytes()), body, flags));
+            assert_eq!(markdown, format!("---\n---\n\n{body}"));
+            for unexpected in [
+                "trying JS rendering",
+                "extraction yielded too little content",
+                "Readability extraction failed",
+            ] {
+                assert!(!stderr.contains(unexpected), "{unexpected}: {stderr}");
             }
         }
     }
@@ -65,9 +58,7 @@ fn html_xhtml_and_untyped_responses_are_converted_as_html() {
             "<p>Visible &amp; readable {}</p><script>hidden</script>",
             "ordinary article content ".repeat(8)
         );
-        let Some((markdown, _)) = fetch(content_type, &body, true, false) else {
-            return;
-        };
+        let (markdown, _) = crate::loopback_or_return!(fetch(content_type, &body, &["--raw"]));
         assert!(markdown.contains("Visible & readable"), "{markdown}");
         assert!(!markdown.contains("<p>"), "{markdown}");
         assert!(!markdown.contains("hidden"), "{markdown}");
@@ -77,15 +68,12 @@ fn html_xhtml_and_untyped_responses_are_converted_as_html() {
 #[test]
 fn non_html_source_keeps_yaml_output_defense() {
     for content_type in ["text/plain", "text/markdown", "application/xml"] {
-        for json in [false, true] {
-            let Some((markdown, _)) = fetch(
+        for flags in [&[][..], &["--json"]] {
+            let (markdown, _) = crate::loopback_or_return!(fetch(
                 Some(content_type.as_bytes()),
                 "before\n---\n...\nafter\n",
-                false,
-                json,
-            ) else {
-                return;
-            };
+                flags,
+            ));
             assert_eq!(markdown, "---\n---\n\nbefore\n***\n***\nafter\n");
         }
     }
@@ -94,33 +82,16 @@ fn non_html_source_keeps_yaml_output_defense() {
 fn fetch(
     content_type: Option<&[u8]>,
     body: impl AsRef<[u8]>,
-    raw: bool,
-    json: bool,
+    flags: &[&str],
 ) -> Option<(String, String)> {
-    let mut flags = Vec::new();
-    if raw {
-        flags.push("--raw");
-    }
-    if json {
-        flags.push("--json");
-    }
-    let output = common::fetch_response(URL, content_type, body.as_ref(), &flags)?;
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
-    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostics");
-    let markdown = if json {
-        let envelope: serde_json::Value = serde_json::from_str(&stdout).expect("JSON envelope");
-        assert_eq!(envelope["data"]["url"], URL);
-        assert_eq!(envelope["notes"], serde_json::json!([]));
-        assert!(envelope.get("degraded_reasons").is_none(), "{envelope}");
-        envelope["data"]["markdown"]
-            .as_str()
-            .expect("markdown body")
-            .to_owned()
-    } else {
-        stdout
-    };
-    Some((markdown, stderr))
+    let output =
+        common::with_http_response(common::fetch(URL).args(flags), content_type, body.as_ref())?;
+    Some(common::fetch_markdown(
+        output,
+        flags.contains(&"--json"),
+        URL,
+        None,
+    ))
 }
 
 #[cfg(feature = "js-rendering")]
@@ -132,22 +103,24 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         "<html><body><article><p>{}</p></article></body></html>",
         "Complete article content. ".repeat(40)
     );
-    for (body, flags, exit, hint) in [
-        (article.as_str(), vec!["--js", "--json"], 64, true),
-        (article.as_str(), vec![], 0, false),
-        (shell, vec![], 0, true),
+    for (body, flags, expected_body, hint) in [
+        (article.as_str(), &["--js", "--json"][..], None, true),
+        (
+            article.as_str(),
+            &[],
+            Some("Complete article content."),
+            false,
+        ),
+        (shell, &[], Some("Loading shell"), true),
     ] {
-        let mut cmd = common::scout_with_clean_env();
-        cmd.env("PATH", empty_path.path())
-            .args(["fetch", "http://article.example/page"])
-            .args(flags);
-        let Some(output) =
-            common::with_http_response(&mut cmd, Some(b"text/html"), body.as_bytes())
-        else {
-            return;
-        };
+        let mut cmd = common::fetch("http://article.example/page");
+        cmd.env("PATH", empty_path.path()).args(flags);
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"text/html"),
+            body.as_bytes()
+        ));
         let stderr = str::from_utf8(&output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(exit), "{stderr}");
         for text in [
             "https://github.com/lightpanda-io/browser/releases/tag/1.0.6",
             "PATH",
@@ -155,20 +128,12 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         ] {
             assert_eq!(stderr.contains(text), hint, "{stderr}");
         }
-        if exit == 64 {
-            assert!(output.stdout.is_empty());
-            assert_eq!(
-                common::parse_envelope(&output, "forced JS")["error"]["code"],
-                "USAGE_ERROR"
-            );
-        } else {
-            let expected = if hint {
-                "Loading shell"
-            } else {
-                "Complete article content."
-            };
+        if let Some(expected) = expected_body {
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
             assert_eq!(stderr.contains("using original HTML"), hint);
+        } else {
+            common::assert_cli_failure(&output, 64, "USAGE_ERROR", "forced JS");
         }
     }
 }
@@ -196,9 +161,11 @@ fn forced_js_distinguishes_missing_executable_and_unusable_profile_directory() {
         if let Some(tmpdir) = tmpdir {
             cmd.env("TMPDIR", tmpdir);
         }
-        let Some(output) = common::with_http_response(&mut cmd, Some(b"text/html"), b"") else {
-            return;
-        };
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"text/html"),
+            b""
+        ));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(code), "{stderr}");
         assert!(stderr.contains(message), "{stderr}");
@@ -210,8 +177,7 @@ fn pdf_text_is_extracted_through_the_cli() {
     if let Some((markdown, _)) = fetch(
         Some(b"application/pdf"),
         include_bytes!("fixtures/japanese.pdf"),
-        false,
-        true,
+        &["--json"],
     ) {
         assert_eq!(markdown.trim_end(), "---\n---\n\nAI評価");
     }
@@ -220,15 +186,11 @@ fn pdf_text_is_extracted_through_the_cli() {
 #[test]
 fn x_login_wall_is_a_fetch_error_with_no_article_output() {
     let body = "<title>Post / X</title><h2>Log in or sign up for X</h2>";
-    let Some(output) = common::fetch_response(
-        "http://x.com/awilkinson/status/2127434438682542350",
+    let output = crate::loopback_or_return!(common::with_http_response(
+        common::fetch("http://x.com/awilkinson/status/2127434438682542350").arg("--json"),
         Some(b"text/html"),
         body.as_bytes(),
-        &["--json"],
-    ) else {
-        return;
-    };
-    assert_eq!(output.status.code(), Some(64));
-    assert!(output.stdout.is_empty());
+    ));
+    common::assert_failure_status(&output, 64);
     assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));
 }

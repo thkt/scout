@@ -1,19 +1,21 @@
 mod common;
 
-use common::{parse_envelope, scout_with_clean_env};
+use common::{assert_cli_failure, scout_with_clean_env};
+use std::process::Command;
+
+fn missing_credential(cmd: &mut Command, command: &str, provider_args: &[&str]) -> String {
+    let output = cmd
+        .args(["--json", command, "documentation"])
+        .args(provider_args)
+        .output()
+        .unwrap();
+    assert_cli_failure(&output, 64, "USAGE_ERROR", command).to_string()
+}
 
 #[test]
 fn absent_search_credentials_identify_both_available_choices() {
     for command in ["search", "research"] {
-        let output = scout_with_clean_env()
-            .args(["--json", command, "documentation"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(64), "{command}");
-        assert!(output.stdout.is_empty(), "{command}");
-        let envelope = parse_envelope(&output, command);
-        assert_eq!(envelope["error"]["code"], "USAGE_ERROR");
-        let message = envelope["error"].to_string();
+        let message = missing_credential(&mut scout_with_clean_env(), command, &[]);
         for key in ["PARALLEL_API_KEY", "BRAVE_SEARCH_API_KEY"] {
             assert!(message.contains(key), "{command}: {message}");
         }
@@ -37,15 +39,7 @@ fn explicit_provider_requires_its_own_key_even_when_the_other_key_exists() {
                 if other_key_present {
                     cmd.env(other, "unused-test-key");
                 }
-                let output = cmd
-                    .args(["--json", command, "documentation", "--provider", provider])
-                    .output()
-                    .unwrap();
-                assert_eq!(output.status.code(), Some(64), "{command} {provider}");
-                assert!(output.stdout.is_empty());
-                let envelope = parse_envelope(&output, command);
-                assert_eq!(envelope["error"]["code"], "USAGE_ERROR");
-                let message = envelope["error"].to_string();
+                let message = missing_credential(&mut cmd, command, &["--provider", provider]);
                 assert!(
                     message.contains(required),
                     "{command} {provider}: {message}"
@@ -62,12 +56,7 @@ fn explicit_provider_requires_its_own_key_even_when_the_other_key_exists() {
 #[test]
 fn search_and_research_help_document_provider_keys_and_manual_retry() {
     for command in ["search", "research"] {
-        let output = scout_with_clean_env()
-            .args([command, "--help"])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let help = String::from_utf8(output.stdout).unwrap();
+        let help = common::help_text(scout_with_clean_env().arg(command));
         for required in [
             "--provider",
             "parallel",

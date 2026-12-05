@@ -6,7 +6,6 @@ use super::find_ascii_ci;
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
 
 fn may_contain_endpoint_name(markup: &str) -> bool {
-    // Only numeric references and &colon; can encode part of "agent:endpoint".
     markup.contains("&#")
         || markup.contains("&colon;")
         || find_ascii_ci(markup.as_bytes(), b"agent:endpoint").is_some()
@@ -93,8 +92,9 @@ mod tests {
         ));
         assert!(may_contain_endpoint_name("agent&#x3a;endpoint"));
         for (name, &(first, second)) in NAMED_ENTITIES.entries() {
-            if first == 0 {
-                continue; // The tokenizer also records incomplete name prefixes.
+            let is_incomplete_name_prefix = first == 0;
+            if is_incomplete_name_prefix {
+                continue;
             }
             let decoded: String = [first, second]
                 .into_iter()

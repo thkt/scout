@@ -1,12 +1,11 @@
-use super::common::{assert_proxy_was_dialed, scout_with_env, set_coverage_profile};
+use super::common::{assert_proxy_was_dialed, scout_with_profile};
 use std::ffi::OsStr;
 use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn child_coverage_profile_matches_the_caller() {
     for profile in [None, Some("/tmp/scout-123.profraw")] {
-        let mut cmd = scout_with_env("/usr/bin");
-        set_coverage_profile(&mut cmd, profile);
+        let cmd = scout_with_profile(profile);
         let actual = cmd
             .get_envs()
             .find(|(key, _)| *key == OsStr::new("LLVM_PROFILE_FILE"));
@@ -26,4 +25,10 @@ fn zero_connections_panics_with_the_given_consequence() {
         "some context",
         "stdout asserted below did not come from the fixture",
     );
+}
+
+#[test]
+#[should_panic(expected = "must be valid JSON")]
+fn invalid_utf8_inside_a_diagnostic_is_rejected() {
+    super::common::parse_envelope(b"info\n{\"error\":\"\xff\"}\n", "damaged diagnostic");
 }

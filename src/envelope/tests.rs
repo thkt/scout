@@ -18,8 +18,8 @@ fn complete_output_serializes_with_empty_notes() {
 #[test]
 fn partial_output_preserves_ordered_notes_and_reasons() {
     let mut degradation = Degradation::default();
-    degradation.push("first".into(), DegradedReason::IssuesFetchFailed);
-    degradation.push("second".into(), DegradedReason::PullsFetchFailed);
+    degradation.push("first", DegradedReason::IssuesFetchFailed);
+    degradation.push("second", DegradedReason::PullsFetchFailed);
     let output = CommandOutput::with_degradation("md".into(), serde_json::Value::Null, degradation);
     assert_eq!(
         output.render(true),
@@ -41,10 +41,6 @@ fn degraded_reason_serializes_screaming_snake_case() {
         (ReadabilityFallback, "READABILITY_FALLBACK"),
         (BraveSearchFailed, "BRAVE_SEARCH_FAILED"),
         (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
-        (SlackThreadTruncated, "SLACK_THREAD_TRUNCATED"),
-        (SlackUsersCapped, "SLACK_USERS_CAPPED"),
-        (SlackOutputTruncated, "SLACK_OUTPUT_TRUNCATED"),
-        (SlackLookupFailed, "SLACK_LOOKUP_FAILED"),
         (DecodeUncertain, "DECODE_UNCERTAIN"),
     ];
     for (reason, expected) in pairs {
@@ -56,28 +52,31 @@ fn degraded_reason_serializes_screaming_snake_case() {
     }
 }
 
+impl ErrorCode {
+    pub(crate) fn expected_wire(self) -> (u8, &'static str, bool) {
+        match self {
+            Self::UsageError => (64, "USAGE_ERROR", false),
+            Self::DataError => (65, "DATA_ERROR", false),
+            Self::NotFound => (66, "NOT_FOUND", false),
+            Self::Internal => (70, "INTERNAL", false),
+            Self::IoError => (74, "IO_ERROR", false),
+            Self::TempFailure => (75, "TEMP_FAILURE", true),
+            Self::Unknown => (104, "UNKNOWN", false),
+            Self::Timeout => (124, "TIMEOUT", true),
+            Self::InterruptedSigint => (130, "INTERRUPTED_SIGINT", false),
+            Self::InterruptedSigterm => (143, "INTERRUPTED_SIGTERM", false),
+        }
+    }
+}
+
 #[test]
 fn error_codes_match_the_wire_and_both_readmes() {
-    use ErrorCode::*;
-    let cases = [
-        (UsageError, 64, "USAGE_ERROR"),
-        (DataError, 65, "DATA_ERROR"),
-        (NotFound, 66, "NOT_FOUND"),
-        (Internal, 70, "INTERNAL"),
-        (IoError, 74, "IO_ERROR"),
-        (TempFailure, 75, "TEMP_FAILURE"),
-        (Unknown, 104, "UNKNOWN"),
-        (Timeout, 124, "TIMEOUT"),
-        (InterruptedSigint, 130, "INTERRUPTED_SIGINT"),
-        (InterruptedSigterm, 143, "INTERRUPTED_SIGTERM"),
-    ];
+    use clap::ValueEnum;
     let mut expected = vec![0, 1];
-    for (code, number, tag) in cases {
-        match code {
-            UsageError | DataError | NotFound | Internal | IoError | TempFailure | Unknown
-            | Timeout | InterruptedSigint | InterruptedSigterm => {}
-        }
+    for &code in ErrorCode::value_variants() {
+        let (number, tag, retryable) = code.expected_wire();
         assert_eq!(code.exit_code(), number, "{code:?}");
+        assert_eq!(code.is_retryable(), retryable, "{code:?}");
         assert_eq!(serde_json::to_value(code).unwrap(), tag, "{code:?}");
         expected.push(number);
     }

@@ -1,38 +1,26 @@
 use super::test_helpers::*;
 use super::*;
-use crate::test_support::{expect_get, get_route, mock_server_or_skip, try_spawn_mock_server};
+use crate::test_support::{
+    any_path, checked_requests, expect_get, expect_route, json_ok, log_event, mock_server_or_skip,
+    ok_after_secs, repo_metadata,
+};
 use std::time::Duration;
-use wiremock::matchers::{method, query_param};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::ResponseTemplate;
 
 #[tokio::test]
 async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
-    for (name, args) in [
-        ("tools::repo_tree_timeout", &["repo-tree", "owner/repo"][..]),
-        (
-            "tools::repo_read_timeout",
-            &["repo-read", "owner/repo", "README.md"],
-        ),
-        (
-            "tools::repo_overview_timeout",
-            &["repo-overview", "owner/repo"],
-        ),
+    let server = mock_server_or_skip!("github_command_deadline");
+    expect_route(&server, any_path("GET"), 3, ok_after_secs(30)).await;
+    let mut scout = scout_with_github(&server.uri());
+    scout.config.github_timeout = Duration::from_millis(200);
+    for args in [
+        &["repo-tree", "owner/repo"][..],
+        &["repo-read", "owner/repo", "README.md"],
+        &["repo-overview", "owner/repo"],
     ] {
-        let Some(server) = try_spawn_mock_server(name).await else {
-            continue;
-        };
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
-            .mount(&server)
-            .await;
-        let scout =
-            scout_with_github_timeout(&server.uri(), &server.uri(), Duration::from_millis(200));
-        let err = scout
-            .run(cli_command(args.iter().copied()))
-            .await
-            .unwrap_err();
+        let err = scout.run_cli(args.iter().copied()).await.unwrap_err();
         assert!(err.message().contains("timed out"), "{err}");
-        assert_eq!(err.exit_code(), 124, "{name}");
+        assert_eq!(err.error_kind().exit_code(), 124, "{args:?}");
     }
 }
 
@@ -40,39 +28,41 @@ async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
 #[tracing_test::traced_test]
 async fn repo_read_keeps_known_404_when_optional_hints_reach_the_command_deadline() {
     let server = mock_server_or_skip!("repo_read_hint_deadline");
-    for (route, parameter, value, reply) in [
-        (
-            "/repos/owner/repo/contents/REDME.md",
-            "ref",
-            "feature",
-            ResponseTemplate::new(404),
-        ),
-        (
-            "/repos/owner/repo/git/trees/feature",
-            "recursive",
-            "1",
-            ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
-        ),
-    ] {
-        get_route(route)
-            .and(query_param(parameter, value))
-            .respond_with(reply)
-            .expect(1)
-            .mount(&server)
-            .await;
-    }
-    let scout = scout_with_github_timeout(&server.uri(), &server.uri(), Duration::from_millis(250));
-    let cmd = cli_command(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
-    let err = timeout(Duration::from_secs(2), scout.run(cmd))
+    expect_repo_get(
+        &server,
+        "contents/REDME.md?ref=feature",
+        ResponseTemplate::new(404),
+    )
+    .await;
+    expect_repo_get(&server, "git/trees/feature?recursive=1", ok_after_secs(30)).await;
+    let mut scout = scout_with_github(&server.uri());
+    scout.config.github_timeout = Duration::from_millis(250);
+    let read = scout.run_cli(["repo-read", "owner/repo", "REDME.md", "--ref", "feature"]);
+    let err = timeout(Duration::from_secs(2), read)
         .await
         .expect("the command deadline also bounds the optional lookup")
         .unwrap_err();
-    assert_eq!(err.exit_code(), 66);
-    assert_eq!(err.message(), "Not found: REDME.md");
-    assert!(err.candidates().is_empty());
-    assert!(logs_contain("command timed out"));
-    assert!(logs_contain("repo-read"));
+    assert_missing_path(&err, "REDME.md", &[]);
+    logs_assert(log_event(["command timed out", "repo-read"]));
     server.verify().await;
+}
+
+#[tokio::test]
+async fn missing_blob_after_a_successful_contents_request_keeps_its_error_and_skips_hints() {
+    let server = mock_server_or_skip!("repo_read_missing_blob");
+    expect_repo_get(
+        &server,
+        "contents/README.md",
+        json_ok(serde_json::json!({"sha": "abc", "content": ""})),
+    )
+    .await;
+    expect_repo_get(&server, "git/blobs/abc", ResponseTemplate::new(404)).await;
+    let err = scout_with_github(&server.uri())
+        .run_cli(["repo-read", "owner/repo", "README.md"])
+        .await
+        .unwrap_err();
+    assert_missing_path(&err, "/repos/owner/repo/git/blobs/abc", &[]);
+    checked_requests(&server, 2).await;
 }
 
 #[tokio::test]
@@ -87,18 +77,18 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
     )
     .await;
 
-    let s = scout_with_github(&server.uri(), &server.uri());
+    let s = scout_with_github(&server.uri());
     let err = s
-        .run(cli_command(["repo-overview", "owner/nonexistent"]))
+        .run_cli(["repo-overview", "owner/nonexistent"])
         .await
         .unwrap_err();
-    assert_eq!(err.exit_code(), 66);
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(err.error_kind().exit_code(), 66);
+    checked_requests(&server, 1).await;
 }
 
 #[tokio::test]
 async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
-    use crate::test_support::http_fixture::HttpFixture;
+    use crate::test_support::http_fixture::with_routes;
     use serde_json::json;
 
     const REPO: &str = "/repos/owner/repo";
@@ -112,17 +102,21 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
     ];
     const BODY: &str = "UkVBRE1FIGJvZHk=";
 
-    for inline in [true, false] {
+    let pull = json!({"number":7,"title":"Fix tests","html_url":"https://github.com/o/r/pull/7","draft":true,"user":null});
+    let release = json!({"tag_name":"v1","name":"Stable","html_url":"https://github.com/o/r/releases/tag/v1","published_at":null,"prerelease":false});
+    let empty = [json!([]), json!([]), json!([])];
+    for (inline, lists) in [
+        (true, empty.clone()),
+        (false, empty),
+        (true, [json!([]), json!([pull]), json!([release])]),
+    ] {
+        let mut metadata = repo_metadata("owner/repo");
+        if !inline {
+            metadata["language"] = json!("Rust");
+            metadata["stargazers_count"] = json!(1);
+        }
         let mut routes = vec![
-            (
-                REPO,
-                json!({
-                    "full_name":"owner/repo", "description":null, "html_url":"https://github.com/owner/repo",
-                    "default_branch":"main", "language":(!inline).then_some("Rust"),
-                    "stargazers_count":u8::from(!inline), "forks_count":0, "open_issues_count":0, "license":null
-                }),
-                &[][..],
-            ),
+            (REPO, metadata.clone(), &[][..]),
             (
                 README,
                 json!({"sha":"readme","content":inline.then_some(BODY)}),
@@ -132,32 +126,29 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         if !inline {
             routes.push((BLOB, json!({"content":BODY}), &SECTIONS[..]));
         }
-        for endpoint in &SECTIONS[1..] {
+        for (endpoint, rows) in SECTIONS[1..].iter().zip(&lists) {
             routes.push((
                 *endpoint,
-                json!([]),
+                rows.clone(),
                 if inline { &SECTIONS[..] } else { &[BLOB][..] },
             ));
         }
-        let server = HttpFixture::start(&routes).await;
-        let scout = ScoutBuilder {
-            github_endpoint: Some(server.uri.clone()),
-            ..ScoutBuilder::default()
-        }
-        .build();
-        let result = timeout(
-            Duration::from_secs(5),
-            scout.run(cli_command(["repo-overview", "owner/repo"])),
-        )
-        .await
-        .expect("independent requests must progress together")
-        .unwrap();
+        let command = ["repo-overview", "owner/repo"];
+        let fetch = with_routes(&routes, async |uri| {
+            scout_with_github(&uri).run_cli(command).await
+        });
+        let result = timeout(Duration::from_secs(5), fetch)
+            .await
+            .expect("independent requests must progress together")
+            .unwrap();
         assert!(result.markdown().contains("README body"));
         let wire = serde_json::to_value(result).unwrap();
+        metadata["topics"] = json!([]);
+        assert_eq!(wire["data"]["repository"], metadata);
         assert_eq!(wire["degraded"], false);
         assert_eq!(wire["data"]["readme"], "README body");
-        for field in ["issues", "pulls", "releases"] {
-            assert_eq!(wire["data"][field], json!([]));
+        for (field, expected) in ["issues", "pulls", "releases"].into_iter().zip(lists) {
+            assert_eq!(wire["data"][field], expected);
         }
     }
 }

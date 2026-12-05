@@ -5,33 +5,28 @@ use crate::search::engine::MAX_PAGE_BYTES;
 use crate::yaml::truncate_and_reneutralize;
 
 #[test]
-fn always_includes_frontmatter() {
-    let article = ExtractedArticle {
-        title: Some("My Title".into()),
-        byline: Some("Jane Doe".into()),
-        published_time: Some("2026-01-15".into()),
-        content_html: "<p>Body text</p>".into(),
-        extraction: Extraction::Readability,
-    };
-
-    let result = convert(&article);
-
-    assert_eq!(
-        result.markdown(),
-        "---\ntitle: \"My Title\"\nauthor: \"Jane Doe\"\ndate: \"2026-01-15\"\n---\n\nBody text"
-    );
-}
-
-#[test]
-fn frontmatter_omits_missing_fields() {
-    let article = ExtractedArticle {
-        title: Some("Only Title".into()),
-        ..article("<p>Text</p>")
-    };
-
-    let result = convert(&article);
-
-    assert_eq!(result.markdown(), "---\ntitle: \"Only Title\"\n---\n\nText");
+fn frontmatter_includes_present_metadata_in_order() {
+    let author = Some("Jane Doe");
+    let date = Some("2026-01-15");
+    for (title, body) in [("My Title", "Body text"), ("Only Title", "Text")] {
+        for (byline, published, fields) in [
+            (None, None, ""),
+            (author, None, "author: \"Jane Doe\"\n"),
+            (None, date, "date: \"2026-01-15\"\n"),
+            (author, date, "author: \"Jane Doe\"\ndate: \"2026-01-15\"\n"),
+        ] {
+            let article = ExtractedArticle {
+                title: Some(title.into()),
+                byline: byline.map(String::from),
+                published_time: published.map(String::from),
+                ..article(&format!("<p>{body}</p>"))
+            };
+            assert_eq!(
+                convert(&article).markdown(),
+                format!("---\ntitle: \"{title}\"\n{fields}---\n\n{body}")
+            );
+        }
+    }
 }
 
 #[test]
@@ -69,7 +64,7 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
                 result.used_raw_fallback(),
                 extraction == Extraction::RawFallback
             );
-            assert_eq!(result.decode_uncertain(), decode_uncertain);
+            assert_eq!(result.decode_uncertain, decode_uncertain);
             assert!(result.with_heading_offset(2).ends_with("### x"));
         }
     }
@@ -79,10 +74,7 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
 fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     let article = ExtractedArticle {
         title: Some("T".repeat(120_000)),
-        byline: None,
-        published_time: None,
-        content_html: "<p>body text</p>".to_owned(),
-        extraction: Extraction::Readability,
+        ..article("<p>body text</p>")
     };
 
     let result = convert(&article);
@@ -114,7 +106,7 @@ fn plain_text_lone_cr_cannot_start_a_yaml_marker_line() {
 fn inline_code_lone_cr_cannot_start_a_yaml_marker_line() {
     let result = convert(&article("<p><code>x&#13;--- evil: true</code></p>"));
 
-    let body = result.markdown().strip_prefix("---\n---\n\n").unwrap();
+    let body = result.body();
     assert!(!body.contains('\r'), "{body:?}");
     assert!(
         !body.lines().any(|line| line.starts_with("---")),

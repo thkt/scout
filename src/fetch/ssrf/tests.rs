@@ -82,16 +82,18 @@ fn addresses_just_outside_the_cgn_range_are_allowed() {
 
 #[tokio::test]
 async fn proxied_validation_skips_dns_but_rejects_local_destinations() {
-    let resolver = FailingDnsResolver("lookup failed".into());
     let mode = EgressMode::Proxied("http://proxy.example:8080".to_owned());
     let public = "https://example.com/page";
     assert_eq!(
-        ssrf_check(public, &resolver, &mode).await.unwrap().as_str(),
+        ssrf_check(public, &unexpected_dns, &mode)
+            .await
+            .unwrap()
+            .as_str(),
         public
     );
     for url in ["http://127.0.0.1/secret", "http://localhost/secret"] {
         assert_matches!(
-            ssrf_check(url, &resolver, &mode).await,
+            ssrf_check(url, &unexpected_dns, &mode).await,
             Err(FetchError::InternalHost),
             "{url}"
         );

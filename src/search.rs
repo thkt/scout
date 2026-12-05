@@ -1,6 +1,11 @@
-use std::{fmt, mem};
+use std::fmt;
+use std::time::Duration;
+
+use url::{Url, form_urlencoded};
 
 pub(crate) mod engine;
+
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(clap::ValueEnum, Clone, Copy)]
 #[cfg_attr(test, derive(Debug))]
@@ -38,13 +43,37 @@ pub(crate) fn is_search_url_line(url: &str) -> bool {
     !url.is_empty() && !url.contains(['\r', '\n'])
 }
 
-pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
-    use std::collections::{HashMap, hash_map::Entry};
-    use url::Url;
+fn retain_query(url: &mut Url, keep_name: impl Fn(&str) -> bool) -> bool {
+    let Some(raw) = url.query() else { return false };
+    if raw.is_empty() {
+        url.set_query(None);
+        return false;
+    }
+    let keep = |pair: &str| {
+        let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        form_urlencoded::parse(name.as_bytes())
+            .next()
+            .is_none_or(|(decoded, _)| keep_name(&decoded))
+    };
+    if raw.split('&').all(&keep) {
+        return false;
+    }
+    let kept = raw
+        .split('&')
+        .filter(|pair| keep(pair))
+        .collect::<Vec<_>>()
+        .join("&");
+    url.set_query((!kept.is_empty()).then_some(&kept));
+    true
+}
 
-    // Only a Japanese result can still be replaced at its original rank.
-    let mut replaceable_ranks = HashMap::new();
-    let candidates = mem::take(sources);
+pub(crate) fn normalize_sources(
+    candidates: impl IntoIterator<Item = SearchResult>,
+) -> Vec<SearchResult> {
+    use std::collections::{HashMap, hash_map::Entry};
+
+    let mut replaceable_japanese_ranks = HashMap::new();
+    let mut sources = Vec::new();
     for mut source in candidates {
         let Ok(mut key) = Url::parse(&source.url) else {
             continue;
@@ -57,17 +86,9 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
         }
 
         if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"))
-            && let Some(query) = key.query()
+            && retain_query(&mut key, |name| name != "spm")
         {
-            let clean = query
-                .split('&')
-                .filter(|pair| pair.split('=').next() != Some("spm"))
-                .collect::<Vec<_>>()
-                .join("&");
-            if query != clean {
-                key.set_query((!clean.is_empty()).then_some(&clean));
-                source.url = key.as_str().to_owned();
-            }
+            source.url = key.as_str().to_owned();
         }
         let mut english_variant = None;
         if matches!(
@@ -83,26 +104,17 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
                 _ => None,
             };
         }
-        if let Some(query) = key.query() {
-            let remaining: Vec<_> = query
-                .split('&')
-                .filter(|pair| {
-                    let name = pair
-                        .split_once('=')
-                        .map_or(*pair, |(name, _)| name)
-                        .to_ascii_lowercase();
-                    !(english_variant.is_some() && pair.starts_with("hl="))
-                        && !name.starts_with("utm_")
-                        && !matches!(
-                            name.as_str(),
-                            "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
-                        )
-                })
-                .collect();
-            let query = remaining.join("&");
-            key.set_query((!query.is_empty()).then_some(query.as_str()));
-        }
-        match replaceable_ranks.entry((key, english_variant.is_some())) {
+        retain_query(&mut key, |name| {
+            let locale = english_variant.is_some() && name == "hl";
+            let name = name.to_ascii_lowercase();
+            !locale
+                && !name.starts_with("utm_")
+                && !matches!(
+                    name.as_str(),
+                    "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
+                )
+        });
+        match replaceable_japanese_ranks.entry(key) {
             Entry::Vacant(slot) => {
                 slot.insert((english_variant == Some(false)).then_some(sources.len()));
                 sources.push(source);
@@ -113,6 +125,66 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
                 {
                     sources[rank] = source;
                 }
+            }
+        }
+    }
+    sources
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::search_result;
+
+    fn urls(host: &str, queries: &[&str]) -> Vec<String> {
+        let rows = queries
+            .iter()
+            .map(|query| search_result(format!("https://{host}/doc?{query}"), ""));
+        normalize_sources(rows)
+            .into_iter()
+            .map(|row| row.url)
+            .collect()
+    }
+
+    #[test]
+    fn encoded_tracking_names_do_not_change_rank_or_reencode_retained_pairs() {
+        let spelling = "q=a+b&q=a%20b&path=%2f";
+        for tracker in [
+            "%75tm_source",
+            "%67clid",
+            "FB%43LID",
+            "ms%63lkid",
+            "sc%5fchannel",
+            "tr%6B",
+        ] {
+            let tracked = format!("{spelling}&{tracker}=ignored");
+            assert_eq!(
+                urls("example.com", &[&tracked, spelling]),
+                [format!("https://example.com/doc?{tracked}")]
+            );
+        }
+        assert_eq!(
+            urls("anthropic.com", &[&format!("%73pm=x&{spelling}"), spelling]),
+            [format!("https://anthropic.com/doc?{spelling}")]
+        );
+    }
+
+    #[test]
+    fn only_one_recognized_google_locale_is_eligible_for_replacement() {
+        for query in [
+            "hl=ja&%68l=en",
+            "%68l=fr",
+            "HL=ja",
+            "%2568l=ja",
+            "%68+l=ja",
+            "%ZZhl=ja",
+        ] {
+            let pair = [query, "hl=en"];
+            for host in ["cloud.google.com", "other.example"] {
+                assert_eq!(
+                    urls(host, &pair),
+                    pair.map(|q| format!("https://{host}/doc?{q}"))
+                );
             }
         }
     }

@@ -13,12 +13,12 @@ use rustix::process::{Pid, Signal, kill_process};
 fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
     let source_media_that_only_explicit_js_renders =
         b"<catalog><item id=\"42\">fixture</item></catalog>";
-    let Some((proxy, connections, _handle)) = common::spawn_content_proxy(
+    let (proxy, connections, handle) = crate::loopback_or_return!(common::spawn_http_proxy(
+        200,
+        Duration::ZERO,
         Some(b"application/xml"),
         source_media_that_only_explicit_js_renders,
-    ) else {
-        return;
-    };
+    ));
     let browser = FakeBrowser::new(false);
     let path = env::join_paths(
         once(
@@ -50,6 +50,7 @@ fn run_cleanup(signal: Option<Signal>, expected_code: i32) {
         "browser cleanup",
         "fetch never reached the explicit XML fixture",
     );
+    common::join_server_thread(handle);
     let started = Instant::now();
     if let Some(signal) = signal {
         kill_process(Pid::from_child(&scout.0), signal).expect("send interrupt to scout");

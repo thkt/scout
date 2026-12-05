@@ -64,8 +64,6 @@ impl<'q> SearchResults<'q> {
             .zip(memberships);
         let mut remaining = usize::from(depth);
         while sources.len() > 0 {
-            // Fill depth in rank order. When a duplicate frees a slot, fetch the
-            // next source. After depth is full only comparison candidates need I/O.
             let fetch_body = remaining > 0;
             let count = if fetch_body { remaining } else { sources.len() };
             let deadline = command_deadline.min(Instant::now() + COMPARISON_TIMEOUT);
@@ -113,16 +111,17 @@ impl<'q> SearchResults<'q> {
                 )
                 .await;
             for (source, memberships, identity, page) in slots {
+                let duplicate = identity.as_ref().is_some_and(|evidence| {
+                    let original = Url::parse(&source.url).expect("validated search URL");
+                    is_duplicate(&mut groups, &memberships, &original, evidence)
+                });
                 if !memberships.is_empty()
                     && let Some(cache) = identities.as_deref_mut()
                 {
-                    cache.insert(source.url.clone(), identity.clone());
+                    cache.insert(source.url.clone(), identity);
                 }
-                if let Some(identity) = identity {
-                    let original = Url::parse(&source.url).expect("validated search URL");
-                    if is_duplicate(&mut groups, &memberships, &original, &identity) {
-                        continue;
-                    }
+                if duplicate {
+                    continue;
                 }
                 if let Some(page) = page {
                     remaining -= 1;
@@ -192,7 +191,9 @@ impl<'q> ResearchReport<'q> {
         }
         for page in &self.fetched_pages {
             let _ = writeln!(out, "### {}\n", escape_md_inline(page.url()));
-            page.push_markdown_notes(&mut out);
+            for rule in page.degradations() {
+                out.push_str(rule.markdown);
+            }
             let content = page.with_heading_offset(3);
             let body = truncate_with_note(&content, MAX_PAGE_BYTES);
             out.push_str(&finish_report_body(&body, ReportBody::Fetched));

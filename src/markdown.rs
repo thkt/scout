@@ -45,8 +45,8 @@ fn escape_md_link(s: &str, inline: bool) -> String {
     out
 }
 
-pub(crate) fn truncation_note(shown: usize, total: usize) -> String {
-    format!("\n\n(truncated: showing {shown} / {total} bytes)")
+pub(crate) fn truncation_note(shown: usize, total: usize) -> impl fmt::Display {
+    fmt::from_fn(move |f| write!(f, "(truncated: showing {shown} / {total} bytes)"))
 }
 
 pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
@@ -54,13 +54,12 @@ pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
         return s;
     }
     let prefix = &s[..s.floor_char_boundary(max_bytes)];
-    // A CR at the cut is a complete line ending only if it is not half of CRLF.
-    let complete = if s[prefix.len()..].starts_with('\n') {
+    let without_split_crlf = if s[prefix.len()..].starts_with('\n') {
         prefix.strip_suffix('\r').unwrap_or(prefix)
     } else {
         prefix
     };
-    complete
+    without_split_crlf
         .rfind(['\r', '\n'])
         .map_or(prefix, |i| &prefix[..=i])
 }
@@ -70,7 +69,10 @@ pub(crate) fn truncate_with_note(s: &str, max_bytes: usize) -> Cow<'_, str> {
     if shown.len() == s.len() {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(format!("{shown}{}", truncation_note(shown.len(), s.len())))
+    Cow::Owned(format!(
+        "{shown}\n\n{}",
+        truncation_note(shown.len(), s.len())
+    ))
 }
 
 pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
@@ -81,7 +83,6 @@ pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
         .map(<[u8]>::len)
 }
 
-/// A non-backtick separator keeps runs in adjacent parts independent.
 pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let longest = parts.into_iter().flat_map(backtick_runs).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
@@ -193,16 +194,15 @@ pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
 }
 
 fn report_parser_input(body: &str) -> Cow<'_, str> {
-    if !body.contains(['\r', '\t']) {
-        return Cow::Borrowed(body);
+    let body = normalize_lone_cr(body);
+    if !body.as_bytes().contains(&b'\t') {
+        return body;
     }
-    let mut bytes = body.as_bytes().to_vec();
+    let mut bytes = body.into_owned().into_bytes();
     let mut trailing = true;
-    for (offset, byte) in bytes.iter_mut().enumerate().rev() {
-        match *byte {
-            b'\r' if body.as_bytes().get(offset + 1) != Some(&b'\n') => *byte = b'\n',
-            b'\t' if trailing => *byte = b' ',
-            _ => {}
+    for byte in bytes.iter_mut().rev() {
+        if *byte == b'\t' && trailing {
+            *byte = b' ';
         }
         trailing = matches!(*byte, b'\r' | b'\n') || (trailing && *byte == b' ');
     }
@@ -244,27 +244,36 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> Cow<'_, str> {
     let mut edited = None;
     let mut copied = 0;
     let mut hard_break = false;
+    let mut code_spans = Vec::new();
     let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
     for (depth, event, range) in events_with_depth(parser) {
+        let range = body_start + range.start..body_start + range.end;
         match event {
-            Event::Start(_) if depth == 0 => hard_break = false,
+            Event::Start(_) if depth == 0 => {
+                hard_break = false;
+                code_spans.clear();
+            }
+            Event::Code(_) if parsed[range.clone()].contains('\n') => code_spans.push(range),
             Event::HardBreak => hard_break = true,
             Event::End(TagEnd::Heading(level)) if depth == 0 && !hard_break => {
-                let start = body_start + range.start;
-                let end = body_start + range.end;
-                let heading = parsed[start..end].trim_end_matches(['\r', '\n']);
+                let start = range.start;
+                let heading = parsed[range].trim_end_matches(['\r', '\n']);
                 let rank = level as usize;
                 let hashes = &"######"[..rank.saturating_add(levels).min(6)];
-                let setext = heading.rsplit_once('\n').map(|(title, _)| title);
                 let out = edited.get_or_insert_with(|| String::with_capacity(markdown.len()));
                 out.push_str(&markdown[copied..start]);
                 out.push_str(hashes);
-                if let Some(title) = setext {
-                    out.push(' ');
-                    for (i, line) in title.lines().enumerate() {
-                        if i > 0 {
-                            out.push(' ');
-                        }
+                if let Some(line_end) = heading.rfind('\n') {
+                    let mut title = Cow::Borrowed(&heading[..=line_end]);
+                    for span in code_spans.drain(..) {
+                        let within_title = span.start - start..span.end - start;
+                        title.to_mut().replace_range(
+                            within_title,
+                            &markdown[span].replace(['\r', '\n'], " "),
+                        );
+                    }
+                    for line in title.lines() {
+                        out.push(' ');
                         out.push_str(line.trim_matches([' ', '\t']));
                     }
                     let content = out.trim_end_matches('#');
@@ -294,8 +303,19 @@ mod tests {
 
     #[test]
     fn parser_normalization_preserves_offsets_across_mixed_line_endings() {
-        fn compare(input: &mut String, remaining: usize) {
-            let line_endings = normalize_lone_cr(input);
+        use crate::test_support::words_over;
+        for input in words_over(['猫', ' ', '\t', '\r', '\n', '\0'], 6) {
+            let line_endings = input
+                .split("\r\n")
+                .map(|segment| segment.replace('\r', "\n"))
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let normalized = normalize_lone_cr(&input);
+            assert_eq!(normalized, line_endings, "{input:?}");
+            assert_eq!(
+                matches!(normalized, Cow::Borrowed(_)),
+                input == line_endings
+            );
             let mut expected = String::new();
             for line in line_endings.split_inclusive(['\r', '\n']) {
                 let body = line.trim_end_matches(['\r', '\n']);
@@ -304,18 +324,14 @@ mod tests {
                 expected.push_str(&body[prefix.len()..].replace('\t', " "));
                 expected.push_str(&line[body.len()..]);
             }
-            let actual = report_parser_input(input);
+            let actual = report_parser_input(&input);
             assert_eq!(actual, expected, "{input:?}");
             assert_eq!(actual.len(), input.len());
-            if remaining > 0 {
-                for c in ['猫', ' ', '\t', '\r', '\n'] {
-                    input.push(c);
-                    compare(input, remaining - 1);
-                    input.pop();
-                }
-            }
+            assert_eq!(
+                matches!(actual, Cow::Borrowed(_)),
+                !input.contains('\t') && input == expected
+            );
         }
-        compare(&mut String::new(), 6);
     }
     use crate::yaml::{ReportBody, finish_report_body};
 
@@ -496,35 +512,30 @@ mod tests {
     }
 
     #[test]
-    fn md_link_renders_safe_scheme() {
-        assert_eq!(md_link("A", "https://a.com"), "[A](https://a.com)");
-        assert_eq!(md_link("A", "http://a.com"), "[A](http://a.com)");
-    }
-
-    #[test]
-    fn md_link_neutralizes_unsafe_scheme() {
-        assert_eq!(
-            md_link("click", "javascript:alert(1)"),
-            r"click (javascript:alert\(1\))"
-        );
-        assert_eq!(
-            md_link("x", "data:text/html,<script>"),
-            r"x (data:text/html,\<script>)"
-        );
-    }
-
-    #[test]
-    fn md_link_unsafe_scheme_obfuscation_fails_closed() {
-        assert_eq!(
-            md_link("x", "JaVaScRiPt:alert(1)"),
-            r"x (JaVaScRiPt:alert\(1\))"
-        );
-        assert_eq!(md_link("x", " javascript:1"), "x ( javascript:1)");
+    fn links_render_http_destinations_and_neutralize_other_schemes() {
+        for (text, url, expected) in [
+            ("A", "https://a.com", "[A](https://a.com)"),
+            ("A", "http://a.com", "[A](http://a.com)"),
+            (
+                "click",
+                "javascript:alert(1)",
+                r"click (javascript:alert\(1\))",
+            ),
+            (
+                "x",
+                "data:text/html,<script>",
+                r"x (data:text/html,\<script>)",
+            ),
+            ("x", "JaVaScRiPt:alert(1)", r"x (JaVaScRiPt:alert\(1\))"),
+            ("x", " javascript:1", "x ( javascript:1)"),
+            ("a]b", "https://a.com", r"[a\]b](https://a.com)"),
+        ] {
+            assert_eq!(md_link(text, url), expected, "{url:?}");
+        }
     }
 
     #[test]
     fn md_link_escapes_text() {
-        assert_eq!(md_link("a]b", "https://a.com"), r"[a\]b](https://a.com)");
         for suffix in [
             "?symbol=&copy;",
             "?literal=&#38;",

@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
+#[cfg(test)]
+use std::future::{Ready, ready};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -249,14 +251,24 @@ impl DnsResolver for StaticDnsResolver {
 }
 
 #[cfg(test)]
-pub(crate) struct FailingDnsResolver(pub String);
+impl<F, Fut> DnsResolver for F
+where
+    F: Fn(&str, u16) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + 'static,
+{
+    fn lookup(&self, host: &str, port: u16) -> DnsLookupFuture<'_> {
+        Box::pin(self(host, port))
+    }
+}
 
 #[cfg(test)]
-impl DnsResolver for FailingDnsResolver {
-    fn lookup(&self, _host: &str, _port: u16) -> DnsLookupFuture<'_> {
-        let message = self.0.clone();
-        Box::pin(async move { Err(FetchError::DnsResolution(message)) })
-    }
+pub(crate) fn failing_dns(message: &'static str) -> impl DnsResolver {
+    move |_: &str, _| ready(Err(FetchError::DnsResolution(message.into())))
+}
+
+#[cfg(test)]
+pub(crate) fn unexpected_dns(host: &str, port: u16) -> Ready<Result<Vec<IpAddr>, FetchError>> {
+    panic!("proxied requests must not resolve {host}:{port} locally")
 }
 
 #[cfg(test)]

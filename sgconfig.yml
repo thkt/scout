@@ -1,0 +1,6 @@
+ruleDirs:
+  - .config/ast-grep/rust/rules
+  - .github/ast-grep/rules
+testConfigs:
+  - testDir: .config/ast-grep/rust/tests
+  - testDir: .github/ast-grep/tests

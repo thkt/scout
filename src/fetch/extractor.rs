@@ -55,36 +55,20 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{log_event, readable_article};
 
-    const BLOG_HTML: &str = r#"
-<!DOCTYPE html>
-<html>
-<head><title>Test Blog Post</title></head>
-<body>
-<nav>Navigation links here</nav>
-<article>
-    <h1>Understanding Rust Ownership</h1>
-    <p class="author">By John Doe</p>
-    <p>Rust's ownership system is one of its most unique features.
-    It enables memory safety without garbage collection.
-    The ownership rules are checked at compile time.</p>
-    <p>Each value in Rust has a variable that's called its owner.
-    There can only be one owner at a time.
-    When the owner goes out of scope, the value will be dropped.</p>
-    <p>This is a fundamental concept that every Rust programmer must understand.
-    It affects how you write functions, handle data structures, and manage memory.</p>
-    <p>Let's explore the three rules of ownership in detail and see how they
-    work together to make Rust programs safe and efficient.</p>
-    <p>The borrow checker enforces these rules at compile time, ensuring that
-    references are always valid and that data races are impossible.</p>
-</article>
-<footer>Site footer</footer>
-</body>
-</html>"#;
+    fn blog_html() -> String {
+        readable_article(
+            "Test Blog Post",
+            "Understanding Rust Ownership",
+            "By John Doe",
+            "",
+        )
+    }
 
     #[test]
     fn extracts_article_content() {
-        let result = extract_article(BLOG_HTML, "https://example.com", false);
+        let result = extract_article(&blog_html(), "https://example.com", false);
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
@@ -104,29 +88,16 @@ mod tests {
     }
 
     #[test]
-    fn raw_mode_returns_full_html() {
-        let result = extract_article(BLOG_HTML, "https://example.com", true);
-
-        assert_eq!(result.extraction, Extraction::RawRequested);
-        assert_eq!(result.content_html, BLOG_HTML);
-    }
-
-    #[test]
-    fn uses_parsed_result_for_minimal_html() {
-        let minimal = "<html><body><p>hi</p></body></html>";
-        let result = extract_article(minimal, "https://example.com", false);
-
-        assert_eq!(result.extraction, Extraction::Readability);
-        assert!(result.content_html.contains("hi"));
-    }
-
-    #[test]
-    fn extracts_title_from_minimal_html() {
-        let html = "<html><head><title>Minimal Page</title></head><body><p>hi</p></body></html>";
-        let result = extract_article(html, "https://example.com", false);
-
-        assert_eq!(result.extraction, Extraction::Readability);
-        assert_eq!(result.title, Some("Minimal Page".to_owned()));
+    fn readability_extracts_minimal_documents_with_and_without_titles() {
+        for head in ["", "<head><title>Minimal Page</title></head>"] {
+            let html = format!("<html>{head}<body><p>hi</p></body></html>");
+            let result = extract_article(&html, "https://example.com", false);
+            assert_eq!(result.extraction, Extraction::Readability);
+            assert!(result.content_html.contains("hi"));
+            if !head.is_empty() {
+                assert_eq!(result.title.as_deref(), Some("Minimal Page"));
+            }
+        }
     }
 
     #[tracing_test::traced_test]
@@ -140,15 +111,7 @@ mod tests {
         );
 
         assert_eq!(result.extraction, Extraction::RawFallback);
-        assert!(
-            logs_contain("using raw fallback"),
-            "expected the fallback WARN event"
-        );
-        assert!(logs_contain("WARN"), "event level should be WARN");
-        assert!(
-            logs_contain("example.com"),
-            "url field should retain the host for diagnosis"
-        );
+        logs_assert(log_event(["WARN", "using raw fallback", "example.com"]));
         assert!(
             !logs_contain("s3cret"),
             "url credentials must be redacted before logging"
@@ -156,33 +119,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_failure_on_non_empty_html_falls_back_with_the_content_intact() {
-        let html = "<script>SCRIPTMARKER</script>";
-
-        let result = extract_article(html, "https://example.com", false);
-
-        assert_eq!(
-            result.extraction,
-            Extraction::RawFallback,
-            "a document with nothing to grab must take the fallback"
-        );
-        assert_eq!(
-            result.content_html, html,
-            "the fallback must carry the input through unchanged"
-        );
-    }
-
-    #[test]
-    fn relative_document_url_falls_back_at_init() {
-        let html = "<article><p>body</p></article>";
-
-        let result = extract_article(html, "/relative", false);
-
-        assert_eq!(
-            result.extraction,
-            Extraction::RawFallback,
-            "a relative document URL must take the fallback"
-        );
-        assert_eq!(result.content_html, html);
+    fn raw_requests_and_readability_failures_preserve_the_original_html() {
+        let blog = blog_html();
+        for (html, url, raw) in [
+            (blog.as_str(), "https://example.com", true),
+            (
+                "<script>SCRIPTMARKER</script>",
+                "https://example.com",
+                false,
+            ),
+            ("<article><p>body</p></article>", "/relative", false),
+        ] {
+            let result = extract_article(html, url, raw);
+            let expected = if raw {
+                Extraction::RawRequested
+            } else {
+                Extraction::RawFallback
+            };
+            assert_eq!(result.extraction, expected, "{url}");
+            assert_eq!(result.content_html, html);
+            assert_eq!(
+                (result.title, result.byline, result.published_time),
+                (None, None, None)
+            );
+        }
     }
 }

@@ -3,94 +3,41 @@ mod common;
 #[path = "common/tests.rs"]
 mod common_tests;
 
-use common::parse_envelope;
-use std::process::Output;
-use std::sync::atomic::AtomicUsize;
+use common::assert_cli_failure;
+use std::process::Command;
 use std::time::Duration;
 
-fn run_scout_fetch(extra_env: &[(&str, &str)]) -> Output {
+fn fetch_command() -> Command {
     let mut cmd = common::scout_with_clean_env();
-    for (key, value) in extra_env {
-        cmd.env(key, value);
-    }
-    cmd.args(["--json", "fetch", "http://example.com/"])
-        .output()
-        .expect("scout --json fetch failed to run")
-}
-
-fn assert_exits_with(
-    output: &Output,
-    expected_exit_code: i32,
-    expected_error_code: &str,
-    context: &str,
-) -> serde_json::Value {
-    assert_eq!(
-        output.status.code(),
-        Some(expected_exit_code),
-        "{context} should exit {expected_exit_code}, got:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let value = parse_envelope(output, context);
-    assert_eq!(
-        value["error"]["code"], expected_error_code,
-        "{context} should classify as {expected_error_code}, got: {value}"
-    );
-    value
-}
-
-fn assert_proxy_was_dialed_for_exit_code(connection_count: &AtomicUsize, context: &str) {
-    common::assert_proxy_was_dialed(
-        connection_count,
-        context,
-        "the exit code above did not travel through the proxy response path",
-    );
+    cmd.args(["--json", "fetch", "http://example.com/"]);
+    cmd
 }
 
 #[test]
 fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
     let mislabeled = b"Primary source: It\x92s a fine day, isn\x92t it? \x93Quoted\x94 text.";
-    for (body, expected_exit) in [
-        (b"Primary source: clean text".as_slice(), 0),
-        (mislabeled.as_slice(), 1),
+    let url = "http://example.com/";
+    for (body, reason) in [
+        (b"Primary source: clean text".as_slice(), None),
+        (mislabeled.as_slice(), Some("DECODE_UNCERTAIN")),
     ] {
         for json in [false, true] {
-            let mut cmd = common::scout_with_clean_env();
-            cmd.env("RUST_LOG", "off")
-                .args(["fetch", "http://example.com/"]);
-            if json {
-                cmd.arg("--json");
-            }
-            let Some(output) =
-                common::with_http_response(&mut cmd, Some(b"text/plain; charset=utf-8"), body)
-            else {
-                return;
-            };
-            assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
-            assert!(output.stderr.is_empty(), "{output:?}");
-            if json {
-                let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(envelope["degraded"], expected_exit == 1);
-                assert!(
-                    envelope["data"]["markdown"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Primary source:")
-                );
-                if expected_exit == 1 {
-                    assert_eq!(
-                        envelope["degraded_reasons"],
-                        serde_json::json!(["DECODE_UNCERTAIN"])
-                    );
-                }
-            } else {
-                let markdown = String::from_utf8(output.stdout).unwrap();
-                assert!(markdown.contains("Primary source:"));
+            let mut cmd = common::fetch(url);
+            cmd.env("RUST_LOG", "off").args(json.then_some("--json"));
+            let output = crate::loopback_or_return!(common::with_http_response(
+                &mut cmd,
+                Some(b"text/plain; charset=utf-8"),
+                body
+            ));
+            let (markdown, stderr) = common::fetch_markdown(output, json, url, reason);
+            assert!(stderr.is_empty(), "{stderr}");
+            if !json {
                 assert_eq!(
                     markdown.contains("> Note: Character encoding"),
-                    expected_exit == 1
+                    reason.is_some()
                 );
             }
+            assert!(markdown.contains("Primary source:"));
         }
     }
 }
@@ -102,70 +49,52 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     let mut cmd = common::scout_with_clean_env();
     cmd.env("PATH", empty_path.path())
         .args(["--json", "fetch", "http://example.com/guide.pdf"]);
-    let Some(output) = common::with_http_response(&mut cmd, Some(b"application/pdf"), pdf) else {
-        return;
-    };
-    let envelope = assert_exits_with(&output, 74, "IO_ERROR", "missing pdftotext");
-    assert!(
-        envelope["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("pdftotext")
-    );
-    assert!(output.stdout.is_empty());
+    let output = crate::loopback_or_return!(common::with_http_response(
+        &mut cmd,
+        Some(b"application/pdf"),
+        pdf
+    ));
+    let error = assert_cli_failure(&output, 74, "IO_ERROR", "missing pdftotext");
+    assert!(error["message"].as_str().unwrap().contains("pdftotext"));
 }
 
 #[test]
 fn proxied_status_selects_exit_and_json_code() {
-    for (key, timeout, status, exit, code) in [
-        ("HTTP_PROXY", None, 404, 66, "NOT_FOUND"),
-        ("HTTP_PROXY", None, 403, 64, "USAGE_ERROR"),
-        ("HTTP_PROXY", None, 400, 65, "DATA_ERROR"),
-        ("HTTP_PROXY", None, 503, 75, "TEMP_FAILURE"),
-        ("ALL_PROXY", Some("5"), 404, 66, "NOT_FOUND"),
+    let statuses = [
+        (404, 66, "NOT_FOUND"),
+        (403, 64, "USAGE_ERROR"),
+        (400, 65, "DATA_ERROR"),
+        (503, 75, "TEMP_FAILURE"),
+    ];
+    for (key, timeout, cases) in [
+        ("HTTP_PROXY", None, statuses.as_slice()),
+        ("ALL_PROXY", Some("5"), &[(404, 66, "NOT_FOUND")]),
     ] {
-        let Some((url, count, handle)) =
-            common::spawn_mock_proxy(status, Duration::ZERO, b"upstream response body")
-        else {
-            return;
-        };
-        let mut env = vec![(key, url.as_str())];
-        if let Some(timeout) = timeout {
-            env.push(("SCOUT_FETCH_TIMEOUT_SECS", timeout));
+        for &(status, exit, code) in cases {
+            let mut cmd = fetch_command();
+            if let Some(timeout) = timeout {
+                cmd.env("SCOUT_FETCH_TIMEOUT_SECS", timeout);
+            }
+            let server =
+                common::spawn_http_proxy(status, Duration::ZERO, None, b"upstream response body");
+            let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, key, server));
+            assert_cli_failure(&output, exit, code, &format!("{key} status {status}"));
         }
-        let output = run_scout_fetch(&env);
-        let context = format!("{key} status {status}");
-        assert_exits_with(&output, exit, code, &context);
-        assert_proxy_was_dialed_for_exit_code(&count, &context);
-        common::join_server_thread(handle);
     }
 }
 
 #[test]
 fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
-    let Some((proxy_url, connection_count, handle)) =
-        common::spawn_mock_proxy(200, Duration::from_secs(2), b"too slow to matter")
-    else {
-        return;
-    };
-
-    let output = run_scout_fetch(&[
-        ("HTTP_PROXY", &proxy_url),
-        ("SCOUT_FETCH_TIMEOUT_SECS", "1"),
-    ]);
-
-    let envelope = assert_exits_with(
-        &output,
-        124,
-        "TIMEOUT",
-        "a proxy response slower than the fetch timeout",
-    );
-    assert_proxy_was_dialed_for_exit_code(&connection_count, "slow proxy response");
-    common::join_server_thread(handle);
-
-    let message = envelope["error"]["message"]
+    let server = common::spawn_http_proxy(200, Duration::from_secs(2), None, b"too slow to matter");
+    let output = crate::loopback_or_return!(common::with_proxy(
+        fetch_command().env("SCOUT_FETCH_TIMEOUT_SECS", "1"),
+        "HTTP_PROXY",
+        server,
+    ));
+    let error = assert_cli_failure(&output, 124, "TIMEOUT", "slow proxy response");
+    let message = error["message"]
         .as_str()
-        .unwrap_or_else(|| panic!("error.message should be a string, got: {envelope}"));
+        .unwrap_or_else(|| panic!("error.message should be a string, got: {error}"));
     assert_eq!(
         message.matches("timed out").count(),
         1,
@@ -175,24 +104,21 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
 
 #[test]
 fn non_http_proxy_response_exits_104_unknown() {
-    let Some((proxy_url, connection_count, handle)) = common::spawn_mock_proxy_raw_response(
+    let output = crate::loopback_or_return!(common::with_raw_response(
+        &mut fetch_command(),
         b"not an http response at all, just garbage bytes\r\n\r\n",
-    ) else {
-        return;
-    };
-
-    let output = run_scout_fetch(&[("HTTP_PROXY", &proxy_url)]);
-
-    assert_exits_with(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
-    assert_proxy_was_dialed_for_exit_code(&connection_count, "non-HTTP proxy response");
-    common::join_server_thread(handle);
+    ));
+    assert_cli_failure(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
 }
 
 #[test]
 fn unparsable_http_proxy_value_exits_74_io_error() {
-    let output = run_scout_fetch(&[("HTTP_PROXY", "not a url with spaces")]);
+    let output = fetch_command()
+        .env("HTTP_PROXY", "not a url with spaces")
+        .output()
+        .unwrap();
 
-    assert_exits_with(
+    assert_cli_failure(
         &output,
         74,
         "IO_ERROR",

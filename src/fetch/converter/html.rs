@@ -143,17 +143,14 @@ fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
 }
 
 fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
-    let content = children(node, preformatted);
-    let inner = trim(&content);
-    if inner.is_empty() {
-        return content;
+    let mut content = children(node, preformatted);
+    if let Some(range) = content
+        .substr_range(trim(&content))
+        .filter(|r| !r.is_empty())
+    {
+        content.insert_str(range.end, marker);
+        content.insert_str(range.start, marker);
     }
-    let range = content
-        .substr_range(inner)
-        .expect("trim returns a subslice");
-    let mut content = content;
-    content.insert_str(range.end, marker);
-    content.insert_str(range.start, marker);
     content
 }
 
@@ -229,12 +226,13 @@ fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
     let Some(href) = node.attr("href") else {
         return content;
     };
-    let label = trim(&content);
+    let without_trailing = content.trim_end_matches(WHITESPACE);
+    let label = without_trailing.trim_start_matches(WHITESPACE);
     let empty = label.is_empty();
     if empty && (href.is_empty() || href.starts_with('#')) {
         return String::new();
     }
-    let trailing = &content[content.trim_end_matches([' ', '\n', '\t', '\r']).len()..];
+    let trailing = &content[without_trailing.len()..];
     if let Some(href) = non_http_scheme_href(&href) {
         return if empty {
             String::new()
@@ -337,8 +335,10 @@ fn render_list(node: NodeRef<'_>) -> String {
     }
 }
 
+const WHITESPACE: [char; 4] = [' ', '\n', '\r', '\t'];
+
 fn trim(value: &str) -> &str {
-    value.trim_matches([' ', '\n', '\r', '\t'])
+    value.trim_matches(WHITESPACE)
 }
 fn block(value: &str) -> String {
     block_parts([value].into_iter(), "")
@@ -360,16 +360,11 @@ fn escape_text(text: &str) -> String {
     let mut out = String::new();
     let body = text.trim_ascii_start();
     let indent = text.len() - body.len();
-    let starts_with_space = |suffix: &str| {
-        suffix
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_whitespace)
-    };
+    let space = |c: char| c.is_ascii_whitespace();
     let leading = match body.chars().next() {
         Some('=' | '~' | '>') => true,
-        Some('-' | '+') => starts_with_space(&body[1..]),
-        Some('#') => starts_with_space(body.trim_start_matches('#')),
+        Some('-' | '+') => body[1..].starts_with(space),
+        Some('#') => body.trim_start_matches('#').starts_with(space),
         _ => false,
     };
     let ordered = indent + body.bytes().take_while(u8::is_ascii_digit).count();
@@ -380,21 +375,15 @@ fn escape_text(text: &str) -> String {
             }
             continue;
         }
-        if leading && offset == indent {
-            out.push('\\');
-        }
+        let suffix = &text[offset + ch.len_utf8()..];
         let html = ch == '<'
-            && text[offset + 1..]
-                .chars()
-                .next()
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-        if (ch == '&' && starts_character_reference(&text[offset + 1..]))
+            && suffix
+                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        if (leading && offset == indent)
+            || (ch == '&' && starts_character_reference(suffix))
             || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']')
             || html
-            || (ordered > indent
-                && offset == ordered
-                && ch == '.'
-                && starts_with_space(&text[offset + 1..]))
+            || (ordered > indent && offset == ordered && ch == '.' && suffix.starts_with(space))
         {
             out.push('\\');
         }

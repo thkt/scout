@@ -2,6 +2,18 @@ import Std
 
 namespace Scout.Markdown
 
+-- The two writes in escape_text could only be enabled by disjoint characters.
+-- Context (indentation, following text, or list position) can disable either.
+theorem single_escape (c : Char) (leading syntaxEscape : Bool)
+    (blockChar : leading = true → c ∈ ['=', '~', '>', '-', '+', '#'])
+    (inlineChar : syntaxEscape = true → c ∈ ['&', '\\', '*', '_', '`', '[', ']', '<', '.']) :
+    leading.toNat + syntaxEscape.toNat = (leading || syntaxEscape).toNat := by
+  cases leading <;> cases syntaxEscape <;> try rfl
+  have block := blockChar rfl
+  have other := inlineChar rfl
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at block
+  rcases block with h | h | h | h | h | h <;> subst c <;> simp at other
+
 -- Scan backwards from the UTF-8 floor at the byte budget. Distances are byte
 -- offsets from that floor; none selects the full available UTF-8 prefix.
 def nearestDelimiter : List UInt8 → Option Nat
@@ -53,6 +65,16 @@ theorem note_precedes_partial_line (fragment notes : List UInt8) (next : Option 
       exact noEnding c (by simp [member])
     simp [nearestComplete, notLF, notCR, ih _ restOk]
 
+-- README reuses a final LF as the first newline before its byte-count note.
+-- Fetch supplies both LFs after their retained body.
+theorem readme_note_separator (body note : List UInt8) :
+    body ++ (if body.getLast? = some 10 then [10] else [10, 10]) ++ note =
+      body ++ (10 :: 10 :: note).drop (if body.getLast? = some 10 then 1 else 0) := by
+  split <;> simp_all
+
+-- Unconditionally adding both LFs would change a README ending in CRLF.
+example : ([13, 10] : List UInt8) ++ [10] ≠ [13, 10] ++ [10, 10] := by decide
+
 -- Model the link formatter's explicit escape alphabet. The surrounding
 -- CommonMark parser also recognizes other inline syntax; delimiter roundtrip
 -- here makes no claim about arbitrary Markdown parsing.
@@ -60,6 +82,13 @@ def mark (inlineText reference : Bool) (b : UInt8) :=
   [92, 91, 93, 40, 41].contains b || (reference && b == 38) || (inlineText && (b == 124 || b == 60))
 
 def foldLine (b : UInt8) : UInt8 := if b = 10 ∨ b = 13 then 32 else b
+
+theorem inline_code_fold (span : List UInt8) :
+    (span.map foldLine).length = span.length ∧
+    (span.map foldLine).map foldLine = span.map foldLine := by
+  have fixed (b : UInt8) : foldLine (foldLine b) = foldLine b := by
+    by_cases h : b = 10 ∨ b = 13 <;> simp [foldLine, h]
+  simp [List.map_map, Function.comp_def, fixed]
 
 -- Tag each byte with the result of the reference lookahead. Decoding works
 -- for any such tags, including when adjacent ampersands have different tags.
@@ -171,23 +200,8 @@ theorem firstGap_spec (xs : List Nat) (ordered : xs.Pairwise (· ≤ ·)) (k : N
   | nil => simp [firstGap]
   | cons w ws ih =>
     obtain ⟨after, tail⟩ := List.pairwise_cons.mp ordered
-    by_cases eq : w = k
-    · subst w
-      obtain ⟨lower, missing, covered⟩ := ih tail (k+1)
-      simp [firstGap, List.mem_cons, not_or]
-      refine ⟨by omega, ⟨by omega, missing⟩, ?_⟩
-      intro i lo hi
-      by_cases e : i = k
-      · exact Or.inl e
-      · exact Or.inr (covered i (by omega) hi)
-    · simp [firstGap, eq, List.mem_cons, not_or]
-      obtain ⟨lower, missing, covered⟩ := ih tail k
-      refine ⟨lower, ⟨?_, missing⟩, fun i lo hi => Or.inr (covered i lo hi)⟩
-      by_cases smaller : w < k
-      · omega
-      · have none : k ∉ ws := fun member => by have := after k member; omega
-        rw [absent ws k none]
-        exact Ne.symm eq
+    have next := ih tail (if w = k then k + 1 else k)
+    grind [firstGap]
 
 end Scout.Markdown.InlineCode
 

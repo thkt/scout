@@ -1,0 +1,17 @@
+id: positional-case-table
+language: rust
+severity: warning
+message: This loop unpacks five or more positional fields. Consider naming the fields in a struct.
+rule:
+  inside:
+    kind: for_expression
+    field: pattern
+    stopBy:
+      not: { kind: reference_pattern }
+  any:
+    - pattern:
+        context: 'for ($$A, $$B, $$C, $$D, $$E) in rows {}'
+        selector: tuple_pattern
+    - pattern:
+        context: 'for ($$A, $$B, $$C, $$D, $$E, $$$REST) in rows {}'
+        selector: tuple_pattern

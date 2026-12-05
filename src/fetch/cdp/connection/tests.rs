@@ -5,18 +5,23 @@ use std::assert_matches;
 use std::future::Future;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 use tokio::time::{advance, timeout};
 use tokio_tungstenite::accept_async;
 
 type Peer = WebSocketStream<TcpStream>;
 
+async fn announced_listener() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let announcement =
+        format!("test $scope=note $level=note $msg=\"server running\" address={addr}\n");
+    (listener, announcement)
+}
+
 #[tokio::test(start_paused = true)]
 async fn announcement_deadline_ends_before_the_websocket_handshake() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let announcement = format!(
-        "test $scope=note $level=note $msg=\"server running\" address={}\n",
-        listener.local_addr().unwrap()
-    );
+    let (listener, announcement) = announced_listener().await;
     let connect = Connection::from_announcement(
         announcement.as_bytes(),
         false,
@@ -44,11 +49,7 @@ async fn pair() -> (Connection, Peer) {
 }
 
 async fn pair_with(resolver: Arc<dyn DnsResolver>) -> (Connection, Peer) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let announcement = format!(
-        "test $scope=note $level=note $msg=\"server running\" address={}\n",
-        listener.local_addr().unwrap()
-    );
+    let (listener, announcement) = announced_listener().await;
     let client = Connection::from_announcement(announcement.as_bytes(), true, resolver);
     let server = async {
         let (stream, _) = listener.accept().await.unwrap();
@@ -149,6 +150,10 @@ fn envelope_selection_preserves_wire_shapes_and_error_text() {
     }
 }
 
+fn navigation_result() -> Value {
+    json!({"frameId": "main", "loaderId": "navigation"})
+}
+
 async fn navigation_request(peer: &mut Peer, page_ack: Value, lifecycle_ack: Value) -> Value {
     let create = receive(peer, "Target.createTarget").await;
     assert_eq!(create["params"]["url"], "about:blank");
@@ -210,12 +215,7 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
             if load_before_reply {
                 send(&mut peer, load.clone()).await;
             }
-            reply(
-                &mut peer,
-                &navigation,
-                json!({"frameId": "main", "loaderId": "navigation"}),
-            )
-            .await;
+            reply(&mut peer, &navigation, navigation_result()).await;
             if !load_before_reply {
                 send(&mut peer, json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "iframe", "loaderId": "navigation"}})).await;
                 send(&mut peer, json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "main", "loaderId": "old-loader"}})).await;
@@ -288,26 +288,15 @@ async fn command_result_missing_a_required_field_is_an_error_naming_it() {
 
 #[tokio::test]
 async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
-    use crate::fetch::FetchError;
-    use std::net::IpAddr;
-    use std::pin::Pin;
-    use tokio::sync::Barrier;
-
-    struct ConcurrentDns(Barrier);
-    impl DnsResolver for ConcurrentDns {
-        fn lookup(
-            &self,
-            _: &str,
-            _: u16,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, FetchError>> + Send + '_>> {
-            Box::pin(async {
-                self.0.wait().await;
-                Ok(vec!["93.184.216.34".parse().unwrap()])
-            })
+    let barrier = Arc::new(Barrier::new(2));
+    let dns = move |_: &str, _| {
+        let barrier = barrier.clone();
+        async move {
+            barrier.wait().await;
+            Ok(vec!["93.184.216.34".parse().unwrap()])
         }
-    }
-
-    let (mut client, mut peer) = pair_with(Arc::new(ConcurrentDns(Barrier::new(2)))).await;
+    };
+    let (mut client, mut peer) = pair_with(Arc::new(dns)).await;
     let url = ValidatedUrl::for_test("https://example.com");
     let navigate = client.navigate(&url);
     let server = async {
@@ -316,12 +305,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "two", "request": {"url": "https://two.example/asset"}}})).await;
         exchange(&mut peer, "Fetch.continueRequest", json!({})).await;
         exchange(&mut peer, "Fetch.continueRequest", json!({})).await;
-        reply(
-            &mut peer,
-            &navigation,
-            json!({"frameId": "main", "loaderId": "navigation"}),
-        )
-        .await;
+        reply(&mut peer, &navigation, navigation_result()).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "main", "loaderId": "navigation"}})).await;
         serve_dom(&mut peer, "<p>Both assets loaded</p>").await;
     };

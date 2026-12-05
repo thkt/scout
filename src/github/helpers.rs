@@ -26,11 +26,9 @@ pub(super) fn encode_path(s: &str) -> PercentEncode<'_> {
 }
 
 fn is_valid_github_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && s != ".."
-        && s != "."
+    !matches!(s, "" | "." | "..")
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,12 +38,8 @@ pub(crate) struct RepoRef<'a> {
 }
 
 impl<'a> RepoRef<'a> {
-    pub(crate) fn owner(self) -> &'a str {
-        self.owner
-    }
-
-    pub(crate) fn name(self) -> &'a str {
-        self.name
+    pub(crate) fn parts(self) -> (&'a str, &'a str) {
+        (self.owner, self.name)
     }
 }
 
@@ -88,8 +82,8 @@ impl GitRef {
         Ok(Self(ref_))
     }
 
-    pub(super) fn from_api(ref_: String) -> Self {
-        Self(ref_)
+    pub(super) fn into_string(self) -> String {
+        self.0
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -183,12 +177,3 @@ impl TreeResponse {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod path_encoding_tests {
-    use super::encode_path;
-
-    #[test]
-    fn encode_path_leaves_colons_for_github_to_read() {
-        assert_eq!(encode_path("refs/heads/a:b").to_string(), "refs/heads/a:b");
-    }
-}

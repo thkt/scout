@@ -1,7 +1,8 @@
 use super::ssrf::EgressMode;
 use super::*;
 use crate::test_support::{
-    join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy, test_client_builder,
+    PROXIED_ARTICLE, join_server_thread, no_redirect_client, readable_article, real_resolver,
+    spawn_forward_proxy, test_client_builder,
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
@@ -70,23 +71,15 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
 
 #[tokio::test]
 async fn public_fetch_uses_the_forward_proxy_without_dns() {
-    let rich_body_without_script = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
-        enough to clear the thin-body and thin-extract thresholds so the JS \
-        rendering fallback path is never taken in this proxied fetch test.</p>\
-        </body></html>";
-    let dns = Arc::new(FailingDnsResolver(
-        "resolver must not be consulted in Proxied mode".to_owned(),
-    ));
-    let Some(result) = fetch_via_proxy(
-        rich_body_without_script,
-        "http://example.com/page",
-        dns,
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            PROXIED_ARTICLE,
+            "http://example.com/page",
+            Arc::new(unexpected_dns),
+            PageOptions::default(),
+        )
+        .await
+    );
     let page = result.expect("proxied fetch of a public URL should succeed");
     assert!(
         page.markdown().contains("proxied body content"),
@@ -95,38 +88,13 @@ async fn public_fetch_uses_the_forward_proxy_without_dns() {
     );
 }
 
-fn article_page(title: &str, payload: &str) -> String {
-    format!(
-        "<html><head><title>{title}</title></head><body>\
-        <nav>Site navigation: Home About Blog Contact archives categories tags</nav>\
-        <article>\
-        <h1>{title}</h1>\
-        <p>This article walks through the topic in enough depth that the page \
-        carries real prose rather than a stub, which is what Readability scores \
-        when it decides whether the body is worth extracting at all.</p>\
-        <p>The second paragraph continues that discussion so the extracted body \
-        stays comfortably above the thin-extract threshold, and the fetch does \
-        not take the raw-HTML fallback or the JS-rendering detour.</p>\
-        <p>The fragment below is the part under test; everything around it is \
-        chrome and filler chosen so that it cannot be the reason extraction \
-        succeeds or fails.</p>\
-        {payload}\
-        <p>A closing paragraph follows the fragment so it sits inside the body \
-        rather than at its edge, matching how a real page surrounds the markup \
-        a reader came for.</p>\
-        </article>\
-        <footer>Site footer: copyright notice and additional links</footer>\
-        </body></html>"
-    )
-}
-
 pub(super) async fn fetch_via_proxy(
     body: &str,
     url: &str,
     dns: Arc<dyn DnsResolver>,
     opts: PageOptions,
 ) -> Option<Result<FetchResult, FetchError>> {
-    let (proxy_url, handle) = spawn_forward_proxy(body)?;
+    let (proxy_url, _, handle) = spawn_forward_proxy(body)?;
     let client = test_client_builder()
         .redirect(Policy::none())
         .proxy(Proxy::all(&proxy_url).expect("proxy url"))
@@ -139,61 +107,40 @@ pub(super) async fn fetch_via_proxy(
 }
 
 #[tokio::test]
-async fn raw_and_extracted_pages_keep_the_rust_fence() {
-    let html = article_page(
-        "Understanding Rust Ownership",
-        "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
-    );
-    for raw in [false, true] {
-        let opts = PageOptions {
-            raw,
-            ..Default::default()
-        };
-        let Some(result) =
-            fetch_via_proxy(&html, "http://example.com/article", real_resolver(), opts).await
-        else {
-            continue;
-        };
-        let page = result.expect("a rich article must fetch successfully");
-        assert!(
-            page.markdown().contains("```rust\nfn main() {}\n```"),
-            "{page:?}"
-        );
-        if !raw {
-            assert!(!page.used_raw_fallback());
-            assert!(!page.markdown().contains("Site navigation"), "{page:?}");
+async fn raw_and_extracted_articles_keep_fences_and_tables() {
+    for (title, payload, expected) in [
+        (
+            "Understanding Rust Ownership",
+            r#"<pre><code class="language-rust">fn main() {}</code></pre>"#,
+            "```rust\nfn main() {}\n```",
+        ),
+        (
+            "City Population Overview",
+            "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
+             <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
+            "| City | Population |\n| --- | --- |\n| Springfield | 150000 |",
+        ),
+    ] {
+        let html = readable_article(title, title, "By John Doe", payload);
+        for raw in [false, true] {
+            let opts = PageOptions {
+                raw,
+                ..Default::default()
+            };
+            let Some(result) =
+                fetch_via_proxy(&html, "http://example.com/article", real_resolver(), opts).await
+            else {
+                continue;
+            };
+            let page = result.expect("rich article fetch");
+            let body = page.markdown();
+            assert!(body.contains(&format!("\n{expected}\n")), "{body}");
+            if !raw {
+                assert!(!page.used_raw_fallback());
+                assert!(!body.contains("Site navigation"), "{body}");
+            }
         }
     }
-}
-
-#[tokio::test]
-async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
-    let html = article_page(
-        "City Population Overview",
-        "<table><thead><tr><th>City</th><th>Population</th></tr></thead>\
-        <tbody><tr><td>Springfield</td><td>150000</td></tr></tbody></table>",
-    );
-    let Some(result) = fetch_via_proxy(
-        &html,
-        "http://example.com/article",
-        real_resolver(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
-
-    let page = result.expect("a rich article page with a table must fetch successfully");
-    assert!(
-        !page.used_raw_fallback(),
-        "a rich article with plenty of paragraph text must not fall back to raw HTML: {:?}",
-        page.markdown()
-    );
-    let markdown = page.markdown();
-    let table = "| City | Population |\n| --- | --- |\n| Springfield | 150000 |";
-    assert!(markdown.lines().any(|line| line == "| City | Population |"));
-    assert!(markdown.contains(table), "{markdown}");
 }
 
 // why-not: with js-rendering this test launches Lightpanda, whose profile directory interferes with the concurrent CDP cleanup test
@@ -203,16 +150,15 @@ async fn default_path_keeps_two_by_two_theaded_table_with_separator_row() {
 async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extraction_was_thin() {
     let thin_page_without_script_or_spa_root =
         "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
-    let Some(result) = fetch_via_proxy(
-        thin_page_without_script_or_spa_root,
-        "http://example.com/article",
-        real_resolver(),
-        PageOptions::default(),
-    )
-    .await
-    else {
-        return;
-    };
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(
+            thin_page_without_script_or_spa_root,
+            "http://example.com/article",
+            real_resolver(),
+            PageOptions::default(),
+        )
+        .await
+    );
 
     assert!(
         result.is_ok(),

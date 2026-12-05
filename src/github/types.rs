@@ -86,6 +86,12 @@ pub(crate) struct IssueInfo {
     pub(super) pull_request: Option<IgnoredAny>,
 }
 
+impl IssueInfo {
+    pub(crate) fn is_issue(&self) -> bool {
+        self.pull_request.is_none()
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 pub(super) struct LabelInfo {
     pub(super) name: String,
@@ -116,8 +122,6 @@ pub(crate) struct ReleaseInfo {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use super::*;
 
     #[test]
@@ -164,19 +168,19 @@ mod tests {
 
     #[test]
     fn a_null_topics_field_serializes_as_an_empty_array() {
-        let absent = r#"{"full_name":"o/r","description":null,"html_url":"https://github.com/o/r","default_branch":"main","language":null,"stargazers_count":0,"forks_count":0,"open_issues_count":0,"license":null}"#;
-        let explicit_null = r#"{"full_name":"o/r","description":null,"html_url":"https://github.com/o/r","default_branch":"main","language":null,"stargazers_count":0,"forks_count":0,"open_issues_count":0,"topics":null,"license":null}"#;
+        use crate::test_support::repo_metadata;
+        use serde_json::{Value, json};
 
-        for body in [absent, explicit_null] {
-            let info: RepoInfo = serde_json::from_str(body)
-                .expect("a missing or null topics field must deserialize");
-            let json = serde_json::to_value(&info).expect("RepoInfo must serialize");
-            assert_eq!(
-                json["topics"],
-                serde_json::json!([]),
-                "topics must serialize as [], got {} for {body}",
-                json["topics"]
-            );
+        let absent = repo_metadata("o/r");
+        let mut expected = absent.clone();
+        expected["topics"] = json!([]);
+        for topics in [None, Some(Value::Null), Some(json!([]))] {
+            let mut body = absent.clone();
+            if let Some(topics) = topics {
+                body["topics"] = topics;
+            }
+            let info: RepoInfo = serde_json::from_value(body).unwrap();
+            assert_eq!(serde_json::to_value(info).unwrap(), expected);
         }
     }
 
@@ -192,34 +196,28 @@ mod tests {
             ),
             (r#"["sha","aGk="]"#, Some(("sha", Some("aGk="))), None),
             (r#"["aGk="]"#, None, Some("aGk=")),
+            (r#"[{"name":"a.rs"},{"name":"b.rs"}]"#, None, None),
+            (r#"{"message":"Not Found","status":"404"}"#, None, None),
+            (r#"{"unexpected":"shape"}"#, None, None),
+            (r#""just a string""#, None, None),
+            ("42", None, None),
+            ("null", None, None),
         ] {
-            let decoded = serde_json::from_str::<ContentsResponse>(body).ok();
-            let fields = |f: &ContentsResponse| (f.sha.clone(), f.content.clone());
+            let fields = |f: ContentsResponse| (f.sha, f.content);
             let expected = file.map(|(sha, text)| (String::from(sha), text.map(String::from)));
-            assert_eq!(decoded.as_ref().map(fields), expected, "{body}");
+            let decoded = serde_json::from_str::<ContentsResponse>(body).ok();
+            assert_eq!(decoded.map(fields), expected, "{body}");
+
+            let array = serde_json::from_str::<serde_json::Value>(body)
+                .unwrap()
+                .is_array();
             match serde_json::from_str::<ContentsPayload>(body) {
-                Ok(ContentsPayload::File(f)) => assert_eq!(Some(fields(&f)), expected, "{body}"),
-                Err(_) => assert!(expected.is_none() && !body.starts_with('['), "{body}"),
-                Ok(ContentsPayload::Directory(_)) => assert_eq!(body, r#"["aGk="]"#),
+                Ok(ContentsPayload::File(f)) => assert_eq!(Some(fields(f)), expected, "{body}"),
+                Ok(ContentsPayload::Directory(_)) => assert!(expected.is_none() && array, "{body}"),
+                Err(_) => assert!(expected.is_none() && !array, "{body}"),
             }
             let decoded = serde_json::from_str::<BlobResponse>(body).ok();
             assert_eq!(decoded.as_ref().map(|b| b.content.as_str()), blob, "{body}");
-        }
-        assert_matches!(
-            serde_json::from_str::<ContentsPayload>(r#"[{"name":"a.rs"},{"name":"b.rs"}]"#),
-            Ok(ContentsPayload::Directory(_))
-        );
-        for body in [
-            r#"{"message":"Not Found","status":"404"}"#,
-            r#"{"unexpected":"shape"}"#,
-            r#""just a string""#,
-            "42",
-            "null",
-        ] {
-            assert!(
-                serde_json::from_str::<ContentsPayload>(body).is_err(),
-                "{body}"
-            );
         }
     }
 }
