@@ -48,19 +48,24 @@ async fn download_default(
 }
 
 #[tokio::test]
-async fn a_successful_html_response_returns_its_url_and_text() {
+async fn page_preserves_the_url_and_body_and_classifies_by_content_type() {
     let server = mock_server_or_skip!("fetch::download");
-    mount_get(
-        &server,
-        "/page",
-        ResponseTemplate::new(200).set_body_string("<html><body><p>hello</p></body></html>"),
-    )
-    .await;
-
-    let (url, _, body) = download_default(&server, "/page").await.unwrap();
-
-    assert!(url.as_str().contains("/page"));
-    assert!(body.text.contains("hello"));
+    let html = "<html><body><p>hello</p></body></html>";
+    for (path, mime, expected_format) in [
+        ("/plain", "text/plain", PageFormat::SourceText),
+        ("/page", "text/html", PageFormat::Html),
+    ] {
+        mount_get(
+            &server,
+            path,
+            ResponseTemplate::new(200).set_body_raw(html, mime),
+        )
+        .await;
+        let (url, format, body) = download_default(&server, path).await.unwrap();
+        assert_eq!(url.as_str(), format!("{}{path}", server.uri()));
+        assert_eq!(format, expected_format);
+        assert_eq!(body.text, html);
+    }
 }
 
 #[tokio::test]

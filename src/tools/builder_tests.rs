@@ -257,19 +257,6 @@ async fn required_credentials_are_resolved_again_after_an_error() {
 #[tokio::test]
 async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     let server = mock_server_or_skip!("tools::builder_no_secret");
-    expect_get(
-        &server,
-        "/page",
-        1,
-        ResponseTemplate::new(200)
-            .insert_header("Content-Type", "text/html")
-            .set_body_string(
-                "<html><body><h1>Plain Article</h1><p>plain page body long enough to \
-                     clear the thin-body and thin-extract thresholds so the JS rendering \
-                     fallback path is never taken in this fetch test.</p></body></html>",
-            ),
-    )
-    .await;
     mount_overview(
         &server,
         ResponseTemplate::new(404),
@@ -288,15 +275,25 @@ async fn repo_and_non_slack_fetch_never_resolve_a_secret() {
     .build()
     .with_github_endpoint(&server.uri());
 
-    let fetched = scout
-        .run_cli(["fetch", "http://example.com/page"])
-        .await
-        .expect("a non-Slack fetch must succeed without a secret");
-    assert!(
-        fetched.markdown().contains("plain page body"),
-        "fetch must return the page body, got: {}",
-        fetched.markdown()
-    );
+    for (path, mime, expected_line) in [
+        ("/page", "text/plain", PROXIED_ARTICLE),
+        ("/article", "text/html", "proxied body content"),
+    ] {
+        expect_get(
+            &server,
+            path,
+            1,
+            ResponseTemplate::new(200).set_body_raw(PROXIED_ARTICLE, mime),
+        )
+        .await;
+        let url = format!("http://example.com{path}");
+        let fetched = scout.run_cli(["fetch", &url]).await.unwrap();
+        let markdown = fetched.markdown();
+        assert!(
+            markdown.lines().any(|line| line.starts_with(expected_line)),
+            "{mime}: {markdown}"
+        );
+    }
     let overview = scout
         .run_cli(["repo-overview", "owner/repo"])
         .await
