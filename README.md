@@ -79,4 +79,4 @@ Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other s
 | 130 | Interrupted by SIGINT (128 + 2; e.g. Ctrl-C) |
 | 143 | Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default) |
 
-[CLI contracts and verification scope](verification/Scope.md) · [MIT license](LICENSE)
+[CLI contracts and verification scope](verification/Contracts.md) · [MIT license](LICENSE)

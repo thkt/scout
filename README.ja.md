@@ -77,4 +77,4 @@ Markdown 出力でも終了コードは同じです。標準出力のパイプ�
 | 130 | SIGINT による中断（128 + 2、例: Ctrl-C） |
 | 143 | SIGTERM による中断（128 + 15、例: シェルの timeout、kill デフォルト） |
 
-[CLI の契約と検証範囲](verification/Scope.md) · [MIT ライセンス](LICENSE)
+[CLI の契約と検証範囲](verification/Contracts.md) · [MIT ライセンス](LICENSE)
