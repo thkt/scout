@@ -1,3 +1,5 @@
+use std::iter::from_fn;
+
 use super::extractor::{ExtractedArticle, Extraction};
 use super::find_ascii_ci;
 
@@ -44,29 +46,35 @@ fn has_thin_body(html: &str) -> bool {
 }
 
 fn visible_text(html: &str, skip_script_style: bool) -> impl Iterator<Item = char> {
-    let mut tag_start = None;
+    let mut chars = html.chars();
     let mut hidden = false;
-    html.char_indices().filter_map(move |(offset, ch)| {
-        match ch {
-            '<' => tag_start = Some(offset + 1),
-            '>' if let Some(start) = tag_start.take() => {
-                if skip_script_style {
-                    let tag: &str = &html[start..offset];
-                    let name = tag
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
-                        .next()
-                        .unwrap_or_default();
-                    let bare = name.strip_prefix('/').unwrap_or(name);
-                    if bare.eq_ignore_ascii_case("script") || bare.eq_ignore_ascii_case("style") {
-                        hidden = !name.starts_with('/');
-                    }
+    from_fn(move || {
+        while let Some(ch) = chars.next() {
+            if ch != '<' {
+                if !hidden {
+                    return Some(ch);
+                }
+                continue;
+            }
+            let (tag, rest) = chars.as_str().split_once('>')?;
+            chars = rest.chars();
+            if skip_script_style {
+                let name = tag
+                    .rsplit('<')
+                    .next()
+                    .unwrap_or_default()
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
+                    .next()
+                    .unwrap_or_default();
+                let bare = name.strip_prefix('/').unwrap_or(name);
+                if bare.eq_ignore_ascii_case("script") || bare.eq_ignore_ascii_case("style") {
+                    hidden = !name.starts_with('/');
                 }
             }
-            _ if tag_start.is_none() && !hidden => return Some(ch),
-            _ => {}
         }
         None
     })
+    .fuse()
 }
 
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
@@ -92,8 +100,11 @@ mod tests {
             ("<style x>\t</foo>\n</style> ", "\t\n ", " "),
             ("<scrİpt>猫</scrİpt>", "猫", "猫"),
         ] {
-            assert_eq!(visible_text(html, false).collect::<String>(), extract);
-            assert_eq!(visible_text(html, true).collect::<String>(), body);
+            for (skip_scripts, expected) in [(false, extract), (true, body)] {
+                let mut text = visible_text(html, skip_scripts);
+                assert_eq!(text.by_ref().collect::<String>(), expected);
+                assert_eq!(text.next(), None);
+            }
         }
     }
 

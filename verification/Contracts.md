@@ -57,24 +57,16 @@ prove which path receives the canonicalization attempt, including when that
 attempt fails. The filesystem supplies executability and canonicalization results.
 [Render.lean](Render.lean). The fetch media-type and query tests cover concrete pages. Readability, decoding quality and HTML-to-Markdown equivalence remain outside the model.
 
-### Extracted article rendering heuristic
+### Render thresholds before and after extraction
 
-For `is_thin_extract`, raw fallback immediately counts as thin. Other
-extractions start outside a tag and scan Rust Unicode scalar values in order.
-Each cell gives the next state and whether this scalar counts.
+Both rendering heuristics read text up to `<`, skip through the first following `>`, and resume at the next character. EOF inside a tag ends the scan. A `>` outside a tag is ordinary text. In malformed input such as `<bad<script>`, the last `<` starts the name used for script/style detection.
 
-| Current state | `<` | `>` | Unicode whitespace | Other scalar |
-| --- | --- | --- | --- | --- |
-| Outside | Inside, skip | Outside, count | Outside, skip | Outside, count |
-| Inside | Inside, skip | Outside, skip | Inside, skip | Inside, skip |
+| Decision | Text that counts | Threshold |
+| --- | --- | --- |
+| Before extraction, is the body thin? | Hide script/style contents. Count Unicode scalars, with one space for each internal whitespace run. | Below 100. This pre-extraction trigger also requires a script or SPA marker. |
+| After extraction, is the article thin? | Skip markup and Unicode whitespace. Script/style contents count like other text. | Below 50. Raw fallback always counts as thin. |
 
-The 50th counted scalar ends the scan with a non-thin result. Earlier EOF
-means thin. `ExtractText.nth_agrees` proves that selecting the threshold
-element agrees with the old early-exit counter for every finite classified
-input and every positive threshold. `ExtractText.thin_iff` characterizes the
-result including the raw fallback. Rust tests exercise the actual scalar
-classification. The separate pre-extraction body scan has different whitespace
-and script handling.
+`VisibleText.tag_scan_agrees` proves that skipping whole tags emits the same scalars as the previous character loop for every finite input and initial visibility, given the same tag classifier. `ExtractText.nth_agrees` and `ExtractText.thin_iff` establish the post-extraction threshold. Rust tests exercise the classifier, malformed tags and both thresholds. [Scan equivalence](Render.lean), [threshold proofs](Contracts.lean) and [implementation and tests](../src/fetch/rendering_heuristics.rs).
 
 A quoted attribute can contain `>`. For example, an otherwise empty
 `<i title=">…"></i>` with 50 letters in place of the ellipsis reaches the

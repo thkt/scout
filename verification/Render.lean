@@ -273,3 +273,55 @@ theorem collect_header_step (inHead : α → Bool) (rows : List α) (row : α) :
     all_goals grind
 
 end Scout.TableRows
+
+namespace Scout.VisibleText
+
+-- A completed tag updates visibility. A reversed buffer represents the
+-- characters after the most recent '<' in the character-at-a-time scanner.
+variable (classify : List Char → Bool → Bool)
+
+private def byChar (hidden : Bool) (tag : Option (List Char)) : List Char → List Char
+  | [] => []
+  | c :: cs =>
+    if c = '<' then byChar hidden (some []) cs
+    else match tag with
+      | some rev => if c = '>' then byChar (classify rev.reverse hidden) none cs
+                    else byChar hidden (some (c :: rev)) cs
+      | none => if hidden then byChar hidden none cs else c :: byChar hidden none cs
+
+-- split_once('>') consumes through the first close. rsplit('<') selects
+-- only the suffix following the last opener in that span.
+mutual
+  private def byTag (hidden : Bool) : List Char → List Char
+    | [] => []
+    | c :: cs => if c = '<' then skipTag hidden [] cs
+                 else if hidden then byTag hidden cs else c :: byTag hidden cs
+
+  private def skipTag (hidden : Bool) (rev : List Char) : List Char → List Char
+    | [] => []
+    | c :: cs => if c = '>' then
+                   byTag (classify ((rev.takeWhile (· != '<')).reverse) hidden) cs
+                 else skipTag hidden (c :: rev) cs
+end
+
+theorem tag_scan_agrees (cs : List Char) (hidden : Bool) :
+    byTag classify hidden cs = byChar classify hidden none cs := by
+  suffices h : ∀ h, byTag classify h cs = byChar classify h none cs ∧
+      ∀ rev, skipTag classify h rev cs =
+        byChar classify h (some (rev.takeWhile (· != '<'))) cs from (h hidden).1
+  induction cs with
+  | nil => intro h; exact ⟨rfl, fun _ => rfl⟩
+  | cons c cs ih =>
+    intro h
+    constructor
+    · by_cases lt : c = '<'
+      · simpa [byTag, byChar, lt] using (ih h).2 []
+      · cases h <;> simp [byTag, byChar, lt, (ih _).1]
+    · intro rev
+      by_cases lt : c = '<'
+      · simpa [skipTag, byChar, lt] using (ih h).2 (c :: rev)
+      · by_cases gt : c = '>'
+        · simp [skipTag, byChar, gt, (ih _).1]
+        · simpa [skipTag, byChar, lt, gt] using (ih h).2 (c :: rev)
+
+end Scout.VisibleText
