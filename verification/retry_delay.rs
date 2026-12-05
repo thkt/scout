@@ -1,4 +1,3 @@
-// Run with: kani verification/retry_delay.rs
 #[path = "../src/retry/delay.rs"]
 mod delay;
 

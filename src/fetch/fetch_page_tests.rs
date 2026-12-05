@@ -1,8 +1,8 @@
 use super::ssrf::EgressMode;
 use super::*;
 use crate::test_support::{
-    PROXIED_ARTICLE, join_server_thread, no_redirect_client, real_resolver, spawn_forward_proxy,
-    test_client_builder,
+    PROXIED_ARTICLE, join_server_thread, no_redirect_client, readable_article, real_resolver,
+    spawn_forward_proxy, test_client_builder,
 };
 use reqwest::Proxy;
 use reqwest::redirect::Policy;
@@ -88,31 +88,6 @@ async fn public_fetch_uses_the_forward_proxy_without_dns() {
     );
 }
 
-fn article_page(title: &str, payload: &str) -> String {
-    format!(
-        "<html><head><title>{title}</title></head><body>\
-        <nav>Site navigation: Home About Blog Contact archives categories tags</nav>\
-        <article>\
-        <h1>{title}</h1>\
-        <p>This article walks through the topic in enough depth that the page \
-        carries real prose rather than a stub, which is what Readability scores \
-        when it decides whether the body is worth extracting at all.</p>\
-        <p>The second paragraph continues that discussion so the extracted body \
-        stays comfortably above the thin-extract threshold, and the fetch does \
-        not take the raw-HTML fallback or the JS-rendering detour.</p>\
-        <p>The fragment below is the part under test; everything around it is \
-        chrome and filler chosen so that it cannot be the reason extraction \
-        succeeds or fails.</p>\
-        {payload}\
-        <p>A closing paragraph follows the fragment so it sits inside the body \
-        rather than at its edge, matching how a real page surrounds the markup \
-        a reader came for.</p>\
-        </article>\
-        <footer>Site footer: copyright notice and additional links</footer>\
-        </body></html>"
-    )
-}
-
 pub(super) async fn fetch_via_proxy(
     body: &str,
     url: &str,
@@ -146,7 +121,7 @@ async fn raw_and_extracted_articles_keep_fences_and_tables() {
             "| City | Population |\n| --- | --- |\n| Springfield | 150000 |",
         ),
     ] {
-        let html = article_page(title, payload);
+        let html = readable_article(title, title, "By John Doe", payload);
         for raw in [false, true] {
             let opts = PageOptions {
                 raw,

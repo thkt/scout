@@ -1,26 +1,56 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::time::sleep;
 use tracing::warn;
 
 use crate::classify::Classify;
-use crate::clock::{Clock, epoch_seconds};
 
 mod delay;
 use delay::retry_delay_ms;
 
-pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RetryPolicy {
     pub(crate) max_retries: u32,
-    pub(crate) clock: Clock,
+    #[cfg(test)]
+    fixed_time: Option<u64>,
 }
 
 impl RetryPolicy {
-    pub(crate) fn new(max_retries: u32, clock: Clock) -> Self {
-        Self { max_retries, clock }
+    pub(crate) const DEFAULT: Self = Self::new(2);
+
+    pub(crate) const fn new(max_retries: u32) -> Self {
+        Self {
+            max_retries,
+            #[cfg(test)]
+            fixed_time: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_time(mut self, now: u64) -> Self {
+        self.fixed_time = Some(now);
+        self
+    }
+
+    pub(crate) fn seconds_until(self, timestamp: u64) -> u64 {
+        #[cfg(test)]
+        if let Some(now) = self.fixed_time {
+            return timestamp.saturating_sub(now);
+        }
+        timestamp.saturating_sub(epoch_seconds(SystemTime::now()))
+    }
+
+    // source: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3
+    pub(crate) fn retry_after(self, headers: &HeaderMap) -> Option<u64> {
+        let raw = headers.get(RETRY_AFTER).and_then(|v| v.to_str().ok())?;
+        if let Ok(secs) = raw.parse::<u64>() {
+            return Some(secs);
+        }
+        let target = httpdate::parse_http_date(raw)
+            .inspect_err(|e| warn!(value = %raw, error = %e, "unparseable Retry-After header"))
+            .ok()?;
+        Some(self.seconds_until(epoch_seconds(target)))
     }
 
     pub(crate) async fn run<T, E: Classify>(
@@ -53,16 +83,9 @@ impl RetryPolicy {
     }
 }
 
-// source: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3
-pub(crate) fn parse_retry_after(headers: &HeaderMap, clock: Clock) -> Option<u64> {
-    let raw = headers.get(RETRY_AFTER).and_then(|v| v.to_str().ok())?;
-    if let Ok(secs) = raw.parse::<u64>() {
-        return Some(secs);
-    }
-    let target = httpdate::parse_http_date(raw)
-        .inspect_err(|e| warn!(value = %raw, error = %e, "unparseable Retry-After header"))
-        .ok()?;
-    Some(clock.seconds_until(epoch_seconds(target)))
+fn epoch_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or_default(|d| d.as_secs())
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use futures_util::FutureExt;
 use futures_util::stream::{self, StreamExt};
 use reqwest::{Client, Url};
 use serde::Deserialize;
@@ -8,40 +9,38 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
-#[cfg(test)]
-use crate::clock::Clock;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::redacted::Redacted;
-#[cfg(test)]
-use crate::retry::DEFAULT_MAX_RETRIES;
-use crate::retry::{RetryPolicy, parse_retry_after};
+use crate::retry::RetryPolicy;
 
 use super::{Message, ResolvedMessage, SlackError, SlackUrl, format_slack_output, mention_ids};
 
-enum MessageSource {
-    History,
-    Replies(Option<Truncation>),
-}
-
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-enum Truncation {
+enum ThreadEnd {
+    History,
+    Complete,
     PageCap,
     MissingCursor,
 }
 
-impl Truncation {
-    fn note(self) -> &'static str {
+impl ThreadEnd {
+    fn truncation_note(self) -> Option<&'static str> {
         match self {
-            Self::PageCap => "Thread truncated: reply page cap reached, some replies are omitted.",
-            Self::MissingCursor => {
-                "Thread truncated: Slack reported more replies without a cursor, some replies are omitted."
+            Self::History | Self::Complete => None,
+            Self::PageCap => {
+                Some("Thread truncated: reply page cap reached, some replies are omitted.")
             }
+            Self::MissingCursor => Some(
+                "Thread truncated: Slack reported more replies without a cursor, some replies are omitted.",
+            ),
         }
     }
 
-    fn not_found_error(self, ts: &str) -> String {
+    fn missing_target(self, ts: &str, empty: bool) -> String {
         let stop = match self {
+            Self::History | Self::Complete if empty => return "message not found".into(),
+            Self::History | Self::Complete => return format!("message {ts} not found in thread"),
             Self::PageCap => format_args!("at the {SLACK_MAX_REPLY_PAGES}-page cap"),
             Self::MissingCursor => {
                 format_args!("because Slack reported more replies without a cursor")
@@ -73,7 +72,6 @@ pub(crate) struct SlackClient {
 }
 
 const API_BASE: &str = "https://slack.com/api";
-pub(crate) const TOKEN_VAR: &str = "SLACK_TOKEN";
 
 // source: https://api.slack.com/concepts/token-types#user
 const USER_TOKEN_PREFIX: &str = "xoxp-";
@@ -105,21 +103,14 @@ impl SlackClient {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_base_url(http: Client, base_url: &str, clock: Clock) -> Self {
-        Self::from_secret(
-            http,
-            Redacted::new("xoxp-test"),
-            RetryPolicy::new(DEFAULT_MAX_RETRIES, clock),
-        )
-        .expect("valid test credential")
-        .at_base_url(base_url)
+    pub(crate) fn with_base_url(http: Client, base_url: &str, retry: RetryPolicy) -> Self {
+        Self::from_secret(http, Redacted::new("xoxp-test"), retry)
+            .expect("valid test credential")
+            .with_test_endpoint(Some(base_url))
     }
 
     #[cfg(test)]
-    pub(crate) fn at_base_url(mut self, base_url: &str) -> Self {
-        self.base_url = Url::parse(base_url).expect("test base URL must parse");
-        self
-    }
+    crate::test_support::fixture_endpoint!(base_url, "test base URL must parse");
 
     async fn api_get<T: DeserializeOwned>(
         &self,
@@ -137,11 +128,11 @@ impl SlackClient {
         let resp = self
             .http
             .get(method_url(&self.base_url, method, params))
-            .header("Authorization", format!("Bearer {}", self.token.expose()))
+            .bearer_auth(self.token.expose())
             .send()
             .await?;
 
-        let retry_after = parse_retry_after(resp.headers(), self.retry.clock);
+        let retry_after = self.retry.retry_after(resp.headers());
         let rate_limited = || {
             warn!(retry_after_secs = retry_after, "Slack API rate limited");
             SlackError::RateLimited { retry_after }
@@ -277,11 +268,33 @@ struct ResponseMetadata {
 }
 
 impl SlackClient {
-    async fn fetch_replies(
+    async fn fetch_thread(
         &self,
-        channel: &str,
-        ts: &str,
-    ) -> Result<(Vec<Message>, Option<Truncation>), SlackError> {
+        slack_url: &SlackUrl<'_>,
+    ) -> Result<(Vec<Message>, ThreadEnd), SlackError> {
+        let channel = slack_url.channel();
+        let ts = if let Some(ts) = &slack_url.thread_ts {
+            ts
+        } else {
+            let history: MessagesBody = self
+                .api_get(
+                    "conversations.history",
+                    &[
+                        ("channel", channel),
+                        ("latest", &slack_url.ts),
+                        ("inclusive", "true"),
+                        ("limit", "1"),
+                    ],
+                )
+                .await?;
+            let target_has_replies = history.messages.first().is_some_and(|m| {
+                m.ts.as_deref() == Some(slack_url.ts.as_str()) && m.reply_count.unwrap_or(0) > 0
+            });
+            if !target_has_replies {
+                return Ok((history.messages, ThreadEnd::History));
+            }
+            &slack_url.ts
+        };
         let mut messages = Vec::new();
         let mut seen_ts: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
@@ -301,7 +314,7 @@ impl SlackClient {
                     .filter(|msg| msg.ts.as_ref().is_none_or(|ts| seen_ts.insert(ts.clone()))),
             );
             if !body.has_more {
-                return Ok((messages, None));
+                return Ok((messages, ThreadEnd::Complete));
             }
             cursor = body
                 .response_metadata
@@ -313,7 +326,7 @@ impl SlackClient {
                     ts = %ts,
                     "conversations.replies advertised more replies without a cursor, thread truncated"
                 );
-                return Ok((messages, Some(Truncation::MissingCursor)));
+                return Ok((messages, ThreadEnd::MissingCursor));
             }
         }
         warn!(
@@ -322,53 +335,16 @@ impl SlackClient {
             max_pages = SLACK_MAX_REPLY_PAGES,
             "conversations.replies hit the page cap, thread truncated"
         );
-        Ok((messages, Some(Truncation::PageCap)))
-    }
-
-    async fn fetch_thread(
-        &self,
-        slack_url: &SlackUrl<'_>,
-    ) -> Result<(Vec<Message>, MessageSource), SlackError> {
-        let ch = &slack_url.channel;
-        let thread_ts = if let Some(ts) = &slack_url.thread_ts {
-            ts
-        } else {
-            let history: MessagesBody = self
-                .api_get(
-                    "conversations.history",
-                    &[
-                        ("channel", ch),
-                        ("latest", &slack_url.ts),
-                        ("inclusive", "true"),
-                        ("limit", "1"),
-                    ],
-                )
-                .await?;
-            let target_has_replies = history.messages.first().is_some_and(|m| {
-                m.ts.as_deref() == Some(slack_url.ts.as_str()) && m.reply_count.unwrap_or(0) > 0
-            });
-            if !target_has_replies {
-                return Ok((history.messages, MessageSource::History));
-            }
-            &slack_url.ts
-        };
-        let (messages, stop) = self.fetch_replies(ch, thread_ts).await?;
-        Ok((messages, MessageSource::Replies(stop)))
+        Ok((messages, ThreadEnd::PageCap))
     }
 
     async fn resolve_thread(&self, slack_url: &SlackUrl<'_>) -> Result<ResolvedThread, SlackError> {
-        let (messages, source) = self.fetch_thread(slack_url).await?;
+        let (messages, end) = self.fetch_thread(slack_url).await?;
         let target_index = messages
             .iter()
             .position(|message| message.ts.as_deref() == Some(&slack_url.ts))
             .ok_or_else(|| SlackError::Api {
-                error: match source {
-                    MessageSource::Replies(Some(truncation)) => {
-                        truncation.not_found_error(&slack_url.ts)
-                    }
-                    _ if messages.is_empty() => "message not found".into(),
-                    _ => format!("message {} not found in thread", slack_url.ts),
-                },
+                error: end.missing_target(&slack_url.ts, messages.is_empty()),
             })?;
 
         let mut seen = HashSet::new();
@@ -380,15 +356,12 @@ impl SlackClient {
             .collect();
 
         let mut degradation = Degradation::default();
-        if let MessageSource::Replies(Some(truncation)) = source {
-            degradation.push(
-                truncation.note().into(),
-                DegradedReason::SlackThreadTruncated,
-            );
+        if let Some(note) = end.truncation_note() {
+            degradation.push(note, DegradedReason::SlackThreadTruncated);
         }
         if seen.len() > SLACK_MAX_USER_LOOKUPS {
             degradation.push(
-                "User lookups were capped, so some authors and mentions show raw IDs.".into(),
+                "User lookups were capped, so some authors and mentions show raw IDs.",
                 DegradedReason::SlackUsersCapped,
             );
             warn!(
@@ -413,7 +386,7 @@ impl SlackClient {
             .map(|msg| msg.resolve(&users))
             .collect();
         let target = resolved.remove(target_index);
-        if matches!(source, MessageSource::History) {
+        if matches!(end, ThreadEnd::History) {
             resolved.clear();
         }
         Ok(ResolvedThread {
@@ -428,12 +401,11 @@ impl SlackClient {
         &self,
         slack_url: &SlackUrl<'_>,
     ) -> Result<SlackFetchOutcome, SlackError> {
-        let (thread, (channel_name, channel_failed)) =
-            tokio::try_join!(self.resolve_thread(slack_url), async {
-                Ok(self
-                    .resolve_name(NameLookup::Channel, &slack_url.channel)
-                    .await)
-            },)?;
+        let (thread, (channel_name, channel_failed)) = tokio::try_join!(
+            self.resolve_thread(slack_url),
+            self.resolve_name(NameLookup::Channel, &slack_url.channel)
+                .map(Ok),
+        )?;
         let output = format_slack_output(slack_url, &channel_name, &thread.target, &thread.replies);
         info!(
             workspace = %slack_url.workspace,
@@ -444,8 +416,7 @@ impl SlackClient {
         let mut degradation = thread.degradation;
         if thread.user_lookup_failed || channel_failed {
             degradation.push(
-                "Some user or channel lookups failed, so those authors and mentions show raw IDs."
-                    .into(),
+                "Some user or channel lookups failed, so those authors and mentions show raw IDs.",
                 DegradedReason::SlackLookupFailed,
             );
         }

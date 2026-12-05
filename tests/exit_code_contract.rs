@@ -16,47 +16,28 @@ fn fetch_command() -> Command {
 #[test]
 fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
     let mislabeled = b"Primary source: It\x92s a fine day, isn\x92t it? \x93Quoted\x94 text.";
-    for (body, expected_exit) in [
-        (b"Primary source: clean text".as_slice(), 0),
-        (mislabeled.as_slice(), 1),
+    let url = "http://example.com/";
+    for (body, reason) in [
+        (b"Primary source: clean text".as_slice(), None),
+        (mislabeled.as_slice(), Some("DECODE_UNCERTAIN")),
     ] {
         for json in [false, true] {
-            let mut cmd = common::scout_with_clean_env();
-            cmd.env("RUST_LOG", "off")
-                .args(["fetch", "http://example.com/"]);
-            if json {
-                cmd.arg("--json");
-            }
+            let mut cmd = common::fetch(url);
+            cmd.env("RUST_LOG", "off").args(json.then_some("--json"));
             let output = crate::loopback_or_return!(common::with_http_response(
                 &mut cmd,
                 Some(b"text/plain; charset=utf-8"),
                 body
             ));
-            assert_eq!(output.status.code(), Some(expected_exit), "{output:?}");
-            assert!(output.stderr.is_empty(), "{output:?}");
-            if json {
-                let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(envelope["degraded"], expected_exit == 1);
-                assert!(
-                    envelope["data"]["markdown"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Primary source:")
-                );
-                if expected_exit == 1 {
-                    assert_eq!(
-                        envelope["degraded_reasons"],
-                        serde_json::json!(["DECODE_UNCERTAIN"])
-                    );
-                }
-            } else {
-                let markdown = String::from_utf8(output.stdout).unwrap();
-                assert!(markdown.contains("Primary source:"));
+            let (markdown, stderr) = common::fetch_markdown(output, json, url, reason);
+            assert!(stderr.is_empty(), "{stderr}");
+            if !json {
                 assert_eq!(
                     markdown.contains("> Note: Character encoding"),
-                    expected_exit == 1
+                    reason.is_some()
                 );
             }
+            assert!(markdown.contains("Primary source:"));
         }
     }
 }
@@ -73,13 +54,8 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
         Some(b"application/pdf"),
         pdf
     ));
-    let envelope = assert_cli_failure(&output, 74, "IO_ERROR", "missing pdftotext");
-    assert!(
-        envelope["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("pdftotext")
-    );
+    let error = assert_cli_failure(&output, 74, "IO_ERROR", "missing pdftotext");
+    assert!(error["message"].as_str().unwrap().contains("pdftotext"));
 }
 
 #[test]
@@ -110,10 +86,10 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
         "HTTP_PROXY",
         server,
     ));
-    let envelope = assert_cli_failure(&output, 124, "TIMEOUT", "slow proxy response");
-    let message = envelope["error"]["message"]
+    let error = assert_cli_failure(&output, 124, "TIMEOUT", "slow proxy response");
+    let message = error["message"]
         .as_str()
-        .unwrap_or_else(|| panic!("error.message should be a string, got: {envelope}"));
+        .unwrap_or_else(|| panic!("error.message should be a string, got: {error}"));
     assert_eq!(
         message.matches("timed out").count(),
         1,
@@ -123,13 +99,9 @@ fn proxy_response_slower_than_fetch_timeout_exits_124_timeout() {
 
 #[test]
 fn non_http_proxy_response_exits_104_unknown() {
-    let server = common::spawn_mock_proxy_raw_response(
-        b"not an http response at all, just garbage bytes\r\n\r\n",
-    );
-    let output = crate::loopback_or_return!(common::with_proxy(
+    let output = crate::loopback_or_return!(common::with_raw_response(
         &mut fetch_command(),
-        "HTTP_PROXY",
-        server
+        b"not an http response at all, just garbage bytes\r\n\r\n",
     ));
     assert_cli_failure(&output, 104, "UNKNOWN", "a non-HTTP proxy response");
 }

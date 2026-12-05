@@ -1,17 +1,16 @@
+use std::ops::RangeInclusive;
 use std::time::Duration;
 use std::{env, fmt, str::FromStr};
 
 use tracing::info;
 
-use crate::clock::Clock;
-use crate::retry::{DEFAULT_MAX_RETRIES, RetryPolicy};
+use crate::retry::RetryPolicy;
 
 use super::errors::ScoutError;
 
-const TIMEOUT_MIN_SECS: u64 = 1;
-const TIMEOUT_MAX_SECS: u64 = 600;
+const TIMEOUT_SECS: RangeInclusive<u64> = 1..=600;
 const MAX_RETRIES: &str = "SCOUT_MAX_RETRIES";
-const RETRIES_CAP: u32 = 10;
+const RETRIES: RangeInclusive<u32> = 0..=10;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RuntimeConfig {
@@ -36,44 +35,21 @@ impl RuntimeConfig {
     fn from_env_with(
         get_var: impl Fn(&str) -> Result<String, env::VarError>,
     ) -> Result<Self, ScoutError> {
-        let timeout = |name, default| {
-            let range = format_args!("{TIMEOUT_MIN_SECS} and {TIMEOUT_MAX_SECS} seconds");
-            let secs = read_number(&get_var, (name, default), range)?;
-            if !(TIMEOUT_MIN_SECS..=TIMEOUT_MAX_SECS).contains(&secs) {
-                return Err(ScoutError::user_error(format!(
-                    "{name} must be between {range}, got: {secs}"
-                )));
-            }
-            Ok(secs)
-        };
-        let retries = || {
-            let n = read_number(
-                &get_var,
-                (MAX_RETRIES, DEFAULT_MAX_RETRIES),
-                format_args!("0 and {RETRIES_CAP}"),
-            )?;
-            if n > RETRIES_CAP {
-                return Err(ScoutError::user_error(format!(
-                    "{MAX_RETRIES} must be at most {RETRIES_CAP}, got: {n}"
-                )));
-            }
-            Ok(n)
-        };
-        // Static tracing field names and the corresponding config fields share this order.
         macro_rules! config {
             ($($member:ident, $seconds:ident, $name:literal, $default:literal);+ $(;)?) => {{
-                $(let $seconds = timeout($name, $default)?;)+
-                let max_retries = retries()?;
-                // Logging starts only once all six reads have succeeded.
+                $(let $seconds = read_number(&get_var, $name, $default, TIMEOUT_SECS)?;)+
+                let max_retries = read_number(
+                    &get_var, MAX_RETRIES, RetryPolicy::DEFAULT.max_retries, RETRIES,
+                )?;
                 $(if $seconds != $default {
                     info!($seconds, "{} override applied", $name);
                 })+
-                if max_retries != DEFAULT_MAX_RETRIES {
+                if max_retries != RetryPolicy::DEFAULT.max_retries {
                     info!(max_retries, "{MAX_RETRIES} override applied");
                 }
                 Ok(Self {
                     $($member: Duration::from_secs($seconds),)+
-                    retry: RetryPolicy::new(max_retries, Clock::System),
+                    retry: RetryPolicy::new(max_retries),
                 })
             }};
         }
@@ -87,22 +63,38 @@ impl RuntimeConfig {
     }
 }
 
-fn read_number<T: FromStr>(
+fn read_number<T: FromStr + PartialOrd + fmt::Display>(
     get_var: &impl Fn(&str) -> Result<String, env::VarError>,
-    (key, default): (&str, T),
-    range: fmt::Arguments<'_>,
+    key: &str,
+    default: T,
+    bounds: RangeInclusive<T>,
 ) -> Result<T, ScoutError> {
-    match get_var(key) {
+    let interval = format_args!("{} and {}", bounds.start(), bounds.end());
+    let (range, required) = if key == MAX_RETRIES {
+        (interval, format_args!("at most {}", bounds.end()))
+    } else {
+        (
+            format_args!("{interval} seconds"),
+            format_args!("between {interval} seconds"),
+        )
+    };
+    let value = match get_var(key) {
         Ok(raw) => raw.trim().parse().map_err(|_| {
             ScoutError::user_error(format!(
                 "{key} must be an integer between {range}, got: {raw:?}"
             ))
-        }),
-        Err(env::VarError::NotPresent) => Ok(default),
+        })?,
+        Err(env::VarError::NotPresent) => default,
         Err(env::VarError::NotUnicode(_)) => {
-            Err(ScoutError::user_error(format!("{key} must be valid UTF-8")))
+            return Err(ScoutError::user_error(format!("{key} must be valid UTF-8")));
         }
+    };
+    if bounds.contains(&value) {
+        return Ok(value);
     }
+    Err(ScoutError::user_error(format!(
+        "{key} must be {required}, got: {value}"
+    )))
 }
 
 #[cfg(test)]
@@ -136,69 +128,66 @@ mod tests {
     }
 
     fn assert_settings(cfg: RuntimeConfig, expected: [u64; 6]) {
-        let timeouts = [
-            cfg.fetch_timeout,
-            cfg.search_timeout,
-            cfg.research_timeout,
-            cfg.slack_timeout,
-            cfg.github_timeout,
-        ];
-        for (timeout, seconds) in timeouts.into_iter().zip(expected) {
-            assert_eq!(timeout, Duration::from_secs(seconds));
-        }
-        assert_eq!(u64::from(cfg.retry.max_retries), expected[5]);
+        let [fetch, search, research, slack, github, retries] = expected;
+        assert_eq!(
+            [
+                cfg.fetch_timeout,
+                cfg.search_timeout,
+                cfg.research_timeout,
+                cfg.slack_timeout,
+                cfg.github_timeout
+            ],
+            [fetch, search, research, slack, github].map(Duration::from_secs)
+        );
+        assert_eq!(u64::from(cfg.retry.max_retries), retries);
     }
 
     #[test]
-    fn each_override_changes_only_its_own_setting() {
+    fn tuning_respects_integer_width_bounds_and_original_spelling() {
         assert_settings(load(&[]).unwrap(), DEFAULTS);
         for (i, (key, _)) in OVERRIDES.into_iter().enumerate() {
-            let inputs: &[&str] = if key == "SCOUT_MAX_RETRIES" {
-                &["0", "5", "10"]
+            let (width_max, valid, range, required) = if key == "SCOUT_MAX_RETRIES" {
+                (u128::from(u32::MAX), 0..=10, "0 and 10", "at most 10")
             } else {
-                &["1", "10", "30", "120", "200", "600"]
+                (
+                    u128::from(u64::MAX),
+                    1..=600,
+                    "1 and 600 seconds",
+                    "between 1 and 600 seconds",
+                )
             };
-            for &raw in inputs {
-                let mut expected = DEFAULTS;
-                expected[i] = raw.parse().unwrap();
-                assert_settings(load(&[(key, raw)]).unwrap(), expected);
+            let unusual = [
+                "",
+                "abc",
+                "-5",
+                " 00011 ",
+                "4294967296",
+                " 004294967296 ",
+                "18446744073709551616",
+            ];
+            let decimals = (0..=601).map(|n| n.to_string());
+            for raw in decimals.chain(unusual.map(str::to_owned)) {
+                let result = load(&[(key, &raw)]);
+                let message = match raw.trim().parse::<u128>() {
+                    Ok(n) if valid.contains(&n) => {
+                        let mut expected = DEFAULTS;
+                        expected[i] = u64::try_from(n).unwrap();
+                        assert_settings(result.unwrap(), expected);
+                        continue;
+                    }
+                    Ok(n) if n <= width_max => format!("{key} must be {required}, got: {n}"),
+                    _ => format!("{key} must be an integer between {range}, got: {raw:?}"),
+                };
+                let err = result.unwrap_err();
+                err.assert_kind(ErrorCode::UsageError);
+                assert_eq!(err.message(), message);
             }
         }
     }
 
     #[test]
-    fn invalid_tuning_preserves_integer_width_raw_spelling_and_bounds() {
+    fn non_unicode_tuning_names_the_setting() {
         for (key, _) in OVERRIDES {
-            let check = |raw, suffix: String| {
-                let err = load(&[(key, raw)]).unwrap_err();
-                err.assert_kind(ErrorCode::UsageError);
-                assert_eq!(err.message(), format!("{key} {suffix}"));
-            };
-            if key == "SCOUT_MAX_RETRIES" {
-                for raw in ["", "4294967296", " 004294967296 "] {
-                    check(
-                        raw,
-                        format!("must be an integer between 0 and 10, got: {raw:?}"),
-                    );
-                }
-                for raw in ["11", " 00011 "] {
-                    check(raw, "must be at most 10, got: 11".into());
-                }
-            } else {
-                for raw in ["abc", "-5", "18446744073709551616"] {
-                    check(
-                        raw,
-                        format!("must be an integer between 1 and 600 seconds, got: {raw:?}"),
-                    );
-                }
-                for (raw, number) in [("0", "0"), ("601", "601"), (" 004294967296 ", "4294967296")]
-                {
-                    check(
-                        raw,
-                        format!("must be between 1 and 600 seconds, got: {number}"),
-                    );
-                }
-            }
             let err = RuntimeConfig::from_env_with(|name| {
                 if name == key {
                     Err(VarError::NotUnicode(OsString::new()))

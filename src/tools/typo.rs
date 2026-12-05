@@ -4,7 +4,7 @@ const MAX_PATH_CHARS: usize = 512;
 const MAX_DISTANCE_CELLS: usize = 1_000_000;
 const DP_ROWS_PER_YIELD: usize = 16;
 
-async fn osa_distance_chars(a: &[char], b: &[char], columns: &mut Vec<[usize; 3]>) -> usize {
+async fn osa_distance_chars(a: &[char], b: &[char]) -> usize {
     let m = a.len();
     let n = b.len();
 
@@ -12,10 +12,7 @@ async fn osa_distance_chars(a: &[char], b: &[char], columns: &mut Vec<[usize; 3]
         return m.max(n);
     }
 
-    columns.resize(n + 1, [0; 3]);
-    for (j, column) in columns.iter_mut().enumerate() {
-        column[1] = j;
-    }
+    let mut columns: Vec<_> = (0..=n).map(|j| [0, j, 0]).collect();
     let mut rows = [0, 1, 2];
     for i in 1..=m {
         if i % DP_ROWS_PER_YIELD == 0 {
@@ -51,11 +48,8 @@ pub(super) async fn closest_matches<'a>(
     }
     let mut remaining_cells = MAX_DISTANCE_CELLS;
     let mut closest = Vec::new();
-    let mut candidate = Vec::new();
-    let mut columns = Vec::new();
     for path in pool {
-        candidate.clear();
-        candidate.extend(path.chars().take(MAX_PATH_CHARS + 1));
+        let candidate: Vec<char> = path.chars().take(MAX_PATH_CHARS + 1).collect();
         if candidate.len() > MAX_PATH_CHARS {
             return Vec::new();
         }
@@ -65,7 +59,7 @@ pub(super) async fn closest_matches<'a>(
                 return Vec::new();
             };
             remaining_cells = remaining;
-            let distance = osa_distance_chars(&target, &candidate, &mut columns).await;
+            let distance = osa_distance_chars(&target, &candidate).await;
             if distance <= max_distance {
                 let position = closest.partition_point(|&(prior, _)| prior <= distance);
                 if position < top_n {
@@ -96,8 +90,7 @@ mod tests {
             for width in [0, 1, 3] {
                 let a = vec!['猫'; rows];
                 let b = vec!['猫'; width];
-                let mut columns = vec![[usize::MAX; 3]; width + 1];
-                let score = osa_distance_chars(&a, &b, &mut columns);
+                let score = osa_distance_chars(&a, &b);
                 tokio::pin!(score);
                 let mut pending = 0;
                 loop {
@@ -134,10 +127,9 @@ mod tests {
             .iter()
             .map(|word| word.chars().collect())
             .collect();
-        let mut columns = Vec::new();
         for input in &words {
             for output in &words {
-                let distance = osa_distance_chars(input, output, &mut columns).await;
+                let distance = osa_distance_chars(input, output).await;
                 for budget in 0..=3 {
                     assert_eq!(
                         distance <= budget,
@@ -242,30 +234,35 @@ mod tests {
         assert!(matching.await.is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn budget_exhaustion_discards_partial_hints_and_deadlines_interrupt_scoring() {
-        use std::time::Duration;
-
-        for (width, count, expire, visited, kept) in [
-            (400, 100, false, 7, 0),
-            (400, 100, true, 1, 0),
-            (500, 4, false, 4, 3),
-            (500, 5, false, 5, 0),
-        ] {
+    #[tokio::test]
+    async fn budget_exhaustion_discards_partial_hints() {
+        for (width, count, visited, kept) in [(400, 100, 7, 0), (500, 4, 4, 3), (500, 5, 5, 0)] {
             let target = "a".repeat(width);
             let mut seen = 0;
             let pool = repeat_n(target.as_str(), count).inspect(|_| seen += 1);
-            let matching = closest_matches(&target, pool, 3, 3);
-            if expire {
-                let timed = timeout(Duration::from_secs(5), matching);
-                tokio::pin!(timed);
-                assert_eq!(futures_util::poll!(timed.as_mut()), Poll::Pending);
-                advance(Duration::from_secs(6)).await;
-                assert!(timed.await.is_err());
-            } else {
-                assert_eq!(matching.await, vec![target.as_str(); kept]);
-            }
+            assert_eq!(
+                closest_matches(&target, pool, 3, 3).await,
+                vec![target.as_str(); kept]
+            );
             assert_eq!(seen, visited);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_interrupts_matching_in_progress() {
+        use std::time::Duration;
+
+        let target = "a".repeat(400);
+        let mut visited = 0;
+        {
+            let pool = repeat_n(target.as_str(), 100).inspect(|_| visited += 1);
+            let matching = closest_matches(&target, pool, 3, 3);
+            let timed = timeout(Duration::from_secs(5), matching);
+            tokio::pin!(timed);
+            assert_eq!(futures_util::poll!(timed.as_mut()), Poll::Pending);
+            advance(Duration::from_secs(6)).await;
+            assert!(timed.await.is_err());
+        }
+        assert_eq!(visited, 1);
     }
 }

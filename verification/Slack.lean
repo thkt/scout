@@ -204,7 +204,6 @@ theorem last_key_wins (project : β → Option α) (prior : Option α) (fields :
   | nil => simp [observe]
   | cons field fields ih =>
     change observe project ((project field).or prior) fields = _
-    rw [ih, List.reverse_cons, List.findSome?_append]
-    cases fields.reverse.findSome? project <;> cases h : project field <;> simp [List.findSome?, h, Option.or]
+    simp [ih, List.findSome?_append, Option.or_assoc]
 
 end Scout.Slack.Envelope

@@ -1,4 +1,3 @@
-// Run with: kani verification/dial_budget.rs
 #[path = "../src/fetch/cdp/proxy/transport/budget.rs"]
 mod budget;
 

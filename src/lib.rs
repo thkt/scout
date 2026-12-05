@@ -3,7 +3,6 @@ mod brave;
 mod charset;
 mod classify;
 mod cli;
-mod clock;
 mod envelope;
 mod fetch;
 mod github;
@@ -78,15 +77,11 @@ fn sets_scout_level(directive: &str) -> bool {
         && directive.parse::<Directive>().is_ok()
 }
 
-async fn drive<C, S>(
-    cmd_fut: C,
-    signal_fut: S,
+async fn drive(
+    cmd_fut: impl Future<Output = Result<CommandOutput, ScoutError>>,
+    signal_fut: impl Future<Output = InterruptSignal>,
     cancel: &watch::Sender<bool>,
-) -> Result<CommandOutput, ScoutError>
-where
-    C: Future<Output = Result<CommandOutput, ScoutError>>,
-    S: Future<Output = InterruptSignal>,
-{
+) -> Result<CommandOutput, ScoutError> {
     tokio::pin!(cmd_fut);
     tokio::select! {
         res = &mut cmd_fut => res,
@@ -146,17 +141,9 @@ fn stdout_exit(result: io::Result<()>, completed: ExitCode, json_mode: bool) -> 
     }
 }
 
-fn diagnostic_line(err: &ScoutError, json_mode: bool) -> String {
-    if json_mode {
-        err.json_line()
-    } else {
-        format!("error: {err}")
-    }
-}
-
 fn emit_error(err: &ScoutError, json_mode: bool) -> ExitCode {
-    let _ = writeln!(stderr().lock(), "{}", diagnostic_line(err, json_mode));
-    ExitCode::from(err.exit_code())
+    let _ = writeln!(stderr().lock(), "{}", err.diagnostic_line(json_mode));
+    ExitCode::from(err.error_kind().exit_code())
 }
 
 #[cfg(test)]
@@ -169,20 +156,17 @@ mod tests {
     use tokio::sync::watch;
 
     use super::{
-        CommandOutput, InterruptSignal, ScoutError, diagnostic_line, drive, emit_success,
-        init_tracing, sets_scout_level,
+        CommandOutput, InterruptSignal, ScoutError, drive, emit_success, init_tracing,
+        sets_scout_level,
     };
+
+    use crate::envelope::ErrorCode;
 
     #[tokio::test(start_paused = true)]
     async fn interrupt_returns_signal_and_notifies_current_and_late_subscribers() {
         let (cancel, rx) = watch::channel(false);
-        let outcome = drive(
-            pending::<Result<CommandOutput, ScoutError>>(),
-            ready(InterruptSignal::Sigint),
-            &cancel,
-        )
-        .await;
-        assert_matches!(outcome, Err(e) if e.exit_code() == 130);
+        let outcome = drive(pending(), ready(InterruptSignal::Sigint), &cancel).await;
+        assert_matches!(outcome, Err(e) if e.error_kind().exit_code() == 130);
         assert!(
             *cancel.subscribe().borrow(),
             "late subscribers must see SIGINT"
@@ -212,12 +196,7 @@ mod tests {
     async fn drive_command_completion_wins_over_pending_signal() {
         let (cancel, rx) = watch::channel(false);
         let output = CommandOutput::ok(String::from("hi"), serde_json::json!({"markdown": "hi"}));
-        let outcome = drive(
-            ready(Ok::<_, ScoutError>(output)),
-            pending::<InterruptSignal>(),
-            &cancel,
-        )
-        .await;
+        let outcome = drive(ready(Ok(output)), pending(), &cancel).await;
         assert!(outcome.is_ok());
         assert!(
             !*rx.borrow(),
@@ -310,53 +289,29 @@ mod tests {
     }
 
     #[test]
-    fn write_failure_is_an_envelope_under_json() {
-        let err = io::Error::from(io::ErrorKind::StorageFull);
-        let line = diagnostic_line(&ScoutError::io_error(err.to_string()), true);
-        let parsed: serde_json::Value =
-            serde_json::from_str(&line).expect("write failure must be valid JSON under --json");
-        assert_eq!(parsed["error"]["code"], "IO_ERROR");
-        assert_eq!(parsed["error"]["retryable"], false);
-    }
-
-    #[test]
-    fn write_failure_is_a_plain_line_without_json() {
-        let err = io::Error::from(io::ErrorKind::StorageFull);
-        let line = diagnostic_line(&ScoutError::io_error(err.to_string()), false);
-        assert!(
-            line.starts_with("error: "),
-            "plain mode keeps the human-readable prefix, got: {line}"
-        );
+    fn write_failure_emits_the_io_diagnostic_in_both_formats() {
+        let message = io::Error::from(io::ErrorKind::StorageFull).to_string();
+        let err = ScoutError::io_error(&message);
+        err.assert_diagnostic(ErrorCode::IoError, &message, None, &[]);
     }
 
     #[test]
     fn interruption_output_reports_the_signal_and_exit_status() {
-        for (sig, exit, tag, message) in [
+        for (sig, kind, message) in [
             (
                 InterruptSignal::Sigint,
-                130,
-                "INTERRUPTED_SIGINT",
+                ErrorCode::InterruptedSigint,
                 "interrupted (SIGINT)",
             ),
             #[cfg(unix)]
             (
                 InterruptSignal::Sigterm,
-                143,
-                "INTERRUPTED_SIGTERM",
+                ErrorCode::InterruptedSigterm,
                 "interrupted (SIGTERM)",
             ),
         ] {
             let err = ScoutError::from(sig);
-            assert_eq!(err.exit_code(), exit);
-            assert_eq!(diagnostic_line(&err, false), format!("error: {message}"));
-            let line = diagnostic_line(&err, true);
-            let json: serde_json::Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(
-                json["error"],
-                serde_json::json!({
-                    "code": tag, "message": message, "retryable": false,
-                })
-            );
+            err.assert_diagnostic(kind, message, None, &[]);
         }
     }
 }

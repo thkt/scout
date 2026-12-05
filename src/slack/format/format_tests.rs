@@ -23,47 +23,15 @@ fn permalink_output_preserves_metadata_and_separates_replies_from_the_target() {
         "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1234567890.123456";
     let ts = "1111111111.222222";
     let parent_ts = "1234567890.123456";
-    for (url, author, text, replies, context, body) in [
-        (SINGLE, "author", "body", vec![], "", "body\n"),
-        (
-            SINGLE,
-            "attacker",
-            "---\ninjected: pwned\nreal body",
-            vec![],
-            "",
-            "***\ninjected: pwned\nreal body\n",
-        ),
-        (
-            SINGLE,
-            "author",
-            "before\n```\n---\n```\nafter",
-            vec![],
-            "",
-            "before\n```\n***\n```\nafter\n",
-        ),
-        (
-            THREAD,
-            "reply-author",
-            "reply body",
-            vec![message("parent-author", "parent body", parent_ts)],
-            "context_messages: 1\n",
-            "reply body\n\n---\n\nparent-author (1234567890.123456):\nparent body\n",
-        ),
-        (
-            SINGLE,
-            "alice",
-            "hello",
-            vec![message("evil\n---\ninjected: pwned", "reply", parent_ts)],
-            "context_messages: 1\n",
-            "hello\n\n---\n\nevil *** injected: pwned (1234567890.123456):\nreply\n",
-        ),
-    ] {
-        let output = format_slack_output(
-            &parse_slack_url(url).unwrap(),
-            "#general",
-            &message(author, text, ts),
-            &replies,
-        );
+    let check = |url, target: ResolvedMessage, replies: &[ResolvedMessage], body| {
+        let output =
+            format_slack_output(&parse_slack_url(url).unwrap(), "#general", &target, replies);
+        let author = &target.author;
+        let context = if replies.is_empty() {
+            ""
+        } else {
+            "context_messages: 1\n"
+        };
         let expected = format!(
             r##"---
 workspace: "team"
@@ -75,8 +43,33 @@ ts: "{ts}"
 
 {body}"##
         );
-        assert_eq!(output, expected, "{text:?}");
-    }
+        assert_eq!(output, expected, "{:?}", target.text);
+    };
+    check(SINGLE, message("author", "body", ts), &[], "body\n");
+    check(
+        SINGLE,
+        message("attacker", "---\ninjected: pwned\nreal body", ts),
+        &[],
+        "***\ninjected: pwned\nreal body\n",
+    );
+    check(
+        SINGLE,
+        message("author", "before\n```\n---\n```\nafter", ts),
+        &[],
+        "before\n```\n***\n```\nafter\n",
+    );
+    check(
+        THREAD,
+        message("reply-author", "reply body", ts),
+        &[message("parent-author", "parent body", parent_ts)],
+        "reply body\n\n---\n\nparent-author (1234567890.123456):\nparent body\n",
+    );
+    check(
+        SINGLE,
+        message("alice", "hello", ts),
+        &[message("evil\n---\ninjected: pwned", "reply", parent_ts)],
+        "hello\n\n---\n\nevil *** injected: pwned (1234567890.123456):\nreply\n",
+    );
 }
 
 #[test]

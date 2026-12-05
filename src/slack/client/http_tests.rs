@@ -1,15 +1,14 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    checked_requests, expect_get, expect_route, expect_sequence, get_route, json_ok, log_event,
-    mock_server_or_skip, mount_get, mount_users_info_resolving, ok_after_secs, recorded_requests,
-    test_client, test_client_builder, with_dropped_body,
+    bytes_ok, checked_requests, expect_get, expect_retried_get, expect_route, get_route, json_ok,
+    log_event, mock_server_or_skip, mount_get, mount_users_info_resolving, ok_after_secs,
+    recorded_requests, redirect, test_client, test_client_builder, with_dropped_body,
 };
 use std::assert_matches;
 use std::time::Duration;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::retry::DEFAULT_MAX_RETRIES;
 use crate::slack::parse_slack_url;
 use crate::tools::ScoutError;
 use reqwest::redirect::Policy;
@@ -19,7 +18,7 @@ use wiremock::matchers::{query_param, query_param_is_missing};
 use wiremock::{MockServer, ResponseTemplate};
 
 fn client_at(server: &MockServer) -> SlackClient {
-    SlackClient::with_base_url(test_client(), &server.uri(), Clock::System)
+    SlackClient::with_base_url(test_client(), &server.uri(), RetryPolicy::DEFAULT)
 }
 
 impl SlackClient {
@@ -58,18 +57,35 @@ async fn expect_history(server: &MockServer, latest: &str, message: Value) {
     expect_route(server, route, 1, json_ok(history)).await;
 }
 
-async fn expect_two_reply_pages(
+async fn expect_reply_pages(
     server: &MockServer,
     parent_ts: &str,
-    first: Value,
-    second: ResponseTemplate,
-    second_attempts: u64,
+    messages: Value,
+    cursors: impl IntoIterator<Item = impl AsRef<str>>,
+    last: ResponseTemplate,
+    last_attempts: u64,
 ) {
-    let route = || get_route("/conversations.replies").and(query_param("ts", parent_ts));
-    let page = route().and(query_param_is_missing("cursor"));
-    expect_route(server, page, 1, replies_page(&first, true, Some("PAGE2"))).await;
-    let page = route().and(query_param("cursor", "PAGE2"));
-    expect_route(server, page, second_attempts, second).await;
+    let replies = || get_route("/conversations.replies").and(query_param("ts", parent_ts));
+    let mut route = replies().and(query_param_is_missing("cursor"));
+    for next in cursors {
+        let page = replies_page(&messages, true, Some(next.as_ref()));
+        expect_route(server, route, 1, page).await;
+        route = replies().and(query_param("cursor", next.as_ref()));
+    }
+    expect_route(server, route, last_attempts, last).await;
+}
+
+async fn fetch_two_page_thread(
+    server: &MockServer,
+    parent: &str,
+    target: &str,
+    first: Value,
+    last: Value,
+    final_cursor: &str,
+) -> SlackFetchOutcome {
+    let last = replies_page(&last, false, Some(final_cursor));
+    expect_reply_pages(server, parent, first, ["PAGE2"], last, 1).await;
+    fetch_permalink(server, target, Some(parent)).await.unwrap()
 }
 
 async fn fetch_permalink(
@@ -167,7 +183,11 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
     let gateway = "<html><body>502 Bad Gateway</body></html>";
     for (status, body, expected_kind, attempts) in [
         (502, gateway, ErrorCode::TempFailure, 2),
-        (401, missing, ErrorCode::TempFailure, 2),
+        (401, missing, ErrorCode::UsageError, 1),
+        (403, missing, ErrorCode::UsageError, 1),
+        (400, missing, ErrorCode::DataError, 1),
+        (404, missing, ErrorCode::NotFound, 1),
+        (408, missing, ErrorCode::TempFailure, 2),
         (200, missing, ErrorCode::NotFound, 1),
         (200, r#"{"ok":false}"#, ErrorCode::Internal, 1),
     ] {
@@ -202,13 +222,7 @@ async fn http_status_decides_whether_the_body_is_read_as_a_slack_error_envelope(
 async fn response_body_over_the_size_cap_fails_as_decode_naming_too_large() {
     let server = mock_server_or_skip!("slack::http");
     let body = vec![b'x'; MAX_API_RESPONSE_BYTES + 1];
-    expect_get(
-        &server,
-        "/test.method",
-        1,
-        ResponseTemplate::new(200).set_body_bytes(body),
-    )
-    .await;
+    expect_get(&server, "/test.method", 1, bytes_ok(body)).await;
 
     let err = client_at(&server).test_method_once().await.unwrap_err();
     assert_matches!(err, SlackError::Decode(msg) if msg.contains("too large"));
@@ -220,28 +234,21 @@ async fn name_lookup_fallback_distinguishes_missing_names_from_http_failures() {
     for failed in [false, true] {
         let server = mock_server_or_skip!("slack::name_fallback");
         let client = client_at(&server);
-        for (lookup, endpoint, param, id, missing, warning) in [
+        for (lookup, endpoint, param, id) in [
             (
                 NameLookup::Channel,
                 "/conversations.info",
                 "channel",
                 "C123",
-                json!({"ok":true,"channel":{"id":"C123"}}),
-                "channel name missing",
             ),
-            (
-                NameLookup::User,
-                "/users.info",
-                "user",
-                "U123",
-                json!({"ok":true}),
-                "user name missing",
-            ),
+            (NameLookup::User, "/users.info", "user", "U123"),
         ] {
             let response = if failed {
                 ResponseTemplate::new(500)
+            } else if param == "channel" {
+                json_ok(json!({"ok":true,"channel":{"id":"C123"}}))
             } else {
-                json_ok(missing)
+                json_ok(json!({"ok":true}))
             };
             let route = get_route(endpoint).and(query_param(param, id));
             expect_route(&server, route, 1, response).await;
@@ -250,7 +257,8 @@ async fn name_lookup_fallback_distinguishes_missing_names_from_http_failures() {
                 (id.to_owned(), failed)
             );
             if !failed {
-                logs_assert(log_event(["WARN", warning]));
+                let warning = format!("{param} name missing");
+                logs_assert(log_event(["WARN", warning.as_str()]));
             }
         }
     }
@@ -312,26 +320,19 @@ async fn target_reply_on_the_second_replies_page_is_found() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
     let target_ts = "1000.000500";
-    expect_two_reply_pages(
+    let out = fetch_two_page_thread(
         &server,
         parent_ts,
+        target_ts,
         json!([
             {"user": "U1", "text": "parent", "ts": parent_ts},
             {"user": "U1", "text": "filler", "ts": "1000.000002"}
         ]),
-        replies_page(
-            &json!([{"user": "U1", "text": "the target reply", "ts": target_ts}]),
-            false,
-            Some(""),
-        ),
-        1,
+        json!([{"user": "U1", "text": "the target reply", "ts": target_ts}]),
+        "",
     )
-    .await;
-
-    let out = fetch_permalink(&server, target_ts, Some(parent_ts))
-        .await
-        .expect("target message on page 2 is found via pagination")
-        .markdown;
+    .await
+    .markdown;
     assert!(
         out.contains("the target reply"),
         "expected the page-2 target in output, got: {out}"
@@ -365,29 +366,22 @@ async fn timestamp_dedup_keeps_first_payload_and_each_untimed_message() {
 async fn thread_parent_repeated_on_every_replies_page_renders_once() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
-    expect_two_reply_pages(
+    mount_users_info_resolving(&server).await;
+    let outcome = fetch_two_page_thread(
         &server,
+        parent_ts,
         parent_ts,
         json!([
             {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
             {"user": "U2", "text": "first reply to <@U1> and <@U1>", "ts": "1000.000002"}
         ]),
-        replies_page(
-            &json!([
-                {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
-                {"user": "U3", "text": "second reply", "ts": "1000.000003"}
-            ]),
-            false,
-            Some("stale"),
-        ),
-        1,
+        json!([
+            {"user": "U1", "text": "PARENT_BODY", "ts": parent_ts},
+            {"user": "U3", "text": "second reply", "ts": "1000.000003"}
+        ]),
+        "stale",
     )
     .await;
-    mount_users_info_resolving(&server).await;
-
-    let outcome = fetch_permalink(&server, parent_ts, Some(parent_ts))
-        .await
-        .expect("thread spanning two pages resolves");
     let requests = recorded_requests(&server).await;
     assert!(
         requests
@@ -414,14 +408,17 @@ async fn thread_parent_repeated_on_every_replies_page_renders_once() {
 
 #[tokio::test]
 async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
+    use ThreadEnd::{Complete, MissingCursor, PageCap};
+
+    let link = parse_slack_url("https://team.slack.com/archives/C1/p1000000?thread_ts=1").unwrap();
     for (more, cursor, expected) in [
-        (false, None, Ok(None)),
-        (false, Some(""), Ok(None)),
-        (false, Some("stale"), Ok(None)),
-        (true, None, Ok(Some(Truncation::MissingCursor))),
-        (true, Some(""), Ok(Some(Truncation::MissingCursor))),
-        (true, Some(" "), Ok(Some(Truncation::PageCap))),
-        (true, Some("another"), Ok(Some(Truncation::PageCap))),
+        (false, None, Ok(Complete)),
+        (false, Some(""), Ok(Complete)),
+        (false, Some("stale"), Ok(Complete)),
+        (true, None, Ok(MissingCursor)),
+        (true, Some(""), Ok(MissingCursor)),
+        (true, Some(" "), Ok(PageCap)),
+        (true, Some("another"), Ok(PageCap)),
         (true, Some("another"), Err("channel_not_found")),
     ] {
         let server = mock_server_or_skip!("slack::last_replies_page");
@@ -429,28 +426,10 @@ async fn last_allowed_replies_page_preserves_the_reported_stop_reason() {
             Ok(_) => replies_page(&json!([{"text": "last"}]), more, cursor),
             Err(code) => json_ok(json!({"ok": false, "error": code})),
         };
-        expect_get(
-            &server,
-            "/conversations.replies",
-            SLACK_MAX_REPLY_PAGES as u64,
-            move |request: &wiremock::Request| {
-                let page = request
-                    .url
-                    .query_pairs()
-                    .find(|(key, _)| key == "cursor")
-                    .map_or(1, |(_, value)| value.parse::<usize>().unwrap());
-                if page == SLACK_MAX_REPLY_PAGES {
-                    return last.clone();
-                }
-                replies_page(
-                    &json!([{"text": "earlier"}]),
-                    true,
-                    Some(&(page + 1).to_string()),
-                )
-            },
-        )
-        .await;
-        let result = client_at(&server).fetch_replies("C1", "1").await;
+        let cursors = (2..=SLACK_MAX_REPLY_PAGES).map(|page| page.to_string());
+        expect_reply_pages(&server, "1", json!([{"text": "earlier"}]), cursors, last, 1).await;
+        let result = client_at(&server).fetch_thread(&link).await;
+        checked_requests(&server, SLACK_MAX_REPLY_PAGES).await;
         match expected {
             Ok(reason) => {
                 let (messages, stop) = result.unwrap();
@@ -586,14 +565,23 @@ async fn message_permalink_to_a_thread_root_with_replies_renders_the_replies() {
 #[tokio::test]
 async fn user_lookups_keep_authors_in_message_order_before_mentions() {
     let server = mock_server_or_skip!("slack::user_lookup_order");
+    let three = Vec::from_fn(3, |i| format!("UAUTHOR{i}"));
     let crowded = Vec::from_fn(3000, |i| format!("U{i}"));
-    let authors = Vec::from_fn(SLACK_MAX_USER_LOOKUPS + 10, |i| format!("U{i:03}"));
-    let mut dual = Vec::from_fn(SLACK_MAX_USER_LOOKUPS - 1, |i| format!("UA{i:02}"));
+    let sixty = Vec::from_fn(60, |i| format!("U{i:03}"));
+    let mut dual = Vec::from_fn(49, |i| format!("UA{i:02}"));
     dual.push("UDUAL".into());
-    for (authors, mention_row, mentions) in [
-        (Vec::from_fn(3, |i| format!("UAUTHOR{i}")), 1, crowded),
-        (authors, 0, Vec::new()),
-        (dual, 0, vec!["UMENT01".into(), "UDUAL".into()]),
+    let authors_then_47_mentions = [&three[..], &crowded[..47]].concat();
+    let first_50_authors = sixty[..50].to_vec();
+    let every_author = dual.clone();
+    for (authors, mention_row, mentions, mut expected) in [
+        (three, 1, crowded, authors_then_47_mentions),
+        (sixty, 0, Vec::new(), first_50_authors),
+        (
+            dual,
+            0,
+            vec!["UMENT01".into(), "UDUAL".into()],
+            every_author,
+        ),
     ] {
         server.reset().await;
         let mut messages = Vec::from_fn(authors.len(), |i| {
@@ -610,7 +598,6 @@ async fn user_lookups_keep_authors_in_message_order_before_mentions() {
         );
         let ts = "1000.000000";
         let out = render_complete_thread(&server, ts, Some(ts), &Value::Array(messages)).await;
-        let mut expected: Vec<_> = authors.iter().chain(&mentions).take(50).cloned().collect();
         expected.sort_unstable();
         assert_eq!(looked_up_users(&recorded_requests(&server).await), expected);
         assert!(!out.contains("UAUTHOR"));
@@ -627,30 +614,23 @@ async fn user_lookups_keep_authors_in_message_order_before_mentions() {
 #[tokio::test(start_paused = true)]
 async fn slack_internal_error_is_retried_and_the_following_success_is_returned() {
     let server = mock_server_or_skip!("slack::http");
-    expect_sequence(
-        &server,
-        || get_route("/test.method"),
-        [
-            json_ok(json!({"ok": false, "error": "internal_error"})),
-            json_ok(json!({"ok": true})),
-        ],
-    )
-    .await;
-    let client = client_at(&server);
-    let reply = client.test_method().await.unwrap();
-    assert_eq!(reply, json!({"ok":true}));
+    let first = json_ok(json!({"ok": false, "error": "internal_error"}));
+    let success = json!({"ok": true});
+    expect_retried_get(&server, "/test.method", first, success.clone()).await;
+    assert_eq!(client_at(&server).test_method().await.unwrap(), success);
 }
 
 #[tokio::test(start_paused = true)]
 async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_partial_thread() {
     let server = mock_server_or_skip!("slack::http");
     let parent_ts = "1000.000001";
-    expect_two_reply_pages(
+    expect_reply_pages(
         &server,
         parent_ts,
         json!([{"user": "U1", "text": "parent", "ts": parent_ts}]),
+        ["PAGE2"],
         json_ok(json!({"ok": false, "error": "invalid_cursor"})),
-        u64::from(DEFAULT_MAX_RETRIES) + 1,
+        u64::from(RetryPolicy::DEFAULT.max_retries) + 1,
     )
     .await;
 
@@ -662,28 +642,22 @@ async fn replies_second_page_invalid_cursor_retries_same_cursor_and_discards_par
 #[tokio::test]
 async fn transport_error_neither_timeout_nor_transient_is_not_retried() {
     let server = mock_server_or_skip!("slack::http");
-    mount_get(
-        &server,
-        "/test.method",
-        ResponseTemplate::new(302).insert_header("Location", "/test.method"),
-    )
-    .await;
+    mount_get(&server, "/test.method", redirect("/test.method")).await;
 
     let redirect_limit_1 = test_client_builder()
         .redirect(Policy::limited(1))
         .build()
         .expect("client builds");
-    let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), Clock::System);
+    let client = SlackClient::with_base_url(redirect_limit_1, &server.uri(), RetryPolicy::DEFAULT);
     let err = client.test_method().await.unwrap_err();
     assert!(assert_network_error(err, ErrorCode::Unknown).is_redirect());
-    // One initial request plus one redirect. A retry would send both again.
     checked_requests(&server, 2).await;
 }
 
 #[tokio::test]
 async fn mid_stream_body_drop_classifies_as_temp_failure() {
     with_dropped_body(1, async |url| {
-        let client = SlackClient::with_base_url(test_client(), &url, Clock::System);
+        let client = SlackClient::with_base_url(test_client(), &url, RetryPolicy::DEFAULT);
         let err = client.test_method_once().await.unwrap_err();
         assert_network_error(err, ErrorCode::TempFailure);
     })
@@ -707,7 +681,7 @@ async fn slack_request_timeout_maps_to_exit_code_124() {
         SlackError::Network(direct).classify().kind,
         ErrorCode::Timeout
     );
-    let client = SlackClient::with_base_url(http, &server.uri(), Clock::System);
+    let client = SlackClient::with_base_url(http, &server.uri(), RetryPolicy::DEFAULT);
     let err = client.test_method_once().await.unwrap_err();
     let cause = assert_network_error(err, ErrorCode::Timeout);
     assert!(cause.is_timeout(), "{cause}");

@@ -84,8 +84,6 @@ theorem xhtml_cursor_progress (pos skipped next size : Nat)
 theorem xhtml_after_closing_slash (tail : List UInt8) :
     firstLt (47 :: tail) = (firstLt tail).map (· + 1) := rfl
 
--- A delimited tag name identifies at most one member of the raw-text vocabulary.
--- Once the opener is known, testing that name agrees with searching all names.
 theorem xhtml_known_closer (names : List α) (accepts : α → Bool) (tag : α)
     (known : tag ∈ names)
     (unique : ∀ a ∈ names, ∀ b ∈ names, accepts a → accepts b → a = b) :
@@ -225,9 +223,7 @@ theorem repo_line_at (xs : List α) (start stop offset : Nat) (positive : 0 < st
     ((xs.take stop).drop (start-1))[offset]? =
       (if start + offset ≤ stop then xs[start + offset - 1]? else none) := by
   rw [List.getElem?_drop, List.getElem?_take]
-  by_cases h : start + offset ≤ stop
-  · rw [ite_eq_left (by omega), ite_eq_left h, show start - 1 + offset = start + offset - 1 by omega]
-  · simp [h, show ¬ start - 1 + offset < stop by omega]
+  grind
 
 -- parse_repo: both splitn(3, '/') and split('/') expose the same first two
 -- fields, including empty ones. Neither parser inspects the remaining fields.
@@ -248,14 +244,11 @@ def repoSlug (fields : List String) : Option (String × String) :=
 theorem repo_slug_contract (fields : List String) (owner name : String) :
     repoSlug fields = some (owner, name) ↔
       (∃ tail, fields = owner :: name :: tail) ∧ repoName owner ∧ repoName name := by
-  cases fields with
-  | nil => simp [repoSlug, repoName]
-  | cons first rest =>
-    cases rest with
-    | nil => simp [repoSlug, repoName]
-    | cons second tail =>
-      simp [repoSlug]
-      grind
+  match fields with
+  | [] | [_] => simp [repoSlug, repoName]
+  | _ :: _ :: _ =>
+    simp [repoSlug]
+    grind
 
 -- A GitHub repository identifier shown to a user should be reusable as the
 -- positional argument identifying that same repository.
@@ -265,12 +258,10 @@ def reusableRepoDisplay (input : String) : Prop :=
 
 theorem repo_display_counterexample : ¬ reusableRepoDisplay "o/r.git.git" := by
   intro reusable
-  have parsed : repoSlug (repoFields "o/r.git.git") = some ("o", "r.git") := by cbv
-  have next := reusable "o" "r.git" parsed
-  have different : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
-  change repoSlug (repoFields "o/r.git") = some ("o", "r.git") at next
-  rw [different] at next
-  contradiction
+  have roundTrip : repoSlug (repoFields "o/r.git") = some ("o", "r.git") :=
+    reusable "o" "r.git" (by cbv)
+  have parsed : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
+  simp [parsed] at roundTrip
 
 inductive RepoDecodePath | hint | bom | guess deriving DecidableEq
 
@@ -295,32 +286,22 @@ theorem repo_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (labeledDecode utf8 hint bom result).map (fun (e, t) => (e.map label, t)) =
       (result (decodePath hint bom)).map (fun (e, t) =>
         (if decodePath hint bom = .guess ∧ label e = "utf-8" then none else some (label e), t)) := by
-  cases hint <;> cases bom <;> simp [labeledDecode, decodePath, canonical]
-  · cases result .guess with
-    | error => rfl
-    | ok p => by_cases h : p.1 = utf8 <;> simp [Except.map, h]
-  · cases result .bom <;> rfl
-  all_goals cases result .hint <;> rfl
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map] <;> split <;> rfl
 
 theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) (t : text) :
     labeledDecode utf8 hint bom result = .ok (none, t) ↔
       hint = false ∧ bom = false ∧ result .guess = .ok (utf8, t) := by
-  cases hint <;> cases bom <;> simp [labeledDecode]
-  · cases result .guess with
-    | error => simp [Except.map]
-    | ok p => obtain ⟨e, body⟩ := p; by_cases h : e = utf8 <;> simp [Except.map, h]
-  · cases result .bom <;> simp [Except.map]
-  all_goals cases result .hint <;> simp [Except.map]
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map] <;> grind
 
 theorem repo_readme_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
     (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
     (labeledDecode utf8 hint bom result).map Prod.snd =
       (result (decodePath hint bom)).map Prod.snd := by
-  cases hint <;> cases bom <;> simp [labeledDecode, decodePath]
-  · cases result .guess <;> rfl
-  · cases result .bom <;> rfl
-  all_goals cases result .hint <;> rfl
+  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
+    simp_all [labeledDecode, decodePath, Except.map]
 
 -- A tree entry survives only when it satisfies every selected filter.
 def treeKeep (blob path glob : Bool) := blob && path && glob
@@ -952,6 +933,10 @@ theorem slack_untimed (xs : List (Option Nat × α)) (seen : List Nat) :
     (slackKeep seen xs).filter (fun x => x.1.isNone) = xs.filter (fun x => x.1.isNone) := by
   induction seen, xs using slackKeep.induct <;> simp_all [slackKeep]
 
+theorem overview_filter_after_fallback (page : Except ε (List α)) (keep : α → Bool) :
+    ((page.map (List.filter keep)).toOption.getD []) = (page.toOption.getD []).filter keep := by
+  cases page <;> rfl
+
 -- repo-overview asks for one mixed issues page, then drops pull requests.
 -- True denotes an ordinary issue. Even five available issues need not appear.
 theorem overview_first_page (rows : List Bool) (n : Nat) :
@@ -1045,12 +1030,9 @@ def acceptReply (id : Nat) (session : Option Nat) (saved : Option Nat) (r : Comm
 theorem unrelated_replies_preserve (id session saved) (rs : List CommandReply)
     (foreign : ∀ r ∈ rs, ¬ (r.id = id ∧ r.session = session)) :
     rs.foldl (acceptReply id session) saved = saved := by
-  induction rs with
-  | nil => rfl
-  | cons r rs ih =>
-    have miss := foreign r (by simp)
-    simp only [List.foldl_cons, acceptReply, miss, ↓reduceIte]
-    exact ih (fun q h => foreign q (by simp [h]))
+  apply rs.foldlRecOn (motive := (· = saved)) _ rfl
+  intro _ unchanged reply member
+  simp [acceptReply, foreign reply member, unchanged]
 
 def readyReply (saved : Option Nat) (checks interceptions : Nat) :=
   if interceptions = 0 ∧ checks = 0 then saved else none
@@ -1073,6 +1055,18 @@ theorem loopback_first_response_error (responses : List (Option ε)) (earlier : 
 -- decision here is its resulting value, not a claim the command was executed.
 def firstSecret (fallback : Option α) (values : List (Option α)) :=
   (values.findSome? id).or fallback
+
+theorem credential_reads (keys seen : List α) (read : α → Option β) :
+    let lookup (key : α) : StateM (List α) (Option β) := fun trace => (read key, trace ++ [key])
+    (keys.findSomeM? lookup).run seen =
+      (keys.findSome? read, seen ++ keys.take (keys.findIdx (fun k => (read k).isSome) + 1)) := by
+  induction keys generalizing seen with
+  | nil => simp; rfl
+  | cons k ks ih =>
+    cases h : read k <;>
+      simp [List.findSomeM?, List.findSome?, List.findIdx_cons, h, StateT.run, bind,
+        StateT.bind, pure, StateT.pure]
+    simpa [StateT.run, List.append_assoc] using ih (seen ++ [k])
 
 theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
     firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by

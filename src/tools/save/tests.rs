@@ -41,7 +41,7 @@ fn preflight_and_exclusive_create_agree_when_the_destination_is_taken() {
     let path = dir.path().join("saved.png");
     ensure_new_file_can_be_created(Path::new("bare-name.png")).unwrap();
     ensure_new_file_can_be_created(&path).unwrap();
-    fs::write(&path, b"earlier content").unwrap(); // Another writer finished after preflight.
+    fs::write(&path, b"earlier content").unwrap();
     let missing = dir.path().join("absent").join("saved.png");
     for rejected in [&path, &missing] {
         for result in [

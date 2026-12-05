@@ -1,6 +1,6 @@
 use super::fetch_page_tests::fetch_via_proxy;
 use super::*;
-use crate::test_support::real_resolver;
+use crate::test_support::{PROXIED_ARTICLE, real_resolver};
 use std::assert_matches;
 
 const SCRIPT_SHELL: &str = "<html><head></head><body><div id=\"root\">Loading shell</div>\
@@ -10,10 +10,6 @@ const THIN_ARTICLE: &str =
     "<html><head><title>T</title></head><body><article><p>Brief note.</p></article></body></html>";
 
 const AGENT_METADATA: &str = r#"<meta name="agent:endpoint" content="http://example.com/search?q={query}"><meta name="agent:method" content="GET">"#;
-
-const RICH_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
-    enough to clear the thin-body and thin-extract thresholds so that only the explicit \
-    rendering request reaches the browser.</p></body></html>";
 
 #[tokio::test]
 #[ignore = "requires Lightpanda and access to example.com"]
@@ -51,7 +47,7 @@ async fn rendering_replaces_the_download_but_only_post_extraction_keeps_its_endp
 #[tracing_test::traced_test]
 async fn failed_render_uses_the_original_only_for_automatic_rendering() {
     for (body, js, fallback) in [
-        (RICH_ARTICLE, true, None),
+        (PROXIED_ARTICLE, true, None),
         (
             SCRIPT_SHELL,
             false,

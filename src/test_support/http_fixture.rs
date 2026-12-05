@@ -20,7 +20,6 @@ pub(crate) async fn with_routes<T>(routes: &[Route<'_>], run: impl AsyncFnOnce(S
             .iter()
             .rfind(|(path, _, _)| *path == request.uri().path())
             .expect("unexpected fixture request");
-        // Publish arrival before waiting. A cycle can finish only if its requests overlap.
         seen.send_if_modified(|paths| paths.insert(*route));
         seen.subscribe()
             .wait_for(|paths| dependencies.iter().all(|p| paths.contains(p)))

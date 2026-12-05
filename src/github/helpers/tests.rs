@@ -6,7 +6,7 @@ use super::*;
 fn repo_slug_uses_the_first_two_fields_after_stripping_url_and_git_suffix() {
     let check = |input: &str, owner, name| {
         let parsed = parse_repo(input).unwrap();
-        assert_eq!((parsed.owner(), parsed.name()), (owner, name), "{input}");
+        assert_eq!(parsed.parts(), (owner, name), "{input}");
         assert_eq!(parsed.to_string(), format!("{owner}/{name}"), "{input}");
     };
     for (owner, name) in [
@@ -262,6 +262,10 @@ fn github_name_components_allow_only_ascii_slug_characters_and_exclude_dot_segme
         ("repo#frag", false),
         ("a/b", false),
         ("文", false),
+        ("Facebook", true),
+        ("repo2", true),
+        ("my repo", false),
+        ("repo\n", false),
     ] {
         assert_eq!(is_valid_github_name(name), expected, "{name:?}");
     }

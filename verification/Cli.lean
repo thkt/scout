@@ -87,7 +87,7 @@ theorem stdout_exit_agrees (write : WriteOutcome) (degraded : Bool) :
      else if write == .failed then (74, true) else (0, false)) := by
   cases write <;> cases degraded <;> decide
 
--- Model the optional fields between message and retryable in ScoutError::json_line.
+-- Model the optional fields between message and retryable in a JSON diagnostic.
 -- Text escaping and the literal field names are checked against the Rust serializer.
 inductive DiagnosticField | hint (text : String) | candidates (values : List String)
   deriving DecidableEq

@@ -35,14 +35,9 @@ def knowsMissing (p : String) : Phase → Prop
 
 theorem known_missing_survives (p : String) (phase : Phase) (events : List Event)
     (known : knowsMissing p phase) : knowsMissing p (events.foldl step phase) := by
-  induction events generalizing phase with
-  | nil => exact known
-  | cons e rest ih =>
-    apply ih
-    cases phase with
-    | requesting => contradiction
-    | lookingUp q => cases e <;> exact known
-    | finished result => cases e <;> exact known
+  apply events.foldlRecOn step known
+  intro state preserved event _
+  cases state <;> cases event <;> first | exact preserved | contradiction
 
 theorem deadline_at_each_stage (p : String) :
     step .requesting .deadline = .finished .timeout ∧
@@ -80,13 +75,7 @@ theorem rejected_ref_only_from_metadata (accepts : String → Bool) (explicit re
     (name : String) (rejected : accepts name = false) :
     TreeRequest.tree name ∈ (if explicit.all accepts then treeRequests explicit reply else []) ↔
       explicit = none ∧ reply = some name := by
-  cases explicit with
-  | none => cases reply <;> simp [treeRequests, eq_comm]
-  | some arg =>
-    by_cases ok : accepts arg = true
-    · have different : name ≠ arg := fun eq => by simp_all
-      simp [treeRequests, ok, different]
-    · simp [ok]
+  cases explicit <;> cases reply <;> grind [treeRequests]
 
 -- A key ranks a candidate by distance and then input position. Inserting
 -- into the retained prefix suffices even if smaller keys arrive later.
@@ -109,11 +98,9 @@ private theorem insert_prefix (k x : Nat) (xs : List Nat) :
 theorem bounded_ranking_matches_full (k : Nat) (keys initial : List Nat) :
     keys.foldl (fun kept x => (insertKey x kept).take k) (initial.take k) =
       (keys.foldl (fun all x => insertKey x all) initial).take k := by
-  induction keys generalizing initial with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.foldl_cons, insert_prefix]
-    exact ih _
+  apply List.foldl_hom (List.take k)
+  intro kept x
+  exact insert_prefix k x kept
 
 -- At most 4,096 entries reach the matcher. This representation gives the
 -- model the lexicographic comparison used by Rust without sorting path text.
@@ -175,8 +162,6 @@ theorem same_rows_after_any_rotation (steps : List (Row → Row → Row))
     simp only [slotRun, ih]
     cases older <;> rfl
 
--- The first nonempty row has no transposition predecessor. Only the seeded
--- row is observable when the allocation is reused from a previous candidate.
 theorem reused_slots_agree (first : Row → Row) (steps : List (Row → Row → Row))
     (a b : Slot → Row) (seed : a .second = b .second) :
     slotRun ((fun _ row => first row) :: steps) a .first =

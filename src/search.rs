@@ -1,10 +1,7 @@
+use std::fmt;
 use std::time::Duration;
-use std::{fmt, mem};
 
-use crate::redacted::Redacted;
-use crate::retry::RetryPolicy;
-use reqwest::{Client, Method, Url};
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 pub(crate) mod engine;
 
@@ -22,65 +19,6 @@ pub(crate) enum Lang {
 pub(crate) enum Provider {
     Parallel,
     Brave,
-}
-
-pub(crate) struct SearchClient {
-    pub(crate) provider: Provider,
-    http: Client,
-    api_key: Redacted,
-    url: Url,
-    pub(crate) retry: RetryPolicy,
-}
-
-impl SearchClient {
-    pub(crate) fn new(
-        provider: Provider,
-        http: Client,
-        api_key: Redacted,
-        retry: RetryPolicy,
-        url: &str,
-    ) -> Self {
-        Self {
-            provider,
-            http,
-            api_key,
-            retry,
-            url: Url::parse(url).expect("valid search endpoint"),
-        }
-    }
-
-    pub(crate) fn request<'a>(
-        &self,
-        query: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> reqwest::RequestBuilder {
-        let mut url = self.url.clone();
-        for (name, value) in query {
-            url.query_pairs_mut().append_pair(name, value);
-        }
-        let (method, key_header, json_header) = match self.provider {
-            Provider::Brave => (Method::GET, "X-Subscription-Token", "Accept"),
-            Provider::Parallel => (Method::POST, "x-api-key", "Content-Type"),
-        };
-        self.http
-            .request(method, url)
-            .header(key_header, self.api_key.expose())
-            .header(json_header, "application/json")
-            .timeout(REQUEST_TIMEOUT)
-    }
-}
-
-impl fmt::Debug for SearchClient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self.provider {
-            Provider::Brave => "BraveClient",
-            Provider::Parallel => "ParallelClient",
-        };
-        f.debug_struct(name)
-            .field("base_url", &self.url.as_str())
-            .field("max_retries", &self.retry.max_retries)
-            .field("api_key", &"<redacted>")
-            .finish_non_exhaustive()
-    }
 }
 
 impl fmt::Display for Provider {
@@ -105,7 +43,6 @@ pub(crate) fn is_search_url_line(url: &str) -> bool {
     !url.is_empty() && !url.contains(['\r', '\n'])
 }
 
-// Filtering raw pairs preserves the spelling and order of every retained parameter.
 fn retain_query(url: &mut Url, keep_name: impl Fn(&str) -> bool) -> bool {
     let Some(raw) = url.query() else { return false };
     if raw.is_empty() {
@@ -130,12 +67,13 @@ fn retain_query(url: &mut Url, keep_name: impl Fn(&str) -> bool) -> bool {
     true
 }
 
-pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
+pub(crate) fn normalize_sources(
+    candidates: impl IntoIterator<Item = SearchResult>,
+) -> Vec<SearchResult> {
     use std::collections::{HashMap, hash_map::Entry};
 
-    // Only a Japanese result can still be replaced at its original rank.
-    let mut replaceable_ranks = HashMap::new();
-    let candidates = mem::take(sources);
+    let mut replaceable_japanese_ranks = HashMap::new();
+    let mut sources = Vec::new();
     for mut source in candidates {
         let Ok(mut key) = Url::parse(&source.url) else {
             continue;
@@ -176,7 +114,7 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
                     "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
                 )
         });
-        match replaceable_ranks.entry((key, english_variant.is_some())) {
+        match replaceable_japanese_ranks.entry(key) {
             Entry::Vacant(slot) => {
                 slot.insert((english_variant == Some(false)).then_some(sources.len()));
                 sources.push(source);
@@ -190,23 +128,22 @@ pub(crate) fn normalize_sources(sources: &mut Vec<SearchResult>) {
             }
         }
     }
+    sources
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::search_result;
 
     fn urls(host: &str, queries: &[&str]) -> Vec<String> {
-        let mut rows = queries
+        let rows = queries
             .iter()
-            .map(|query| SearchResult {
-                url: format!("https://{host}/doc?{query}"),
-                title: String::new(),
-                description: String::new(),
-            })
-            .collect();
-        normalize_sources(&mut rows);
-        rows.into_iter().map(|row| row.url).collect()
+            .map(|query| search_result(format!("https://{host}/doc?{query}"), ""));
+        normalize_sources(rows)
+            .into_iter()
+            .map(|row| row.url)
+            .collect()
     }
 
     #[test]

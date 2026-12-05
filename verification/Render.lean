@@ -3,8 +3,7 @@
 -- not the result of Readability extraction or endpoint discovery.
 namespace Scout.Render
 
--- A probe abstracts the observed which result or the path-existence result.
--- The platform supplies command names first, then absolute installation paths.
+-- Historical model of discovery by command name followed by absolute installation paths.
 theorem first_browser_in_platform_order (commands paths : List α)
     (absolute : α → Bool) (which installed : α → Option β)
     (relativeNames : ∀ x ∈ commands, absolute x = false)
@@ -15,6 +14,22 @@ theorem first_browser_in_platform_order (commands paths : List α)
   congr 1
   · induction commands <;> simp_all [List.findSome?]
   · induction paths <;> simp_all [List.findSome?]
+
+-- Lightpanda uses the explicit override first. Otherwise it picks the first
+-- executable on PATH and canonicalizes only that entry.
+def lightpandaPath (override : Option α) (dirs : List α) (executable : α → Bool)
+    (canonical : α → Option β) : Option β :=
+  (override.orElse fun _ => dirs.find? executable).bind canonical
+
+theorem lightpanda_override (p : α) (dirs : List α) (executable : α → Bool)
+    (canonical : α → Option β) :
+    lightpandaPath (some p) dirs executable canonical = canonical p := rfl
+
+theorem lightpanda_first_executable (before after : List α) (p : α) (executable : α → Bool)
+    (canonical : α → Option β) (skip : ∀ q ∈ before, executable q = false)
+    (hit : executable p = true) :
+    lightpandaPath none (before ++ p :: after) executable canonical = canonical p := by
+  simp [lightpandaPath, List.find?_append, List.find?_eq_none.mpr (by simpa using skip), hit]
 
 inductive Browser where
   | disabled | fails | succeeds

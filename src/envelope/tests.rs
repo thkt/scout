@@ -18,8 +18,8 @@ fn complete_output_serializes_with_empty_notes() {
 #[test]
 fn partial_output_preserves_ordered_notes_and_reasons() {
     let mut degradation = Degradation::default();
-    degradation.push("first".into(), DegradedReason::IssuesFetchFailed);
-    degradation.push("second".into(), DegradedReason::PullsFetchFailed);
+    degradation.push("first", DegradedReason::IssuesFetchFailed);
+    degradation.push("second", DegradedReason::PullsFetchFailed);
     let output = CommandOutput::with_degradation("md".into(), serde_json::Value::Null, degradation);
     assert_eq!(
         output.render(true),

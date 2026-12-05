@@ -1,5 +1,4 @@
-use super::*;
-use crate::github::parse_repo;
+use super::tree_tests::tree_markdown;
 
 #[test]
 fn size_units_and_rounded_boundaries() {
@@ -15,12 +14,8 @@ fn size_units_and_rounded_boundaries() {
         (u64::MAX - 1, "17592186044416.0 MB"),
         (u64::MAX, "17592186044416.0 MB"),
     ] {
-        let tree: TreeResponse = serde_json::from_value(serde_json::json!({
-            "truncated": false, "tree": [{"type": "blob", "path": "a", "size": bytes}]
-        }))
-        .unwrap();
         assert_eq!(
-            tree.markdown(parse_repo("o/r").unwrap(), "main"),
+            tree_markdown("o/r", &[("a", Some(bytes))], false),
             format!("o/r (ref: main)\nfiles: 1\n\n```\na ({expected})\n```\n")
         );
     }

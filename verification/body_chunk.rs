@@ -1,4 +1,3 @@
-// Run with: kani verification/body_chunk.rs
 #[path = "../src/body_limit/chunk.rs"]
 mod chunk;
 

@@ -6,22 +6,25 @@ use crate::yaml::truncate_and_reneutralize;
 
 #[test]
 fn frontmatter_includes_present_metadata_in_order() {
+    let author = Some("Jane Doe");
+    let date = Some("2026-01-15");
     for (title, body) in [("My Title", "Body text"), ("Only Title", "Text")] {
-        for author in [None, Some("Jane Doe")] {
-            for date in [None, Some("2026-01-15")] {
-                let article = ExtractedArticle {
-                    title: Some(title.into()),
-                    byline: author.map(String::from),
-                    published_time: date.map(String::from),
-                    ..article(&format!("<p>{body}</p>"))
-                };
-                let author = author.map_or("", |_| "author: \"Jane Doe\"\n");
-                let date = date.map_or("", |_| "date: \"2026-01-15\"\n");
-                assert_eq!(
-                    convert(&article).markdown(),
-                    format!("---\ntitle: \"{title}\"\n{author}{date}---\n\n{body}")
-                );
-            }
+        for (byline, published, fields) in [
+            (None, None, ""),
+            (author, None, "author: \"Jane Doe\"\n"),
+            (None, date, "date: \"2026-01-15\"\n"),
+            (author, date, "author: \"Jane Doe\"\ndate: \"2026-01-15\"\n"),
+        ] {
+            let article = ExtractedArticle {
+                title: Some(title.into()),
+                byline: byline.map(String::from),
+                published_time: published.map(String::from),
+                ..article(&format!("<p>{body}</p>"))
+            };
+            assert_eq!(
+                convert(&article).markdown(),
+                format!("---\ntitle: \"{title}\"\n{fields}---\n\n{body}")
+            );
         }
     }
 }

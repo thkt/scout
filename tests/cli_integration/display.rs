@@ -1,26 +1,16 @@
-use crate::common::scout_with_clean_env as scout;
+use crate::common::{help_text, run, scout_with_clean_env as scout};
 use std::io::pipe;
-use std::process::{Command, Output};
+use std::process::Command;
 
-fn run_with_invalid_runtime_config(command: &mut Command, exit_code: i32) -> Output {
-    let output = command
-        .env("SCOUT_MAX_RETRIES", "invalid")
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(exit_code),
-        "{command:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
+fn invalid_config() -> Command {
+    let mut cmd = scout();
+    cmd.env("SCOUT_MAX_RETRIES", "invalid");
+    cmd
 }
 
 #[test]
 fn root_help_documents_the_public_contract() {
-    let output = run_with_invalid_runtime_config(scout().arg("--help"), 0);
-    assert!(output.stderr.is_empty());
-    let help = String::from_utf8(output.stdout).unwrap();
+    let help = help_text(&mut invalid_config());
     for required in [
         "Usage: scout",
         "--json",
@@ -81,26 +71,18 @@ fn root_help_documents_the_public_contract() {
         assert!(rows.iter().any(|row| row.starts_with(&prefix)), "{prefix}");
     }
 
-    let json_help = run_with_invalid_runtime_config(scout().args(["--json", "--help"]), 0);
-    assert_eq!(json_help.stdout, help.as_bytes());
-    assert!(json_help.stderr.is_empty());
-    let missing = run_with_invalid_runtime_config(&mut scout(), 64);
+    assert_eq!(help_text(invalid_config().arg("--json")), help);
+    let missing = run(&mut invalid_config(), 64);
     assert!(missing.stdout.is_empty());
     assert_eq!(missing.stderr, help.as_bytes());
 
-    let fetch = run_with_invalid_runtime_config(scout().args(["fetch", "--help"]), 0);
-    assert!(fetch.stderr.is_empty());
-    assert!(
-        String::from_utf8(fetch.stdout)
-            .unwrap()
-            .contains("Usage: scout fetch ")
-    );
+    assert!(help_text(invalid_config().arg("fetch")).contains("Usage: scout fetch "));
 }
 
 #[test]
 fn version_prints_the_release_and_separate_hint() {
     let version = concat!("scout ", env!("CARGO_PKG_VERSION"), "\n");
-    let normal = run_with_invalid_runtime_config(scout().arg("--version"), 0);
+    let normal = run(invalid_config().arg("--version"), 0);
     assert_eq!(normal.stdout, version.as_bytes());
     let hint = String::from_utf8(normal.stderr).unwrap();
     assert!(hint.ends_with('\n'));
@@ -108,8 +90,10 @@ fn version_prints_the_release_and_separate_hint() {
     for text in ["coding agent", "scout --help", "scout <command> --help"] {
         assert!(hint.contains(text), "{hint:?}");
     }
-    let quiet = run_with_invalid_runtime_config(
-        scout().env("RUST_LOG", "off").args(["--json", "--version"]),
+    let quiet = run(
+        invalid_config()
+            .env("RUST_LOG", "off")
+            .args(["--json", "--version"]),
         0,
     );
     assert_eq!(quiet.stdout, version.as_bytes());
@@ -119,12 +103,12 @@ fn version_prints_the_release_and_separate_hint() {
 #[test]
 fn usage_errors_select_plain_or_json_stderr() {
     let unknown = "--definitely-not-a-flag";
-    let plain = run_with_invalid_runtime_config(scout().arg(unknown), 64);
+    let plain = run(invalid_config().arg(unknown), 64);
     assert!(plain.stdout.is_empty());
     let message = String::from_utf8(plain.stderr).unwrap();
     assert!(message.starts_with("error: unexpected argument"));
     assert!(message.contains(unknown));
-    let positional = run_with_invalid_runtime_config(scout().args([unknown, "--", "--json"]), 64);
+    let positional = run(invalid_config().args([unknown, "--", "--json"]), 64);
     assert_eq!(positional.stderr, message.as_bytes());
     let plain_usage = "Usage: scout [OPTIONS] <COMMAND>";
     assert!(message.contains(plain_usage));
@@ -132,7 +116,7 @@ fn usage_errors_select_plain_or_json_stderr() {
         (["--json", unknown], "Usage: scout --json <COMMAND>"),
         ([unknown, "--json"], plain_usage),
     ] {
-        let output = run_with_invalid_runtime_config(scout().args(args), 64);
+        let output = run(invalid_config().args(args), 64);
         assert!(output.stdout.is_empty());
         let envelope: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(
@@ -149,20 +133,16 @@ fn usage_errors_select_plain_or_json_stderr() {
 #[test]
 fn closed_diagnostic_pipe_preserves_the_primary_exit_status() {
     for (args, expected) in [(&["--version"][..], 0), (&["--json", "--unknown"][..], 64)] {
-        let (reader, writer) = pipe().unwrap();
-        drop(reader);
-        let output = scout().args(args).stderr(writer).output().unwrap();
-        assert_eq!(output.status.code(), Some(expected), "{args:?}");
+        let (_, writer) = pipe().unwrap();
+        run(scout().args(args).stderr(writer), expected);
     }
 }
 
 #[test]
 fn help_and_version_accept_a_closed_output_pipe() {
     for flag in ["--help", "--version"] {
-        let (reader, writer) = pipe().unwrap();
-        drop(reader);
-        let output = scout().arg(flag).stdout(writer).output().unwrap();
-        assert_eq!(output.status.code(), Some(0), "{flag}");
+        let (_, writer) = pipe().unwrap();
+        run(scout().arg(flag).stdout(writer), 0);
     }
 }
 
@@ -175,13 +155,9 @@ fn help_and_version_report_other_stdout_failures() {
     for flag in ["--help", "--version"] {
         for json_mode in [false, true] {
             let mut cmd = scout();
-            if json_mode {
-                cmd.arg("--json");
-            }
-            // Writing without a peer fails with a non-BrokenPipe error.
-            let stream = OwnedFd::from(UnixDatagram::unbound().unwrap());
-            let output = cmd.arg(flag).stdout(stream).output().unwrap();
-            assert_eq!(output.status.code(), Some(74), "{flag}, json={json_mode}");
+            cmd.args(json_mode.then_some("--json"));
+            let peerless_socket = OwnedFd::from(UnixDatagram::unbound().unwrap());
+            let output = run(cmd.arg(flag).stdout(peerless_socket), 74);
             if json_mode {
                 let envelope: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
                 assert_eq!(envelope["error"]["code"], "IO_ERROR");

@@ -2,10 +2,10 @@ use crate::test_support::{expect_get, json_ok, test_client};
 use std::assert_matches;
 
 use super::*;
-use crate::clock::Clock;
-use crate::fetch::DeclaredType;
+use crate::fetch::RejectedImageType;
 use crate::github::GitHubError;
 use crate::parallel::ParallelError;
+use crate::retry::RetryPolicy;
 
 #[test]
 fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
@@ -15,12 +15,7 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
         for (source, kind) in cases {
             let message = source.to_string();
             let error = ScoutError::from(source);
-            error.assert_kind(kind);
-            let (_, code, retryable) = kind.expected_wire();
-            let wire: serde_json::Value = serde_json::from_str(&error.json_line()).unwrap();
-            assert_eq!(wire["error"]["code"], code);
-            assert_eq!(wire["error"]["message"], message);
-            assert_eq!(wire["error"]["retryable"], retryable);
+            error.assert_diagnostic(kind, &message, error.next_step(), &[]);
         }
     }
     check([
@@ -33,6 +28,7 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
         (GitHubError::NonUtf8("bad".into()), DataError),
         (GitHubError::PathIsDirectory("src/".into()), DataError),
         (GitHubError::NotFound("/test".into()), NotFound),
+        (GitHubError::NotFound("retry may succeed".into()), NotFound),
         (GitHubError::Decode("schema".into()), Internal),
         (GitHubError::ResponseTooLarge, Internal),
         (GitHubError::RateLimited { retry_after: None }, TempFailure),
@@ -52,7 +48,7 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
         (FetchError::TooLarge, DataError),
         (FetchError::TooManyRedirects(10), DataError),
         (
-            FetchError::NotAnImage(DeclaredType::Media("text/html".into())),
+            FetchError::NotAnImage(RejectedImageType::Media("text/html".into())),
             DataError,
         ),
         (FetchError::ImageSignatureMismatch("image/png"), DataError),
@@ -162,7 +158,6 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
 
 #[tokio::test(start_paused = true)]
 async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint() {
-    use crate::retry::DEFAULT_MAX_RETRIES;
     use crate::slack::{SlackClient, parse_slack_url};
     use crate::test_support::mock_server_or_skip;
 
@@ -170,12 +165,12 @@ async fn slack_internal_error_persisting_past_retries_exits_75_with_a_retry_hint
     expect_get(
         &server,
         "/conversations.history",
-        u64::from(DEFAULT_MAX_RETRIES) + 1,
+        u64::from(RetryPolicy::DEFAULT.max_retries) + 1,
         json_ok(serde_json::json!({"ok": false, "error": "internal_error"})),
     )
     .await;
 
-    let client = SlackClient::with_base_url(test_client(), &server.uri(), Clock::System);
+    let client = SlackClient::with_base_url(test_client(), &server.uri(), RetryPolicy::DEFAULT);
     let url = parse_slack_url("https://acme.slack.com/archives/C1/p1000000001")
         .expect("valid slack permalink parses");
     let result = client.fetch_message(&url).await;

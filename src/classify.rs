@@ -29,12 +29,16 @@ impl From<ErrorCode> for Classification {
     }
 }
 
-impl Classification {
-    pub(crate) fn with_hint(mut self, hint: impl Into<Cow<'static, str>>) -> Self {
-        self.next_step = Some(hint.into());
-        self
+impl ErrorCode {
+    pub(crate) fn with_hint(self, hint: impl Into<Cow<'static, str>>) -> Classification {
+        Classification {
+            next_step: Some(hint.into()),
+            ..self.into()
+        }
     }
+}
 
+impl Classification {
     pub(crate) fn rate_limited(retry_after: Option<u64>) -> Self {
         Self {
             retry_after,
@@ -43,11 +47,11 @@ impl Classification {
     }
 
     pub(crate) fn transient_retry() -> Self {
-        Self::from(ErrorCode::TempFailure).with_hint(HINT_RETRY_DELAY)
+        ErrorCode::TempFailure.with_hint(HINT_RETRY_DELAY)
     }
 
     pub(crate) fn timeout_retry() -> Self {
-        Self::from(ErrorCode::Timeout).with_hint(HINT_RETRY_DELAY)
+        ErrorCode::Timeout.with_hint(HINT_RETRY_DELAY)
     }
 
     pub(crate) fn from_http_status(status: u16) -> Self {
@@ -69,7 +73,7 @@ impl Classification {
                 && successors(e.source(), |&cause| cause.source())
                     .any(<dyn Error>::is::<io::Error>))
         {
-            return Self::from(ErrorCode::TempFailure).with_hint(HINT_CHECK_NETWORK);
+            return ErrorCode::TempFailure.with_hint(HINT_CHECK_NETWORK);
         }
         Self::from(ErrorCode::Unknown)
     }

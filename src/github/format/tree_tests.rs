@@ -1,22 +1,19 @@
 use super::*;
-use crate::github::{
-    parse_repo,
-    types::{EntryType, TreeEntry},
-};
+use crate::github::parse_repo;
+use serde_json::json;
 
-fn tree_markdown(repo: &str, entries: &[(&str, Option<u64>)], truncated: bool) -> String {
-    TreeResponse {
-        tree: entries
-            .iter()
-            .map(|&(path, size)| TreeEntry {
-                path: path.into(),
-                entry_type: EntryType::Blob,
-                size,
-            })
-            .collect(),
-        truncated,
-    }
-    .markdown(parse_repo(repo).unwrap(), "main")
+pub(super) fn tree_markdown(
+    repo: &str,
+    entries: &[(&str, Option<u64>)],
+    truncated: bool,
+) -> String {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|(path, size)| json!({"type":"blob", "path":path, "size":size}))
+        .collect();
+    let tree: TreeResponse =
+        serde_json::from_value(json!({"tree":rows, "truncated":truncated})).unwrap();
+    tree.markdown(parse_repo(repo).unwrap(), "main")
 }
 
 #[test]

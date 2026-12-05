@@ -84,23 +84,14 @@ fn fetch(
     body: impl AsRef<[u8]>,
     flags: &[&str],
 ) -> Option<(String, String)> {
-    let output = common::fetch_response(URL, content_type, body.as_ref(), flags)?;
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
-    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostics");
-    let markdown = if flags.contains(&"--json") {
-        let envelope: serde_json::Value = serde_json::from_str(&stdout).expect("JSON envelope");
-        assert_eq!(envelope["data"]["url"], URL);
-        assert_eq!(envelope["notes"], serde_json::json!([]));
-        assert!(envelope.get("degraded_reasons").is_none(), "{envelope}");
-        envelope["data"]["markdown"]
-            .as_str()
-            .expect("markdown body")
-            .to_owned()
-    } else {
-        stdout
-    };
-    Some((markdown, stderr))
+    let output =
+        common::with_http_response(common::fetch(URL).args(flags), content_type, body.as_ref())?;
+    Some(common::fetch_markdown(
+        output,
+        flags.contains(&"--json"),
+        URL,
+        None,
+    ))
 }
 
 #[cfg(feature = "js-rendering")]
@@ -112,22 +103,24 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         "<html><body><article><p>{}</p></article></body></html>",
         "Complete article content. ".repeat(40)
     );
-    for (body, flags, exit, hint) in [
-        (article.as_str(), vec!["--js", "--json"], 64, true),
-        (article.as_str(), vec![], 0, false),
-        (shell, vec![], 0, true),
+    for (body, flags, expected_body, hint) in [
+        (article.as_str(), &["--js", "--json"][..], None, true),
+        (
+            article.as_str(),
+            &[],
+            Some("Complete article content."),
+            false,
+        ),
+        (shell, &[], Some("Loading shell"), true),
     ] {
-        let mut cmd = common::scout_with_clean_env();
-        cmd.env("PATH", empty_path.path())
-            .args(["fetch", "http://article.example/page"])
-            .args(flags);
+        let mut cmd = common::fetch("http://article.example/page");
+        cmd.env("PATH", empty_path.path()).args(flags);
         let output = crate::loopback_or_return!(common::with_http_response(
             &mut cmd,
             Some(b"text/html"),
             body.as_bytes()
         ));
         let stderr = str::from_utf8(&output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(exit), "{stderr}");
         for text in [
             "https://github.com/lightpanda-io/browser/releases/tag/1.0.6",
             "PATH",
@@ -135,16 +128,12 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         ] {
             assert_eq!(stderr.contains(text), hint, "{stderr}");
         }
-        if exit == 64 {
-            common::assert_cli_failure(&output, 64, "USAGE_ERROR", "forced JS");
-        } else {
-            let expected = if hint {
-                "Loading shell"
-            } else {
-                "Complete article content."
-            };
+        if let Some(expected) = expected_body {
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
             assert_eq!(stderr.contains("using original HTML"), hint);
+        } else {
+            common::assert_cli_failure(&output, 64, "USAGE_ERROR", "forced JS");
         }
     }
 }
@@ -197,11 +186,10 @@ fn pdf_text_is_extracted_through_the_cli() {
 #[test]
 fn x_login_wall_is_a_fetch_error_with_no_article_output() {
     let body = "<title>Post / X</title><h2>Log in or sign up for X</h2>";
-    let output = crate::loopback_or_return!(common::fetch_response(
-        "http://x.com/awilkinson/status/2127434438682542350",
+    let output = crate::loopback_or_return!(common::with_http_response(
+        common::fetch("http://x.com/awilkinson/status/2127434438682542350").arg("--json"),
         Some(b"text/html"),
         body.as_bytes(),
-        &["--json"],
     ));
     common::assert_failure_status(&output, 64);
     assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));

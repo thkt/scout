@@ -1,6 +1,6 @@
-use crate::search::Provider;
 use crate::test_support::{
-    any_path, checked_requests, expect_route, expect_sequence, json_ok, mock_server_or_skip,
+    any_path, bytes_ok, checked_requests, expect_route, expect_sequence, json_ok,
+    mock_server_or_skip, rate_limited_after, search_result, test_client,
 };
 use serde_json::json;
 use std::assert_matches;
@@ -9,8 +9,17 @@ use wiremock::{MockServer, ResponseTemplate};
 
 use super::*;
 
-fn client_at(uri: &str) -> SearchClient {
-    Provider::Parallel.test_client(uri, "parallel-test", 2)
+fn client_at(uri: &str) -> ParallelClient {
+    let client = ParallelClient::new(
+        test_client(),
+        Redacted::new("parallel-test").unwrap(),
+        RetryPolicy::DEFAULT,
+    );
+    assert_eq!(
+        client.endpoint.as_str(),
+        "https://api.parallel.ai/v1/search"
+    );
+    client.with_test_endpoint(Some(uri))
 }
 
 async fn expect_post(server: &MockServer, count: u64, response: ResponseTemplate) {
@@ -24,17 +33,13 @@ async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_
     let prefix = "Find additional distinct pages relevant to the original search. Prefer pages other than the following URLs:";
     let mut fitting = "https://example.com/猫/".to_owned();
     fitting.push_str(&"x".repeat(5000 - prefix.len() - 1 - fitting.len()));
-    let previous = [format!("{fitting}x"), fitting.clone()].map(|url| SearchResult {
-        url,
-        title: String::new(),
-        description: String::new(),
-    });
+    let previous = [format!("{fitting}x"), fitting.clone()].map(|url| search_result(url, ""));
     let refill = SearchRefill {
         previous: &previous,
         session_id: None,
     };
     client_at(&server.uri())
-        .search_parallel("docs", Lang::Auto, Some(refill))
+        .search("docs", Lang::Auto, Some(refill))
         .await
         .unwrap();
     let request = &checked_requests(&server, 1).await[0];
@@ -57,16 +62,8 @@ async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget_or_refill_is
         ),
     ] {
         server.reset().await;
-        expect_post(
-            &server,
-            1,
-            ResponseTemplate::new(429).insert_header("Retry-After", seconds.to_string()),
-        )
-        .await;
-        let error = client
-            .search_parallel("docs", Lang::Auto, refill)
-            .await
-            .unwrap_err();
+        expect_post(&server, 1, rate_limited_after(seconds)).await;
+        let error = client.search("docs", Lang::Auto, refill).await.unwrap_err();
         assert_matches!(error, ParallelError::RateLimited { retry_after } if retry_after == Some(seconds));
         let classification = error.classify();
         assert_eq!(classification.kind, ErrorCode::TempFailure);
@@ -97,15 +94,14 @@ async fn retry_replays_identical_serialized_query_and_headers() {
             let expected = format!(r#"{{"mode":"fast"{objective},"search_queries":[{quoted}]}}"#);
             server.reset().await;
             let success = json_ok(json!({"results":[]}));
-            let limited =
-                retry.then(|| ResponseTemplate::new(429).insert_header("Retry-After", "0"));
+            let limited = retry.then(|| rate_limited_after(0));
             expect_sequence(
                 &server,
                 || any_path("POST"),
                 limited.into_iter().chain([success]),
             )
             .await;
-            client.search_parallel(query, lang, None).await.unwrap();
+            client.search(query, lang, None).await.unwrap();
             let requests = checked_requests(&server, 1 + usize::from(retry)).await;
             for request in requests {
                 assert_eq!(request.body, expected.as_bytes());
@@ -130,11 +126,8 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
         (true, vec![b'x'; MAX_API_RESPONSE_BYTES + 1]),
     ] {
         server.reset().await;
-        expect_post(&server, 1, ResponseTemplate::new(200).set_body_bytes(body)).await;
-        let error = client
-            .search_parallel("docs", Lang::Auto, None)
-            .await
-            .unwrap_err();
+        expect_post(&server, 1, bytes_ok(body)).await;
+        let error = client.search("docs", Lang::Auto, None).await.unwrap_err();
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         if oversized {
             assert_matches!(error, ParallelError::ResponseTooLarge);
@@ -156,7 +149,7 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
         ]}))).await;
 
     let (results, _) = client_at(&server.uri())
-        .search_parallel("docs", Lang::Auto, None)
+        .search("docs", Lang::Auto, None)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);

@@ -83,6 +83,13 @@ def mark (inlineText reference : Bool) (b : UInt8) :=
 
 def foldLine (b : UInt8) : UInt8 := if b = 10 ∨ b = 13 then 32 else b
 
+theorem inline_code_fold (span : List UInt8) :
+    (span.map foldLine).length = span.length ∧
+    (span.map foldLine).map foldLine = span.map foldLine := by
+  have fixed (b : UInt8) : foldLine (foldLine b) = foldLine b := by
+    by_cases h : b = 10 ∨ b = 13 <;> simp [foldLine, h]
+  simp [List.map_map, Function.comp_def, fixed]
+
 -- Tag each byte with the result of the reference lookahead. Decoding works
 -- for any such tags, including when adjacent ampersands have different tags.
 def escaped (inlineText : Bool) (item : UInt8 × Bool) :=

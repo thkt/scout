@@ -96,7 +96,6 @@ impl Model for CommandWait {
     fn next_state(&self, state: &State, action: Action) -> Option<State> {
         let mut next = state.clone();
         let mut pending = state.awaiting_acks();
-        // Requests describe the peer's event history, independently of how Rust handles the reply.
         let wire = match action {
             Action::Pause(i) => {
                 next.requests[i] = Request::Checking;
@@ -121,12 +120,11 @@ impl Model for CommandWait {
         };
 
         if let Some((id, session, ok)) = wire {
-            // Distinguish a foreign payload from the expected command's payload.
-            let result = Value::from(id == COMMAND && session == SESSION);
+            let answers_the_command = id == COMMAND && session == SESSION;
             let reply = Reply {
                 id,
                 session_id: session.map(str::to_owned),
-                result: ok.then_some(result),
+                result: ok.then_some(Value::from(answers_the_command)),
                 error: (!ok).then_some(Value::Null),
             };
             if reply
@@ -144,9 +142,9 @@ impl Model for CommandWait {
             .iter()
             .filter(|&&r| r == Request::Checking)
             .count();
-        // A finished check sends an interception command inside receive(), which
-        // keeps polling until a socket message returns control to command().
-        if !matches!(action, Action::CheckFinished(_))
+        let receive_keeps_polling_after_its_own_command =
+            matches!(action, Action::CheckFinished(_));
+        if !receive_keeps_polling_after_its_own_command
             && next.outcome == Outcome::Waiting
             && let Some(value) = take_ready_reply(&mut next.saved, checks, pending.len())
         {

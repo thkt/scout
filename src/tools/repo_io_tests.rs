@@ -1,5 +1,7 @@
 use super::test_helpers::*;
-use crate::test_support::{checked_requests, json_ok, mock_server_or_skip, recorded_requests};
+use crate::test_support::{
+    assert_request_targets, checked_requests, expect_get, json_ok, mock_server_or_skip,
+};
 use serde_json::json;
 
 #[tokio::test]
@@ -17,35 +19,40 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         ("77u/QQ==", None, "A", Some("utf-8")),
         ("77u/QQ==", Some("utf8"), "\u{feff}A", Some("utf-8")),
     ] {
-        server.reset().await;
-        expect_repo_get(
-            &server,
-            "contents/test.txt",
-            json_ok(json!({"sha": "abc123", "content": base64})),
-        )
-        .await;
-
         let mut args = vec!["repo-read", "owner/repo", "test.txt"];
         if let Some(hint) = hint {
             args.extend(["--encoding", hint]);
         }
-        let result = scout.run_cli(args).await.unwrap();
-        server.verify().await;
+        let numbered = format!("    1\t{body}");
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
-        assert_eq!(
-            result.markdown(),
-            format!("test.txt (1 lines){suffix}\n\n```\n    1\t{body}\n```")
-        );
-        assert_eq!(
-            result.data().to_string(),
-            json!({
-                "path": "test.txt",
-                "total_lines": 1,
-                "content": format!("    1\t{body}"),
-                "encoding": label,
-            })
-            .to_string()
-        );
+        let data =
+            json!({"path":"test.txt", "total_lines":1, "content":numbered, "encoding":label});
+        let targets = [
+            "/repos/owner/repo/contents/test.txt",
+            "/repos/owner/repo/git/blobs/abc123",
+        ];
+        for (content, expected) in [
+            (Some(base64), &targets[..1]),
+            (None, targets.as_slice()),
+            (Some(""), targets.as_slice()),
+        ] {
+            server.reset().await;
+            let mut entry = json!({"sha": "abc123"});
+            if let Some(inline) = content {
+                entry["content"] = json!(inline);
+            }
+            expect_get(&server, targets[0], 1, json_ok(entry)).await;
+            if let [_, blob] = expected {
+                expect_get(&server, *blob, 1, json_ok(json!({"content":base64}))).await;
+            }
+            let result = scout.run_cli(args.iter().copied()).await.unwrap();
+            assert_request_targets(&server, expected).await;
+            assert_eq!(
+                result.markdown(),
+                format!("test.txt (1 lines){suffix}\n\n```\n{numbered}\n```")
+            );
+            assert_eq!(result.data().to_string(), data.to_string());
+        }
     }
 }
 
@@ -95,19 +102,15 @@ async fn repo_tree_path_filter_excludes_non_matching_files() {
         .await
         .unwrap();
     assert_eq!(explicit.data()["ref"], "release#1");
-    let requests = recorded_requests(&server).await;
-    let routes: Vec<_> = requests
-        .iter()
-        .map(|r| &r.url[url::Position::BeforePath..])
-        .collect();
-    assert_eq!(
-        routes,
-        [
+    assert_request_targets(
+        &server,
+        &[
             "/repos/owner/repo",
             "/repos/owner/repo/git/trees/main?recursive=1",
             "/repos/owner/repo/git/trees/release%231?recursive=1",
-        ]
-    );
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -135,7 +138,7 @@ async fn invalid_repo_options_fail_before_any_request() {
             .run_cli(cmd.iter().copied().chain(option))
             .await
             .unwrap_err();
-        assert_eq!(err.exit_code(), 65, "{err}");
+        assert_eq!(err.error_kind().exit_code(), 65, "{err}");
         assert!(err.message().starts_with(expected), "{err}");
     }
     checked_requests(&server, 0).await;

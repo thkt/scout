@@ -9,10 +9,10 @@ use tracing::warn;
 #[cfg(test)]
 use crate::brave::client::BraveError;
 use crate::classify::{Classification, Classify};
-use crate::envelope::{Degradation, ErrorCode, to_json_line};
+use crate::envelope::{Degradation, DegradedReason, ErrorCode, to_json_line};
 #[cfg(test)]
 use crate::fetch::FetchError;
-use crate::github;
+use crate::github::GitHubError;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
 #[cfg(test)]
@@ -34,7 +34,7 @@ impl fmt::Display for ScoutError {
         if let Some(hint) = &self.next_step {
             write!(f, " — {hint}")?;
         }
-        if self.retryable() {
+        if self.code.is_retryable() {
             write!(f, " (temporary failure; retry may succeed)")?;
         }
         Ok(())
@@ -60,7 +60,7 @@ impl ScoutError {
 
     pub(super) fn missing_search_keys() -> Self {
         Self::new(
-            Classification::from(ErrorCode::UsageError).with_hint(
+            ErrorCode::UsageError.with_hint(
                 "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
             ),
             "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
@@ -90,15 +90,15 @@ impl ScoutError {
         self
     }
 
-    pub(crate) fn exit_code(&self) -> u8 {
-        self.code.exit_code()
+    pub(crate) fn error_kind(&self) -> ErrorCode {
+        self.code
     }
 
-    pub(crate) fn retryable(&self) -> bool {
-        self.code.is_retryable()
-    }
+    pub(crate) fn diagnostic_line(&self, json_mode: bool) -> String {
+        if !json_mode {
+            return format!("error: {self}");
+        }
 
-    pub(crate) fn json_line(&self) -> String {
         #[derive(Serialize)]
         enum Envelope<'a> {
             #[serde(rename = "error")]
@@ -110,13 +110,8 @@ impl ScoutError {
         }
         to_json_line(&Envelope::Error {
             details: self,
-            retryable: self.retryable(),
+            retryable: self.code.is_retryable(),
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn error_kind(&self) -> ErrorCode {
-        self.code
     }
 
     pub(crate) fn message(&self) -> &str {
@@ -126,11 +121,6 @@ impl ScoutError {
     #[cfg(test)]
     pub(crate) fn next_step(&self) -> Option<&str> {
         self.next_step.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn candidates(&self) -> &[String] {
-        &self.candidates
     }
 }
 
@@ -147,24 +137,53 @@ impl<E: Classify> From<E> for ScoutError {
     }
 }
 
-pub(super) fn overview_items<T: github::OverviewItem>(
-    result: Result<Vec<T>, github::GitHubError>,
-    degradation: &mut Degradation,
-) -> Vec<T> {
-    result.unwrap_or_else(|e| {
-        warn!(%e, "failed to fetch {}", T::LABEL);
-        degradation.push(format!("Could not fetch {}", T::LABEL), T::FAILURE);
-        Vec::new()
-    })
+impl Degradation {
+    pub(super) fn overview_list<T>(
+        &mut self,
+        result: Result<Vec<T>, GitHubError>,
+        label: &str,
+        reason: DegradedReason,
+    ) -> Vec<T> {
+        result.unwrap_or_else(|e| {
+            warn!(%e, "failed to fetch {label}");
+            self.push(format!("Could not fetch {label}"), reason);
+            Vec::new()
+        })
+    }
 }
 
 #[cfg(test)]
 impl ScoutError {
     #[track_caller]
+    pub(crate) fn assert_diagnostic(
+        &self,
+        kind: ErrorCode,
+        message: &str,
+        hint: Option<&str>,
+        candidates: &[&str],
+    ) {
+        use serde_json::{Value, json};
+
+        self.assert_kind(kind);
+        assert_eq!(self.message(), message);
+        let (_, tag, retryable) = kind.expected_wire();
+        let mut fields = json!({"code": tag, "message": message, "retryable": retryable});
+        if let Some(hint) = hint {
+            fields["next_step"] = json!(hint);
+        }
+        if !candidates.is_empty() {
+            fields["candidates"] = json!(candidates);
+        }
+        let actual: Value = serde_json::from_str(&self.diagnostic_line(true)).unwrap();
+        assert_eq!(actual, json!({"error": fields}));
+    }
+
+    #[track_caller]
     pub(crate) fn assert_kind(&self, kind: ErrorCode) {
         let (exit, _, retryable) = kind.expected_wire();
+        let actual = self.error_kind();
         assert_eq!(
-            (self.code, self.exit_code(), self.retryable()),
+            (self.code, actual.exit_code(), actual.is_retryable()),
             (kind, exit, retryable),
             "{self}"
         );
@@ -177,6 +196,7 @@ impl ScoutError {
             expected.push_str(" (temporary failure; retry may succeed)");
         }
         assert_eq!(self.to_string(), expected);
+        assert_eq!(self.diagnostic_line(false), format!("error: {expected}"));
     }
 }
 

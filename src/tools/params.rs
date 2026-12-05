@@ -7,21 +7,38 @@ pub(super) const URL: &str = "URL";
 const OWNER_REPO: &str = "OWNER/REPO";
 pub(super) const FILE_PATH: &str = "FILE_PATH";
 
+macro_rules! command_help {
+    (search) => {
+        "  PARALLEL_API_KEY      Preferred for search (fast mode).
+  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
+  macOS also reads the Keychain item named after each key."
+    };
+    (github) => {
+        "  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos."
+    };
+    (slack) => {
+        "  SLACK_TOKEN  Required when the URL is a Slack permalink. User OAuth token (xoxp-…).
+               When unset, macOS reads the Keychain item of this service name."
+    };
+    ($env:ident, $examples:literal) => {
+        concat!(
+            "Examples:\n",
+            $examples,
+            "\n\nEnvironment:\n",
+            command_help!($env)
+        )
+    };
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Search the web using Parallel fast or Brave
-    #[command(after_help = "\
-Examples:
-  scout search \"Rust async patterns\"
+    #[command(after_help = command_help!(search,
+"  scout search \"Rust async patterns\"
   scout search \"状態管理\" --lang ja
   echo \"Rust async patterns\" | scout search
   scout search -
-  scout search \"Rust async patterns\" --provider brave
-
-Environment:
-  PARALLEL_API_KEY      Preferred for search (fast mode).
-  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
-  macOS also reads the Keychain item named after each key.")]
+  scout search \"Rust async patterns\" --provider brave"))]
     Search(SearchParams),
     /// Fetch a web page and convert it to clean Markdown
     Fetch(FetchParams),
@@ -32,9 +49,8 @@ Environment:
     /// Read a file from a remote GitHub repository
     RepoRead(RepoReadParams),
     /// Get a comprehensive overview of a remote GitHub repository
-    #[command(after_help = "\
-Examples:
-  scout repo-overview facebook/react
+    #[command(after_help = command_help!(github,
+"  scout repo-overview facebook/react
   scout repo-overview rust-lang/rust
   echo \"facebook/react\" | scout repo-overview
   scout repo-overview -
@@ -42,10 +58,7 @@ Examples:
 Output:
   Metadata, README, the 5 open issues and 5 open pull requests GitHub returns
   first, and the 3 most recent releases. Not paginated: each list is one page,
-  so a busier repository holds more than this shows.
-
-Environment:
-  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
+  so a busier repository holds more than this shows."))]
     RepoOverview(RepositoryArg),
 }
 
@@ -63,19 +76,14 @@ pub(crate) struct SearchParams {
 }
 
 #[derive(Args)]
-#[command(after_help = "\
-Examples:
-  scout fetch https://example.com
+#[command(after_help = command_help!(slack,
+"  scout fetch https://example.com
   scout fetch https://example.com --js
   scout fetch https://example.com --raw
   scout fetch https://example.com/logo.png --output logo.png
   scout fetch https://acme.slack.com/archives/C123/p1700000000000000
   echo \"https://example.com\" | scout fetch
-  scout fetch -
-
-Environment:
-  SLACK_TOKEN  Required when the URL is a Slack permalink. User OAuth token (xoxp-…).
-               When unset, macOS reads the Keychain item of this service name.")]
+  scout fetch -"))]
 pub(crate) struct FetchParams {
     /// URL to fetch (HTTP or HTTPS). If the initial HTTP request returns 500, retry once over HTTPS.
     #[arg(value_name = URL)]
@@ -92,19 +100,13 @@ pub(crate) struct FetchParams {
 }
 
 #[derive(Args)]
-#[command(after_help = "\
-Examples:
-  scout research \"state management\"
+#[command(after_help = command_help!(search,
+"  scout research \"state management\"
   scout research \"Rust error handling\" --depth 5
   scout research \"型安全\" --lang ja --depth 3
   echo \"state management\" | scout research
   scout research -
-  scout research \"state management\" --provider brave
-
-Environment:
-  PARALLEL_API_KEY      Preferred for search (fast mode).
-  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
-  macOS also reads the Keychain item named after each key.")]
+  scout research \"state management\" --provider brave"))]
 #[command(mut_arg("query", |arg| arg.help("Research query")))]
 pub(crate) struct ResearchParams {
     /// Number of URLs to fetch for deep analysis (1-10)
@@ -115,17 +117,13 @@ pub(crate) struct ResearchParams {
 }
 
 #[derive(Args)]
-#[command(after_help = "\
-Examples:
-  scout repo-tree facebook/react
+#[command(after_help = command_help!(github,
+"  scout repo-tree facebook/react
   scout repo-tree facebook/react --path src/
   scout repo-tree facebook/react --pattern \"*.rs\"
   scout repo-tree facebook/react --ref v18.0.0
   echo \"facebook/react\" | scout repo-tree
-  scout repo-tree -
-
-Environment:
-  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
+  scout repo-tree -"))]
 pub(crate) struct RepoTreeParams {
     #[command(flatten)]
     pub(super) repo: RepositoryArg,
@@ -142,17 +140,13 @@ pub(crate) struct RepoTreeParams {
 }
 
 #[derive(Args)]
-#[command(after_help = "\
-Examples:
-  scout repo-read facebook/react README.md
+#[command(after_help = command_help!(github,
+"  scout repo-read facebook/react README.md
   scout repo-read facebook/react src/index.ts --lines 1-80
   scout repo-read facebook/react Cargo.toml --ref main
   scout repo-read owner/repo legacy.txt --encoding shift_jis
   echo \"README.md\" | scout repo-read facebook/react
-  echo \"facebook/react\" | scout repo-read - README.md
-
-Environment:
-  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos.")]
+  echo \"facebook/react\" | scout repo-read - README.md"))]
 pub(crate) struct RepoReadParams {
     #[command(flatten)]
     pub(super) repo: RepositoryArg,

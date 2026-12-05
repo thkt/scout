@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_diagnostic, assert_failure_status, fetch_response};
+use common::{assert_diagnostic, assert_failure_status, fetch, with_http_response};
 use serde_json::json;
 use std::fs;
 use std::io::ErrorKind;
@@ -15,7 +15,7 @@ const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\xff\xfe\x00";
 const WEBP: &[u8] = b"RIFF\x1a\x00\x00\x00WEBPVP8 \xff\xfe\x80\x00";
 
 #[test]
-fn declared_and_untyped_images_are_saved_verbatim_in_both_formats() {
+fn declared_and_untyped_images_are_saved_verbatim_with_canonical_metadata() {
     for (declared, mime, body) in [
         ("image/png", "image/png", PNG),
         ("IMAGE/JPEG", "image/jpeg", JPEG),
@@ -23,21 +23,15 @@ fn declared_and_untyped_images_are_saved_verbatim_in_both_formats() {
         (" image/webp ", "image/webp", WEBP),
     ] {
         for header in once(Some(declared.as_bytes())).chain(UNTYPED_HEADERS) {
-            assert_saved(URL, Path::new("saved.bin"), header, mime, body);
+            assert_saved(URL, "saved.bin", header, mime, body);
         }
     }
-    assert_saved(
-        URL,
-        Path::new("saved.png"),
-        Some(b"image/png"),
-        "image/png",
-        PNG,
-    );
+    assert_saved(URL, "saved.png", Some(b"image/png"), "image/png", PNG);
     for (header, body) in [
         (None, b"\xff\xd8\xff".as_slice()),
         (Some(b"image/jpg".as_slice()), JPEG),
     ] {
-        assert_saved(URL, Path::new("saved.jpg"), header, "image/jpeg", body);
+        assert_saved(URL, "saved.jpg", header, "image/jpeg", body);
     }
 }
 
@@ -54,21 +48,21 @@ fn output_path_validation_precedes_the_request_and_preserves_the_filesystem() {
     });
     for path in [&existing, &missing.join("saved.png")] {
         for json_mode in [false, true] {
-            let mut cmd = common::scout_with_clean_env();
+            let mut cmd = fetch(URL);
             if let Some(addr) = &address {
                 cmd.env("HTTP_PROXY", addr);
             }
-            cmd.env("SCOUT_FETCH_TIMEOUT_SECS", "1")
-                .args(["fetch", URL, "--output"])
-                .arg(path);
-            if json_mode {
-                cmd.arg("--json");
-            }
-            let output = cmd.output().unwrap();
+            let output = cmd
+                .env("SCOUT_FETCH_TIMEOUT_SECS", "1")
+                .arg("--output")
+                .arg(path)
+                .args(json_mode.then_some("--json"))
+                .output()
+                .unwrap();
             if json_mode {
                 let error = common::assert_cli_failure(&output, 74, "IO_ERROR", "image preflight");
                 assert!(
-                    error["error"]["message"]
+                    error["message"]
                         .as_str()
                         .unwrap()
                         .contains(path.to_str().unwrap())
@@ -96,7 +90,7 @@ fn saved_metadata_keeps_the_whole_path_and_url_and_escapes_yaml_controls() {
     #[cfg(unix)]
     assert_saved(
         URL,
-        Path::new("page\u{c}\u{85}.png"),
+        "page\u{c}\u{85}.png",
         Some(b"image/png"),
         "image/png",
         PNG,
@@ -109,8 +103,8 @@ fn non_utf8_output_path_is_a_usage_error() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    let output = common::scout_with_clean_env()
-        .args(["fetch", URL, "--output"])
+    let output = fetch(URL)
+        .arg("--output")
         .arg(OsString::from_vec(b"saved-\xff.png".to_vec()))
         .output()
         .expect("scout should launch");
@@ -127,17 +121,22 @@ const UNTYPED_HEADERS: [Option<&[u8]>; 5] = [
 ];
 
 #[track_caller]
-fn assert_saved(url: &str, filename: &Path, header: Option<&[u8]>, mime: &str, body: &[u8]) {
+fn assert_saved(
+    url: &str,
+    filename: impl AsRef<Path>,
+    header: Option<&[u8]>,
+    mime: &str,
+    body: &[u8],
+) {
     for json_mode in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(filename);
+        let path = dir.path().join(filename.as_ref());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let path = path.to_str().unwrap();
-        let mut flags = vec!["--output", path];
-        if json_mode {
-            flags.push("--json");
-        }
-        let output = crate::loopback_or_return!(fetch_response(url, header, body, &flags));
+        let mut cmd = fetch(url);
+        cmd.args(["--output", path])
+            .args(json_mode.then_some("--json"));
+        let output = crate::loopback_or_return!(with_http_response(&mut cmd, header, body));
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(fs::read(path).unwrap(), body);
         let bytes = body.len();
@@ -173,6 +172,12 @@ fn not_image(mime: &str) -> String {
 
 #[test]
 fn declared_image_requires_output_and_a_matching_signature() {
+    reject(
+        Some(b"text/html"),
+        b"<p>page</p>",
+        SAVE_BIN,
+        (&not_image("text/html"), TEXT_HINT),
+    );
     for (mime, body) in [("image/png", PNG), ("image/jpg", JPEG)] {
         let message = format!("unsupported content type: {mime} (expected text, HTML or PDF)");
         reject(
@@ -275,22 +280,19 @@ fn untyped_responses_are_sniffed_before_checking_the_js_conflict_or_reading_the_
 fn reject(header: Option<&[u8]>, body: &[u8], flags: &[&str], (message, hint): (&str, &str)) {
     let dir = tempfile::tempdir().unwrap();
     for json_mode in [false, true] {
-        let mut cmd = common::scout_with_clean_env();
-        cmd.current_dir(dir.path()).args(["fetch", URL]).args(flags);
-        if json_mode {
-            cmd.arg("--json");
-        }
-        let output = crate::loopback_or_return!(common::with_http_response(&mut cmd, header, body));
+        let mut cmd = fetch(URL);
+        cmd.current_dir(dir.path())
+            .args(flags)
+            .args(json_mode.then_some("--json"));
+        let output = crate::loopback_or_return!(with_http_response(&mut cmd, header, body));
         assert_diagnostic(&output, json_mode, 65, "DATA_ERROR", message, hint);
-        if !json_mode {
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            for needle in ["remove --js", "remove --output", "missing"] {
-                assert_eq!(
-                    stderr.contains(needle),
-                    message.contains(needle) || hint.contains(needle),
-                    "{stderr}"
-                );
-            }
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for needle in ["remove --js", "remove --output", "missing"] {
+            assert_eq!(
+                stderr.contains(needle),
+                message.contains(needle) || hint.contains(needle),
+                "{stderr}"
+            );
         }
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
     }

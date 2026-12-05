@@ -124,12 +124,10 @@ def pack (state : Option Nat × Nat) := state.1.map (state.2, ·)
 
 theorem opener_location_agrees (lines : List Line) (state : Option Nat × Nat) :
     pack (lines.foldl separate state) = lines.foldl located (pack state) := by
-  induction lines generalizing state with
-  | nil => rfl
-  | cons line rest ih =>
-    simp only [List.foldl_cons, ih]
-    obtain ⟨marker, start⟩ := state
-    cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
+  symm
+  apply List.foldl_hom pack
+  intro ⟨marker, start⟩ line
+  cases marker <;> cases h : line.closes <;> simp [pack, separate, located, h]
 
 def readmeScan (force : Line → Bool) (state : Option (Nat × Nat)) :
     List Line → Option (Nat × Nat) × List Bool

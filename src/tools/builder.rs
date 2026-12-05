@@ -1,5 +1,3 @@
-use crate::brave::client::API_BASE as BRAVE_URL;
-use crate::parallel::SEARCH_URL as PARALLEL_URL;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,8 +82,10 @@ fn build_scout(
         slack: OnceCell::new(),
         brave: OnceCell::new(),
         parallel: OnceCell::new(),
-        brave_endpoint: BRAVE_URL.into(),
-        parallel_endpoint: PARALLEL_URL.into(),
+        #[cfg(test)]
+        brave_endpoint: None,
+        #[cfg(test)]
+        parallel_endpoint: None,
     })
 }
 
@@ -126,12 +126,8 @@ impl ScoutBuilder {
         let mut scout = Self::test_scout(self.egress, test_client_builder);
         scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
         scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_secrets(&[])));
-        if let Some(url) = self.brave_endpoint {
-            scout.brave_endpoint = url.into();
-        }
-        if let Some(url) = self.parallel_endpoint {
-            scout.parallel_endpoint = url.into();
-        }
+        scout.brave_endpoint = self.brave_endpoint;
+        scout.parallel_endpoint = self.parallel_endpoint;
         scout
     }
 }

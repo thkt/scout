@@ -4,7 +4,6 @@ use crate::parallel::ParallelError;
 use tokio::time::Instant;
 
 use super::*;
-use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use crate::test_support::{test_client, with_dropped_body};
 
@@ -22,7 +21,7 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
     ] {
         let mut attempts = 0;
         let start = Instant::now();
-        let result = RetryPolicy::new(2, Clock::System)
+        let result = RetryPolicy::new(2)
             .run(async || {
                 attempts += 1;
                 match attempts {
@@ -52,7 +51,7 @@ async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
         let start = Instant::now();
         let mut attempts = 0;
-        let result: Result<(), _> = RetryPolicy::new(budget, Clock::System)
+        let result: Result<(), _> = RetryPolicy::new(budget)
             .run(async || {
                 attempts += 1;
                 Err(ParallelError::Http(503))
@@ -133,9 +132,18 @@ fn retry_after_header_and_clock() {
             headers.insert(RETRY_AFTER, value.parse().unwrap());
         }
         assert_eq!(
-            parse_retry_after(&headers, Clock::Fixed(now)),
+            RetryPolicy::DEFAULT.at_time(now).retry_after(&headers),
             delay,
             "{value:?}"
         );
     }
+}
+
+#[test]
+fn system_clock_returns_post_2020_epoch_seconds() {
+    const JAN_1_2020_UNIX_SECS: u64 = 1_577_836_800;
+    assert_eq!(
+        RetryPolicy::DEFAULT.seconds_until(JAN_1_2020_UNIX_SECS + 1),
+        0
+    );
 }

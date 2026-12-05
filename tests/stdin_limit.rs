@@ -13,10 +13,9 @@ async fn stdin_overflow_is_reported_before_missing_search_credentials() {
         stdin.write_all(&vec![b'a'; size]).await.unwrap();
         drop(stdin);
         let output = child.wait_with_output().await.unwrap();
-        let envelope =
-            common::assert_cli_failure(&output, 64, "USAGE_ERROR", "stdin size boundary");
-        assert_eq!(envelope["error"]["retryable"], false);
-        let message = envelope["error"]["message"].as_str().unwrap();
+        let error = common::assert_cli_failure(&output, 64, "USAGE_ERROR", "stdin size boundary");
+        assert_eq!(error["retryable"], false);
+        let message = error["message"].as_str().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         let within_limit = size == 1_048_576;
         assert_eq!(stderr.contains("query="), within_limit, "{size}: {stderr}");

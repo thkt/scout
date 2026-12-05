@@ -20,7 +20,7 @@ async fn github_commands_exit_124_when_the_response_misses_the_deadline() {
     ] {
         let err = scout.run_cli(args.iter().copied()).await.unwrap_err();
         assert!(err.message().contains("timed out"), "{err}");
-        assert_eq!(err.exit_code(), 124, "{args:?}");
+        assert_eq!(err.error_kind().exit_code(), 124, "{args:?}");
     }
 }
 
@@ -64,7 +64,7 @@ async fn repo_overview_of_a_missing_repo_exits_66_after_one_request() {
         .run_cli(["repo-overview", "owner/nonexistent"])
         .await
         .unwrap_err();
-    assert_eq!(err.exit_code(), 66);
+    assert_eq!(err.error_kind().exit_code(), 66);
     checked_requests(&server, 1).await;
 }
 
@@ -84,7 +84,14 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
     ];
     const BODY: &str = "UkVBRE1FIGJvZHk=";
 
-    for inline in [true, false] {
+    let pull = json!({"number":7,"title":"Fix tests","html_url":"https://github.com/o/r/pull/7","draft":true,"user":null});
+    let release = json!({"tag_name":"v1","name":"Stable","html_url":"https://github.com/o/r/releases/tag/v1","published_at":null,"prerelease":false});
+    let empty = [json!([]), json!([]), json!([])];
+    for (inline, lists) in [
+        (true, empty.clone()),
+        (false, empty),
+        (true, [json!([]), json!([pull]), json!([release])]),
+    ] {
         let mut metadata = repo_metadata("owner/repo");
         if !inline {
             metadata["language"] = json!("Rust");
@@ -101,10 +108,10 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         if !inline {
             routes.push((BLOB, json!({"content":BODY}), &SECTIONS[..]));
         }
-        for endpoint in &SECTIONS[1..] {
+        for (endpoint, rows) in SECTIONS[1..].iter().zip(&lists) {
             routes.push((
                 *endpoint,
-                json!([]),
+                rows.clone(),
                 if inline { &SECTIONS[..] } else { &[BLOB][..] },
             ));
         }
@@ -122,8 +129,8 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         assert_eq!(wire["data"]["repository"], metadata);
         assert_eq!(wire["degraded"], false);
         assert_eq!(wire["data"]["readme"], "README body");
-        for field in ["issues", "pulls", "releases"] {
-            assert_eq!(wire["data"][field], json!([]));
+        for (field, expected) in ["issues", "pulls", "releases"].into_iter().zip(lists) {
+            assert_eq!(wire["data"][field], expected);
         }
     }
 }

@@ -1,7 +1,7 @@
-use super::test_helpers::scout_with_slack;
+use super::test_helpers::{fetch_slack_with_names, mount_slack_history, scout_with_slack};
 use crate::test_support::{
-    expect_get, expect_route, get_route, https_fixture_client, json_ok, mock_server_or_skip,
-    mount_get, ok_after_secs,
+    body_ok, expect_get, expect_route, get_route, https_fixture_client, json_ok,
+    mock_server_or_skip, mount_get, ok_after_secs, redirect,
 };
 use std::process::ExitCode;
 use std::time::Duration;
@@ -13,11 +13,11 @@ use wiremock::matchers::query_param;
 
 use super::*;
 use crate::envelope::ErrorCode;
-use crate::test_support::http_fixture::{Route, with_routes};
 
 #[tokio::test]
 async fn slack_fetch_overlaps_channel_and_message_resolution() {
-    let routes: &[Route] = &[
+    let fetch = fetch_slack_with_names(
+        "https://team.slack.com/archives/C123/p1111111111222222",
         (
             "/conversations.history",
             json!({"ok": true, "messages": [
@@ -25,24 +25,8 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
             ]}),
             &["/conversations.info"],
         ),
-        (
-            "/conversations.info",
-            json!({"ok": true, "channel": {"name": "general"}}),
-            &["/users.info"],
-        ),
-        (
-            "/users.info",
-            json!({"ok": true, "user": {"real_name": "Alice"}}),
-            &[],
-        ),
-    ];
-    let command = [
-        "fetch",
-        "https://team.slack.com/archives/C123/p1111111111222222",
-    ];
-    let fetch = with_routes(routes, async |uri| {
-        scout_with_slack(&uri).run_cli(command).await
-    });
+        &["/users.info"],
+    );
     let result = timeout(Duration::from_secs(5), fetch)
         .await
         .expect("channel lookup must overlap both history and user lookups")
@@ -56,12 +40,9 @@ async fn slack_fetch_overlaps_channel_and_message_resolution() {
 #[tokio::test]
 async fn missing_slack_target_does_not_spend_its_budget_resolving_names() {
     let server = mock_server_or_skip!("hotpaths::missing_slack_target");
-    mount_get(
+    mount_slack_history(
         &server,
-        "/conversations.history",
-        json_ok(json!({"ok": true, "messages": [
-            {"user": "U1", "text": "Neighbouring message", "ts": "1111111111.000000"}
-        ]})),
+        json!({"user": "U1", "text": "Neighbouring message", "ts": "1111111111.000000"}),
     )
     .await;
     mount_get(
@@ -102,25 +83,16 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     for (endpoint, response) in [
         (
             "/first",
-            ResponseTemplate::new(200)
-                .insert_header("Content-Type", "text/plain")
-                .set_body_string("First primary source")
-                .set_delay(Duration::from_millis(100)),
+            body_ok("First primary source", "text/plain").set_delay(Duration::from_millis(100)),
         ),
         (
             "/failed-first",
             ResponseTemplate::new(404).set_delay(Duration::from_millis(100)),
         ),
-        (
-            "/second",
-            ResponseTemplate::new(200)
-                .insert_header("Content-Type", "text/plain")
-                .set_body_string("Second primary source"),
-        ),
+        ("/second", body_ok("Second primary source", "text/plain")),
         (
             "/failed-second",
-            ResponseTemplate::new(302)
-                .insert_header("Location", "http://articles.example/not-requested"),
+            redirect("http://articles.example/not-requested"),
         ),
     ] {
         expect_get(&server, endpoint, 1, response).await;

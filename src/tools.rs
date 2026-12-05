@@ -1,5 +1,3 @@
-use crate::search::SearchClient;
-
 mod builder;
 mod config;
 mod errors;
@@ -17,7 +15,6 @@ pub(crate) use params::Command;
 use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
-use std::borrow::Cow;
 use std::future::Future;
 #[cfg(test)]
 use std::sync::Arc;
@@ -27,10 +24,12 @@ use tokio::sync::{OnceCell, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
 
-use crate::envelope::CommandOutput;
+use crate::brave::client::{BraveClient, BraveError};
+use crate::envelope::{CommandOutput, Degradation};
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
 use crate::github::GitHubClient;
+use crate::parallel::{ParallelClient, ParallelError};
 #[cfg(test)]
 use crate::secret_source::SecretSource;
 use crate::secret_source::{Credential, Secrets};
@@ -46,15 +45,37 @@ pub(crate) struct Scout {
     http: Client,
     search_http: Client,
     fetcher: Fetcher,
-    brave: OnceCell<SearchClient>,
-    parallel: OnceCell<SearchClient>,
-    brave_endpoint: Cow<'static, str>,
-    parallel_endpoint: Cow<'static, str>,
+    brave: OnceCell<BraveClient>,
+    parallel: OnceCell<ParallelClient>,
+    #[cfg(test)]
+    brave_endpoint: Option<String>,
+    #[cfg(test)]
+    parallel_endpoint: Option<String>,
     github: OnceCell<GitHubClient>,
     slack: OnceCell<SlackClient>,
     config: RuntimeConfig,
     secrets: Secrets,
     not_found_candidates: bool,
+}
+
+macro_rules! search_client {
+    ($field:ident, $credential:ident, $client:ident, $error:ident, $endpoint:ident) => {
+        async fn $field(&self) -> Result<&$client, $error> {
+            self.$field
+                .get_or_try_init(|| async {
+                    let key = self
+                        .secrets
+                        .fetch(Credential::$credential)
+                        .await?
+                        .ok_or($error::ApiKeyNotSet)?;
+                    let client = $client::new(self.search_http.clone(), key, self.config.retry);
+                    #[cfg(test)]
+                    let client = client.with_test_endpoint(self.$endpoint.as_deref());
+                    Ok(client)
+                })
+                .await
+        }
+    };
 }
 
 impl Scout {
@@ -70,6 +91,15 @@ impl Scout {
             })
             .await
     }
+
+    search_client!(brave, Brave, BraveClient, BraveError, brave_endpoint);
+    search_client!(
+        parallel,
+        Parallel,
+        ParallelClient,
+        ParallelError,
+        parallel_endpoint
+    );
 
     async fn slack(&self) -> Result<&SlackClient, ScoutError> {
         self.slack
@@ -145,15 +175,21 @@ impl Scout {
     }
 }
 
-fn format_fetch_output(result: &FetchResult) -> String {
+fn fetch_output(result: &FetchResult) -> Result<CommandOutput, ScoutError> {
     let mut body = result.with_heading_offset(2);
     let mut notes = String::new();
-    result.push_markdown_notes(&mut notes);
+    let mut degradation = Degradation::default();
+    for rule in result.degradations() {
+        notes.push_str(rule.markdown);
+        degradation.push(rule.fetch_note, rule.reason);
+    }
     if !notes.is_empty() {
         notes.push_str(&body);
-        body = Cow::Owned(notes);
+        body = notes.into();
     }
-    truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
+    let markdown = truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned();
+    let data = query::to_data_value(result, "fetch result")?;
+    Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }
 
 #[cfg(test)]

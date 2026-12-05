@@ -54,13 +54,12 @@ pub(crate) fn line_bounded_prefix(s: &str, max_bytes: usize) -> &str {
         return s;
     }
     let prefix = &s[..s.floor_char_boundary(max_bytes)];
-    // A CR at the cut is a complete line ending only if it is not half of CRLF.
-    let complete = if s[prefix.len()..].starts_with('\n') {
+    let without_split_crlf = if s[prefix.len()..].starts_with('\n') {
         prefix.strip_suffix('\r').unwrap_or(prefix)
     } else {
         prefix
     };
-    complete
+    without_split_crlf
         .rfind(['\r', '\n'])
         .map_or(prefix, |i| &prefix[..=i])
 }
@@ -84,7 +83,6 @@ pub(crate) fn backtick_runs(content: &str) -> impl Iterator<Item = usize> {
         .map(<[u8]>::len)
 }
 
-/// A non-backtick separator keeps runs in adjacent parts independent.
 pub(crate) fn fence_delimiter<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let longest = parts.into_iter().flat_map(backtick_runs).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
@@ -196,16 +194,15 @@ pub(crate) fn normalize_lone_cr(text: &str) -> Cow<'_, str> {
 }
 
 fn report_parser_input(body: &str) -> Cow<'_, str> {
+    let body = normalize_lone_cr(body);
     if !body.as_bytes().contains(&b'\t') {
-        return normalize_lone_cr(body);
+        return body;
     }
-    let mut bytes = body.as_bytes().to_vec();
+    let mut bytes = body.into_owned().into_bytes();
     let mut trailing = true;
-    for (offset, byte) in bytes.iter_mut().enumerate().rev() {
-        match *byte {
-            b'\r' if body.as_bytes().get(offset + 1) != Some(&b'\n') => *byte = b'\n',
-            b'\t' if trailing => *byte = b' ',
-            _ => {}
+    for byte in bytes.iter_mut().rev() {
+        if *byte == b'\t' && trailing {
+            *byte = b' ';
         }
         trailing = matches!(*byte, b'\r' | b'\n') || (trailing && *byte == b' ');
     }
@@ -247,27 +244,36 @@ pub(crate) fn shift_headings(markdown: &str, levels: usize) -> Cow<'_, str> {
     let mut edited = None;
     let mut copied = 0;
     let mut hard_break = false;
+    let mut code_spans = Vec::new();
     let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
     for (depth, event, range) in events_with_depth(parser) {
+        let range = body_start + range.start..body_start + range.end;
         match event {
-            Event::Start(_) if depth == 0 => hard_break = false,
+            Event::Start(_) if depth == 0 => {
+                hard_break = false;
+                code_spans.clear();
+            }
+            Event::Code(_) if parsed[range.clone()].contains('\n') => code_spans.push(range),
             Event::HardBreak => hard_break = true,
             Event::End(TagEnd::Heading(level)) if depth == 0 && !hard_break => {
-                let start = body_start + range.start;
-                let end = body_start + range.end;
-                let heading = parsed[start..end].trim_end_matches(['\r', '\n']);
+                let start = range.start;
+                let heading = parsed[range].trim_end_matches(['\r', '\n']);
                 let rank = level as usize;
                 let hashes = &"######"[..rank.saturating_add(levels).min(6)];
-                let setext = heading.rsplit_once('\n').map(|(title, _)| title);
                 let out = edited.get_or_insert_with(|| String::with_capacity(markdown.len()));
                 out.push_str(&markdown[copied..start]);
                 out.push_str(hashes);
-                if let Some(title) = setext {
-                    out.push(' ');
-                    for (i, line) in title.lines().enumerate() {
-                        if i > 0 {
-                            out.push(' ');
-                        }
+                if let Some(line_end) = heading.rfind('\n') {
+                    let mut title = Cow::Borrowed(&heading[..=line_end]);
+                    for span in code_spans.drain(..) {
+                        let within_title = span.start - start..span.end - start;
+                        title.to_mut().replace_range(
+                            within_title,
+                            &markdown[span].replace(['\r', '\n'], " "),
+                        );
+                    }
+                    for line in title.lines() {
+                        out.push(' ');
                         out.push_str(line.trim_matches([' ', '\t']));
                     }
                     let content = out.trim_end_matches('#');

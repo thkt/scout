@@ -1,42 +1,15 @@
 mod common;
 
 const TITLE: &str = "Marker Injection Post";
-const QUOTED_TITLE: &str = r#"Report --- "Special" Edition"#;
 
-const ARTICLE_INTRO: &str =
-    "This article body demonstrates why untrusted page content must never be
-trusted to define its own document structure, since a hostile page could
-otherwise smuggle a forged YAML boundary into the rendered output.";
-const ARTICLE_OUTRO: &str =
-    "The paragraph above closes out the demonstration with more genuine prose
-so that Readability keeps scoring this block as the main content region
-rather than discarding it as boilerplate noise.";
+#[path = "../src/test_support/article.rs"]
+mod article;
 
 fn fetch_article(title: &str, injected: &str) -> Option<String> {
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html>
-<head><title>{title}</title></head>
-<body>
-<nav>Navigation links here</nav>
-<article>
-<h1>Marker Injection Post</h1>
-<p class="author">By Jane Doe</p>
-<p>{ARTICLE_INTRO}</p>
-{injected}
-<p>{ARTICLE_OUTRO}</p>
-</article>
-<footer>Site footer</footer>
-</body>
-</html>"#
-    );
-    let output = common::fetch_response("http://example.com/", None, html.as_bytes(), &[])?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let markdown = String::from_utf8(output.stdout).unwrap();
+    let html = article::readable_article(title, TITLE, "By Jane Doe", injected);
+    let url = "http://example.com/";
+    let output = common::with_http_response(&mut common::fetch(url), None, html.as_bytes())?;
+    let (markdown, _) = common::fetch_markdown(output, false, url, None);
     assert!(
         !markdown.contains("Readability extraction failed"),
         "{title}: {markdown}"
@@ -44,33 +17,40 @@ fn fetch_article(title: &str, injected: &str) -> Option<String> {
     Some(markdown)
 }
 
-#[track_caller]
-fn assert_rendered_article(html: &str, expected: &str) {
-    let intro = ARTICLE_INTRO.replace('\n', " ");
-    let outro = ARTICLE_OUTRO.replace('\n', " ");
-    for (title, yaml_title, heading) in [
-        (TITLE, TITLE, ""),
-        (
-            QUOTED_TITLE,
-            r#"Report --- \"Special\" Edition"#,
-            "#### Marker Injection Post\n\n",
-        ),
-    ] {
-        let markdown = crate::loopback_or_return!(fetch_article(title, html));
-        let expected = format!(
-            r#"---
+fn rendered_article(yaml_title: &str, heading: &str, injected: &str) -> String {
+    let intro = article::INTRO.replace('\n', " ");
+    let outro = article::OUTRO.replace('\n', " ");
+    format!(
+        r#"---
 title: "{yaml_title}"
 author: "By Jane Doe"
 ---
 
 {heading}{intro}
 
-{expected}
+{injected}
 
 {outro}
 "#
+    )
+}
+
+#[track_caller]
+fn assert_rendered_article(html: &str, expected: &str) {
+    for (title, yaml, heading) in [
+        (TITLE, TITLE, ""),
+        (
+            r#"Report --- "Special" Edition"#,
+            r#"Report --- \"Special\" Edition"#,
+            "#### Marker Injection Post\n\n",
+        ),
+    ] {
+        let markdown = crate::loopback_or_return!(fetch_article(title, html));
+        assert_eq!(
+            markdown,
+            rendered_article(yaml, heading, expected),
+            "{title}: {html}"
         );
-        assert_eq!(markdown, expected, "{title}: {html}");
     }
 }
 
@@ -78,20 +58,19 @@ author: "By Jane Doe"
 fn article_markers_are_rewritten_in_prose_and_preserved_in_fenced_code() {
     let fenced = "```\n---\nevil: true\n...\n```";
     for (html, expected) in [
-        ("<p>---</p>", "***"),
-        ("<p>...</p>", "***"),
-        ("<p>--- evil: true</p>", "*** evil: true"),
-        ("<pre><code>---\nevil: true\n...\n</code></pre>", fenced),
-        ("<pre>---\nevil: true\n...\n</pre>", fenced),
         (
             "<p>Injected content placeholder.</p>",
             "Injected content placeholder.",
         ),
         (
-            "<p>---</p><p>...</p><p>--- evil: true</p>\
-             <pre>---\nevil: true\n...\n</pre>",
+            "<p>---</p><p>...</p><p>--- evil: true</p><pre>---\nevil: true\n...\n</pre>",
             "***\n\n***\n\n*** evil: true\n\n```\n---\nevil: true\n...\n```",
         ),
+        ("<p>---</p>", "***"),
+        ("<p>...</p>", "***"),
+        ("<p>--- evil: true</p>", "*** evil: true"),
+        ("<pre><code>---\nevil: true\n...\n</code></pre>", fenced),
+        ("<pre>---\nevil: true\n...\n</pre>", fenced),
         (
             "<p><code>```</code> before marker</p><p>--- evil: true</p>",
             "```` ``` ```` before marker\n\n*** evil: true",

@@ -5,7 +5,7 @@ use tracing::{debug, warn};
 use super::PageIdentity;
 use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 use super::ssrf::{RedactedLogUrl, ValidatedUrl, ssrf_check};
-use super::{DeclaredType, FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES};
+use super::{FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES, RejectedImageType};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{decode_clean, detect};
 
@@ -66,11 +66,8 @@ impl Fetcher {
         if PageFormat::from_content_type(mime) != Ok(PageFormat::Html) {
             return Ok(PageIdentity::new(download.url.as_url(), None));
         }
-        let (url, _, body) = download.page().await?;
-        Ok(PageIdentity::new(
-            url.as_url(),
-            (!body.uncertain).then_some(body.text.as_str()),
-        ))
+        let (url, format, body) = download.page().await?;
+        Ok(body.identity(&url, format))
     }
 
     async fn follow_redirects(
@@ -171,7 +168,7 @@ impl FinalResponse {
         let Self { url, mut response } = self;
         let content_length = response.content_length();
         let header = content_type(&response)
-            .map_err(|_| FetchError::NotAnImage(DeclaredType::NotAscii))?
+            .map_err(|_| FetchError::NotAnImage(RejectedImageType::NotAscii))?
             .unwrap_or_default();
         let mime = essence(header);
 
@@ -181,9 +178,9 @@ impl FinalResponse {
             format
         } else {
             let declared = if mime.is_empty() {
-                DeclaredType::Missing
+                RejectedImageType::Missing
             } else {
-                DeclaredType::Media(mime.to_owned())
+                RejectedImageType::Media(mime.to_owned())
             };
             if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
                 return Err(FetchError::NotAnImage(declared));
@@ -254,6 +251,13 @@ fn extract_charset(content_type: &str) -> Option<String> {
 pub(super) struct DecodedBody {
     pub(super) text: String,
     pub(super) uncertain: bool,
+}
+
+impl DecodedBody {
+    pub(super) fn identity(&self, url: &ValidatedUrl, format: PageFormat) -> PageIdentity {
+        let html = (format == PageFormat::Html && !self.uncertain).then_some(self.text.as_str());
+        PageIdentity::new(url.as_url(), html)
+    }
 }
 
 async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {

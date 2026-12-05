@@ -81,44 +81,30 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
             check(provider, &[], false, None, &[key]).await;
         }
     }
-    check(
-        GitHub,
-        &[(GITHUB, "preferred-token"), (GH, "fallback-token")],
-        true,
-        Some("preferred-token"),
-        &[GITHUB],
-    )
-    .await;
-    check(
-        GitHub,
-        &[(GITHUB, "   "), (GH, "real-token")],
-        true,
-        Some("real-token"),
-        &[GITHUB, GH],
-    )
-    .await;
+    for (primary, fallback, expected, reads) in [
+        (
+            "preferred-token",
+            "fallback-token",
+            "preferred-token",
+            &[GITHUB][..],
+        ),
+        ("   ", "real-token", "real-token", &[GITHUB, GH]),
+    ] {
+        let env = [(GITHUB, primary), (GH, fallback)];
+        check(GitHub, &env, true, Some(expected), reads).await;
+    }
 }
 
 #[tokio::test]
 async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
-    for (provider, env, stdout, expected) in [
-        (
-            Parallel,
-            &[][..],
-            "from-parallel-keychain",
-            Some("from-parallel-keychain"),
-        ),
-        (Brave, &[][..], "from-keychain\n", Some("from-keychain")),
-        (
-            Brave,
-            &[(KEY, "   ")],
-            "from-keychain\n",
-            Some("from-keychain"),
-        ),
-        (Slack, &[], " \n", None),
-        (Slack, &[(DISABLE, "0")], "xoxp-user\n", Some("xoxp-user")),
-        (GitHub, &[], "gho_abc123\n", Some("gho_abc123")),
-        (GitHub, &[(DISABLE, "1")], "  \n", None),
+    for (provider, env, stdout) in [
+        (Parallel, &[][..], "from-parallel-keychain"),
+        (Brave, &[], "from-keychain\n"),
+        (Brave, &[(KEY, "   ")], "from-keychain\n"),
+        (Slack, &[], " \n"),
+        (Slack, &[(DISABLE, "0")], "xoxp-user\n"),
+        (GitHub, &[], "gho_abc123\n"),
+        (GitHub, &[(DISABLE, "1")], "  \n"),
     ] {
         let reads: &[&str] = match provider {
             Parallel => &[PARALLEL_KEY, DISABLE],
@@ -152,6 +138,8 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
         .await;
         assert!(called.get());
         assert_eq!(observed.into_inner(), reads);
+        let trimmed = stdout.trim();
+        let expected = (!trimmed.is_empty()).then_some(trimmed);
         assert_eq!(answer.unwrap().as_ref().map(Redacted::expose), expected);
     }
 }
@@ -159,29 +147,16 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
 #[tracing_test::traced_test]
 #[tokio::test]
 async fn failed_children_withhold_output_and_report_the_exit() {
-    for (provider, code, level, message, stderr) in [
-        (
-            Brave,
-            44,
-            "DEBUG",
-            "no keychain item; stderr withheld",
-            "leaked_keychain_detail",
-        ),
-        (
-            Brave,
-            1,
-            "WARN",
-            "keychain lookup failed; stderr withheld",
-            "leaked_keychain_detail",
-        ),
-        (
-            GitHub,
-            1,
-            "WARN",
-            "gh auth token failed",
-            "error: token gho_leaked_secret is invalid",
-        ),
+    for (provider, code, level, message) in [
+        (Brave, 44, "DEBUG", "no keychain item; stderr withheld"),
+        (Brave, 1, "WARN", "keychain lookup failed; stderr withheld"),
+        (GitHub, 1, "WARN", "gh auth token failed"),
     ] {
+        let stderr = if provider == GitHub {
+            "error: token gho_leaked_secret is invalid"
+        } else {
+            "leaked_keychain_detail"
+        };
         let answer = command_result(provider, output(code, "unused-secret", stderr)).await;
         if provider == Brave && code == 44 {
             assert!(answer.unwrap().is_none());
@@ -194,16 +169,12 @@ async fn failed_children_withhold_output_and_report_the_exit() {
             format!("code={code}")
         };
         logs_assert(|lines| {
-            let last = lines.last().copied().unwrap_or_default();
-            if last.split_whitespace().any(|word| word == level)
-                && last.contains(message)
-                && last.contains("stderr withheld")
-                && last.contains(&expected_code)
-            {
-                Ok(())
-            } else {
-                Err(format!("unexpected diagnostic: {last}"))
+            let last = lines.last().copied().expect("credential diagnostic");
+            assert!(last.split_whitespace().any(|word| word == level), "{last}");
+            for field in [message, "stderr withheld", &expected_code] {
+                assert!(last.contains(field), "{last}");
             }
+            Ok(())
         });
     }
     for hidden in [

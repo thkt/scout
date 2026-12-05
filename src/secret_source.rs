@@ -12,9 +12,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::brave::client::API_KEY_VAR;
 use crate::redacted::Redacted;
-use crate::slack::TOKEN_VAR;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SECURITY_BIN: &str = "/usr/bin/security";
@@ -34,10 +32,16 @@ impl Credential {
     fn env_names(self) -> &'static [&'static str] {
         match self {
             Self::Parallel => &["PARALLEL_API_KEY"],
-            Self::Brave => &[API_KEY_VAR],
-            Self::Slack => &[TOKEN_VAR],
+            Self::Brave => &["BRAVE_SEARCH_API_KEY"],
+            Self::Slack => &["SLACK_TOKEN"],
             Self::GitHub => &["GITHUB_TOKEN", "GH_TOKEN"],
         }
+    }
+
+    fn env_secret<S: Into<String>>(self, read: impl Fn(&str) -> Option<S>) -> Option<Redacted> {
+        self.env_names()
+            .iter()
+            .find_map(|name| Redacted::new(read(name)?))
     }
 }
 
@@ -97,10 +101,7 @@ impl Secrets {
 pub(crate) fn fixed_secrets(entries: &[(&'static str, &'static str)]) -> SecretSource {
     let values: HashMap<_, _> = entries.iter().copied().collect();
     Box::new(move |credential| {
-        let key = credential
-            .env_names()
-            .iter()
-            .find_map(|name| Redacted::new(*values.get(name)?));
+        let key = credential.env_secret(|name| values.get(name).copied());
         Box::pin(ready(Ok(key)))
     })
 }
@@ -111,15 +112,11 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
     keychain_supported: bool,
     run: impl FnOnce(Command) -> Fut,
 ) -> Result<Option<Redacted>, SecretLookupError> {
-    let names = credential.env_names();
-    if let Some(secret) = names
-        .iter()
-        .find_map(|name| env_reader(name).and_then(Redacted::new))
-    {
+    if let Some(secret) = credential.env_secret(&env_reader) {
         return Ok(Some(secret));
     }
 
-    let name = names[0];
+    let name = credential.env_names()[0];
     let (program, args): (_, &[&str]) = match credential {
         Credential::GitHub => ("gh", &["auth", "token"]),
         _ if !keychain_supported

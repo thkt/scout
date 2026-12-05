@@ -3,18 +3,10 @@ use crate::fetch::converter::plain_text_result;
 use crate::fetch::{EgressMode, StaticDnsResolver};
 use crate::test_support::{
     https_fixture_client, long_fenced_blocks, markdown_headings, markdown_prose_and_blocks,
-    mock_server_or_skip, mount_get, ok_after_secs,
+    mock_server_or_skip, mount_get, ok_after_secs, search_result,
 };
 use pulldown_cmark::HeadingLevel;
 use std::sync::Arc;
-
-fn make_source(url: &str, title: &str) -> SearchResult {
-    SearchResult {
-        url: url.into(),
-        title: title.into(),
-        description: String::new(),
-    }
-}
 
 #[test]
 fn slug_candidates_require_a_nonempty_case_sensitive_segment_on_the_same_origin() {
@@ -27,7 +19,7 @@ fn slug_candidates_require_a_nonempty_case_sensitive_segment_on_the_same_origin(
         "https://site.example/#first",
         "https://site.example/#second",
     ];
-    let sources = urls.map(|url| make_source(url, ""));
+    let sources = urls.map(|url| search_result(url, ""));
     let (memberships, groups) = comparison_groups(&sources);
     assert_eq!(groups.len(), 1);
     assert_eq!(memberships[0], memberships[1]);
@@ -36,7 +28,7 @@ fn slug_candidates_require_a_nonempty_case_sensitive_segment_on_the_same_origin(
 }
 
 fn page(url: &str, body: impl Into<String>) -> FetchResult {
-    FetchResult::for_test(url.into(), body.into(), false)
+    FetchResult::for_test(url, body, false, false)
 }
 
 fn report(query: &str, fetched_pages: Vec<FetchResult>) -> ResearchReport<'_> {
@@ -52,7 +44,7 @@ fn report(query: &str, fetched_pages: Vec<FetchResult>) -> ResearchReport<'_> {
 
 impl ResearchReport<'_> {
     fn add_source(&mut self, url: &str, title: &str) {
-        self.search.sources.push(make_source(url, title));
+        self.search.sources.push(search_result(url, title));
     }
 
     fn add_failure(&mut self, url: &str, reason: &str) {
@@ -115,12 +107,7 @@ fn non_http_source_url_is_rendered_as_inert_text() {
 fn page_degradations_keep_each_note_paired_with_its_reason() {
     let pages = vec![
         page("https://clean.example", "Readable content."),
-        FetchResult::for_test(
-            "https://garbled.example".into(),
-            "Best-effort body.".into(),
-            true,
-        )
-        .with_decode_uncertain(true),
+        FetchResult::for_test("https://garbled.example", "Best-effort body.", true, true),
     ];
     let (text, degradation) = report("test", pages).render(Provider::Brave);
     assert!(text.starts_with("> Search provider: Brave\n\n"));
@@ -175,7 +162,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
         Arc::new(StaticDnsResolver::public()),
         EgressMode::Direct,
     );
-    let sources = vec![make_source("https://scout-test.example/slow", "Slow")];
+    let sources = vec![search_result("https://scout-test.example/slow", "Slow")];
 
     let report = SearchResults {
         query: "q",
@@ -338,10 +325,8 @@ fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
 
 #[test]
 fn page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order() {
-    let pages =
-        [("a", false, true), ("b", true, false), ("a", true, true)].map(|(url, raw, uncertain)| {
-            FetchResult::for_test(url.into(), "body".into(), raw).with_decode_uncertain(uncertain)
-        });
+    let pages = [("a", false, true), ("b", true, false), ("a", true, true)]
+        .map(|(url, raw, uncertain)| FetchResult::for_test(url, "body", raw, uncertain));
     let (_, degradation) = report("test", pages.into()).render(Provider::Parallel);
     assert_eq!(
         degradation.notes(),
@@ -357,10 +342,12 @@ fn report_prefix_and_reasons_agree_for_overlapping_failures() {
     for mask in 0..16 {
         let mut report = report(
             "query",
-            vec![
-                FetchResult::for_test("https://page".into(), "body".into(), mask & 4 != 0)
-                    .with_decode_uncertain(mask & 8 != 0),
-            ],
+            vec![FetchResult::for_test(
+                "https://page",
+                "body",
+                mask & 4 != 0,
+                mask & 8 != 0,
+            )],
         );
         if mask & 1 != 0 {
             report.search_failure = Some("error".into());

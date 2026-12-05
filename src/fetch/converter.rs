@@ -42,37 +42,30 @@ impl FetchResult {
         PAGE_DEGRADATIONS.iter().filter(|d| (d.applies_to)(self))
     }
 
-    pub(crate) fn push_markdown_notes(&self, out: &mut String) {
-        for degradation in self.degradations() {
-            out.push_str(degradation.markdown);
-        }
-    }
-
     #[cfg(test)]
-    pub(crate) fn for_test(url: String, markdown: String, used_raw_fallback: bool) -> Self {
+    pub(crate) fn for_test(
+        url: &str,
+        markdown: impl Into<String>,
+        used_raw_fallback: bool,
+        decode_uncertain: bool,
+    ) -> Self {
         Self {
-            url,
-            markdown,
+            url: url.into(),
+            markdown: markdown.into(),
             html_extraction: Some(if used_raw_fallback {
                 Extraction::RawFallback
             } else {
                 Extraction::Readability
             }),
-            decode_uncertain: false,
+            decode_uncertain,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_decode_uncertain(mut self, decode_uncertain: bool) -> Self {
-        self.decode_uncertain = decode_uncertain;
-        self
     }
 }
 
 pub(crate) struct PageDegradation {
     pub(crate) reason: DegradedReason,
     pub(crate) applies_to: fn(&FetchResult) -> bool,
-    markdown: &'static str,
+    pub(crate) markdown: &'static str,
     pub(crate) fetch_note: &'static str,
     pub(crate) research_url_prefix: &'static str,
     pub(crate) research_url_suffix: &'static str,

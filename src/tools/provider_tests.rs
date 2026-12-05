@@ -1,6 +1,7 @@
 use crate::test_support::{
-    any_path, checked_requests, expect_get, expect_route, expect_sequence, https_fixture_client,
-    json_ok, mock_server_or_skip, mount_get, ok_after_secs, recorded_requests,
+    any_path, body_ok, checked_requests, expect_get, expect_route, expect_sequence,
+    https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs,
+    rate_limited_after, recorded_requests,
 };
 use std::iter;
 use std::time::Duration;
@@ -158,7 +159,7 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                 }
                 let scout = servers.builder(secrets).build();
                 assert_eq!(
-                    scout.parallel_endpoint,
+                    scout.parallel_endpoint.as_deref().unwrap(),
                     format!("{}/v1/search", servers.parallel.uri())
                 );
                 let result = scout.run_query(name, explicit, None).await;
@@ -214,9 +215,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                 mount_get(
                     &pages,
                     "/first",
-                    ResponseTemplate::new(200)
-                        .insert_header("Content-Type", "text/plain")
-                        .set_body_string("Primary source body"),
+                    body_ok("Primary source body", "text/plain"),
                 )
                 .await;
                 let scout = servers.with_pages(&client);
@@ -299,7 +298,7 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         &pages,
         "/repo",
         3,
-        ResponseTemplate::new(200).set_body_raw(
+        body_ok(
             "<html><head><link rel='canonical' href='/repo'></head></html>",
             "text/html",
         ),
@@ -360,7 +359,7 @@ async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() 
     for refill in [
         batch.clone(),
         ResponseTemplate::new(503),
-        ResponseTemplate::new(429).insert_header("Retry-After", "0"),
+        rate_limited_after(0),
         batch.clone().set_delay(Duration::from_secs(10)),
     ] {
         servers.parallel.reset().await;
@@ -464,11 +463,10 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             ("URL_FETCH_FAILED", ResponseTemplate::new(404)),
             (
                 "DECODE_UNCERTAIN",
-                ResponseTemplate::new(200)
-                    .insert_header("Content-Type", "text/plain; charset=utf-8")
-                    .set_body_bytes(
-                        b"It\x92s a fine day, isn\x92t it? Quoted primary source.".to_vec(),
-                    ),
+                body_ok(
+                    b"It\x92s a fine day, isn\x92t it? Quoted primary source.".as_slice(),
+                    "text/plain; charset=utf-8",
+                ),
             ),
         ] {
             servers.respond(200, true).await;

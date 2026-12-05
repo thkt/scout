@@ -1,7 +1,7 @@
+use crate::test_support::http_fixture::{Route, with_routes};
 use crate::test_support::{
-    any_path, expect_get, expect_route, json_ok, repo_metadata, test_client_builder,
+    any_path, expect_get, expect_route, json_ok, mount_get, repo_metadata, test_client_builder,
 };
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -56,16 +56,8 @@ impl Scout {
 pub(super) fn assert_missing_path(err: &ScoutError, target: &str, candidates: &[&str]) {
     let message = format!("Not found: {target}");
     let hint = "Check that the repository or path exists, and that you have access";
-    err.assert_kind(ErrorCode::NotFound);
-    assert_eq!(err.message(), message);
-    assert_eq!(err.candidates(), candidates);
     assert_eq!(err.to_string(), format!("{message} — {hint}"));
-    let mut details = serde_json::json!({"code":"NOT_FOUND", "message":message, "next_step":hint, "retryable":false});
-    if !candidates.is_empty() {
-        details["candidates"] = serde_json::json!(candidates);
-    }
-    let actual: serde_json::Value = serde_json::from_str(&err.json_line()).unwrap();
-    assert_eq!(actual, serde_json::json!({"error": details}));
+    err.assert_diagnostic(ErrorCode::NotFound, &message, Some(hint), candidates);
 }
 
 pub(super) async fn expect_repo_get(
@@ -85,23 +77,42 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
     expect_get(server, "/repos/owner/repo", 1, json_ok(repo)).await;
 }
 
+pub(super) async fn mount_slack_history(server: &MockServer, message: serde_json::Value) {
+    let body = serde_json::json!({"ok": true, "messages": [message]});
+    mount_get(server, "/conversations.history", json_ok(body)).await;
+}
+
+pub(super) async fn fetch_slack_with_names(
+    url: &str,
+    messages: Route<'_>,
+    channel_waits_for: &[&str],
+) -> Result<CommandOutput, ScoutError> {
+    use serde_json::json;
+
+    let channel = json!({"ok": true, "channel": {"name": "general"}});
+    let user = json!({"ok": true, "user": {"real_name": "Alice"}});
+    let routes = [
+        messages,
+        ("/conversations.info", channel, channel_waits_for),
+        ("/users.info", user, &[]),
+    ];
+    with_routes(&routes, async |uri| {
+        scout_with_slack(&uri).run_cli(["fetch", url]).await
+    })
+    .await
+}
+
 pub(super) fn scout_with_slack(endpoint: &str) -> Scout {
     let mut scout = ScoutBuilder::default().build();
-    scout.slack = OnceCell::new_with(Some(SlackClient::with_base_url(
-        scout.http.clone(),
-        endpoint,
-        scout.config.retry.clock,
-    )));
+    scout.slack =
+        SlackClient::with_base_url(scout.http.clone(), endpoint, scout.config.retry).into();
     scout
 }
 
 impl Scout {
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
-        self.github = OnceCell::new_with(Some(GitHubClient::with_base_url(
-            self.http.clone(),
-            endpoint,
-            self.config.retry.clock,
-        )));
+        self.github =
+            GitHubClient::with_base_url(self.http.clone(), endpoint, self.config.retry).into();
         self
     }
 }
@@ -154,13 +165,16 @@ impl ScoutBuilder {
     }
 }
 
-pub(super) fn scout_reaching(addr: SocketAddr) -> Scout {
+pub(super) fn scout_reaching(server: &MockServer, path: &str) -> (Scout, String) {
+    let host = "scout-test.example";
+    let addr = *server.address();
     let fetch_http = test_client_builder()
         .redirect(Policy::none())
-        .resolve("scout-test.example", addr)
+        .resolve(host, addr)
         .build()
         .expect("test client builds");
-    ScoutBuilder::default().with_page_client(fetch_http).build()
+    let scout = ScoutBuilder::default().with_page_client(fetch_http).build();
+    (scout, format!("http://{host}:{}{path}", addr.port()))
 }
 
 pub(super) fn failed_lookup(failed: Credential) -> SecretSource {

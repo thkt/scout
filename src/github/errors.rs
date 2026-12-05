@@ -55,11 +55,11 @@ crate::redacted::redact_request_url!(GitHubError);
 
 impl Classify for GitHubError {
     fn classify(&self) -> Classification {
-        let data_error = |hint| Classification::from(ErrorCode::DataError).with_hint(hint);
+        let data_error = |hint| ErrorCode::DataError.with_hint(hint);
         match self {
-            Self::Forbidden(_) => Classification::from(ErrorCode::UsageError)
+            Self::Forbidden(_) => ErrorCode::UsageError
                 .with_hint("Check that your GITHUB_TOKEN has the required scopes"),
-            Self::Api { code: 401, .. } => Classification::from(ErrorCode::UsageError)
+            Self::Api { code: 401, .. } => ErrorCode::UsageError
                 .with_hint("Set GITHUB_TOKEN or run `gh auth login` to authenticate"),
             Self::InvalidRepo(_) => data_error("Use 'owner/repo' format, e.g., 'facebook/react'"),
             Self::InvalidRef(_) => data_error("Use a branch name, tag, or commit SHA"),
@@ -74,17 +74,19 @@ impl Classify for GitHubError {
             Self::NonUtf8(_) => {
                 data_error("Pass --encoding to decode non-UTF-8 files (e.g., shift_jis)")
             }
-            Self::NotFound(_) => Classification::from(ErrorCode::NotFound)
+            Self::NotFound(_) => ErrorCode::NotFound
                 .with_hint("Check that the repository or path exists, and that you have access"),
-            Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after)
-                .with_hint(match retry_after {
+            Self::RateLimited { retry_after } => Classification {
+                retry_after: *retry_after,
+                ..ErrorCode::TempFailure.with_hint(match retry_after {
                     Some(secs) => Cow::Owned(format!(
                         "Retry after {secs} seconds, or set GITHUB_TOKEN to increase rate limit"
                     )),
                     None => Cow::Borrowed("Set GITHUB_TOKEN to increase rate limit"),
-                }),
+                })
+            },
             Self::Network(re) => Classification::from_reqwest(re),
-            Self::Decode(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
+            Self::Decode(_) | Self::ResponseTooLarge => ErrorCode::Internal.into(),
             Self::Api { code, .. } => Classification::from_http_status(*code),
         }
     }

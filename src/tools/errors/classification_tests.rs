@@ -1,8 +1,8 @@
 use super::*;
+use crate::github::GitHubError;
 
 #[test]
 fn service_errors_render_actionable_hints() {
-    use crate::github::GitHubError;
     for (error, hint) in [
         (
             ScoutError::from(BraveError::ApiKeyNotSet),
@@ -39,7 +39,7 @@ fn service_errors_render_actionable_hints() {
 fn rate_limits_preserve_the_delay_and_the_service_specific_hint() {
     use crate::parallel::ParallelError;
     for delay in [None, Some(0), Some(42), Some(u64::MAX)] {
-        let github = github::GitHubError::RateLimited { retry_after: delay };
+        let github = GitHubError::RateLimited { retry_after: delay };
         let class = github.classify();
         assert_eq!(class.retry_after, delay);
         let error = ScoutError::from(github);
@@ -95,7 +95,7 @@ fn http_status_table_is_answered_identically_across_backends() {
             message: message.into(),
         };
         assert_eq!(brave.classify().kind, kind);
-        let github = github::GitHubError::Api {
+        let github = GitHubError::Api {
             code: status,
             message: "fixture".into(),
         };
@@ -111,7 +111,11 @@ fn http_status_table_is_answered_identically_across_backends() {
         if !(200..300).contains(&status) {
             assert_eq!(
                 SlackError::Server(status).classify().kind,
-                ErrorCode::TempFailure,
+                if (400..500).contains(&status) {
+                    kind
+                } else {
+                    ErrorCode::TempFailure
+                },
                 "{status}"
             );
         }
@@ -126,7 +130,7 @@ fn assert_json_diagnostic(
     optional_fields: &str,
 ) {
     let (_, tag, retryable) = code.expected_wire();
-    let line = error.json_line();
+    let line = error.diagnostic_line(true);
     assert_eq!(
         line,
         format!(
@@ -138,7 +142,8 @@ fn assert_json_diagnostic(
 }
 
 #[test]
-fn json_diagnostics_preserve_wire_field_order_for_each_optional_field() {
+fn diagnostics_preserve_plain_text_and_json_field_order_for_each_error_code() {
+    use clap::ValueEnum;
     for (hint, step) in [
         (None, ""),
         (Some(""), r#","next_step":"""#),
@@ -149,14 +154,12 @@ fn json_diagnostics_preserve_wire_field_order_for_each_optional_field() {
             (&[""], r#","candidates":[""]"#),
             (&["猫"], r#","candidates":["猫"]"#),
         ] {
-            for code in [ErrorCode::UsageError, ErrorCode::Timeout] {
-                let mut class = Classification::from(code);
-                if let Some(hint) = hint {
-                    class = class.with_hint(hint);
-                }
+            for &code in ErrorCode::value_variants() {
+                let class = hint.map_or_else(|| code.into(), |hint| code.with_hint(hint));
                 let candidates = paths.iter().map(|&path| String::from(path)).collect();
                 let err = ScoutError::new(class, "oops").with_candidates(candidates);
                 assert_json_diagnostic(&err, code, "oops", &format!("{step}{field}"));
+                err.assert_kind(code);
             }
         }
     }
@@ -165,11 +168,8 @@ fn json_diagnostics_preserve_wire_field_order_for_each_optional_field() {
 #[test]
 fn json_error_keeps_optional_fields_and_escapes_message_bytes() {
     use ErrorCode::{Internal, NotFound, UsageError};
-    let usage = ScoutError::new(
-        Classification::from(UsageError).with_hint("Pass <QUERY>"),
-        "did you mean",
-    );
-    let missing = ScoutError::from(github::GitHubError::NotFound("/test".into()));
+    let usage = ScoutError::new(UsageError.with_hint("Pass <QUERY>"), "did you mean");
+    let missing = ScoutError::from(GitHubError::NotFound("/test".into()));
     for (err, code, msg, hint) in [
         (usage, UsageError, "did you mean", "Pass <QUERY>"),
         (

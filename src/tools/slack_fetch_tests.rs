@@ -1,14 +1,13 @@
-use super::test_helpers::scout_with_slack;
+use super::test_helpers::{fetch_slack_with_names, mount_slack_history, scout_with_slack};
 use crate::test_support::{
-    json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving, ok_after_secs,
-    recorded_requests,
+    expect_get, json_ok, log_event, mock_server_or_skip, mount_get, mount_users_info_resolving,
+    ok_after_secs, recorded_requests,
 };
 use std::ops::Range;
 use std::time::Duration;
 
 use super::*;
 use crate::envelope::{DegradedReason, ErrorCode};
-use crate::test_support::http_fixture::{Route, with_routes};
 use crate::test_support::markdown_prose_and_blocks;
 use serde_json::{Value, json};
 use wiremock::{MockServer, ResponseTemplate};
@@ -72,30 +71,17 @@ async fn mount_channel_info(server: &MockServer) {
     .await;
 }
 
-async fn fetch_with_response(
-    server: &MockServer,
-    url: &str,
-    endpoint: &str,
-    body: Value,
-) -> CommandOutput {
-    mount_get(server, endpoint, json_ok(body)).await;
+async fn fetch_permalink(server: &MockServer, url: &str) -> CommandOutput {
     scout_with_slack(&server.uri())
         .run_cli(["fetch", url])
         .await
-        .expect("the permalink resolves through the Slack API")
+        .unwrap()
 }
 
 async fn fetch_history(server: &MockServer, message: Value) -> CommandOutput {
     mount_channel_info(server).await;
-    fetch_with_response(
-        server,
-        SINGLE_URL,
-        "/conversations.history",
-        json!({
-            "ok": true, "messages": [message]
-        }),
-    )
-    .await
+    mount_slack_history(server, message).await;
+    fetch_permalink(server, SINGLE_URL).await
 }
 
 #[tokio::test]
@@ -103,57 +89,53 @@ async fn fetch_history(server: &MockServer, message: Value) -> CommandOutput {
 async fn capped_thread_reports_each_omission_in_order_and_keeps_notes_outside_code() {
     let server = mock_server_or_skip!("tools::slack_thread_cap");
     let code = format!("```rust\n{}```", "let x = 1;\n".repeat(15_000));
-    let many_mentions = mentions(100..160);
-    for reasons in [
-        &[THREAD][..],
-        &[THREAD, LOOKUP],
-        &[THREAD, USERS],
-        &[THREAD, OUTPUT],
-        &[THREAD, USERS, LOOKUP],
-        &[THREAD, USERS, OUTPUT],
-        &[THREAD, LOOKUP, OUTPUT],
-        &[THREAD, USERS, LOOKUP, OUTPUT],
+    let mentions = mentions(100..160);
+    let mentioned_code = format!("{mentions}\n{code}");
+    for (text, has_reply, reasons) in [
+        ("parent body", false, &[THREAD, LOOKUP][..]),
+        ("parent body", false, &[THREAD]),
+        (&mentions, true, &[THREAD, USERS]),
+        (&mentions, true, &[THREAD, USERS, LOOKUP]),
+        (&code, false, &[THREAD, OUTPUT]),
+        (&code, false, &[THREAD, LOOKUP, OUTPUT]),
+        (&mentioned_code, true, &[THREAD, USERS, OUTPUT]),
+        (&mentioned_code, true, &[THREAD, USERS, LOOKUP, OUTPUT]),
+        (&mentioned_code, false, &[THREAD, USERS, LOOKUP, OUTPUT]),
     ] {
         server.reset().await;
-        let failed_channel = reasons.contains(&LOOKUP);
-        if !failed_channel {
+        let channel = if reasons.contains(&LOOKUP) {
+            "C1"
+        } else {
             mount_channel_info(&server).await;
-        }
-        mount_users_info_resolving(&server).await;
-        let users_capped = reasons.contains(&USERS);
-        let output_cut = reasons.contains(&OUTPUT);
-        let text = match (users_capped, output_cut) {
-            (true, true) => &format!("{many_mentions}\n{code}"),
-            (true, false) => &many_mentions,
-            (false, true) => &code,
-            (false, false) => "parent body",
+            "#general"
         };
+        mount_users_info_resolving(&server).await;
         let mut messages = vec![json!({"user":"U1","text":text,"ts":TS})];
-        if users_capped {
+        if has_reply {
             messages.push(json!({"user":"U2","text":"a surviving reply","ts":"1000.000002"}));
         }
         let body = json!({"ok":true,"messages":messages,"has_more":true,"response_metadata":{"next_cursor":"MORE"}});
-        let output = fetch_with_response(&server, THREAD_URL, "/conversations.replies", body).await;
-        assert_degradation(&output, reasons);
+        mount_get(&server, "/conversations.replies", json_ok(body)).await;
+        let output = fetch_permalink(&server, THREAD_URL).await;
         assert_eq!(request_count(&server, "/conversations.replies").await, 50);
+        assert_degradation(&output, reasons);
         let md = output.markdown();
-        let channel = if failed_channel { "C1" } else { "#general" };
         assert!(md.contains(&format!("channel: \"{channel}\"\n")));
         assert!(md.contains("author: \"Someone\"\n"));
-        if output_cut {
+        if reasons.contains(&OUTPUT) {
             assert!(md.contains("let x = 1;"));
             let (prose, blocks) = markdown_prose_and_blocks(md);
             let code = blocks.concat();
             for note in ["Thread truncated", "(truncated:"] {
                 assert!(prose.contains(note) && !code.contains(note), "{note}");
             }
-        } else if users_capped {
+        } else if has_reply {
             assert!(md.find("> Note:").unwrap() < md.find("\n\n---\n\n").unwrap());
         } else {
             assert!(md.contains("parent body"));
         }
+        logs_assert(log_event(["WARN", "hit the page cap"]));
     }
-    logs_assert(log_event(["WARN", "hit the page cap"]));
 }
 
 fn mentions(ids: Range<u32>) -> String {
@@ -206,21 +188,15 @@ async fn failed_user_lookup_keeps_the_raw_author_id_and_flags_lookup_failure() {
 }
 
 #[tokio::test]
-async fn slack_message_over_the_output_cap_is_flagged_truncated() {
-    let server = mock_server_or_skip!("tools::slack_output_trunc");
-    let output = fetch_history(&server, json!({"text": "x".repeat(150_000), "ts": TS})).await;
-    assert_degradation(&output, &[OUTPUT]);
-}
-
-#[tokio::test]
-async fn fetch_slack_without_caps_stays_undegraded() {
-    let server = mock_server_or_skip!("tools::slack_no_cap");
-    let output = fetch_history(
-        &server,
-        json!({"text": "a short healthy message", "ts": TS}),
-    )
-    .await;
-    assert_degradation(&output, &[]);
+async fn slack_output_truncation_distinguishes_long_and_short_messages() {
+    for (text, reasons) in [
+        ("x".repeat(150_000), &[OUTPUT][..]),
+        ("a short healthy message".into(), &[]),
+    ] {
+        let server = mock_server_or_skip!("tools::slack_output_trunc");
+        let output = fetch_history(&server, json!({"text": text, "ts": TS})).await;
+        assert_degradation(&output, reasons);
+    }
 }
 
 #[tracing_test::traced_test]
@@ -296,6 +272,29 @@ async fn slack_fetch_failure_warning_starts_after_client_initialization() {
 }
 
 #[tokio::test]
+async fn slack_http_401_exits_64_with_a_nonretryable_diagnostic() {
+    let server = mock_server_or_skip!("tools::slack_unauthorized");
+    mount_channel_info(&server).await;
+    expect_get(
+        &server,
+        "/conversations.history",
+        1,
+        ResponseTemplate::new(401),
+    )
+    .await;
+    let err = scout_with_slack(&server.uri())
+        .run_cli(["--json", "fetch", SINGLE_URL])
+        .await
+        .unwrap_err();
+    err.assert_diagnostic(
+        ErrorCode::UsageError,
+        "Slack API returned HTTP 401",
+        None,
+        &[],
+    );
+}
+
+#[tokio::test]
 async fn page_and_image_flags_on_a_slack_permalink_are_usage_errors() {
     let scout = ScoutBuilder::default().build();
     for flags in [&["--js"][..], &["--raw"], &["--output", "saved.png"]] {
@@ -323,7 +322,8 @@ fn note_opens_output_that_has_no_frontmatter() {
 
 #[tokio::test]
 async fn slack_reply_permalink_preserves_target_and_context() {
-    let routes: &[Route] = &[
+    let fetch = fetch_slack_with_names(
+        "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
         (
             "/conversations.replies",
             json!({"ok": true, "messages": [
@@ -333,24 +333,8 @@ async fn slack_reply_permalink_preserves_target_and_context() {
             ]}),
             &[],
         ),
-        (
-            "/conversations.info",
-            json!({"ok": true, "channel": {"name": "general"}}),
-            &[],
-        ),
-        (
-            "/users.info",
-            json!({"ok": true, "user": {"real_name": "Alice"}}),
-            &[],
-        ),
-    ];
-    let command = [
-        "fetch",
-        "https://team.slack.com/archives/C123/p1111111111222222?thread_ts=1111111111.000000",
-    ];
-    let fetch = with_routes(routes, async |uri| {
-        scout_with_slack(&uri).run_cli(command).await
-    });
+        &[],
+    );
     let result = fetch.await.unwrap();
     assert_eq!(
         result.markdown(),

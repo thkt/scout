@@ -1,17 +1,22 @@
 use bytes::Bytes;
-
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
-use crate::retry::parse_retry_after;
-use crate::search::{Lang, SearchClient, SearchResult, is_search_url_line};
+use crate::redacted::Redacted;
+use crate::retry::RetryPolicy;
+use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult, is_search_url_line};
+use crate::secret_source::SecretLookupError;
 
-pub(crate) const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
+const SEARCH_URL: &str = "https://api.parallel.ai/v1/search";
+const MAX_OBJECTIVE_BYTES: usize = 5000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ParallelError {
+    #[error(transparent)]
+    CredentialLookup(#[from] SecretLookupError),
     #[error("PARALLEL_API_KEY not set. Get one at https://platform.parallel.ai/")]
     ApiKeyNotSet,
     #[error("Parallel API unauthorized: check your PARALLEL_API_KEY")]
@@ -33,16 +38,17 @@ crate::redacted::redact_request_url!(ParallelError);
 impl Classify for ParallelError {
     fn classify(&self) -> Classification {
         match self {
-            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::CredentialLookup(_) => ErrorCode::IoError.into(),
+            Self::ApiKeyNotSet => ErrorCode::UsageError.with_hint(
                 "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => ErrorCode::UsageError.with_hint(
                 "Verify PARALLEL_API_KEY (environment variable or macOS Keychain item) at https://platform.parallel.ai/",
             ),
             Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Http(status) => Classification::from_http_status(*status),
             Self::Network(error) => Classification::from_reqwest(error),
-            Self::ResponseTooLarge | Self::ParseJson(_) => Classification::from(ErrorCode::Internal),
+            Self::ResponseTooLarge | Self::ParseJson(_) => ErrorCode::Internal.into(),
         }
     }
 }
@@ -65,8 +71,27 @@ pub(crate) struct SearchRefill<'a> {
     pub(crate) session_id: Option<&'a str>,
 }
 
-impl SearchClient {
-    pub(crate) async fn search_parallel(
+pub(crate) struct ParallelClient {
+    http: Client,
+    api_key: Redacted,
+    endpoint: Url,
+    retry: RetryPolicy,
+}
+
+impl ParallelClient {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
+            http,
+            api_key,
+            endpoint: Url::parse(SEARCH_URL).expect("valid Parallel Search URL"),
+            retry,
+        }
+    }
+
+    #[cfg(test)]
+    crate::test_support::fixture_endpoint!(endpoint, "valid mock search URL");
+
+    pub(crate) async fn search(
         &self,
         query: &str,
         lang: Lang,
@@ -97,8 +122,7 @@ impl SearchClient {
                 objective.push_str(" Prefer pages other than the following URLs:");
             }
             for source in refill.previous {
-                // Bound the instructions even when result URLs are very long.
-                if objective.len() + source.url.len() < 5000 {
+                if objective.len() + source.url.len() < MAX_OBJECTIVE_BYTES {
                     objective.push('\n');
                     objective.push_str(&source.url);
                 }
@@ -130,13 +154,21 @@ impl SearchClient {
     }
 
     async fn send_request(&self, body: Bytes) -> Result<SearchResponse, ParallelError> {
-        let response = self.request([]).body(body).send().await?;
+        let response = self
+            .http
+            .post(self.endpoint.clone())
+            .header("x-api-key", self.api_key.expose())
+            .header("Content-Type", "application/json")
+            .body(body)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?;
         match response.status().as_u16() {
             200..=299 => {}
             401 | 403 => return Err(ParallelError::Unauthorized),
             429 => {
                 return Err(ParallelError::RateLimited {
-                    retry_after: parse_retry_after(response.headers(), self.retry.clock),
+                    retry_after: self.retry.retry_after(response.headers()),
                 });
             }
             status => return Err(ParallelError::Http(status)),

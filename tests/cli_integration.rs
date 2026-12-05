@@ -7,7 +7,7 @@ use common::{assert_cli_failure, assert_diagnostic, assert_failure_status, scout
 #[cfg(unix)]
 #[test]
 fn commands_do_not_consult_unneeded_github_credentials() {
-    use common::{scout_with_clean_env, spawn_mock_proxy_raw_response};
+    use common::{scout_with_clean_env, with_raw_response};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -36,16 +36,14 @@ fn commands_do_not_consult_unneeded_github_credentials() {
         (vec!["repo-tree", "owner/repo", "--ref", "main..evil"], 65),
         (vec!["repo-read", "owner/repo", "../etc/passwd"], 65),
     ] {
-        let output = command().args(&args).output().unwrap();
-        assert_eq!(output.status.code(), Some(expected_code), "{args:?}");
+        common::run(command().args(&args), expected_code);
+        assert!(!marker.exists(), "{args:?} invoked gh auth token");
     }
 
-    let server = spawn_mock_proxy_raw_response(
+    let output = crate::loopback_or_return!(with_raw_response(
+        command().args(["fetch", "http://example.com/body"]),
         b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nPublic body",
-    );
-    let mut cmd = command();
-    cmd.args(["fetch", "http://example.com/body"]);
-    let output = crate::loopback_or_return!(common::with_proxy(&mut cmd, "HTTP_PROXY", server));
+    ));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(
         str::from_utf8(&output.stdout)
@@ -125,14 +123,8 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
                     cmd.env("BRAVE_SEARCH_API_KEY", value);
                 }
                 let output = cmd.args(prefix).args(args).args(suffix).output().unwrap();
-                assert_diagnostic(
-                    &output,
-                    prefix.or(suffix).is_some(),
-                    exit,
-                    code,
-                    message,
-                    hint,
-                );
+                let json = prefix.or(suffix).is_some();
+                assert_diagnostic(&output, json, exit, code, message, hint);
             }
         }
     }
@@ -171,54 +163,48 @@ fn loopback_fetch_returns_the_same_diagnostic_for_every_launch_form() {
 
 #[test]
 fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
-    let check = |directive: Option<&str>, change_retries: bool, visible: bool| {
-        let mut cmd = common::scout_without_env();
-        if change_retries {
-            cmd.env("SCOUT_MAX_RETRIES", "3");
-        }
-        if let Some(filter) = directive {
-            cmd.env("RUST_LOG", filter);
-        }
-        let output = cmd.args(["fetch", "not-a-valid-url"]).output().unwrap();
-        assert_failure_status(&output, 65);
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            !stderr.contains('\u{1b}') && !stderr.contains("Brave"),
-            "{stderr}"
-        );
-        let overrides: Vec<_> = stderr
-            .lines()
-            .filter(|line| line.contains("override applied"))
-            .collect();
-        assert_eq!(
-            overrides.len(),
-            usize::from(visible),
-            "{directive:?}: {stderr}"
-        );
-        if let Some(event) = overrides.first() {
-            assert!(
-                event.ends_with("SCOUT_MAX_RETRIES override applied max_retries=3"),
-                "{event}"
-            );
-        }
-    };
-    check(None, false, false);
-    check(None, true, true);
     for (directive, visible) in [
-        ("scout=error", false),
-        ("off", false),
-        ("warn", false),
-        ("sc=off", false),
-        ("reqwest=debug,scout=error", false),
-        ("reqwest=debug, off", false),
-        ("reqwest=debug", true),
-        ("hyper", true),
-        ("warning", true),
-        ("scout::fetch::cdp=trace", true),
-        ("scoutx=debug", true),
-        ("scout=garbage", true),
+        (None, true),
+        (Some("scout=error"), false),
+        (Some("off"), false),
+        (Some("warn"), false),
+        (Some("sc=off"), false),
+        (Some("reqwest=debug,scout=error"), false),
+        (Some("reqwest=debug, off"), false),
+        (Some("reqwest=debug"), true),
+        (Some("hyper"), true),
+        (Some("warning"), true),
+        (Some("scout::fetch::cdp=trace"), true),
+        (Some("scoutx=debug"), true),
+        (Some("scout=garbage"), true),
     ] {
-        check(Some(directive), true, visible);
+        for change_retries in [false, true] {
+            let mut cmd = common::scout_without_env();
+            if change_retries {
+                cmd.env("SCOUT_MAX_RETRIES", "3");
+            }
+            if let Some(filter) = directive {
+                cmd.env("RUST_LOG", filter);
+            }
+            let output = cmd.args(["fetch", "not-a-valid-url"]).output().unwrap();
+            assert_failure_status(&output, 65);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !stderr.contains('\u{1b}') && !stderr.contains("Brave"),
+                "{stderr}"
+            );
+            let mut events = stderr
+                .lines()
+                .filter(|line| line.contains("override applied"));
+            if visible && change_retries {
+                let event = events.next().expect("enabled retry override");
+                assert!(
+                    event.ends_with("SCOUT_MAX_RETRIES override applied max_retries=3"),
+                    "{event}"
+                );
+            }
+            assert_eq!(events.next(), None, "{directive:?}: {stderr}");
+        }
     }
 }
 
@@ -247,8 +233,8 @@ async fn stalled_stdin_counts_against_the_command_deadline() {
             .await
             .expect("the CLI should exit without EOF")
             .unwrap();
-        let envelope = assert_cli_failure(&output, 124, "TIMEOUT", budget);
-        assert_eq!(envelope["error"]["message"], message);
+        let error = assert_cli_failure(&output, 124, "TIMEOUT", budget);
+        assert_eq!(error["message"], message);
     }
 }
 
@@ -265,8 +251,7 @@ fn missing_positional_error_names_the_argument_as_help_does() {
         ("repo-read", vec![], "OWNER/REPO"),
         ("repo-read", vec!["owner/repo"], "FILE_PATH"),
     ] {
-        let help = scout().args([command, "--help"]).output().unwrap();
-        let help = String::from_utf8_lossy(&help.stdout);
+        let help = common::help_text(scout().arg(command));
         let usage = help
             .lines()
             .find(|line| line.starts_with("Usage:"))

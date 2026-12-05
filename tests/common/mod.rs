@@ -24,18 +24,31 @@ pub(crate) fn scout() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scout"))
 }
 
-pub(crate) fn parse_envelope(output: &Output, context: &str) -> serde_json::Value {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let mut envelopes = stderr.lines().filter(|line| line.starts_with('{'));
-    let line = envelopes
-        .next()
-        .unwrap_or_else(|| panic!("{context}: missing envelope: {stderr}"));
-    assert!(
-        envelopes.next().is_none(),
-        "{context}: multiple envelopes: {stderr}"
-    );
-    serde_json::from_str(line)
-        .unwrap_or_else(|e| panic!("{context} envelope must be valid JSON ({e}): {line}"))
+#[track_caller]
+pub(crate) fn run(command: &mut Command, exit: i32) -> Output {
+    let output = command.output().expect("run scout");
+    assert_eq!(output.status.code(), Some(exit), "{command:?}: {output:?}");
+    output
+}
+
+pub(crate) fn help_text(command: &mut Command) -> String {
+    let output = run(command.arg("--help"), 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8 help")
+}
+
+pub(crate) fn parse_envelope(stderr: &[u8], context: &str) -> serde_json::Value {
+    let mut lines = stderr
+        .split(|&byte| byte == b'\n')
+        .filter(|line| line.starts_with(b"{"));
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        let log = String::from_utf8_lossy(stderr);
+        panic!("{context}: expected exactly one JSON envelope: {log}");
+    };
+    serde_json::from_slice(line).unwrap_or_else(|e| {
+        let diagnostic = String::from_utf8_lossy(line);
+        panic!("{context} envelope must be valid JSON ({e}): {diagnostic}")
+    })
 }
 
 #[track_caller]
@@ -52,9 +65,9 @@ pub(crate) fn assert_cli_failure(
     context: &str,
 ) -> serde_json::Value {
     assert_failure_status(output, exit);
-    let envelope = parse_envelope(output, context);
-    assert_eq!(envelope["error"]["code"], code, "{context}: {envelope}");
-    envelope
+    let error = parse_envelope(&output.stderr, context)["error"].take();
+    assert_eq!(error["code"], code, "{context}: {error}");
+    error
 }
 
 #[track_caller]
@@ -69,7 +82,7 @@ pub(crate) fn assert_diagnostic(
     assert_failure_status(output, exit);
     if json {
         assert_eq!(
-            parse_envelope(output, message),
+            parse_envelope(&output.stderr, message),
             serde_json::json!({"error": {
                 "code": code, "message": message, "next_step": hint, "retryable": false
             }})
@@ -107,17 +120,42 @@ pub(crate) fn spawn_http_proxy(
     serve_proxy("spawn_http_proxy", response, delay)
 }
 
-pub(crate) fn fetch_response(
+pub(crate) fn fetch(url: &str) -> Command {
+    let mut cmd = scout_with_clean_env();
+    cmd.args(["fetch", url]);
+    cmd
+}
+
+#[track_caller]
+pub(crate) fn fetch_markdown(
+    output: Output,
+    json: bool,
     url: &str,
-    content_type: Option<&[u8]>,
-    body: &[u8],
-    flags: &[&str],
-) -> Option<Output> {
-    with_http_response(
-        scout_with_clean_env().args(["fetch", url]).args(flags),
-        content_type,
-        body,
-    )
+    reason: Option<&str>,
+) -> (String, String) {
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(reason.is_some())),
+        "{output:?}"
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostics");
+    if !json {
+        return (stdout, stderr);
+    }
+    let envelope: serde_json::Value = serde_json::from_str(&stdout).expect("JSON envelope");
+    assert_eq!(envelope["data"]["url"], url);
+    assert_eq!(envelope["degraded"], reason.is_some());
+    if let Some(reason) = reason {
+        assert_eq!(envelope["degraded_reasons"], serde_json::json!([reason]));
+    } else {
+        assert_eq!(envelope["notes"], serde_json::json!([]));
+        assert!(envelope.get("degraded_reasons").is_none(), "{envelope}");
+    }
+    let body = envelope["data"]["markdown"]
+        .as_str()
+        .expect("markdown body");
+    (body.to_owned(), stderr)
 }
 
 pub(crate) fn with_http_response(
@@ -147,18 +185,15 @@ pub(crate) fn with_proxy(
     Some(output)
 }
 
-pub(crate) fn spawn_mock_proxy_raw_response(raw_response: &[u8]) -> Option<CountedServer> {
-    serve_proxy(
-        "spawn_mock_proxy_raw_response",
-        raw_response.to_vec(),
-        Duration::ZERO,
-    )
+pub(crate) fn with_raw_response(command: &mut Command, response: &[u8]) -> Option<Output> {
+    let server = serve_proxy("with_raw_response", response.to_vec(), Duration::ZERO);
+    with_proxy(command, "HTTP_PROXY", server)
 }
 
 fn serve_proxy(name: &str, response: Vec<u8>, delay: Duration) -> Option<CountedServer> {
     loopback::spawn_accept_loop(name, 1, move |stream| {
         thread::sleep(delay);
-        // Timeout tests intentionally close the connection before we write.
+        // why-not: propagating this write error fails the timeout tests, which close the connection first
         let _ = stream.write_all(&response);
         Ok(())
     })

@@ -9,7 +9,6 @@ pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
 }
 
 fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
-    // For CRLF the LF chunk has an empty line. It cannot open or close a fence.
     let mut offset = 0;
     body.split_inclusive(['\r', '\n']).map(move |chunk| {
         let start = offset;
@@ -289,7 +288,6 @@ mod tests {
             format!("exact: \"{escapes}\"\ncut: \"{escapes}…\"\nwhole: \"{escapes}x\"\n")
         );
 
-        // Three bytes remain when a four-byte escape is encountered.
         let value = format!("x{prefix}");
         let mut field = String::new();
         write_yaml_str(&mut field, "cut", &value);

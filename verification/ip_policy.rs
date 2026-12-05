@@ -1,4 +1,3 @@
-// Compare the shared classifier to the original branches on every address.
 #[path = "../src/fetch/ssrf/ip.rs"]
 mod ip;
 

@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex, join};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::yield_now;
@@ -18,17 +18,9 @@ use crate::fetch::ssrf::StaticDnsResolver;
 
 const GREETING: [u8; 3] = [0x05, 0x01, 0x00];
 
-fn connect_domain(domain: &str, port: u16) -> Vec<u8> {
-    let mut req = vec![
-        0x05,
-        CMD_CONNECT,
-        0x00,
-        0x03,
-        u8::try_from(domain.len()).unwrap(),
-    ];
-    req.extend_from_slice(domain.as_bytes());
-    req.extend_from_slice(&port.to_be_bytes());
-    req
+fn connect_request(kind: u8, address: &[u8], port: u16) -> Vec<u8> {
+    let header = request_header_without_address(5, CMD_CONNECT, kind);
+    [header.as_slice(), address, &port.to_be_bytes()].concat()
 }
 
 const CMD_CONNECT: u8 = 0x01;
@@ -61,17 +53,14 @@ async fn request_reader_consumes_one_frame_and_preserves_partial_read_diagnostic
         ),
         (0x03, b"\x04host".to_vec(), "host"),
     ] {
-        let mut frame = GREETING.to_vec();
-        frame.extend(request_header_without_address(5, CMD_CONNECT, kind));
-        frame.extend(address);
-        frame.extend(port.to_be_bytes());
+        let request = connect_request(kind, &address, port);
+        let frame = [GREETING.as_slice(), &request].concat();
         for cut in 0..=frame.len() {
-            let (mut client, mut server) = duplex(64);
-            client.write_all(&frame[..cut]).await.unwrap();
+            let mut input = frame[..cut].to_vec();
             if cut == frame.len() {
-                client.write_all(b"X").await.unwrap();
+                input.push(b'X');
             }
-            client.shutdown().await.unwrap();
+            let mut server = join(input.as_slice(), Vec::new());
             let result = super::read_request(&mut server).await;
             if cut == frame.len() {
                 let (target, parsed_port) = result.unwrap().unwrap();
@@ -88,9 +77,7 @@ async fn request_reader_consumes_one_frame_and_preserves_partial_read_diagnostic
                 assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
                 assert_eq!(error.to_string(), "early eof");
             }
-            drop(server);
-            let mut reply = Vec::new();
-            client.read_to_end(&mut reply).await.unwrap();
+            let (_, reply) = server.into_inner();
             let greeting = if cut >= GREETING.len() {
                 &[5, 0][..]
             } else {
@@ -101,19 +88,42 @@ async fn request_reader_consumes_one_frame_and_preserves_partial_read_diagnostic
     }
 }
 
-async fn run_proxy(resolver: StaticDnsResolver, client_bytes: &[u8]) -> Vec<u8> {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let _ = handle_conn(stream, &resolver).await;
-    });
+#[tokio::test]
+async fn only_an_offered_no_auth_method_allows_the_request_phase() {
+    for (methods, selected) in [(&[2][..], 255), (&[], 255), (&[2, 0], 0), (&[0, 2], 0)] {
+        let header = [5, u8::try_from(methods.len()).unwrap()];
+        let request = [4, 1, 0, 1];
+        let input = [header.as_slice(), methods, &request].concat();
+        let mut stream = join(input.as_slice(), Vec::new());
+        assert!(super::read_request(&mut stream).await.unwrap().is_none());
+        let (unread, reply) = stream.into_inner();
+        assert_eq!(unread, if selected == 255 { &request[..] } else { &[] });
+        assert_eq!(reply, [5, selected]);
+    }
+}
 
-    let mut client = TcpStream::connect(addr).await.unwrap();
+async fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = TcpStream::connect(listener.local_addr().unwrap());
+    let (client, (peer, _)) = tokio::try_join!(connect, listener.accept()).unwrap();
+    (client, peer)
+}
+
+async fn refused_address() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+async fn run_proxy(resolver: StaticDnsResolver, client_bytes: &[u8]) -> Vec<u8> {
+    let (mut client, stream) = tcp_pair().await;
+    let server = tokio::spawn(async move { handle_conn(stream, &resolver).await });
     client.write_all(client_bytes).await.unwrap();
     let mut reply = Vec::new();
     client.read_to_end(&mut reply).await.unwrap();
-    server.await.unwrap();
+    let _ = server.await.unwrap();
     reply
 }
 
@@ -131,7 +141,10 @@ async fn domain_rejections_distinguish_blocked_and_empty_answers() {
         ("evil.test", vec![public, metadata], REP_NOT_ALLOWED),
         ("empty.test", vec![], REP_HOST_UNREACHABLE),
     ] {
-        let frame = [GREETING.as_slice(), &connect_domain(domain, 443)].concat();
+        let length = u8::try_from(domain.len()).unwrap();
+        let address = [[length].as_slice(), domain.as_bytes()].concat();
+        let request = connect_request(0x03, &address, 443);
+        let frame = [GREETING.as_slice(), &request].concat();
         let reply = run_proxy(StaticDnsResolver(ips), &frame).await;
         assert_eq!(reply, reply_for(code));
         if code == REP_NOT_ALLOWED {
@@ -155,17 +168,8 @@ async fn domain_resolving_to_a_public_ip_passes_validation_without_a_block_log()
 #[tokio::test]
 async fn rejected_requests_return_only_the_reply_for_the_last_completed_phase() {
     let header = request_header_without_address;
-    let ipv4 = [
-        header(5, CMD_CONNECT, ATYP_IPV4).as_slice(),
-        &[127, 0, 0, 1, 0, 80],
-    ]
-    .concat();
-    let ipv6 = [
-        header(5, CMD_CONNECT, ATYP_IPV6).as_slice(),
-        &Ipv6Addr::LOCALHOST.octets(),
-        &80u16.to_be_bytes(),
-    ]
-    .concat();
+    let ipv4 = connect_request(ATYP_IPV4, &[127, 0, 0, 1], 80);
+    let ipv6 = connect_request(ATYP_IPV6, &Ipv6Addr::LOCALHOST.octets(), 80);
     for (request, reply) in [
         (ipv4, reply_for(REP_NOT_ALLOWED).to_vec()),
         (ipv6, reply_for(REP_NOT_ALLOWED).to_vec()),
@@ -191,25 +195,20 @@ async fn rejected_requests_return_only_the_reply_for_the_last_completed_phase() 
             .await
             .is_empty()
     );
+    assert_eq!(
+        run_proxy(StaticDnsResolver::public(), &[5, 1, 2]).await,
+        [5, 255]
+    );
 }
 
 #[tokio::test]
 async fn refused_upstream_dial_replies_general_failure() {
-    let closed_port = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dial_addr = closed_port.local_addr().unwrap();
-    drop(closed_port);
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let _ = dial_and_tunnel(&mut stream, &[dial_addr]).await;
-    });
-
-    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (mut client, mut stream) = tcp_pair().await;
+    let dial_addr = refused_address().await;
+    let server = tokio::spawn(async move { dial_and_tunnel(&mut stream, &[dial_addr]).await });
     let mut reply = Vec::new();
     client.read_to_end(&mut reply).await.unwrap();
-    server.await.unwrap();
+    server.await.unwrap().unwrap();
 
     assert_eq!(
         reply[1], REP_GENERAL_FAILURE,
@@ -229,19 +228,12 @@ async fn refused_first_address_falls_back_to_the_next_validated_address() {
         conn.write_all(UPSTREAM_BYTES).await.unwrap();
     });
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let freed_after_every_other_bind = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refused_addr = freed_after_every_other_bind.local_addr().unwrap();
-    drop(freed_after_every_other_bind);
-
+    let (mut client, mut stream) = tcp_pair().await;
+    let refused_addr = refused_address().await;
     let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
         let _ = dial_and_tunnel(&mut stream, &[refused_addr, upstream_addr]).await;
     });
 
-    let mut client = TcpStream::connect(addr).await.unwrap();
     let mut reply = Vec::new();
     timeout(Duration::from_secs(5), client.read_to_end(&mut reply))
         .await
@@ -324,61 +316,45 @@ fn candidate(last_octet: u8) -> SocketAddr {
     SocketAddr::from(([203, 0, 113, last_octet], 443))
 }
 
-async fn dial_stub(
-    addr: SocketAddr,
+async fn assert_dial(
+    candidates: &[SocketAddr],
     silent: &[SocketAddr],
     refusing: &[SocketAddr],
-) -> io::Result<SocketAddr> {
-    if silent.contains(&addr) {
-        pending::<()>().await;
-    }
-    if refusing.contains(&addr) {
-        return Err(io::ErrorKind::ConnectionRefused.into());
-    }
-    Ok(addr)
+    expected: Option<SocketAddr>,
+    seconds: u64,
+) {
+    let started = Instant::now();
+    let result = dial_first_reachable(candidates, async |addr| {
+        if silent.contains(&addr) {
+            pending::<()>().await;
+        }
+        if refusing.contains(&addr) {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        Ok(addr)
+    })
+    .await;
+    assert_eq!(result, expected);
+    assert_eq!(started.elapsed(), Duration::from_secs(seconds));
 }
 
 #[tokio::test(start_paused = true)]
 async fn silent_first_address_gives_way_after_its_share_of_the_budget() {
-    let (first, second) = (candidate(1), candidate(2));
-    let started = Instant::now();
-
-    let silent = [first];
-    let dialed = dial_first_reachable(&[first, second], |addr| dial_stub(addr, &silent, &[])).await;
-
-    assert_eq!(dialed, Some(second));
-    assert_eq!(started.elapsed(), Duration::from_secs(5));
+    let addresses = [candidate(1), candidate(2)];
+    assert_dial(&addresses, &addresses[..1], &[], Some(addresses[1]), 5).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn refused_addresses_leave_their_time_to_the_remaining_ones() {
     let addrs = [candidate(1), candidate(2), candidate(3), candidate(4)];
-    let started = Instant::now();
-
-    let dialed =
-        dial_first_reachable(&addrs, |addr| dial_stub(addr, &addrs[2..3], &addrs[..2])).await;
-
-    assert_eq!(dialed, Some(addrs[3]));
-    assert_eq!(
-        started.elapsed(),
-        Duration::from_secs(5),
-        "the silent third address must get half of the untouched 10s, not a quarter"
-    );
+    assert_dial(&addrs, &addrs[2..3], &addrs[..2], Some(addrs[3]), 5).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn many_silent_addresses_keep_a_two_second_wait_and_stop_at_the_budget() {
-    let addrs: Vec<SocketAddr> = (1..=16).map(candidate).collect();
-
-    let started = Instant::now();
-    let dialed = dial_first_reachable(&addrs, |addr| dial_stub(addr, &addrs[..1], &[])).await;
-    assert_eq!(dialed, Some(addrs[1]));
-    assert_eq!(started.elapsed(), Duration::from_secs(2));
-
-    let started = Instant::now();
-    let dialed = dial_first_reachable(&addrs, |addr| dial_stub(addr, &addrs, &[])).await;
-    assert_eq!(dialed, None);
-    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    let addrs: Vec<_> = (1..=16).map(candidate).collect();
+    assert_dial(&addrs, &addrs[..1], &[], Some(addrs[1]), 2).await;
+    assert_dial(&addrs, &addrs, &[], None, 10).await;
 }
 
 #[test]
@@ -396,9 +372,5 @@ async fn dial_time_is_shared_between_distinct_addresses_in_first_seen_order() {
     let second = candidate(1);
     let addrs = dial_candidates(&[first.ip(), second.ip(), first.ip()], 443);
     assert_eq!(addrs, [first, second]);
-    let started = Instant::now();
-    let silent = [first];
-    let dialed = dial_first_reachable(&addrs, |addr| dial_stub(addr, &silent, &[])).await;
-    assert_eq!(dialed, Some(second));
-    assert_eq!(started.elapsed(), Duration::from_secs(5));
+    assert_dial(&addrs, &[first], &[], Some(second), 5).await;
 }

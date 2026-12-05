@@ -12,7 +12,7 @@ fn token_validation_returns_the_matching_usage_hint() {
         let error = SlackClient::from_secret(
             test_client(),
             token.and_then(Redacted::new),
-            RetryPolicy::new(DEFAULT_MAX_RETRIES, Clock::System),
+            RetryPolicy::DEFAULT,
         )
         .err()
         .expect("invalid credentials");
@@ -36,10 +36,10 @@ async fn user_token_is_sent_as_bearer_authorization() {
     let client = SlackClient::from_secret(
         test_client(),
         Redacted::new("xoxp-real"),
-        RetryPolicy::new(0, Clock::System),
+        RetryPolicy::new(0),
     )
     .expect("expected Ok(client) from valid token")
-    .at_base_url(&server.uri());
+    .with_test_endpoint(Some(&server.uri()));
     let reply: Value = client.api_get_once("test.method", &[]).await.unwrap();
     assert_eq!(reply, json!({"ok":true}));
 }
@@ -49,7 +49,7 @@ fn production_base_url_is_https() {
     let url = SlackClient::from_secret(
         test_client(),
         Redacted::new("xoxp-test"),
-        RetryPolicy::new(0, Clock::System),
+        RetryPolicy::new(0),
     )
     .unwrap()
     .base_url;

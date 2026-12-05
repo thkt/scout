@@ -55,37 +55,20 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::log_event;
+    use crate::test_support::{log_event, readable_article};
 
-    const BLOG_HTML: &str = r#"
-<!DOCTYPE html>
-<html>
-<head><title>Test Blog Post</title></head>
-<body>
-<nav>Navigation links here</nav>
-<article>
-    <h1>Understanding Rust Ownership</h1>
-    <p class="author">By John Doe</p>
-    <p>Rust's ownership system is one of its most unique features.
-    It enables memory safety without garbage collection.
-    The ownership rules are checked at compile time.</p>
-    <p>Each value in Rust has a variable that's called its owner.
-    There can only be one owner at a time.
-    When the owner goes out of scope, the value will be dropped.</p>
-    <p>This is a fundamental concept that every Rust programmer must understand.
-    It affects how you write functions, handle data structures, and manage memory.</p>
-    <p>Let's explore the three rules of ownership in detail and see how they
-    work together to make Rust programs safe and efficient.</p>
-    <p>The borrow checker enforces these rules at compile time, ensuring that
-    references are always valid and that data races are impossible.</p>
-</article>
-<footer>Site footer</footer>
-</body>
-</html>"#;
+    fn blog_html() -> String {
+        readable_article(
+            "Test Blog Post",
+            "Understanding Rust Ownership",
+            "By John Doe",
+            "",
+        )
+    }
 
     #[test]
     fn extracts_article_content() {
-        let result = extract_article(BLOG_HTML, "https://example.com", false);
+        let result = extract_article(&blog_html(), "https://example.com", false);
 
         assert_eq!(result.extraction, Extraction::Readability);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
@@ -137,8 +120,9 @@ mod tests {
 
     #[test]
     fn raw_requests_and_readability_failures_preserve_the_original_html() {
+        let blog = blog_html();
         for (html, url, raw) in [
-            (BLOG_HTML, "https://example.com", true),
+            (blog.as_str(), "https://example.com", true),
             (
                 "<script>SCRIPTMARKER</script>",
                 "https://example.com",

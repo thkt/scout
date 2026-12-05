@@ -20,6 +20,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 // source: https://www.rfc-editor.org/rfc/rfc1928#section-4
 const SOCKS5_VERSION: u8 = 0x05;
 const METHOD_NO_AUTH: u8 = 0x00;
+const METHOD_UNACCEPTABLE: u8 = 0xff;
 const CMD_CONNECT: u8 = 0x01;
 const ATYP_IPV4: u8 = 0x01;
 const ATYP_DOMAIN: u8 = 0x03;
@@ -94,6 +95,12 @@ where
     }
     let mut methods = vec![0u8; usize::from(count)];
     stream.read_exact(&mut methods).await?;
+    if !methods.contains(&METHOD_NO_AUTH) {
+        stream
+            .write_all(&[SOCKS5_VERSION, METHOD_UNACCEPTABLE])
+            .await?;
+        return Ok(None);
+    }
     stream.write_all(&[SOCKS5_VERSION, METHOD_NO_AUTH]).await?;
 
     let [version, command, _, address_type] = read_bytes(stream).await?;

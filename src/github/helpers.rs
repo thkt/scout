@@ -38,12 +38,8 @@ pub(crate) struct RepoRef<'a> {
 }
 
 impl<'a> RepoRef<'a> {
-    pub(crate) fn owner(self) -> &'a str {
-        self.owner
-    }
-
-    pub(crate) fn name(self) -> &'a str {
-        self.name
+    pub(crate) fn parts(self) -> (&'a str, &'a str) {
+        (self.owner, self.name)
     }
 }
 

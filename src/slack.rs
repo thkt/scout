@@ -2,7 +2,7 @@ use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
 
 mod client;
-pub(crate) use client::{SlackClient, TOKEN_VAR};
+pub(crate) use client::SlackClient;
 
 mod format;
 pub(crate) use format::truncate_slack_output;
@@ -46,10 +46,10 @@ crate::redacted::redact_request_url!(SlackError);
 impl Classify for SlackError {
     fn classify(&self) -> Classification {
         match self {
-            Self::TokenNotSet => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::TokenNotSet => ErrorCode::UsageError.with_hint(
                 "Export a User OAuth token (xoxp-…) to SLACK_TOKEN, or on macOS add it to the Keychain: security add-generic-password -s SLACK_TOKEN -a \"$USER\" -U -w",
             ),
-            Self::TokenWrongType => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::TokenWrongType => ErrorCode::UsageError.with_hint(
                 "Replace SLACK_TOKEN (env var, or the macOS Keychain item of that service name) with a User OAuth token (xoxp-…)",
             ),
             // source: https://docs.slack.dev/reference/methods/conversations.replies
@@ -67,31 +67,30 @@ impl Classify for SlackError {
                 | "team_access_not_granted"
                 | "token_expired"
                 | "token_revoked"
-                | "two_factor_setup_required" => Classification::from(ErrorCode::UsageError),
-                "invalid_arguments" => Classification::from(ErrorCode::DataError),
+                | "two_factor_setup_required" => ErrorCode::UsageError.into(),
+                "invalid_arguments" => ErrorCode::DataError.into(),
                 "channel_not_found" | "message_not_found" | "thread_not_found" => {
-                    Classification::from(ErrorCode::NotFound)
+                    ErrorCode::NotFound.into()
                 }
                 s if s.starts_with("message ") && s.contains("not found") => {
-                    Classification::from(ErrorCode::NotFound)
+                    ErrorCode::NotFound.into()
                 }
                 "internal_error" | "service_unavailable" | "fatal_error" | "team_added_to_org" => {
                     Classification::transient_retry()
                 }
-                "org_login_required" => Classification::from(ErrorCode::TempFailure)
-                    .with_hint("Retry after the workspace's Enterprise migration completes"),
-                "invalid_cursor" => Classification::from(ErrorCode::TempFailure)
-                    .with_hint("Re-run to restart thread paging from the first page"),
+                "org_login_required" => ErrorCode::TempFailure.with_hint("Retry after the workspace's Enterprise migration completes"),
+                "invalid_cursor" => ErrorCode::TempFailure.with_hint("Re-run to restart thread paging from the first page"),
                 "invalid_arg_name" | "deprecated_endpoint" | "method_deprecated" => {
-                    Classification::from(ErrorCode::Internal)
+                    ErrorCode::Internal.into()
                 }
-                _ => Classification::from(ErrorCode::Unknown),
+                _ => ErrorCode::Unknown.into(),
             },
             Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
+            Self::Server(status @ 400..=499) => Classification::from_http_status(*status),
             Self::Server(_) => Classification::transient_retry(),
             Self::Network(re) => Classification::from_reqwest(re),
             Self::Timeout(_) => Classification::timeout_retry(),
-            Self::Decode(_) => Classification::from(ErrorCode::Internal),
+            Self::Decode(_) => ErrorCode::Internal.into(),
         }
     }
 }

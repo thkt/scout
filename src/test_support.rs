@@ -1,4 +1,3 @@
-use crate::search::{Provider, SearchClient};
 use std::fmt::Debug;
 use std::io::Write;
 use std::net::TcpStream;
@@ -16,7 +15,29 @@ use wiremock::{Mock, MockBuilder, MockServer, Respond, ResponseTemplate, Times};
 
 use crate::fetch::{DnsResolver, TokioDnsResolver};
 
+use crate::search::SearchResult;
+
 pub(crate) mod http_fixture;
+
+macro_rules! fixture_endpoint {
+    ($field:ident, $invalid:literal) => {
+        pub(crate) fn with_test_endpoint(mut self, endpoint: Option<&str>) -> Self {
+            if let Some(url) = endpoint {
+                self.$field = reqwest::Url::parse(url).expect($invalid);
+            }
+            self
+        }
+    };
+}
+pub(crate) use fixture_endpoint;
+
+pub(crate) fn search_result(url: impl Into<String>, title: &str) -> SearchResult {
+    SearchResult {
+        url: url.into(),
+        title: title.into(),
+        description: String::new(),
+    }
+}
 
 pub(crate) fn repo_metadata(slug: &str) -> serde_json::Value {
     serde_json::json!({
@@ -99,19 +120,6 @@ pub(crate) fn test_client() -> Client {
         .expect("a test client without a proxy builds")
 }
 
-impl Provider {
-    pub(crate) fn test_client(self, url: &str, key: &str, retries: u32) -> SearchClient {
-        use crate::{clock::Clock, redacted::Redacted, retry::RetryPolicy};
-        SearchClient::new(
-            self,
-            test_client(),
-            Redacted::new(key).unwrap(),
-            RetryPolicy::new(retries, Clock::System),
-            url,
-        )
-    }
-}
-
 pub(crate) fn no_redirect_client() -> Client {
     test_client_builder()
         .redirect(Policy::none())
@@ -133,7 +141,6 @@ pub(crate) async fn connection_refused_error(test_name: &str) -> Option<reqwest:
     )
 }
 
-/// All strings of at most `max_len` characters over the supplied alphabet, including empty.
 pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut start = 0;
@@ -171,9 +178,10 @@ pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
         .split_once(" / ")
         .unwrap();
     assert_eq!(bytes, total.to_string());
-    let shown = shown.parse::<usize>().unwrap();
-    assert!(shown < total);
-    (body, shown)
+    let count = shown.parse::<usize>().unwrap();
+    assert_eq!(shown, count.to_string());
+    assert!(count < total);
+    (body, count)
 }
 
 pub(crate) fn long_fenced_blocks(
@@ -208,8 +216,27 @@ pub(crate) fn markdown_prose_and_blocks(markdown: &str) -> (String, Vec<String>)
     (prose, blocks)
 }
 
+pub(crate) fn redirect(location: &'static str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("Location", location)
+}
+
 pub(crate) fn ok_after_secs(seconds: u64) -> ResponseTemplate {
     ResponseTemplate::new(200).set_delay(Duration::from_secs(seconds))
+}
+
+pub(crate) const WINDOWS_1252_HTML: &[u8] = b"<html><body><p>It\x92s a fine day, isn\x92t it? \
+    \x93Quoted\x94 text and an \x97 em dash, with plenty more prose.</p></body></html>";
+
+pub(crate) fn rate_limited_after(seconds: u64) -> ResponseTemplate {
+    ResponseTemplate::new(429).insert_header("Retry-After", seconds.to_string())
+}
+
+pub(crate) fn bytes_ok(bytes: Vec<u8>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_bytes(bytes)
+}
+
+pub(crate) fn body_ok(body: impl Into<Vec<u8>>, content_type: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(body.into(), content_type)
 }
 
 pub(crate) fn json_ok(body: impl serde::Serialize) -> ResponseTemplate {
@@ -272,6 +299,15 @@ pub(crate) async fn checked_requests(server: &MockServer, total: usize) -> Vec<w
     requests
 }
 
+pub(crate) async fn assert_request_targets(server: &MockServer, expected: &[&str]) {
+    let requests = checked_requests(server, expected.len()).await;
+    let targets: Vec<_> = requests
+        .iter()
+        .map(|r| &r.url[url::Position::BeforePath..])
+        .collect();
+    assert_eq!(targets, expected);
+}
+
 pub(crate) fn any_path(verb: &'static str) -> MockBuilder {
     Mock::given(method(verb))
 }
@@ -293,6 +329,15 @@ pub(crate) async fn expect_sequence(
             .mount(server)
             .await;
     }
+}
+
+pub(crate) async fn expect_retried_get(
+    server: &MockServer,
+    path: &str,
+    first: ResponseTemplate,
+    success: serde_json::Value,
+) {
+    expect_sequence(server, || get_route(path), [first, json_ok(success)]).await;
 }
 
 pub(crate) async fn mount_get(
@@ -365,6 +410,9 @@ pub(crate) async fn with_dropped_body(attempts: usize, check: impl AsyncFnOnce(S
     assert_eq!(counter.load(Ordering::SeqCst), attempts);
     join_server_thread(handle);
 }
+
+mod article;
+pub(crate) use article::readable_article;
 
 pub(crate) const PROXIED_ARTICLE: &str = "<html><body><h1>Proxied Article</h1><p>proxied body content long \
         enough to clear the thin-body and thin-extract thresholds so the JS \

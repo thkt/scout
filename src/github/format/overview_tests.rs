@@ -34,12 +34,11 @@ fn overview() -> Overview {
     }
 }
 
-fn overview_with_readme(readme: &str) -> String {
-    Overview {
-        readme: Some(readme.into()),
-        ..overview()
+impl Overview {
+    fn render_readme(&mut self, readme: impl Into<String>) -> String {
+        self.readme = Some(readme.into());
+        self.markdown()
     }
-    .markdown()
 }
 
 #[test]
@@ -217,15 +216,10 @@ fn assert_readme_window(output: &str, source: &str, shown: Option<usize>) {
     );
     let body = section.strip_suffix("\n\n").unwrap();
     if let Some(shown) = shown {
+        let (prefix, count) = split_truncation(body, source.len());
+        assert_eq!(count, shown);
         let kept = &source[..shown];
-        let prefix = kept.strip_suffix('\n').unwrap_or(kept);
-        assert_eq!(
-            body,
-            format!(
-                "{prefix}\n\n(truncated: showing {shown} / {} bytes)",
-                source.len()
-            )
-        );
+        assert_eq!(prefix, kept.strip_suffix('\n').unwrap_or(kept));
     } else {
         assert_eq!(body, source);
         assert!(!output.contains("truncated"));
@@ -253,7 +247,53 @@ fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
             Some(cap / cjk_line.len() * cjk_line.len()),
         ),
     ] {
-        assert_readme_window(&overview_with_readme(&readme), &readme, shown);
+        assert_readme_window(&overview().render_readme(readme.as_str()), &readme, shown);
+    }
+}
+
+#[test]
+fn nesting_a_setext_heading_preserves_text_and_inline_code() {
+    use pulldown_cmark::{Event, Parser, TextMergeStream};
+
+    fn inline_content(heading: &str) -> Vec<Event<'_>> {
+        TextMergeStream::new(Parser::new(heading))
+            .filter(|e| matches!(e, Event::Code(_) | Event::Text(_)))
+            .collect()
+    }
+
+    for newline in ["\n", "\r\n", "\r"] {
+        for title in [
+            "Release",
+            "Release #",
+            "Release ###",
+            "Release###",
+            r"Release \###",
+            "猫 ###",
+            "title `a\n  b`",
+            "` 猫  \n犬 ` and ``x\n `y``",
+            "`a\t\n  b`",
+            "title `a\n b` ###",
+        ] {
+            let source = format!("{title}\n---\n").replace('\n', newline);
+            let expected = inline_content(&source);
+            assert!(!expected.is_empty());
+            assert_eq!(
+                expected.iter().any(|e| matches!(e, Event::Code(_))),
+                title.contains('`')
+            );
+            for tail in ["", "Next"] {
+                let output = overview().render_readme(format!("{source}{tail}"));
+                let headings = markdown_headings(&output, HeadingLevel::H4);
+                let [nested] = headings.as_slice() else {
+                    panic!("{output:?}")
+                };
+                assert_eq!(inline_content(nested), expected, "{source:?} => {output:?}");
+                let through_title = output
+                    .strip_suffix(&format!("{newline}{tail}\n\n"))
+                    .unwrap();
+                assert!(!through_title.ends_with(['\r', '\n']), "{output:?}");
+            }
+        }
     }
 }
 
@@ -261,7 +301,8 @@ fn readme_limit_counts_original_bytes_and_prefers_a_complete_line() {
 fn only_readme_headings_shift_and_the_truncation_note_is_no_heading() {
     let body = "# Getting Started\n## Install\nRun `cargo install`\n### Config";
     assert!(
-        overview_with_readme(body)
+        overview()
+            .render_readme(body)
             .contains("### Getting Started\n#### Install\nRun `cargo install`\n##### Config")
     );
     let heading = "# Title\n";
@@ -269,7 +310,7 @@ fn only_readme_headings_shift_and_the_truncation_note_is_no_heading() {
         make_readme_bytes(MAX_README_BYTES + 500 - heading.len()),
         "x\n".repeat(MAX_README_BYTES),
     ] {
-        let output = overview_with_readme(&format!("{heading}{padding}"));
+        let output = overview().render_readme(format!("{heading}{padding}"));
         assert!(output.contains("## README\n\n### Title\n"));
         assert!(output.contains("\n\n(truncated: showing"));
         assert!(!output.contains("## (truncated"));
@@ -278,21 +319,16 @@ fn only_readme_headings_shift_and_the_truncation_note_is_no_heading() {
 
 #[test]
 fn readme_code_and_following_heading_survive_decoy_fences() {
-    for marker in ["~~~", "````"] {
+    for (marker, other_marker) in [("~~~", "```"), ("````", "~~~")] {
         for decoy in [
             format!("{marker}text"),
             format!("    {marker}"),
             marker[1..].to_owned(),
-            if marker.starts_with('~') {
-                "```"
-            } else {
-                "~~~"
-            }
-            .to_owned(),
+            other_marker.to_owned(),
         ] {
             for newline in ["\n", "\r\n"] {
                 let block = [marker, &decoy, "# sample", "---", marker].join(newline);
-                let output = overview_with_readme(&format!("{block}{newline}# Outside"));
+                let output = overview().render_readme(format!("{block}{newline}# Outside"));
                 assert!(
                     output.contains(&format!("{block}{newline}### Outside")),
                     "{output}"
@@ -321,7 +357,7 @@ fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
             false,
         ),
     ] {
-        let output = overview_with_readme(&body);
+        let output = overview().render_readme(body.as_str());
         assert!(output.contains(kept), "{body}");
         assert_eq!(output.contains("\n---\n"), kept.contains("---"));
         assert_eq!(output.contains("(truncated: showing"), truncated);
@@ -330,7 +366,9 @@ fn readme_yaml_markers_are_neutralized_except_inside_a_closed_fence() {
         let source = ["before", "", "---", "```", "...", "```", "... tail"].join(newline);
         let expected = ["before", "", "***", "```", "...", "```", "*** tail"].join(newline);
         assert!(
-            overview_with_readme(&source).ends_with(&format!("{expected}\n\n")),
+            overview()
+                .render_readme(source.as_str())
+                .ends_with(&format!("{expected}\n\n")),
             "{source:?}"
         );
     }
@@ -364,20 +402,20 @@ const CONTAINER_FENCE_PREFIXES: [&str; 6] = [
 ];
 
 fn assert_overview_lists(output: &str, prefix: &str) {
-    assert_eq!(
-        markdown_headings(output, HeadingLevel::H2),
-        [
-            "## Recent Issues",
-            "## Recent Pull Requests",
-            "## Recent Releases",
-            "## README"
-        ],
-        "{prefix:?}"
-    );
     let sections = concat!(
         "\n\n## Recent Issues\n\n- [#1](https://example.com/issue) Issue\n",
         "\n## Recent Pull Requests\n\n- [#2](https://example.com/pull) Pull\n",
         "\n## Recent Releases\n\n- [v1](https://example.com/release) — —\n\n",
+    );
+    let headings: Vec<_> = sections
+        .lines()
+        .filter(|row| row.starts_with("## "))
+        .chain(["## README"])
+        .collect();
+    assert_eq!(
+        markdown_headings(output, HeadingLevel::H2),
+        headings,
+        "{prefix:?}"
     );
     assert!(
         output.contains(sections),
@@ -388,8 +426,7 @@ fn assert_overview_lists(output: &str, prefix: &str) {
 #[test]
 fn truncated_html_comment_leaves_list_headings_visible() {
     let mut report = overview_with_lists();
-    report.readme = Some(format!("<!--\n{}\n-->\n", "x".repeat(MAX_README_BYTES)));
-    let output = report.markdown();
+    let output = report.render_readme(format!("<!--\n{}\n-->\n", "x".repeat(MAX_README_BYTES)));
     assert!(output.contains("(truncated: showing"));
     assert_overview_lists(&output, "truncated HTML comment");
 }
@@ -398,12 +435,10 @@ fn truncated_html_comment_leaves_list_headings_visible() {
 fn partial_overview_puts_the_note_before_the_readme() {
     let mut report = overview_with_lists();
     report.issues.clear();
-    report.degradation.push(
-        "Could not fetch issues".into(),
-        DegradedReason::IssuesFetchFailed,
-    );
-    report.readme = Some("<!-- open comment".into());
-    let output = report.markdown();
+    report
+        .degradation
+        .push("Could not fetch issues", DegradedReason::IssuesFetchFailed);
+    let output = report.render_readme("<!-- open comment");
     let (before_readme, body) = output.split_once("## README\n\n").unwrap();
     assert!(before_readme.contains("> Note: Could not fetch issues."));
     assert_eq!(body.trim_end(), "<!-- open comment");
@@ -418,8 +453,7 @@ fn container_fences_keep_the_readme_separate_from_lists() {
         for readme in [head.clone(), format!("{head}{}", line.repeat(2500))] {
             let shown = (readme.len() > MAX_README_BYTES)
                 .then(|| head.len() + (MAX_README_BYTES - head.len()) / line.len() * line.len());
-            report.readme = Some(readme);
-            let output = report.markdown();
+            let output = report.render_readme(readme);
             assert_readme_window(&output, report.readme.as_deref().unwrap(), shown);
             assert_overview_lists(&output, prefix);
         }
@@ -431,14 +465,12 @@ fn truncated_fences_keep_overview_sections_independent() {
     let mut report = overview_with_lists();
     let invalid_fence_syntax_still_gets_the_whole_body_yaml_defense =
         "```\n---\n```\n\n```` ``` ```` before marker\n... tail";
-    report.readme = Some(invalid_fence_syntax_still_gets_the_whole_body_yaml_defense.into());
-    let output = report.markdown();
+    let output = report.render_readme(invalid_fence_syntax_still_gets_the_whole_body_yaml_defense);
     assert!(output.contains("```\n***\n```"));
     assert!(output.ends_with("*** tail\n\n"));
     for (opening, readme, closing) in long_fenced_blocks(2500) {
         let total = readme.len();
-        report.readme = Some(readme);
-        let output = report.markdown();
+        let output = report.render_readme(readme);
         let section = output
             .strip_suffix(&format!("\n{closing}\n\n"))
             .unwrap_or_else(|| panic!("README must close its fence: {opening:?}"));

@@ -59,16 +59,11 @@ impl<'q> SearchResults<'q> {
             ..Default::default()
         };
         let (memberships, mut groups) = comparison_groups(&report.search.sources);
-        if depth == 0 && groups.is_empty() {
-            return report;
-        }
         let mut sources = mem::take(&mut report.search.sources)
             .into_iter()
             .zip(memberships);
         let mut remaining = usize::from(depth);
         while sources.len() > 0 {
-            // Fill depth in rank order. When a duplicate frees a slot, fetch the
-            // next source. After depth is full only comparison candidates need I/O.
             let fetch_body = remaining > 0;
             let count = if fetch_body { remaining } else { sources.len() };
             let deadline = command_deadline.min(Instant::now() + COMPARISON_TIMEOUT);
@@ -196,7 +191,9 @@ impl<'q> ResearchReport<'q> {
         }
         for page in &self.fetched_pages {
             let _ = writeln!(out, "### {}\n", escape_md_inline(page.url()));
-            page.push_markdown_notes(&mut out);
+            for rule in page.degradations() {
+                out.push_str(rule.markdown);
+            }
             let content = page.with_heading_offset(3);
             let body = truncate_with_note(&content, MAX_PAGE_BYTES);
             out.push_str(&finish_report_body(&body, ReportBody::Fetched));

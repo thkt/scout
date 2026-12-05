@@ -1,17 +1,16 @@
 use crate::classify::Classify;
 use crate::test_support::{
-    checked_requests, expect_sequence, get_route, json_ok, mock_server_or_skip, mount_get,
-    recorded_requests, test_client, with_dropped_body,
+    assert_request_targets, bytes_ok, checked_requests, expect_retried_get, json_ok,
+    mock_server_or_skip, mount_get, test_client, with_dropped_body,
 };
 use std::assert_matches;
 
 use super::*;
-use crate::clock::Clock;
 use crate::envelope::ErrorCode;
 use wiremock::{MockServer, ResponseTemplate};
 
 fn client_at(server: &MockServer) -> GitHubClient {
-    GitHubClient::with_base_url(test_client(), &server.uri(), Clock::System)
+    GitHubClient::with_base_url(test_client(), &server.uri(), RetryPolicy::DEFAULT)
 }
 
 #[tokio::test]
@@ -56,37 +55,29 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
     const RESET: &str = "x-ratelimit-reset";
     const RETRY: &str = "retry-after";
     let server = mock_server_or_skip!("github::rate_limits");
-    for (status, headers, now, delay, attempts) in [
-        (429, &[][..], 1000, None, 2),
-        (429, &[(RESET, "1000300")], 1_000_000, Some(300), 2),
-        (403, &[(REMAINING, "0")], 1000, None, 2),
-        (403, &[], 1000, None, 2),
-        (403, &[(REMAINING, "50"), (RETRY, "7")], 1000, Some(7), 2),
-        (403, &[(REMAINING, "0"), (RESET, "1060")], 1000, Some(60), 2),
-        (429, &[(RESET, "100")], 200, Some(0), 2),
-        (
-            429,
-            &[(RESET, "18446744073709551615")],
-            u64::MAX,
-            Some(0),
-            2,
-        ),
-        (429, &[(RETRY, "30")], 1000, Some(30), 2),
-        (429, &[(RETRY, "303")], 1000, Some(303), 1),
-        (429, &[(RETRY, "2"), (RESET, "1009")], 1000, Some(2), 2),
+    for (status, headers, now, delay) in [
+        (429, &[][..], 1000, None),
+        (429, &[(RESET, "1000300")], 1_000_000, Some(300)),
+        (403, &[(REMAINING, "0")], 1000, None),
+        (403, &[], 1000, None),
+        (403, &[(REMAINING, "50"), (RETRY, "7")], 1000, Some(7)),
+        (403, &[(REMAINING, "0"), (RESET, "1060")], 1000, Some(60)),
+        (429, &[(RESET, "100")], 200, Some(0)),
+        (429, &[(RESET, "18446744073709551615")], u64::MAX, Some(0)),
+        (429, &[(RETRY, "30")], 1000, Some(30)),
+        (429, &[(RETRY, "303")], 1000, Some(303)),
+        (429, &[(RETRY, "2"), (RESET, "1009")], 1000, Some(2)),
         (
             403,
             &[(REMAINING, "7"), (RETRY, "2"), (RESET, "1009")],
             1000,
             Some(2),
-            2,
         ),
         (
             403,
             &[(REMAINING, "unknown"), (RETRY, "bad"), (RESET, "1009")],
             1000,
             Some(9),
-            2,
         ),
     ] {
         server.reset().await;
@@ -103,9 +94,8 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             response = response.set_body_json(serde_json::json!({"message":message}));
         }
         mount_get(&server, "/repos/owner/repo", response).await;
-        let mut client =
-            GitHubClient::with_base_url(test_client(), &server.uri(), Clock::Fixed(now));
-        client.retry.max_retries = 1;
+        let retry = RetryPolicy::new(1).at_time(now);
+        let client = GitHubClient::with_base_url(test_client(), &server.uri(), retry);
         let err = client
             .get_json::<RepoInfo>("/repos/owner/repo")
             .await
@@ -115,6 +105,11 @@ async fn rate_limit_headers_determine_the_delay_and_request_count() {
             GitHubError::RateLimited { retry_after } if retry_after == delay,
             "{status} {headers:?}: {err:?}"
         );
+        let attempts = if delay.is_some_and(|seconds| seconds > 300) {
+            1
+        } else {
+            2
+        };
         checked_requests(&server, attempts).await;
     }
     assert!(
@@ -132,8 +127,7 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
         ResponseTemplate::new(code).set_body_json(serde_json::json!({"message": body}))
     };
     let malformed = ResponseTemplate::new(200).set_body_string("{not valid json");
-    let oversized =
-        ResponseTemplate::new(200).set_body_bytes(vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1]);
+    let oversized = bytes_ok(vec![b'x'; MAX_GITHUB_RESPONSE_BYTES + 1]);
     for (route, response, attempts, kind) in [
         (REPO, ResponseTemplate::new(404), 1, "missing"),
         (
@@ -169,10 +163,10 @@ async fn http_failures_keep_their_payload_and_only_server_errors_are_retried() {
 
 #[tokio::test(start_paused = true)]
 async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent() {
-    let expected_attempts =
-        usize::try_from(DEFAULT_MAX_RETRIES + 1).expect("DEFAULT_MAX_RETRIES + 1 fits usize");
+    let expected_attempts = usize::try_from(RetryPolicy::DEFAULT.max_retries + 1)
+        .expect("default attempt count fits usize");
     with_dropped_body(expected_attempts, async |url| {
-        let client = GitHubClient::with_base_url(test_client(), &url, Clock::System);
+        let client = GitHubClient::with_base_url(test_client(), &url, RetryPolicy::DEFAULT);
         let result = client.get_json::<RepoInfo>("/repos/owner/repo").await;
         assert_matches!(result, Err(GitHubError::Network(_)));
     })
@@ -182,46 +176,40 @@ async fn success_response_dropped_mid_body_is_retried_until_the_budget_is_spent(
 #[tokio::test(start_paused = true)]
 async fn request_timeout_408_is_retried_and_the_next_success_is_returned() {
     let server = mock_server_or_skip!("github::http_408_retry");
-    expect_sequence(
-        &server,
-        || get_route("/repos/owner/repo"),
-        [
-            ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"})),
-            json_ok(serde_json::json!({"id": 1})),
-        ],
-    )
-    .await;
-    let client = client_at(&server);
-    let payload: serde_json::Value = client.get_json("/repos/owner/repo").await.unwrap();
-    assert_eq!(payload, serde_json::json!({"id": 1}));
+    let timeout =
+        ResponseTemplate::new(408).set_body_json(serde_json::json!({"message": "timeout"}));
+    let success = serde_json::json!({"id": 1});
+    let path = "/repos/owner/repo";
+    expect_retried_get(&server, path, timeout, success.clone()).await;
+    let payload: serde_json::Value = client_at(&server).get_json(path).await.unwrap();
+    assert_eq!(payload, success);
 }
 
 #[test]
 fn error_message_is_the_json_message_field_or_the_plain_body() {
-    assert_eq!(
-        extract_error_message(r#"{"message": "Not Found"}"#),
-        "Not Found"
-    );
-    assert_eq!(extract_error_message("plain text"), "plain text");
     let long = "猫".repeat(201);
-    assert_eq!(extract_error_message(&long), "猫".repeat(200));
-    assert_eq!(
-        extract_error_message(&serde_json::json!({"message": long}).to_string()),
-        long
-    );
-    for body in [r#"["message"]"#, r#"{"message":false}"#, "null"] {
+    let object = serde_json::json!({"message": long}).to_string();
+    for (body, message) in [
+        (r#"{"message": "Not Found"}"#, "Not Found"),
+        (r#"{"message":"first","message":"last"}"#, "last"),
+        (&object, long.as_str()),
+        (&long, &"猫".repeat(200)),
+    ] {
+        assert_eq!(extract_error_message(body), message);
+    }
+    for body in [
+        "plain text",
+        r#"["message"]"#,
+        r#"{"message":false}"#,
+        "null",
+    ] {
         assert_eq!(extract_error_message(body), body);
     }
-    assert_eq!(
-        extract_error_message(r#"{"message":"first","message":"last"}"#),
-        "last"
-    );
 }
 
 #[test]
 fn production_base_url_is_https() {
-    let url =
-        GitHubClient::from_secret(test_client(), None, RetryPolicy::new(0, Clock::System)).base_url;
+    let url = GitHubClient::from_secret(test_client(), None, RetryPolicy::new(0)).base_url;
     assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("api.github.com"));
 }
@@ -231,31 +219,29 @@ fn request_url_appends_path_and_query_to_the_base() {
     let base = Url::parse(API_BASE).unwrap();
     let path = encode_path("dir/a b#c%.rs");
     let ref_ = encode_path("feature/x y#%+é@[];=&\\");
-    assert_eq!(
-        request_url(&base, &format!("/repos/o/r/contents/{path}?ref={ref_}")).as_str(),
-        "https://api.github.com/repos/o/r/contents/dir/a%20b%23c%25.rs?ref=feature/x%20y%23%25%2B%C3%A9%40%5B%5D%3B%3D%26%5C"
-    );
-    assert_eq!(
-        request_url(&base, &format!("/repos/o/r/git/trees/{ref_}?recursive=1")).as_str(),
-        "https://api.github.com/repos/o/r/git/trees/feature/x%20y%23%25%2B%C3%A9%40%5B%5D%3B%3D%26%5C?recursive=1"
-    );
-    assert_eq!(
-        request_url(
-            &base,
-            "/repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=30"
-        )
-        .as_str(),
-        "https://api.github.com/repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=30"
-    );
-    assert_eq!(
-        request_url(&base, "/repos/o/r/contents/a/../b/./c").as_str(),
-        "https://api.github.com/repos/o/r/contents/b/c"
-    );
-    let test_base = Url::parse("http://127.0.0.1:1234").expect("literal parses");
-    assert_eq!(
-        request_url(&test_base, "/repos/o/r").as_str(),
-        "http://127.0.0.1:1234/repos/o/r"
-    );
+    let wire_ref = "feature/x%20y%23%25%2B%C3%A9%40%5B%5D%3B%3D%26%5C";
+    let issues = "issues?state=open&sort=updated&direction=desc&per_page=30";
+    for (input, expected) in [
+        (
+            format!("contents/{path}?ref={ref_}"),
+            format!("contents/dir/a%20b%23c%25.rs?ref={wire_ref}"),
+        ),
+        (
+            format!("git/trees/{ref_}?recursive=1"),
+            format!("git/trees/{wire_ref}?recursive=1"),
+        ),
+        (issues.into(), issues.into()),
+        ("contents/a/../b/./c".into(), "contents/b/c".into()),
+    ] {
+        let url = request_url(&base, &format!("/repos/o/r/{input}"));
+        assert_eq!(
+            url.as_str(),
+            format!("https://api.github.com/repos/o/r/{expected}")
+        );
+    }
+    let local = "http://127.0.0.1:1234";
+    let url = request_url(&Url::parse(local).unwrap(), "/repos/o/r");
+    assert_eq!(url.as_str(), format!("{local}/repos/o/r"));
 }
 
 #[test]
@@ -326,13 +312,8 @@ async fn tree_without_ref_validates_metadata_before_requesting_the_tree() {
             .await
             .unwrap();
         assert_eq!(resolved, branch);
-        let requests = recorded_requests(&server).await;
-        let paths: Vec<_> = requests
-            .iter()
-            .map(|r| &r.url[url::Position::BeforePath..])
-            .collect();
         let endpoint = format!("{tree}?recursive=1");
         let expected = ["/repos/o/r", &endpoint];
-        assert_eq!(paths, &expected[usize::from(explicit)..]);
+        assert_request_targets(&server, &expected[usize::from(explicit)..]).await;
     }
 }

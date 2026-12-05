@@ -73,10 +73,7 @@ fn mention_renders_the_cached_name_then_the_embedded_label_then_the_id() {
             ("|alice", "alice"),
             ("|alice_handle", "alice_handle"),
         ] {
-            let display = match cached {
-                Some(name) if !name.is_empty() => name,
-                _ => fallback,
-            };
+            let display = cached.filter(|name| !name.is_empty()).unwrap_or(fallback);
             for prefix in ["cc ", "x "] {
                 let text = format!("{prefix}<@U123{suffix}>");
                 check_mentions(

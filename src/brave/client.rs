@@ -1,22 +1,26 @@
+use std::fmt;
 use std::time::Instant;
 
+use reqwest::{Client, Url};
 use tracing::{info, warn};
 
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_error_text, read_json_capped};
 use crate::classify::{Classification, Classify};
-use crate::clock::Clock;
 use crate::envelope::ErrorCode;
-use crate::retry::parse_retry_after;
-use crate::search::{Lang, SearchClient, SearchResult};
+use crate::redacted::Redacted;
+use crate::retry::RetryPolicy;
+use crate::search::{Lang, REQUEST_TIMEOUT, SearchResult};
+use crate::secret_source::SecretLookupError;
 
 use super::types::WebSearchResponse;
 
-pub(crate) const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
-pub(crate) const API_KEY_VAR: &str = "BRAVE_SEARCH_API_KEY";
+const API_BASE: &str = "https://api.search.brave.com/res/v1/web/search";
 const BODY_SNIPPET_BYTES: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BraveError {
+    #[error(transparent)]
+    CredentialLookup(#[from] SecretLookupError),
     #[error("BRAVE_SEARCH_API_KEY not set. Get one at https://api-dashboard.search.brave.com/")]
     ApiKeyNotSet,
 
@@ -47,23 +51,52 @@ crate::redacted::redact_request_url!(BraveError);
 impl Classify for BraveError {
     fn classify(&self) -> Classification {
         match self {
-            Self::ApiKeyNotSet => Classification::from(ErrorCode::UsageError)
-                .with_hint(
+            Self::CredentialLookup(_) => ErrorCode::IoError.into(),
+            Self::ApiKeyNotSet => ErrorCode::UsageError.with_hint(
                 "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
             ),
-            Self::Unauthorized => Classification::from(ErrorCode::UsageError).with_hint(
+            Self::Unauthorized => ErrorCode::UsageError.with_hint(
                 "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
             ),
             Self::RateLimited { retry_after } => Classification::rate_limited(*retry_after),
             Self::Server(code) | Self::Api { code, .. } => Classification::from_http_status(*code),
             Self::Network(re) => Classification::from_reqwest(re),
-            Self::ParseJson(_) | Self::ResponseTooLarge => Classification::from(ErrorCode::Internal),
+            Self::ParseJson(_) | Self::ResponseTooLarge => ErrorCode::Internal.into(),
         }
     }
 }
 
-impl SearchClient {
-    pub(crate) async fn search_brave(
+pub(crate) struct BraveClient {
+    http: Client,
+    api_key: Redacted,
+    base_url: Url,
+    retry: RetryPolicy,
+}
+
+impl fmt::Debug for BraveClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BraveClient")
+            .field("base_url", &self.base_url.as_str())
+            .field("max_retries", &self.retry.max_retries)
+            .field("api_key", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl BraveClient {
+    pub(crate) fn new(http: Client, api_key: Redacted, retry: RetryPolicy) -> Self {
+        Self {
+            http,
+            api_key,
+            base_url: Url::parse(API_BASE).expect("API_BASE is a valid URL literal"),
+            retry,
+        }
+    }
+
+    #[cfg(test)]
+    crate::test_support::fixture_endpoint!(base_url, "test base URL must parse");
+
+    pub(crate) async fn search(
         &self,
         query: &str,
         lang: Lang,
@@ -74,8 +107,18 @@ impl SearchClient {
                 info!(query_len, "Brave search dispatching");
                 let started = Instant::now();
 
-                let response = self.brave_request(query, lang).send().await?;
-                let response = classify_response(response, self.retry.clock).await?;
+                let response = self
+                    .http
+                    .get(build_url(&self.base_url, query, lang))
+                    .header("X-Subscription-Token", self.api_key.expose())
+                    .header("Accept", "application/json")
+                    .timeout(REQUEST_TIMEOUT)
+                    .send()
+                    .await?;
+
+                if !response.status().is_success() {
+                    return Err(response_error(response, self.retry).await);
+                }
                 let parsed: WebSearchResponse = read_json_capped(
                     response,
                     MAX_API_RESPONSE_BYTES,
@@ -97,25 +140,25 @@ impl SearchClient {
             })
             .await
     }
-    fn brave_request(&self, query: &str, lang: Lang) -> reqwest::RequestBuilder {
-        let lang = match lang {
-            Lang::Ja => Some(("search_lang", "ja")),
-            Lang::En => Some(("search_lang", "en")),
-            Lang::Auto => None,
-        };
-        self.request([("q", query)].into_iter().chain(lang))
-    }
 }
 
-async fn classify_response(
-    response: reqwest::Response,
-    clock: Clock,
-) -> Result<reqwest::Response, BraveError> {
+fn build_url(base_url: &Url, query: &str, lang: Lang) -> Url {
+    let mut url = base_url.clone();
+    url.query_pairs_mut().append_pair("q", query);
+    let code = match lang {
+        Lang::Ja => "ja",
+        Lang::En => "en",
+        Lang::Auto => return url,
+    };
+    url.query_pairs_mut().append_pair("search_lang", code);
+    url
+}
+
+async fn response_error(response: reqwest::Response, retry: RetryPolicy) -> BraveError {
     let status = response.status();
-    let error = match status.as_u16() {
-        200..=299 => return Ok(response),
+    match status.as_u16() {
         429 => {
-            let retry_after = parse_retry_after(response.headers(), clock);
+            let retry_after = retry.retry_after(response.headers());
             warn!(retry_after_secs = retry_after, "Brave API rate limited");
             BraveError::RateLimited { retry_after }
         }
@@ -136,8 +179,7 @@ async fn classify_response(
             warn!(status = %status, "Brave API error");
             BraveError::Api { code, message }
         }
-    };
-    Err(error)
+    }
 }
 
 #[cfg(test)]

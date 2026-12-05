@@ -26,3 +26,9 @@ fn zero_connections_panics_with_the_given_consequence() {
         "stdout asserted below did not come from the fixture",
     );
 }
+
+#[test]
+#[should_panic(expected = "must be valid JSON")]
+fn invalid_utf8_inside_a_diagnostic_is_rejected() {
+    super::common::parse_envelope(b"info\n{\"error\":\"\xff\"}\n", "damaged diagnostic");
+}

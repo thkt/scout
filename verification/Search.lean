@@ -6,7 +6,7 @@ inductive Provider where
   | brave | parallel
   deriving DecidableEq
 
--- Availability at Scout::search_client, including an already initialized
+-- Availability during search provider selection, including an already initialized
 -- client. A failed credential lookup is distinct from a successful lookup
 -- returning no usable key. The consulted list need not entail keychain I/O.
 inductive Key where
@@ -53,8 +53,6 @@ theorem both_missing_iff (requested parallel brave) :
   | none => cases parallel <;> cases brave <;> decide
   | some p => cases p <;> cases parallel <;> cases brave <;> decide
 
--- The ordered client-cache scan skips only missing keys. A lookup failure
--- stops the scan just as an available client does.
 theorem ordered_lookup (requested parallel brave) :
     (resolve requested parallel brave).2 =
       let key := fun p => if p == Provider.brave then brave else parallel
@@ -87,6 +85,13 @@ theorem all_slots_ready (outcome : Fin n → α) (order : List (Fin n))
     fillSlots outcome (fun _ => none) order j = some (outcome j) := by
   simp [slot_after_completions, completed]
 
+-- Only eligible Cloud URLs discard their decoded hl parameters. The host and
+-- remaining hl values therefore determine the old eligibility bit.
+theorem locale_key_tag (cloud recognized : Bool) (locales : List String) :
+    let eligible := cloud && (locales.isEmpty || recognized)
+    (cloud && (if eligible then [] else locales).isEmpty) = eligible := by
+  cases cloud <;> cases locales <;> cases recognized <;> rfl
+
 -- For one normalized Cloud-docs key (default English, explicit English, or Japanese),
 -- the first row fixes the rank. Only a Japanese row leaves that slot open.
 def preferEnglish (current : Bool × α) : List (Bool × α) → Bool × α
@@ -103,13 +108,17 @@ theorem first_english_at_original_rank (current : Bool × α) (rows : List (Bool
     obtain ⟨nextEn, nextPayload⟩ := row
     cases en <;> cases nextEn <;> simp [preferEnglish, List.find?, ih]
 
--- Within one origin/key bucket, a qualifying row can arrive at any rank.
--- For a path key this flag means at least one member had a query.
 theorem candidate_group_enabled (eligible : α → Bool) (members : List α) (prior : Bool) :
     members.foldl (fun seen row => seen || eligible row) prior = (prior || members.any eligible) := by
   induction members generalizing prior with
   | nil => simp
   | cons row rest ih => simp [ih, Bool.or_assoc]
+
+theorem canonical_agreement (http : α → Prop) (first : α) (rest : List (Option α)) :
+    (http first ∧ ∀ u ∈ rest, u = some first) ↔
+      ∀ u ∈ some first :: rest, ∃ target, u = some target ∧ http target ∧ target = first := by
+  simp
+  grind
 
 def destinationMatches (slugOnly currentDirect priorDirect : Bool) :=
   !slugOnly || currentDirect || priorDirect
@@ -141,17 +150,14 @@ def appendUrlBytes (cap used url : Nat) :=
 
 theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used ≤ cap) :
     used ≤ urls.foldl (appendUrlBytes cap) used ∧ urls.foldl (appendUrlBytes cap) used ≤ cap := by
-  induction urls generalizing used with
-  | nil => simp [fits]
-  | cons url rest ih =>
-    have step : used ≤ appendUrlBytes cap used url ∧ appendUrlBytes cap used url ≤ cap := by
-      unfold appendUrlBytes
-      split <;> omega
-    exact ⟨Nat.le_trans step.1 (ih _ step.2).1, (ih _ step.2).2⟩
+  apply urls.foldlRecOn (motive := fun n => used ≤ n ∧ n ≤ cap) _ ⟨Nat.le_refl _, fits⟩
+  intro n bounds url _
+  unfold appendUrlBytes
+  split <;> omega
 
 example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
 
--- Success decoding in Brave search can move inside the retry loop. Observe
+-- Success decoding in BraveClient can move inside the retry loop. Observe
 -- both the last request index and its result, for any provider response stream.
 def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
     (i : Nat) : Nat → Nat × Except ε α

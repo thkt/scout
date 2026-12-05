@@ -65,7 +65,7 @@ futures-util = { version = "0.3", default-features = false, features = ["async-a
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
-# `Response::json` is banned in production (clippy.toml); only retry tests call it.
+# `Response::json` is banned in production (clippy.toml); tests use it to produce real reqwest errors.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 shlex = "2"
 stateright = "0.31"

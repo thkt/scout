@@ -1,72 +1,27 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
-use std::slice;
 
+use futures_util::{FutureExt, TryFutureExt};
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
-use crate::envelope::{CommandOutput, Degradation, DegradedReason};
+use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelError, SearchRefill};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
-use crate::search::{Provider, SearchClient, normalize_sources};
-use crate::secret_source::{Credential, SecretLookupError};
+use crate::search::{Provider, normalize_sources};
 use crate::slack::{SlackError, SlackUrl, parse_slack_url, truncate_slack_output};
 use crate::yaml::write_yaml_str_whole;
 
 use super::params::{FetchParams, QUERY, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
-use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, format_fetch_output, input};
+use super::{MAX_FETCH_OUTPUT_BYTES, Scout, ScoutError, fetch_output, input};
 
 impl Scout {
-    pub(super) async fn search_client(
-        &self,
-        requested: Option<Provider>,
-    ) -> Result<&SearchClient, ScoutError> {
-        let providers = requested
-            .as_ref()
-            .map_or(&[Provider::Parallel, Provider::Brave][..], slice::from_ref);
-        for &provider in providers {
-            let (cache, credential, url) = match provider {
-                Provider::Brave => (&self.brave, Credential::Brave, &self.brave_endpoint),
-                Provider::Parallel => (
-                    &self.parallel,
-                    Credential::Parallel,
-                    &self.parallel_endpoint,
-                ),
-            };
-            let load = async || -> Result<_, Option<SecretLookupError>> {
-                // An absent key leaves the cell empty, just like a failed lookup.
-                let key = self
-                    .secrets
-                    .fetch(credential)
-                    .await
-                    .map_err(Some)?
-                    .ok_or(None)?;
-                Ok(SearchClient::new(
-                    provider,
-                    self.search_http.clone(),
-                    key,
-                    self.config.retry,
-                    url,
-                ))
-            };
-            match cache.get_or_try_init(load).await {
-                Ok(client) => return Ok(client),
-                Err(Some(error)) => return Err(ScoutError::io_error(error.to_string())),
-                Err(None) => continue,
-            }
-        }
-        Err(match requested {
-            Some(Provider::Brave) => BraveError::ApiKeyNotSet.into(),
-            Some(Provider::Parallel) => ParallelError::ApiKeyNotSet.into(),
-            None => ScoutError::missing_search_keys(),
-        })
-    }
-
     pub(super) async fn search(
         &self,
         params: SearchParams,
@@ -81,27 +36,38 @@ impl Scout {
         } else {
             info!(query = %query, "search");
         }
-        let client = self.search_client(params.provider).await?;
-        let provider = client.provider;
-        *selected = Some(provider);
-        let parallel_search = provider == Provider::Parallel && depth.is_none();
-        let mut identities = HashMap::new();
-        let lookup: Result<_, ScoutError> = match provider {
-            Provider::Parallel => client
-                .search_parallel(&query, params.lang, None)
-                .await
-                .map_err(Into::into),
-            Provider::Brave => client
-                .search_brave(&query, params.lang)
-                .await
-                .map(|sources| (sources, None))
-                .map_err(Into::into),
+        let parallel = match params.provider {
+            Some(Provider::Brave) => None,
+            requested => match self.parallel().await {
+                Ok(client) => Some(client),
+                Err(ParallelError::ApiKeyNotSet) if requested.is_none() => None,
+                Err(error) => return Err(error.into()),
+            },
         };
-        let collect = async |mut sources: Vec<_>, cache: Option<&mut HashMap<_, _>>| {
-            normalize_sources(&mut sources);
+        let (provider, lookup) = if let Some(client) = parallel {
+            let request = client.search(&query, params.lang, None);
+            (
+                Provider::Parallel,
+                request.err_into::<ScoutError>().left_future(),
+            )
+        } else {
+            let brave = match self.brave().await {
+                Err(BraveError::ApiKeyNotSet) if params.provider.is_none() => {
+                    return Err(ScoutError::missing_search_keys());
+                }
+                result => result?,
+            };
+            let request = brave
+                .search(&query, params.lang)
+                .map_ok(|sources| (sources, None));
+            (Provider::Brave, request.err_into().right_future())
+        };
+        *selected = Some(provider);
+        let mut identities = HashMap::new();
+        let collect = async |sources: Vec<_>, cache: Option<&mut HashMap<_, _>>| {
             SearchResults {
                 query: &query,
-                sources,
+                sources: normalize_sources(sources),
             }
             .fetch_pages(
                 &self.fetcher,
@@ -112,12 +78,10 @@ impl Scout {
             )
             .await
         };
-        let (report, session_id) = match lookup {
-            Ok((sources, session_id)) => (
-                collect(sources, parallel_search.then_some(&mut identities)).await,
-                session_id,
-            ),
-            Err(e) if depth.is_some() && e.retryable() => {
+        let cache = (parallel.is_some() && depth.is_none()).then_some(&mut identities);
+        let (report, session_id) = match lookup.await {
+            Ok((sources, session_id)) => (collect(sources, cache).await, session_id),
+            Err(e) if depth.is_some() && e.error_kind().is_retryable() => {
                 warn!(%provider, error = %e, "search failed; returning degraded report");
                 (
                     ResearchReport::search_failed(&query, e.message().to_owned()),
@@ -139,10 +103,10 @@ impl Scout {
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
         let mut results = report.search;
-        if provider == Provider::Parallel {
+        if let Some(parallel) = parallel {
             const TARGET: usize = 10;
             if results.sources.len() < TARGET && Instant::now() < deadline {
-                let refill = client.search_parallel(
+                let refill = parallel.search(
                     &query,
                     params.lang,
                     Some(SearchRefill {
@@ -150,10 +114,8 @@ impl Scout {
                         session_id: session_id.as_deref(),
                     }),
                 );
-                if let Ok(Ok((mut extra, _))) = timeout_at(deadline, refill).await {
-                    normalize_sources(&mut extra);
-                    // Previously checked aliases (including discarded ones) already
-                    // have a representative in the first batch.
+                if let Ok(Ok((extra, _))) = timeout_at(deadline, refill).await {
+                    let mut extra = normalize_sources(extra);
                     extra.retain(|source| !identities.contains_key(&source.url));
                     if !extra.is_empty() {
                         results.sources.extend(extra);
@@ -210,13 +172,7 @@ impl Scout {
             .await?;
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
-        let markdown = format_fetch_output(&result);
-        let data = to_data_value(&result, "fetch result")?;
-        let mut degradation = Degradation::default();
-        for page_degradation in result.degradations() {
-            degradation.push(page_degradation.fetch_note.into(), page_degradation.reason);
-        }
-        Ok(CommandOutput::with_degradation(markdown, data, degradation))
+        fetch_output(&result)
     }
 
     async fn fetch_image_to(
@@ -305,7 +261,7 @@ impl Scout {
 
         if output_truncated {
             degradation.push(
-                "Output truncated at the size cap; trailing content is omitted.".to_owned(),
+                "Output truncated at the size cap; trailing content is omitted.",
                 DegradedReason::SlackOutputTruncated,
             );
         }
@@ -326,7 +282,7 @@ pub(super) fn to_data_value<T: serde::Serialize>(
         .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
 }
 
-pub(super) fn insert_preamble_notes(mut markdown: String, notes: &[String]) -> String {
+pub(super) fn insert_preamble_notes(mut markdown: String, notes: &[Cow<'static, str>]) -> String {
     const FRONTMATTER_END: &str = "---\n\n";
     if notes.is_empty() {
         return markdown;
