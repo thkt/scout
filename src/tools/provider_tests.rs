@@ -266,44 +266,56 @@ fn parallel_page(route: &str) -> Value {
 }
 
 #[tokio::test]
-async fn parallel_search_sends_one_request_and_returns_fewer_sources_after_dropping_duplicates() {
+async fn parallel_search_sends_one_request_and_drops_a_query_variant_only_when_page_identity_matches()
+ {
     let servers = providers_or_skip!();
     let pages = mock_server_or_skip!("provider_tests::duplicates");
     let fixture = https_fixture_client(&pages, &["articles.example"]).await;
-    let mut first = vec![
-        parallel_page("repo"),
-        parallel_page("repo?from_theconsensus=1"),
-    ];
+    let variant = parallel_page("repo?from_theconsensus=1");
     let others: Vec<_> = (2..=9)
         .map(|n| parallel_page(&format!("page-{n}")))
         .collect();
-    first.extend(others.iter().cloned());
-    servers
-        .parallel_batches([json_ok(json!({"results": first}))])
-        .await;
-    expect_get(
-        &pages,
-        "/repo",
-        2,
-        body_ok(
-            "<html><head><link rel='canonical' href='/repo'></head></html>",
-            "text/html",
+    for (head, merged) in [
+        ("<link rel='canonical' href='/repo'>", true),
+        (
+            "<meta property='og:url' content='https://articles.example/repo'>",
+            true,
         ),
-    )
-    .await;
-    let scout = servers
-        .builder(&[PARALLEL])
-        .with_page_client(fixture)
-        .build();
-    let result = scout.run_query("search", None, None).await.unwrap();
-    let expected: Vec<_> = iter::once(parallel_page("repo"))
-        .chain(others)
-        .map(|source| source["url"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(result.markdown(), expected.join("\n"));
-    assert_eq!(result.urls("sources"), expected);
-    servers.requests("parallel", 1).await;
-    checked_requests(&pages, 2).await;
+        (
+            "<meta property='og:url' content='https://articles.example/'>",
+            false,
+        ),
+        ("", false),
+    ] {
+        servers.parallel.reset().await;
+        pages.reset().await;
+        let mut first = vec![parallel_page("repo"), variant.clone()];
+        first.extend(others.iter().cloned());
+        servers
+            .parallel_batches([json_ok(json!({"results": first}))])
+            .await;
+        expect_get(
+            &pages,
+            "/repo",
+            2,
+            body_ok(format!("<html><head>{head}</head></html>"), "text/html"),
+        )
+        .await;
+        let scout = servers
+            .builder(&[PARALLEL])
+            .with_page_client(fixture.clone())
+            .build();
+        let result = scout.run_query("search", None, None).await.unwrap();
+        let expected: Vec<_> = iter::once(parallel_page("repo"))
+            .chain((!merged).then(|| variant.clone()))
+            .chain(others.iter().cloned())
+            .map(|source| source["url"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(result.markdown(), expected.join("\n"), "{head}");
+        assert_eq!(result.urls("sources"), expected, "{head}");
+        servers.requests("parallel", 1).await;
+        checked_requests(&pages, 2).await;
+    }
 }
 
 #[tokio::test]

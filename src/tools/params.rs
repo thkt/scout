@@ -18,9 +18,11 @@ macro_rules! command_help {
   Parallel returns up to 10 sources from one search, and removing duplicates
   can leave fewer. Same-site results that share a title, differ only in the
   query string, or end in the same path segment are fetched to compare their
-  canonical links and final URLs. A pair merges only when that evidence
-  matches, and the higher-ranked result stays. Printed URLs drop tracking
-  parameters (utm_*, gclid, fbclid, msclkid, sc_channel, trk)."
+  canonical links and final URLs. A page without a canonical link uses its
+  og:url when that URL differs from the final URL only in the query string.
+  A pair merges only when that evidence matches, and the higher-ranked result
+  stays. Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
+  msclkid, sc_channel, trk)."
     };
     (github) => {
         "  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos."
@@ -207,12 +209,22 @@ mod tests {
         for (name, required) in [
             (
                 "search",
-                &["BRAVE_SEARCH_API_KEY", "up to 10 sources", "tracking"][..],
+                &[
+                    "BRAVE_SEARCH_API_KEY",
+                    "up to 10 sources",
+                    "og:url",
+                    "tracking",
+                ][..],
             ),
             ("fetch", &["--output"]),
             (
                 "research",
-                &["BRAVE_SEARCH_API_KEY", "up to 10 sources", "tracking"],
+                &[
+                    "BRAVE_SEARCH_API_KEY",
+                    "up to 10 sources",
+                    "og:url",
+                    "tracking",
+                ],
             ),
             (
                 "repo-tree",
