@@ -23,8 +23,8 @@ macro_rules! command_help {
   string may differ.
   A pair merges only when that evidence matches, and the higher-ranked result
   stays. Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
-  msclkid, sc_channel, trk), and on aws.amazon.com also nc1, nc2, hp
-  and sc_*."
+  msclkid, sc_channel, trk). On anthropic.com they also drop spm, and on
+  aws.amazon.com nc1, nc2, hp and sc_*."
     };
     (github) => {
         "  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos."
@@ -216,6 +216,7 @@ mod tests {
                     "up to 10 sources",
                     "og:url",
                     "tracking",
+                    "anthropic.com",
                     "aws.amazon.com",
                 ][..],
             ),
