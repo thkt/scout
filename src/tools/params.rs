@@ -19,7 +19,8 @@ macro_rules! command_help {
   can leave fewer. Same-site results that share a title, differ only in the
   query string, or end in the same path segment are fetched to compare their
   canonical links and final URLs. A page without a canonical link uses its
-  og:url when that URL differs from the final URL only in the query string.
+  og:url when that URL has the final URL's origin and path; only the query
+  string may differ.
   A pair merges only when that evidence matches, and the higher-ranked result
   stays. Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
   msclkid, sc_channel, trk)."
