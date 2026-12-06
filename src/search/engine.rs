@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
 use tokio::time::{Instant, timeout, timeout_at};
-use tracing::warn;
+use tracing::{debug, warn};
 use url::Url;
 
 use crate::envelope::{Degradation, DegradedReason};
@@ -97,11 +97,19 @@ impl<'q> SearchResults<'q> {
                                 *identity = evidence;
                                 body
                             }));
-                        } else if !memberships.is_empty() && Instant::now() < deadline {
-                            *identity = timeout_at(deadline, fetcher.page_identity(&source.url))
-                                .await
-                                .ok()
-                                .and_then(Result::ok);
+                        } else if !memberships.is_empty() {
+                            let url = &source.url;
+                            if Instant::now() >= deadline {
+                                debug!(%url, "duplicate check skipped: comparison deadline passed");
+                                return;
+                            }
+                            match timeout_at(deadline, fetcher.page_identity(url)).await {
+                                Ok(Ok(evidence)) => *identity = Some(evidence),
+                                Ok(Err(error)) => {
+                                    debug!(%url, %error, "duplicate check failed");
+                                }
+                                Err(_) => debug!(%url, "duplicate check timed out"),
+                            }
                         }
                     },
                 )

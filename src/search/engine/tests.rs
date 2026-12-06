@@ -406,3 +406,49 @@ fn report_prefix_and_reasons_agree_for_overlapping_failures() {
         }
     }
 }
+
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn unconfirmed_duplicate_checks_log_why_each_candidate_stayed() {
+    let server = mock_server_or_skip!("engine::unconfirmed_duplicates");
+    mount_get(&server, "/slow", ok_after_secs(2).set_body_string("late")).await;
+    mount_get(&server, "/missing", wiremock::ResponseTemplate::new(404)).await;
+    let http = https_fixture_client(&server, &["scout-test.example"]).await;
+    let fetcher = Fetcher::new(
+        http,
+        Arc::new(StaticDnsResolver::public()),
+        EgressMode::Direct,
+    );
+    let urls = [
+        "https://scout-test.example/slow",
+        "https://scout-test.example/missing",
+    ];
+    for (budget, events) in [
+        (
+            Duration::from_millis(500),
+            &["duplicate check timed out", "duplicate check failed"][..],
+        ),
+        (
+            Duration::ZERO,
+            &["duplicate check skipped: comparison deadline passed"],
+        ),
+    ] {
+        let report = SearchResults {
+            query: "q",
+            sources: urls.map(|url| search_result(url, "Same")).into(),
+            ..Default::default()
+        }
+        .fetch_pages(&fetcher, 0, Duration::from_secs(1), Instant::now() + budget)
+        .await;
+        let kept: Vec<_> = report
+            .search
+            .sources
+            .iter()
+            .map(|s| s.url.as_str())
+            .collect();
+        assert_eq!(kept, urls);
+        for event in events {
+            assert!(logs_contain(event), "{event}");
+        }
+    }
+}
