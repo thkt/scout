@@ -85,7 +85,7 @@ fn version_prints_the_release_and_separate_hint() {
     let hint = String::from_utf8(normal.stderr).unwrap();
     assert!(hint.ends_with('\n'));
     assert_eq!(hint.lines().count(), 1);
-    for text in ["coding agent", "scout --help", "scout <command> --help"] {
+    for text in ["scout --help", "scout <command> --help"] {
         assert!(hint.contains(text), "{hint:?}");
     }
     let quiet = run(

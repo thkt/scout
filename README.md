@@ -32,8 +32,6 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 
-Use Slack MCP to read Slack threads.
-
 ## Credentials and search providers
 
 Set `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search` and `research`. Both default to Parallel in fast mode, and use Brave when only the Brave key is available. A failed search or a short result list does not trigger a switch. To see Brave’s results, select it explicitly.
@@ -49,8 +47,6 @@ scout search "tokio cancel safety" "select macro cancel" --objective "Official d
 ```
 
 Parallel `search` makes one fast search and returns up to ten sources. When duplicates are removed, scout returns fewer sources and does not search again.
-
-When results from the same site share a title or differ only in the query string, scout requests the candidate pages directly. Matching canonical links or final URLs confirm a duplicate for those pairs. A page without a canonical link uses its `og:url` in place of one when that URL has the final URL’s origin and path. Only the query string may differ. Scout also checks same-site results with the same final path segment (slug). For slug-only pairs, both canonical links must point to the same URL on that site and retain the slug, or one result must resolve to the other result’s URL. The first result keeps its rank, and inconclusive checks leave both URLs in the list. These checks make no additional search-provider requests. `research` uses the same HTML it downloads for the report.
 
 On macOS, scout looks up search keys in Keychain under the variable name when the environment value is unset or blank. To register the Parallel key at a password prompt, run:
 
@@ -87,4 +83,4 @@ Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other s
 | 130 | Interrupted by SIGINT (128 + 2; e.g. Ctrl-C) |
 | 143 | Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default) |
 
-[CLI contracts and verification scope](verification/Contracts.md) · [MIT license](LICENSE)
+[Formal verification](verification/) · [MIT license](LICENSE)

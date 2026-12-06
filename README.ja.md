@@ -32,8 +32,6 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 
 オプションは `scout <command> --help`、タイムアウトや再試行の設定は `scout --help` で確認できます。
 
-Slack のスレッドは Slack MCP で読みます。
-
 ## 認証と検索先
 
 `search` と `research` には `PARALLEL_API_KEY` か `BRAVE_SEARCH_API_KEY` が必要です。既定では Parallel の fast モードを使い、Parallel のキーがなく Brave のキーがある場合は Brave を使います。検索が失敗したり結果が少なかったりしても、検索先は自動で変わりません。Brave の結果も見たいときは、検索先を指定して再実行します。
@@ -85,4 +83,4 @@ Markdown 出力でも終了コードは同じです。標準出力のパイプ�
 | 130 | SIGINT による中断（128 + 2、例: Ctrl-C） |
 | 143 | SIGTERM による中断（128 + 15、例: シェルの timeout、kill デフォルト） |
 
-[CLI の契約と検証範囲](verification/Contracts.md) · [MIT ライセンス](LICENSE)
+[形式検証](verification/) · [MIT ライセンス](LICENSE)

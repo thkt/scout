@@ -1,4 +1,3 @@
-// why-not: the caller checks the initial body and each append, so used never exceeds cap
 pub(super) fn chunk_fits(cap: usize, used: usize, chunk: usize) -> bool {
-    chunk <= cap - used
+    used.checked_add(chunk).is_some_and(|total| total <= cap)
 }

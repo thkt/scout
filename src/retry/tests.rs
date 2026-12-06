@@ -69,9 +69,14 @@ async fn retry_budget_limits_attempts_and_backoff() {
 
 #[test]
 fn jittered_backoff_adds_the_rng_sample_to_half_the_base() {
-    for (attempt, upper_bound, sample, expected) in
-        [(0, 500, 0, 500), (0, 500, 123, 623), (1, 1000, 123, 1123)]
-    {
+    for (attempt, upper_bound, sample, expected) in [
+        (0, 500, 0, 500),
+        (0, 500, 123, 623),
+        (1, 1000, 123, 1123),
+        (9, 256_000, 43_999, 299_999),
+        (9, 256_000, 44_000, 300_000),
+        (9, 256_000, 255_999, 300_000),
+    ] {
         let delay = retry_delay_ms(true, None, attempt, |range| {
             assert_eq!(range.end, upper_bound);
             sample
