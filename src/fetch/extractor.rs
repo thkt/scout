@@ -1,7 +1,10 @@
-use dom_smoothie::{Config, Readability};
+use dom_query::Document;
+use dom_smoothie::{Article, Config, Readability, ReadabilityError};
 use tracing::warn;
 
 use super::RedactedLogUrl;
+
+mod byline;
 
 pub(super) struct ExtractedArticle {
     pub(super) title: Option<String>,
@@ -22,13 +25,9 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
     let extraction = if raw {
         Extraction::RawRequested
     } else {
-        let config = Config {
-            keep_classes: true,
-            ..Config::default()
-        };
-        match Readability::new(html, Some(url), Some(config)).and_then(|mut reader| reader.parse())
-        {
+        match parse_readability(Document::from(html), url) {
             Ok(article) => {
+                let article = byline::reparse_if_byline_is_a_list_item_author(html, url, article);
                 return ExtractedArticle {
                     title: (!article.title.is_empty()).then_some(article.title),
                     byline: article.byline,
@@ -50,6 +49,18 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
         content_html: html.to_owned(),
         extraction,
     }
+}
+
+fn readability(document: Document, url: &str) -> Result<Readability, ReadabilityError> {
+    let config = Config {
+        keep_classes: true,
+        ..Config::default()
+    };
+    Readability::with_document(document, Some(url), Some(config))
+}
+
+fn parse_readability(document: Document, url: &str) -> Result<Article, ReadabilityError> {
+    readability(document, url).and_then(|mut reader| reader.parse())
 }
 
 #[cfg(test)]

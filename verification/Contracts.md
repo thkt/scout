@@ -59,6 +59,20 @@ prove which path receives the canonicalization attempt, including when that
 attempt fails. The filesystem supplies executability and canonicalization results.
 [Render.lean](Render.lean). The fetch media-type and query tests cover concrete pages. Readability, decoding quality and HTML-to-Markdown equivalence remain outside the model.
 
+### Byline of a repeated per-item author
+
+Scout extracts a second time only when the first byline came from the body, not from metadata, and the first byline candidate in the body matches it. The extracted body must also repeat the candidate's tag and nonempty class with different text. The second extraction runs on the original document with an injected `<meta name="author">` placeholder, which keeps the candidate in the body. Scout then drops the placeholder from the byline. `Scout.Byline.resolve` takes the first byline, the three body checks, the metadata flag and the second byline as inputs. [Byline.lean](Byline.lean) and [byline tests](../src/fetch/extractor/byline/tests.rs).
+
+| Theorem | Property | Rust tests |
+| --- | --- | --- |
+| `reparse_iff` | Scout extracts again exactly when all five conditions hold. | `per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline`, `per_item_author_names_marked_with_itemprop_name_stay_in_the_body_and_leave_no_byline`, `per_item_authors_after_nested_site_header_leave_no_byline` extract again. `article_byline_survives_when_same_class_repeats_only_outside_the_extracted_body`, `byline_survives_when_every_repeated_author_field_names_the_same_person`, `per_item_authors_marked_only_with_rel_author_keep_the_first_as_byline`, `extracts_article_content` do not. |
+| `metadata_byline_kept` | A byline from metadata is returned unchanged. | `meta_author_stays_the_byline_on_a_page_with_per_item_authors`, `metadata_author_matching_the_first_item_author_stays_the_byline` |
+| `missing_candidate_keeps_first` | Without a candidate, the first byline is returned. | None. dom_smoothie 0.20.0 always finds the candidate when it takes a byline from the body. |
+| `reparsed_byline` | After a second extraction, the placeholder becomes `none` and any other byline is returned. | `per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline` |
+| `never_emits_suppressed` | When the first byline is not the placeholder, the returned byline is not the placeholder. | `injected_author_placeholder_appears_in_neither_byline_nor_body` |
+
+The model takes the candidate check as an input. Scout copies dom_smoothie's private byline scan and its `is_valid_byline` test. Agreement between that copy and dom_smoothie remains outside the model.
+
 ### Render thresholds before and after extraction
 
 Both rendering heuristics skip from `<` through the next `>`. Scout scans once, remembering the most recent opener. EOF inside a tag ends the scan. A `>` outside a tag is ordinary text. In malformed input such as `<bad<script>`, the last `<` starts the name used for script/style detection.
