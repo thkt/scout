@@ -86,9 +86,13 @@ pub(crate) fn normalize_sources(
         }
 
         let anthropic = matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"));
+        let aws = key.host_str() == Some("aws.amazon.com");
         if retain_query(&mut key, |name| {
             let lowercase = name.to_ascii_lowercase();
             !(anthropic && name == "spm")
+                && !(aws
+                    && (matches!(lowercase.as_str(), "nc1" | "nc2" | "hp")
+                        || lowercase.starts_with("sc_")))
                 && !lowercase.starts_with("utm_")
                 && !matches!(
                     lowercase.as_str(),
@@ -171,6 +175,40 @@ mod tests {
             urls("anthropic.com", &[&format!("%73pm=x&{spelling}"), spelling]),
             [format!("https://anthropic.com/doc?{spelling}")]
         );
+    }
+
+    #[test]
+    fn aws_site_tracking_names_are_removed_only_on_aws_amazon_com() {
+        for tracker in [
+            "nc1=h_ls",
+            "nc2=h_prod_fs_ergo",
+            "hp=rei-26-ln",
+            "sc_icampaign=x",
+            "NC2=a",
+            "SC_ICAMPAIGN=x",
+        ] {
+            assert_eq!(
+                urls("aws.amazon.com", &[tracker]),
+                ["https://aws.amazon.com/doc"]
+            );
+        }
+        assert_eq!(
+            urls("aws.amazon.com", &["nc2=h_dsc_ex_s2", "hp=rei-26-ln"]),
+            ["https://aws.amazon.com/doc"]
+        );
+        assert_eq!(
+            urls("aws.amazon.com", &["id=1&nc2=a"]),
+            ["https://aws.amazon.com/doc?id=1"]
+        );
+        for host in ["example.com", "docs.aws.amazon.com"] {
+            assert_eq!(
+                urls(host, &["hp=1", "nc2=a"]),
+                [
+                    format!("https://{host}/doc?hp=1"),
+                    format!("https://{host}/doc?nc2=a")
+                ]
+            );
+        }
     }
 
     #[test]

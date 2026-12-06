@@ -6,7 +6,7 @@ The six [CLI commands](../src/tools/params.rs) share input, output and exit conv
 
 An explicit provider choice consults only that provider. Automatic selection tries Parallel first, falls back to Brave when the Parallel key is missing, and stops on a lookup error. Lean models which providers Scout consults. Rust tests cover routing and deadlines during credential lookup, search and page fetching. [Search proofs](Search.lean), [provider tests](../src/tools/provider_tests.rs) and [budget tests](../src/tools/budget_tests.rs).
 
-**Search results.** Scout keeps HTTP(S) candidates, upgrades HTTP to HTTPS and groups URLs after ignoring tracking parameters. It also removes Anthropic’s `spm` parameter from the emitted URL. Three rules affect what remains in the original ranked slot.
+**Search results.** Scout keeps HTTP(S) candidates, upgrades HTTP to HTTPS and groups URLs after ignoring tracking parameters. It also removes Anthropic’s `spm` parameter, and on `aws.amazon.com` the `nc1`, `nc2`, `hp` and `sc_*` parameters, from the emitted URL. Three rules affect what remains in the original ranked slot.
 
 | Candidates | Selection rule | Evidence |
 | --- | --- | --- |
