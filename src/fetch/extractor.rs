@@ -84,7 +84,9 @@ fn reparse_if_byline_is_a_list_item_author(html: &str, url: &str, article: Artic
         return article;
     }
     let document = Document::from(html);
-    let candidate = first_byline_candidate(&document);
+    let Some(candidate) = first_byline_candidate(&document) else {
+        return article;
+    };
     if candidate_byline_text(&candidate) != byline
         || !body_repeats_candidate_with_other_text(&article.content, &candidate)
     {
@@ -104,13 +106,11 @@ fn reparse_if_byline_is_a_list_item_author(html: &str, url: &str, article: Artic
     reparsed
 }
 
-fn first_byline_candidate(document: &Document) -> NodeRef<'_> {
+fn first_byline_candidate(document: &Document) -> Option<NodeRef<'_>> {
     let body = document
         .body()
-        .expect("dom_smoothie took the byline from inside the body element");
-    successors(next_in_document_order(&body), next_in_document_order)
-        .find(is_byline_candidate)
-        .expect("dom_smoothie took the byline from the first candidate of the same scan")
+        .expect("html5ever always creates a body element");
+    successors(next_in_document_order(&body), next_in_document_order).find(is_byline_candidate)
 }
 
 fn next_in_document_order<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
