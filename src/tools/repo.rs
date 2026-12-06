@@ -169,7 +169,9 @@ async fn collect_path_candidates(
     ref_: Option<GitRef>,
     target: &str,
 ) -> Vec<String> {
-    let tree = match github.get_tree(repo, ref_).await {
+    let ref_ =
+        ref_.unwrap_or_else(|| GitRef::parse("HEAD".to_owned()).expect("HEAD is a valid ref"));
+    let tree = match github.get_tree(repo, Some(ref_)).await {
         Ok((_, tree)) => tree,
         Err((operation, e)) => {
             warn!(%e, "candidate fetch: {operation} failed");
@@ -288,6 +290,24 @@ mod tests {
                 .unwrap_err();
             assert_missing_path(&err, target, candidates);
         }
+    }
+
+    #[tokio::test]
+    async fn repo_read_without_ref_reads_candidates_from_the_head_tree_in_one_request() {
+        let server = mock_server_or_skip!("repo_read_head_candidates");
+        expect_repo_get(&server, "contents/REDME.md", ResponseTemplate::new(404)).await;
+        expect_repo_get(
+            &server,
+            "git/trees/HEAD?recursive=1",
+            json_ok(json!({"tree": [{"path": "README.md", "type": "blob"}], "truncated": false})),
+        )
+        .await;
+        let err = scout_with_github(&server.uri())
+            .run_cli(["repo-read", "owner/repo", "REDME.md"])
+            .await
+            .unwrap_err();
+        assert_missing_path(&err, "REDME.md", &["README.md"]);
+        checked_requests(&server, 2).await;
     }
 
     async fn run_overview(
