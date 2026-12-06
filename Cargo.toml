@@ -1,6 +1,6 @@
 [package]
 name = "scout"
-version = "4.0.1"
+version = "4.0.2"
 edition = "2024"
 rust-version = "1.100"
 description = "CLI tool for web search (Parallel and Brave Search), page fetching, and GitHub repository exploration"
