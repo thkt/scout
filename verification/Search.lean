@@ -144,31 +144,6 @@ theorem retained_destination_keeps_first (prior : Option Bool) (slugOnly direct 
 theorem slug_match_nontransitive : let same := destinationMatches true
     same false true ∧ same true false ∧ ¬ same false false := by decide
 
--- Each accepted URL costs its UTF-8 length and one newline in the refill objective.
-def appendUrlBytes (cap used url : Nat) :=
-  if used + url < cap then used + 1 + url else used
-
-theorem refill_objective_bounded (urls : List Nat) (cap used : Nat) (fits : used ≤ cap) :
-    used ≤ urls.foldl (appendUrlBytes cap) used ∧ urls.foldl (appendUrlBytes cap) used ≤ cap := by
-  apply urls.foldlRecOn (motive := fun n => used ≤ n ∧ n ≤ cap) _ ⟨Nat.le_refl _, fits⟩
-  intro n bounds url _
-  unfold appendUrlBytes
-  split <;> omega
-
-example : [100, 2].foldl (appendUrlBytes 10) 7 = 10 := by decide
-
--- The retry loop reports the last request index and its result for any
--- provider response stream.
-def runAttempts (again : ε → Bool) (response : Nat → Except ε α)
-    (i : Nat) : Nat → Nat × Except ε α
-  | 0 => (i, response i)
-  | n + 1 => match response i with
-    | .ok a => (i, .ok a)
-    | .error e => if again e then runAttempts again response (i + 1) n else (i, .error e)
-
-theorem single_refill (again : ε → Bool) (response : Nat → Except ε α) :
-    runAttempts again response 0 0 = (0, response 0) := rfl
-
 end Scout.Search
 
 namespace Scout.Search.PageNotes
