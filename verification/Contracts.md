@@ -61,7 +61,7 @@ attempt fails. The filesystem supplies executability and canonicalization result
 
 ### Byline of a repeated per-item author
 
-Scout extracts a second time only when the first byline came from the body, not from metadata, and the first byline candidate in the body matches it. The extracted body must also repeat the candidate's tag and nonempty class with different text. The second extraction runs on the original document with an injected `<meta name="author">` placeholder, which keeps the candidate in the body. Scout then drops the placeholder from the byline. `Scout.Byline.resolve` takes the first byline, the three body checks, the metadata flag and the second byline as inputs. [Byline.lean](Byline.lean) and [extractor tests](../src/fetch/extractor.rs).
+Scout extracts a second time only when the first byline came from the body, not from metadata, and the first byline candidate in the body matches it. The extracted body must also repeat the candidate's tag and nonempty class with different text. The second extraction runs on the original document with an injected `<meta name="author">` placeholder, which keeps the candidate in the body. Scout then drops the placeholder from the byline. `Scout.Byline.resolve` takes the first byline, the three body checks, the metadata flag and the second byline as inputs. [Byline.lean](Byline.lean) and [byline tests](../src/fetch/extractor/byline.rs).
 
 | Theorem | Property | Rust tests |
 | --- | --- | --- |
