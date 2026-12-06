@@ -42,7 +42,13 @@ Set `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search` and `research`. Bo
 scout search "Rust async runtime" --provider brave
 ```
 
-Parallel `search` returns up to ten distinct sources. If fewer remain after deduplication, scout makes at most one additional fast search with the original keywords and language preference, asking for other relevant pages. New sources fill the remaining slots in rank order. A failed refill or a second short list leaves the available results on stdout.
+To steer Parallel toward the pages you need, state the goal in `--objective` and pass up to five short keyword queries. Name what to avoid in the objective too, such as tutorials or getting-started pages. `--lang` appends its language preference to the objective. Brave has no objective field, so scout searches only the first query and prints a warning.
+
+```sh
+scout search "tokio cancel safety" "select macro cancel" --objective "Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials"
+```
+
+Parallel `search` makes one fast search and returns up to ten sources. When duplicates are removed, scout returns fewer sources and does not search again.
 
 When results from the same site share a title or differ only in the query string, scout requests the candidate pages directly. Matching canonical links or final URLs confirm a duplicate for those pairs. Scout also checks same-site results with the same final path segment (slug). For slug-only pairs, both canonical links must point to the same URL on that site and retain the slug, or one result must resolve to the other result’s URL. The first result keeps its rank, and inconclusive checks leave both URLs in the list. These checks make no additional search-provider requests. `research` uses the same HTML it downloads for the report.
 

@@ -42,7 +42,13 @@ Slack のスレッドは Slack MCP で読みます。
 scout search "Rust async runtime" --provider brave
 ```
 
-Parallel で `search` を実行すると、scout は重複を除いて最大10件を返します。10件に満たない場合は、同じ検索語と言語設定で最大1回、ほかのページを検索します。初回の結果に続けて、新しく見つかったページを順位順に追加します。追加の検索に失敗した場合や、新しいページが足りない場合は、取得できた件数で終了します。
+Parallel から欲しいページを得るには、`--objective` に目的を1文で書き、短い検索語を最大5つ渡します。入門記事や Getting Started のように要らないページも、目的の文に書きます。`--lang` を付けると、言語の希望が目的の文の末尾に加わります。Brave には目的を渡す項目がないため、scout は最初の検索語だけで検索し、警告を表示します。
+
+```sh
+scout search "tokio cancel safety" "select macro cancel" --objective "Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials"
+```
+
+Parallel で `search` を実行すると、scout は fast モードで1回だけ検索し、最大10件を返します。重複を除いて10件に満たなくなっても、検索し直さずにその件数で返します。
 
 macOS では検索キーを同名のサービスとしてキーチェーンに保存できます。環境変数が未設定か空白だけのときに読み込みます。たとえば次のコマンドは Parallel のキーを対話入力で登録します。
 

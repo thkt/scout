@@ -18,7 +18,11 @@ async fn stdin_overflow_is_reported_before_missing_search_credentials() {
         let message = error["message"].as_str().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         let within_limit = size == 1_048_576;
-        assert_eq!(stderr.contains("query="), within_limit, "{size}: {stderr}");
+        assert_eq!(
+            stderr.contains("queries="),
+            within_limit,
+            "{size}: {stderr}"
+        );
         if within_limit {
             assert!(message.contains("BRAVE_SEARCH_API_KEY"), "{message}");
         } else {

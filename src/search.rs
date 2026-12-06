@@ -85,9 +85,16 @@ pub(crate) fn normalize_sources(
             continue;
         }
 
-        if matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"))
-            && retain_query(&mut key, |name| name != "spm")
-        {
+        let anthropic = matches!(key.host_str(), Some("anthropic.com" | "www.anthropic.com"));
+        if retain_query(&mut key, |name| {
+            let lowercase = name.to_ascii_lowercase();
+            !(anthropic && name == "spm")
+                && !lowercase.starts_with("utm_")
+                && !matches!(
+                    lowercase.as_str(),
+                    "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
+                )
+        }) {
             source.url = key.as_str().to_owned();
         }
         let mut english_variant = None;
@@ -103,17 +110,10 @@ pub(crate) fn normalize_sources(
                 }
                 _ => None,
             };
+            if english_variant.is_some() {
+                retain_query(&mut key, |name| name != "hl");
+            }
         }
-        retain_query(&mut key, |name| {
-            let locale = english_variant.is_some() && name == "hl";
-            let name = name.to_ascii_lowercase();
-            !locale
-                && !name.starts_with("utm_")
-                && !matches!(
-                    name.as_str(),
-                    "gclid" | "fbclid" | "msclkid" | "sc_channel" | "trk"
-                )
-        });
         match replaceable_japanese_ranks.entry(key) {
             Entry::Vacant(slot) => {
                 slot.insert((english_variant == Some(false)).then_some(sources.len()));
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn encoded_tracking_names_do_not_change_rank_or_reencode_retained_pairs() {
+    fn encoded_tracking_names_are_removed_without_changing_rank_or_reencoding_retained_pairs() {
         let spelling = "q=a+b&q=a%20b&path=%2f";
         for tracker in [
             "%75tm_source",
@@ -160,7 +160,11 @@ mod tests {
             let tracked = format!("{spelling}&{tracker}=ignored");
             assert_eq!(
                 urls("example.com", &[&tracked, spelling]),
-                [format!("https://example.com/doc?{tracked}")]
+                [format!("https://example.com/doc?{spelling}")]
+            );
+            assert_eq!(
+                urls("example.com", &[&format!("{tracker}=only")]),
+                ["https://example.com/doc"]
             );
         }
         assert_eq!(
