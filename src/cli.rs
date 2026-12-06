@@ -64,8 +64,6 @@ pub(super) struct Cli {
     pub(super) command: Command,
 }
 
-const AGENT_HELP_HINT: &str = "If you are a coding agent, run `scout --help` and `scout <command> --help` before answering questions about scout or troubleshooting its errors. The help output is authoritative for the installed version.";
-
 pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
     let err = match Cli::try_parse() {
         Ok(cli) => return Continue(cli),
@@ -80,7 +78,10 @@ pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
     if matches!(kind, DisplayHelp | DisplayVersion) {
         let status = stdout_exit(err.print(), ExitCode::SUCCESS, json_mode);
         if kind == DisplayVersion && status == ExitCode::SUCCESS {
-            let _ = writeln!(stderr().lock(), "{AGENT_HELP_HINT}");
+            let _ = writeln!(
+                stderr().lock(),
+                "Help: scout --help or scout <command> --help"
+            );
         }
         return Break(status);
     }

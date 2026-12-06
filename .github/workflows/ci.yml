@@ -54,8 +54,8 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: Test
-        run: cargo nextest run --profile ci
+      - name: Test without optional features
+        run: cargo nextest run --locked --no-default-features --run-ignored all --profile ci
 
       # An unreachable proxy fails any unit test whose client reads the proxy
       # variables. --lib leaves out tests/, whose binary reads them by design.
@@ -69,8 +69,8 @@ jobs:
       - name: Install Lightpanda for rendering tests
         run: bash .github/scripts/install-test-lightpanda.sh
 
-      - name: Test (js-rendering)
-        run: cargo nextest run --features js-rendering --run-ignored all --profile ci
+      - name: Test with all features
+        run: cargo nextest run --locked --all-features --run-ignored all --profile ci
 
       - name: Clippy
         run: bash .github/scripts/clippy-strict.sh --all-targets
@@ -87,8 +87,7 @@ jobs:
             | sed -E 's/"[^"]*"//g; s/'"'"'.'"'"'//g' \
             | grep -E '//.*[ぁ-ゖァ-ヺー々〜、。「」一-鿿]' || true)
           if [ -n "$hits" ]; then
-            echo "Comments, doc comments, test names and assertion messages must be written in English."
-            echo "Only a quoted original-language fragment may remain, as in: // \"テスト\" in Shift_JIS"
+            echo "Japanese text in Rust line comments:"
             echo "$hits"
             exit 1
           fi

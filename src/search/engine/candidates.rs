@@ -65,7 +65,6 @@ pub(super) fn comparison_groups(
     (memberships, groups)
 }
 
-// why-not: pooling evidence across groups lets a title match with a third result merge two slug-only candidates
 pub(super) fn is_duplicate(
     groups: &mut [ComparisonGroup],
     memberships: &[usize],

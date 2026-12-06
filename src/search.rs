@@ -200,7 +200,7 @@ mod tests {
             urls("aws.amazon.com", &["id=1&nc2=a"]),
             ["https://aws.amazon.com/doc?id=1"]
         );
-        for host in ["example.com", "docs.aws.amazon.com"] {
+        for host in ["example.com", "docs.aws.amazon.com", "www.aws.amazon.com"] {
             assert_eq!(
                 urls(host, &["hp=1", "nc2=a"]),
                 [
@@ -209,6 +209,25 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn aws_campaign_cleanup_preserves_similar_names_values_and_the_first_rank() {
+        let kept = "q=nc2&q=a+b&q=a%20b&path=%2f&nc20=1&hpx=2&sc=x&%256ec2=y";
+        let tracked = format!("http://aws.amazon.com/doc?{kept}&N%632=x&%53c_source=y");
+        let clean = format!("https://aws.amazon.com/doc?{kept}");
+        let sources = normalize_sources([
+            search_result(tracked, "first"),
+            search_result("https://example.com/other", "second"),
+            search_result(&clean, "duplicate"),
+        ]);
+        assert_eq!(
+            sources,
+            [
+                search_result(clean, "first"),
+                search_result("https://example.com/other", "second")
+            ]
+        );
     }
 
     #[test]

@@ -35,8 +35,6 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
-          kani verification/retry_delay.rs --output-format terse
-          kani verification/image_signature.rs --output-format terse
-          kani verification/ip_policy.rs --output-format terse
-          kani verification/body_chunk.rs --output-format terse
-          kani verification/dial_budget.rs --output-format terse
+          for file in verification/*.rs; do
+            kani "$file" --output-format terse
+          done
