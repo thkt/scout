@@ -13,6 +13,15 @@ macro_rules! command_help {
   BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
   macOS also reads the Keychain item named after each key."
     };
+    (results) => {
+        "Results:
+  Parallel returns up to 10 sources from one search, and removing duplicates
+  can leave fewer. Same-site results that share a title, differ only in the
+  query string, or end in the same path segment are fetched to compare their
+  canonical links and final URLs. A pair merges only when that evidence
+  matches, and the higher-ranked result stays. Printed URLs drop tracking
+  parameters (utm_*, gclid, fbclid, msclkid, sc_channel, trk)."
+    };
     (github) => {
         "  GITHUB_TOKEN  Optional. Increases rate limit and enables private repos."
     };
@@ -22,6 +31,13 @@ macro_rules! command_help {
             $examples,
             "\n\nEnvironment:\n",
             command_help!($env)
+        )
+    };
+    ($env:ident, $examples:literal, $extra:ident) => {
+        concat!(
+            command_help!($env, $examples),
+            "\n\n",
+            command_help!($extra)
         )
     };
 }
@@ -35,7 +51,7 @@ pub(crate) enum Command {
   echo \"Rust async patterns\" | scout search
   scout search -
   scout search \"Rust async patterns\" --provider brave
-  scout search \"tokio cancel safety\" \"select macro cancel\" --objective \"Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials\""))]
+  scout search \"tokio cancel safety\" \"select macro cancel\" --objective \"Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials\"", results))]
     Search(SearchParams),
     /// Fetch a web page and convert it to clean Markdown
     Fetch(FetchParams),
@@ -106,7 +122,7 @@ pub(crate) struct FetchParams {
   echo \"state management\" | scout research
   scout research -
   scout research \"state management\" --provider brave
-  scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\""))]
+  scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\"", results))]
 pub(crate) struct ResearchParams {
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
@@ -189,9 +205,15 @@ mod tests {
     fn every_subcommand_help_documents_its_contract_and_its_examples_parse() {
         let mut checked = 0;
         for (name, required) in [
-            ("search", &["BRAVE_SEARCH_API_KEY"][..]),
+            (
+                "search",
+                &["BRAVE_SEARCH_API_KEY", "up to 10 sources", "tracking"][..],
+            ),
             ("fetch", &["--output"]),
-            ("research", &["BRAVE_SEARCH_API_KEY"]),
+            (
+                "research",
+                &["BRAVE_SEARCH_API_KEY", "up to 10 sources", "tracking"],
+            ),
             (
                 "repo-tree",
                 &["GITHUB_TOKEN", "repo-relative path", "src/*.rs"],
