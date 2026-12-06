@@ -34,7 +34,8 @@ pub(crate) enum Command {
   scout search \"状態管理\" --lang ja
   echo \"Rust async patterns\" | scout search
   scout search -
-  scout search \"Rust async patterns\" --provider brave"))]
+  scout search \"Rust async patterns\" --provider brave
+  scout search \"tokio cancel safety\" \"select macro cancel\" --objective \"Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials\""))]
     Search(SearchParams),
     /// Fetch a web page and convert it to clean Markdown
     Fetch(FetchParams),
@@ -60,9 +61,12 @@ Output:
 
 #[derive(Args)]
 pub(crate) struct SearchParams {
-    /// Search query
-    #[arg(value_name = QUERY)]
-    pub(super) query: Option<String>,
+    /// Search query. Pass up to 5 short keyword queries (3-6 words each) to search from several angles; Brave searches only the first
+    #[arg(value_name = QUERY, num_args = 0..=5)]
+    pub(super) query: Vec<String>,
+    /// State what you want in one sentence, including what to avoid (Parallel only; at most 4000 characters)
+    #[arg(long, value_name = "TEXT")]
+    pub(super) objective: Option<String>,
     /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
     #[arg(long, value_enum)]
     pub(super) provider: Option<Provider>,
@@ -101,8 +105,8 @@ pub(crate) struct FetchParams {
   scout research \"型安全\" --lang ja --depth 3
   echo \"state management\" | scout research
   scout research -
-  scout research \"state management\" --provider brave"))]
-#[command(mut_arg("query", |arg| arg.help("Research query")))]
+  scout research \"state management\" --provider brave
+  scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\""))]
 pub(crate) struct ResearchParams {
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
@@ -263,11 +267,30 @@ mod tests {
     }
 
     #[test]
+    fn search_accepts_one_to_five_keyword_queries_and_an_objective() {
+        let words = ["a", "b", "c", "d", "e", "f"];
+        for count in 1..=words.len() {
+            let mut args = vec!["scout", "search"];
+            args.extend(&words[..count]);
+            args.extend(["--objective", "goal"]);
+            let parsed = Cli::try_parse_from(args).ok().map(|cli| match cli.command {
+                super::Command::Search(p) => (p.query, p.objective),
+                _ => panic!("expected search"),
+            });
+            let expected = (count <= 5).then(|| {
+                let queries = words[..count].iter().map(|&w| w.to_owned()).collect();
+                (queries, Some("goal".to_owned()))
+            });
+            assert_eq!(parsed, expected, "count={count}");
+        }
+    }
+
+    #[test]
     fn optional_positional_is_none_when_omitted() {
         let cli = Cli::try_parse_from(["scout", "search"])
             .expect("parse should succeed with query omitted");
         assert!(
-            matches!(cli.command, super::Command::Search(p) if p.query.is_none()),
+            matches!(cli.command, super::Command::Search(p) if p.query.is_empty()),
             "`scout search` must parse as the search command with no query"
         );
     }

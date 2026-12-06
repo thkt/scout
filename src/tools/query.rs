@@ -1,16 +1,15 @@
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
 
 use futures_util::{FutureExt, TryFutureExt};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout};
 use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
 use crate::envelope::CommandOutput;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
-use crate::parallel::{ParallelError, SearchRefill};
+use crate::parallel::{ParallelError, SearchRequest};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::search::{Provider, normalize_sources};
 use crate::yaml::write_yaml_str_whole;
@@ -19,20 +18,48 @@ use super::params::{FetchParams, QUERY, SearchParams, URL};
 use super::save::{ensure_new_file_can_be_created, save_new_file};
 use super::{Scout, ScoutError, fetch_output, input};
 
+const MAX_OBJECTIVE_CHARS: usize = 4_000;
+
 impl Scout {
     pub(super) async fn search(
         &self,
-        params: SearchParams,
+        mut params: SearchParams,
         depth: Option<u8>,
         selected: &mut Option<Provider>,
         deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
-        let [query] = input::resolve([(params.query, "query", QUERY)]).await?;
+        let queries = if params.query.len() > 1 {
+            if params.query.iter().any(|query| query == "-") {
+                return Err(ScoutError::user_error(
+                    "`-` reads a single query from stdin and cannot be combined with other queries",
+                ));
+            }
+            params.query
+        } else {
+            let [query] = input::resolve([(params.query.pop(), "query", QUERY)]).await?;
+            vec![query]
+        };
+        let objective = params.objective.as_deref().map(str::trim);
+        match objective {
+            Some("") => return Err(ScoutError::user_error("--objective is empty")),
+            Some(text) if text.chars().count() > MAX_OBJECTIVE_CHARS => {
+                return Err(ScoutError::user_error(format!(
+                    "--objective exceeds {MAX_OBJECTIVE_CHARS} characters"
+                )));
+            }
+            _ => {}
+        }
+        let query = &queries[0];
+        let request = SearchRequest {
+            queries: &queries,
+            objective,
+            lang: params.lang,
+        };
 
         if let Some(depth) = depth {
-            info!(query = %query, depth, "research");
+            info!(?queries, ?objective, depth, "research");
         } else {
-            info!(query = %query, "search");
+            info!(?queries, ?objective, "search");
         }
         let parallel = match params.provider {
             Some(Provider::Brave) => None,
@@ -43,7 +70,7 @@ impl Scout {
             },
         };
         let (provider, lookup) = if let Some(client) = parallel {
-            let request = client.search(&query, params.lang, None);
+            let request = client.search(&request);
             (
                 Provider::Parallel,
                 request.err_into::<ScoutError>().left_future(),
@@ -55,36 +82,31 @@ impl Scout {
                 }
                 result => result?,
             };
-            let request = brave
-                .search(&query, params.lang)
-                .map_ok(|sources| (sources, None));
-            (Provider::Brave, request.err_into().right_future())
+            if objective.is_some() || queries.len() > 1 {
+                warn!("Brave ignores --objective and searches only the first query");
+            }
+            (
+                Provider::Brave,
+                brave.search(query, params.lang).err_into().right_future(),
+            )
         };
         *selected = Some(provider);
-        let mut identities = HashMap::new();
-        let collect = async |sources: Vec<_>, cache: Option<&mut HashMap<_, _>>| {
-            SearchResults {
-                query: &query,
-                sources: normalize_sources(sources),
-            }
-            .fetch_pages(
-                &self.fetcher,
-                depth.unwrap_or(0),
-                FETCH_TIMEOUT,
-                deadline,
-                cache,
-            )
-            .await
+        let mut results = SearchResults {
+            query,
+            queries: &queries,
+            objective,
+            sources: Vec::new(),
         };
-        let cache = (parallel.is_some() && depth.is_none()).then_some(&mut identities);
-        let (report, session_id) = match lookup.await {
-            Ok((sources, session_id)) => (collect(sources, cache).await, session_id),
+        let report = match lookup.await {
+            Ok(sources) => {
+                results.sources = normalize_sources(sources);
+                results
+                    .fetch_pages(&self.fetcher, depth.unwrap_or(0), FETCH_TIMEOUT, deadline)
+                    .await
+            }
             Err(e) if depth.is_some() && e.error_kind().is_retryable() => {
                 warn!(%provider, error = %e, "search failed; returning degraded report");
-                (
-                    ResearchReport::search_failed(&query, e.message().to_owned()),
-                    None,
-                )
+                ResearchReport::search_failed(results, e.message().to_owned())
             }
             Err(e) => return Err(e),
         };
@@ -100,29 +122,7 @@ impl Scout {
             let data = to_data_value(&report, "research report")?;
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
-        let mut results = report.search;
-        if let Some(parallel) = parallel {
-            const TARGET: usize = 10;
-            if results.sources.len() < TARGET && Instant::now() < deadline {
-                let refill = parallel.search(
-                    &query,
-                    params.lang,
-                    Some(SearchRefill {
-                        previous: &results.sources,
-                        session_id: session_id.as_deref(),
-                    }),
-                );
-                if let Ok(Ok((extra, _))) = timeout_at(deadline, refill).await {
-                    let mut extra = normalize_sources(extra);
-                    extra.retain(|source| !identities.contains_key(&source.url));
-                    if !extra.is_empty() {
-                        results.sources.extend(extra);
-                        results = collect(results.sources, Some(&mut identities)).await.search;
-                    }
-                }
-            }
-            results.sources.truncate(TARGET);
-        }
+        let results = report.search;
         info!(sources = results.sources.len(), "search complete");
 
         let markdown = results

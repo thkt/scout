@@ -1,7 +1,7 @@
 use crate::test_support::{
     any_path, body_ok, checked_requests, expect_get, expect_route, expect_sequence,
     https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs,
-    rate_limited_after, recorded_requests,
+    recorded_requests,
 };
 use std::iter;
 use std::time::Duration;
@@ -170,8 +170,7 @@ async fn key_combinations_and_explicit_selection_send_only_to_the_selected_provi
                     (PARALLEL.0, "x-api-key")
                 };
                 if let Some((_, value)) = secrets.iter().find(|(name, _)| *name == key) {
-                    let calls = 1 + usize::from(selected == "parallel" && name == "search");
-                    let requests = servers.requests(selected, calls).await;
+                    let requests = servers.requests(selected, 1).await;
                     assert!(requests.iter().all(|r| r.headers[header] == *value));
                     let output = result.unwrap();
                     assert_eq!(output.data()["sources"], json!([]));
@@ -242,8 +241,7 @@ async fn each_provider_preserves_source_data_fetches_and_language_preferences() 
                     checked_requests(&pages, 1).await;
                 }
 
-                let calls = 1 + usize::from(provider == "parallel" && name == "search");
-                let req = &servers.requests(provider, calls).await[0];
+                let req = &servers.requests(provider, 1).await[0];
                 if provider == "brave" {
                     assert_eq!(req.headers["x-subscription-token"], BRAVE.1);
                     let mut expected = vec![("q".into(), QUERY.into())];
@@ -268,9 +266,9 @@ fn parallel_page(route: &str) -> Value {
 }
 
 #[tokio::test]
-async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batches() {
+async fn parallel_search_sends_one_request_and_returns_fewer_sources_after_dropping_duplicates() {
     let servers = providers_or_skip!();
-    let pages = mock_server_or_skip!("provider_tests::refill");
+    let pages = mock_server_or_skip!("provider_tests::duplicates");
     let fixture = https_fixture_client(&pages, &["articles.example"]).await;
     let mut first = vec![
         parallel_page("repo"),
@@ -280,24 +278,13 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .map(|n| parallel_page(&format!("page-{n}")))
         .collect();
     first.extend(others.iter().cloned());
-    let extra = [
-        "repo?from_theconsensus=1",
-        "repo?read=full",
-        "page-2",
-        "new",
-        "overflow",
-    ]
-    .map(parallel_page);
     servers
-        .parallel_batches([
-            json_ok(json!({"results": first, "session_id":"session_first"})),
-            json_ok(json!({"results": extra})),
-        ])
+        .parallel_batches([json_ok(json!({"results": first}))])
         .await;
     expect_get(
         &pages,
         "/repo",
-        3,
+        2,
         body_ok(
             "<html><head><link rel='canonical' href='/repo'></head></html>",
             "text/html",
@@ -308,69 +295,15 @@ async fn parallel_refill_keeps_rank_and_reuses_confirmed_identities_across_batch
         .builder(&[PARALLEL])
         .with_page_client(fixture)
         .build();
-    let result = scout.run_query("search", None, Some("ja")).await.unwrap();
+    let result = scout.run_query("search", None, None).await.unwrap();
     let expected: Vec<_> = iter::once(parallel_page("repo"))
         .chain(others)
-        .chain([parallel_page("new")])
         .map(|source| source["url"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(result.markdown(), expected.join("\n"));
     assert_eq!(result.urls("sources"), expected);
-    let requests = servers.requests("parallel", 2).await;
-    let refill: Value = requests[1].body_json().unwrap();
-    assert_eq!(refill["mode"], "fast");
-    assert_eq!(refill["session_id"], "session_first");
-    assert_eq!(refill["search_queries"], json!([QUERY]));
-    let objective = refill["objective"].as_str().unwrap();
-    assert!(objective.contains("Prefer sources written in Japanese."));
-    assert!(expected[..9].iter().all(|url| objective.contains(url)));
-    checked_requests(&pages, 3).await;
-}
-
-#[tokio::test]
-async fn a_full_initial_batch_stops_at_the_first_ten_distinct_sources() {
-    let servers = providers_or_skip!();
-    let scout = servers.builder(&[PARALLEL]).build();
-    for size in [9, 10, 11] {
-        servers.parallel.reset().await;
-        let first: Vec<_> = (0..size)
-            .map(|n| parallel_page(&format!("page-{n}")))
-            .collect();
-        let refill = (size == 9).then(|| json_ok(json!({"results":[parallel_page("page-9")]})));
-        servers
-            .parallel_batches(iter::once(json_ok(json!({"results":first}))).chain(refill))
-            .await;
-        let result = scout.run_query("search", None, None).await.unwrap();
-        let urls: Vec<_> = (0..10)
-            .map(|n| format!("https://articles.example/page-{n}"))
-            .collect();
-        assert_eq!(result.markdown(), urls.join("\n"));
-        assert_eq!(result.urls("sources"), urls);
-        servers
-            .requests("parallel", 1 + usize::from(size == 9))
-            .await;
-    }
-}
-
-#[tokio::test]
-async fn unavailable_or_repeated_refill_preserves_the_first_results_and_stops() {
-    let servers = providers_or_skip!();
-    let batch = json_ok(json!({"results": [parallel_page("repo")]}));
-    for refill in [
-        batch.clone(),
-        ResponseTemplate::new(503),
-        rate_limited_after(0),
-        batch.clone().set_delay(Duration::from_secs(10)),
-    ] {
-        servers.parallel.reset().await;
-        servers.parallel_batches([batch.clone(), refill]).await;
-        let mut scout = servers.builder(&[PARALLEL]).build();
-        scout.config.search_timeout = Duration::from_millis(300);
-        let result = scout.run_query("search", None, None).await.unwrap();
-        assert_eq!(result.markdown(), "https://articles.example/repo");
-        assert!(result.degraded_reasons().is_empty());
-        servers.requests("parallel", 2).await;
-    }
+    servers.requests("parallel", 1).await;
+    checked_requests(&pages, 2).await;
 }
 
 #[tokio::test]
@@ -530,15 +463,10 @@ async fn search_clients_follow_same_origin_redirects_and_stop_before_a_different
             } else {
                 other.uri()
             };
-            let calls = 1 + u64::from(provider == "parallel" && local);
             let redirect = ResponseTemplate::new(307).insert_header("Location", next);
             for (route, count, response) in [
-                (entry, calls, redirect),
-                (
-                    "/same-origin",
-                    if local { calls } else { 0 },
-                    json_ok(&empty),
-                ),
+                (entry, 1, redirect),
+                ("/same-origin", u64::from(local), json_ok(&empty)),
             ] {
                 let route = any_path(verb).and(path(route));
                 expect_route(server, route, count, response).await;

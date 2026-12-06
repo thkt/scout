@@ -1,6 +1,5 @@
 mod candidates;
 use candidates::{comparison_groups, is_duplicate};
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::mem;
 use std::time::Duration;
@@ -12,7 +11,7 @@ use url::Url;
 
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
-use crate::fetch::{FetchError, Fetcher, PageIdentity, PageOptions};
+use crate::fetch::{FetchError, Fetcher, PageOptions};
 use crate::markdown::{escape_md_inline, md_link, truncate_with_note};
 use crate::search::Provider;
 use crate::search::SearchResult;
@@ -26,6 +25,9 @@ const MAX_CONCURRENT_PAGE_FETCHES: usize = 5;
 #[derive(Debug, Default, serde::Serialize)]
 pub(crate) struct SearchResults<'q> {
     pub(crate) query: &'q str,
+    pub(crate) queries: &'q [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) objective: Option<&'q str>,
     pub(crate) sources: Vec<SearchResult>,
 }
 
@@ -52,7 +54,6 @@ impl<'q> SearchResults<'q> {
         depth: u8,
         source_timeout: Duration,
         command_deadline: Instant,
-        mut identities: Option<&mut HashMap<String, Option<PageIdentity>>>,
     ) -> ResearchReport<'q> {
         let mut report = ResearchReport {
             search: self,
@@ -72,7 +73,6 @@ impl<'q> SearchResults<'q> {
                 .take(count)
                 .map(|(source, memberships)| (source, memberships, None, None))
                 .collect();
-            let cached = identities.as_deref();
             stream::iter(&mut slots)
                 .for_each_concurrent(
                     MAX_CONCURRENT_PAGE_FETCHES,
@@ -97,10 +97,6 @@ impl<'q> SearchResults<'q> {
                                 *identity = evidence;
                                 body
                             }));
-                        } else if let Some(previous) =
-                            cached.and_then(|cache| cache.get(&source.url))
-                        {
-                            *identity = previous.clone();
                         } else if !memberships.is_empty() && Instant::now() < deadline {
                             *identity = timeout_at(deadline, fetcher.page_identity(&source.url))
                                 .await
@@ -115,11 +111,6 @@ impl<'q> SearchResults<'q> {
                     let original = Url::parse(&source.url).expect("validated search URL");
                     is_duplicate(&mut groups, &memberships, &original, evidence)
                 });
-                if !memberships.is_empty()
-                    && let Some(cache) = identities.as_deref_mut()
-                {
-                    cache.insert(source.url.clone(), identity);
-                }
                 if duplicate {
                     continue;
                 }
@@ -147,12 +138,9 @@ impl<'q> SearchResults<'q> {
 }
 
 impl<'q> ResearchReport<'q> {
-    pub(crate) fn search_failed(query: &'q str, error: String) -> Self {
+    pub(crate) fn search_failed(search: SearchResults<'q>, error: String) -> Self {
         Self {
-            search: SearchResults {
-                query,
-                sources: Vec::new(),
-            },
+            search,
             search_failure: Some(error),
             ..Default::default()
         }

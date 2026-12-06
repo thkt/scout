@@ -76,7 +76,7 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
             .collect();
         let markdown = urls.join("\n");
         assert_eq!(result.markdown(), markdown);
-        let expected = json!({"data":{"query":query,"sources":kept},"degraded":false,"notes":[]});
+        let expected = json!({"data":{"query":query,"queries":[query],"sources":kept},"degraded":false,"notes":[]});
         let (stdout, envelope) = result.emitted_formats(ExitCode::SUCCESS);
         assert_eq!(envelope, expected);
         assert_eq!(
@@ -125,7 +125,7 @@ async fn research_search_failure_is_distinct_from_successful_zero_results() {
         } else {
             ExitCode::SUCCESS
         };
-        let data = json!({"query":query,"sources":[],"fetched_pages":[],"failed_urls":[]});
+        let data = json!({"query":query,"queries":[query],"sources":[],"fetched_pages":[],"failed_urls":[]});
         let (stdout, envelope) = result.emitted_formats(expected_exit);
         let prefix = if status == 503 {
             let note = "Brave search failed: Brave API server error (HTTP 503)";
@@ -563,4 +563,76 @@ async fn optional_canonical_check_at_command_deadline_keeps_search_results() {
     let result = scout.run_cli(["search", "aliases"]).await.unwrap();
     assert_eq!(result.markdown(), urls.join("\n"));
     server.verify().await;
+}
+
+#[tokio::test]
+async fn brave_searches_only_the_first_query_and_reports_every_query_and_the_objective() {
+    let server = mock_server_or_skip!("tools::brave_first_query");
+    let row = json!({"url":"https://a.example/","title":"A","description":"d"});
+    expect_search_results(&server, "first words", json!([row])).await;
+    let result = scout_with_brave(&server.uri())
+        .run_cli([
+            "search",
+            "first words",
+            "second words",
+            "--objective",
+            "  Official pages.  ",
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        *result.data(),
+        json!({
+            "query": "first words",
+            "queries": ["first words", "second words"],
+            "objective": "Official pages.",
+            "sources": [row],
+        })
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_request() {
+    let server = mock_server_or_skip!("tools::search_input_errors");
+    let scout = scout_with_brave(&server.uri());
+    let long = "a".repeat(4_001);
+    let fitting = "猫".repeat(4_000);
+    for (args, message) in [
+        (
+            vec!["search", "words", "-"],
+            Some("`-` reads a single query from stdin and cannot be combined with other queries"),
+        ),
+        (
+            vec!["search", "words", "--objective", " "],
+            Some("--objective is empty"),
+        ),
+        (
+            vec!["research", "words", "--objective", &long],
+            Some("--objective exceeds 4000 characters"),
+        ),
+        (vec!["search", "words", "--objective", &fitting], None),
+    ] {
+        server.reset().await;
+        let expected = u64::from(message.is_none());
+        expect_auto_search(
+            &server,
+            "words",
+            json_ok(json!({"web":{"results":[]}})),
+            expected,
+        )
+        .await;
+        let result = scout.run_cli(args.clone()).await;
+        match message {
+            Some(message) => {
+                let err = result.unwrap_err();
+                assert_eq!(err.message(), message, "{args:?}");
+                err.assert_diagnostic(ErrorCode::UsageError, message, err.next_step(), &[]);
+            }
+            None => {
+                result.unwrap();
+            }
+        }
+        server.verify().await;
+    }
 }

@@ -1,6 +1,6 @@
 use crate::test_support::{
     any_path, bytes_ok, checked_requests, expect_route, expect_sequence, json_ok,
-    mock_server_or_skip, rate_limited_after, search_result, test_client,
+    mock_server_or_skip, rate_limited_after, test_client,
 };
 use serde_json::json;
 use std::assert_matches;
@@ -22,54 +22,37 @@ fn client_at(uri: &str) -> ParallelClient {
     client.with_test_endpoint(Some(uri))
 }
 
+async fn search(
+    client: &ParallelClient,
+    queries: &[&str],
+    objective: Option<&str>,
+    lang: Lang,
+) -> Result<Vec<SearchResult>, ParallelError> {
+    let queries: Vec<String> = queries.iter().map(|&query| query.to_owned()).collect();
+    let request = SearchRequest {
+        queries: &queries,
+        objective,
+        lang,
+    };
+    client.search(&request).await
+}
+
 async fn expect_post(server: &MockServer, count: u64, response: ResponseTemplate) {
     expect_route(server, any_path("POST"), count, response).await;
 }
 
 #[tokio::test]
-async fn refill_objective_skips_an_oversized_url_and_fits_the_next_url_with_its_newline() {
-    let server = mock_server_or_skip!("parallel::objective_bytes");
-    expect_post(&server, 1, json_ok(json!({"results":[]}))).await;
-    let prefix = "Find additional distinct pages relevant to the original search. Prefer pages other than the following URLs:";
-    let mut fitting = "https://example.com/猫/".to_owned();
-    fitting.push_str(&"x".repeat(5000 - prefix.len() - 1 - fitting.len()));
-    let previous = [format!("{fitting}x"), fitting.clone()].map(|url| search_result(url, ""));
-    let refill = SearchRefill {
-        previous: &previous,
-        session_id: None,
-    };
-    client_at(&server.uri())
-        .search("docs", Lang::Auto, Some(refill))
-        .await
-        .unwrap();
-    let request = &checked_requests(&server, 1).await[0];
-    let payload: serde_json::Value = request.body_json().unwrap();
-    assert_eq!(payload["objective"], format!("{prefix}\n{fitting}"));
-}
-
-#[tokio::test]
-async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget_or_refill_is_single_attempt() {
+async fn rate_limit_preserves_the_hint_when_the_wait_exceeds_budget() {
     let server = mock_server_or_skip!("parallel::rate_limit");
-    let client = client_at(&server.uri());
-    for (seconds, refill) in [
-        (301, None),
-        (
-            0,
-            Some(SearchRefill {
-                previous: &[],
-                session_id: None,
-            }),
-        ),
-    ] {
-        server.reset().await;
-        expect_post(&server, 1, rate_limited_after(seconds)).await;
-        let error = client.search("docs", Lang::Auto, refill).await.unwrap_err();
-        assert_matches!(error, ParallelError::RateLimited { retry_after } if retry_after == Some(seconds));
-        let classification = error.classify();
-        assert_eq!(classification.kind, ErrorCode::TempFailure);
-        assert_eq!(classification.retry_after, Some(seconds));
-        server.verify().await;
-    }
+    expect_post(&server, 1, rate_limited_after(301)).await;
+    let error = search(&client_at(&server.uri()), &["docs"], None, Lang::Auto)
+        .await
+        .unwrap_err();
+    assert_matches!(error, ParallelError::RateLimited { retry_after } if retry_after == Some(301));
+    let classification = error.classify();
+    assert_eq!(classification.kind, ErrorCode::TempFailure);
+    assert_eq!(classification.retry_after, Some(301));
+    server.verify().await;
 }
 
 #[tokio::test]
@@ -80,15 +63,28 @@ async fn retry_replays_identical_serialized_query_and_headers() {
         ("é\t\\\"猫", r#""é\t\\\"猫""#, false),
         ("cat \"猫\"\n", r#""cat \"猫\"\n""#, true),
     ] {
-        for (lang, objective) in [
-            (Lang::Auto, ""),
+        let goal = Some("Official API pages, not tutorials.");
+        for (stated, lang, objective) in [
+            (None, Lang::Auto, ""),
             (
+                None,
                 Lang::En,
                 r#","objective":"Prefer sources written in English.""#,
             ),
             (
+                None,
                 Lang::Ja,
                 r#","objective":"Prefer sources written in Japanese.""#,
+            ),
+            (
+                goal,
+                Lang::Auto,
+                r#","objective":"Official API pages, not tutorials.""#,
+            ),
+            (
+                goal,
+                Lang::Ja,
+                r#","objective":"Official API pages, not tutorials. Prefer sources written in Japanese.""#,
             ),
         ] {
             let expected = format!(r#"{{"mode":"fast"{objective},"search_queries":[{quoted}]}}"#);
@@ -101,7 +97,7 @@ async fn retry_replays_identical_serialized_query_and_headers() {
                 limited.into_iter().chain([success]),
             )
             .await;
-            client.search(query, lang, None).await.unwrap();
+            search(&client, &[query], stated, lang).await.unwrap();
             let requests = checked_requests(&server, 1 + usize::from(retry)).await;
             for request in requests {
                 assert_eq!(request.body, expected.as_bytes());
@@ -127,7 +123,9 @@ async fn invalid_success_bodies_report_internal_errors_after_one_request() {
     ] {
         server.reset().await;
         expect_post(&server, 1, bytes_ok(body)).await;
-        let error = client.search("docs", Lang::Auto, None).await.unwrap_err();
+        let error = search(&client, &["docs"], None, Lang::Auto)
+            .await
+            .unwrap_err();
         assert_eq!(error.classify().kind, ErrorCode::Internal);
         if oversized {
             assert_matches!(error, ParallelError::ResponseTooLarge);
@@ -148,12 +146,23 @@ async fn results_preserve_excerpts_and_omit_urls_that_would_split_output_lines()
             {"url":"https://bad.example/\rsecond", "title":"Discard", "excerpts":[]}
         ]}))).await;
 
-    let (results, _) = client_at(&server.uri())
-        .search("docs", Lang::Auto, None)
+    let results = search(&client_at(&server.uri()), &["docs"], None, Lang::Auto)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].url, "https://one.example/%0A");
     assert!(results[0].title.is_empty());
     assert_eq!(results[0].description, "first excerpt\n\nsecond excerpt");
+}
+
+#[tokio::test]
+async fn every_keyword_query_is_sent_in_the_given_order() {
+    let server = mock_server_or_skip!("parallel::keyword_queries");
+    expect_post(&server, 1, json_ok(json!({"results":[]}))).await;
+    let queries = ["tokio select cancel", "cancel safety futures", "async drop"];
+    search(&client_at(&server.uri()), &queries, None, Lang::Auto)
+        .await
+        .unwrap();
+    let payload: serde_json::Value = checked_requests(&server, 1).await[0].body_json().unwrap();
+    assert_eq!(payload["search_queries"], json!(queries));
 }
