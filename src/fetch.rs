@@ -349,20 +349,32 @@ impl PageIdentity {
                 .attr("href")
                 .and_then(|href| final_url.join(&href).ok());
             let base = base.as_ref().unwrap_or(final_url);
+            let unanimous = |nodes: dom_query::Selection, attr: &str| {
+                let mut targets = nodes.nodes().iter().map(|node| {
+                    let value = node.attr(attr)?;
+                    let value = value.trim();
+                    if value.is_empty() {
+                        None
+                    } else {
+                        base.join(value).ok()
+                    }
+                });
+                let first = targets.next()??;
+                (matches!(first.scheme(), "http" | "https")
+                    && targets.all(|url| url.as_ref() == Some(&first)))
+                .then_some(first)
+            };
             let links = doc.select("head link[rel~=canonical i][href]");
-            let mut targets = links.nodes().iter().map(|link| {
-                let href = link.attr("href")?;
-                let href = href.trim();
-                if href.is_empty() {
-                    None
-                } else {
-                    base.join(href).ok()
-                }
-            });
-            let first = targets.next()??;
-            (matches!(first.scheme(), "http" | "https")
-                && targets.all(|url| url.as_ref() == Some(&first)))
-            .then_some(first)
+            if links.exists() {
+                return unanimous(links, "href");
+            }
+            unanimous(
+                doc.select("head meta[property='og:url' i][content]"),
+                "content",
+            )
+            .filter(|og_url| {
+                og_url.origin() == final_url.origin() && og_url.path() == final_url.path()
+            })
         });
         Self {
             final_url: final_url.clone(),
@@ -469,6 +481,71 @@ mod page_identity_tests {
             let identity = PageIdentity::new(&final_url, Some(head));
             assert_eq!(identity.final_url, final_url);
             assert_eq!(identity.canonical, None);
+        }
+    }
+
+    #[test]
+    fn og_url_identifies_a_page_without_canonical_when_only_the_query_differs() {
+        let final_url = Url::parse("https://pages.example/repo?from=x").unwrap();
+        let og = |content: &str| format!("<meta property='og:url' content='{content}'>");
+        let bare = Url::parse("https://pages.example/repo").unwrap();
+        let tagged = Url::parse("https://pages.example/repo?tab=readme").unwrap();
+        for (head, expected) in [
+            (og("https://pages.example/repo"), Some(&bare)),
+            (og(" https://pages.example/repo?tab=readme "), Some(&tagged)),
+            (og("https://pages.example/repo?from=x"), Some(&final_url)),
+            (
+                format!("<base href='/repo/'>{}", og("../repo")),
+                Some(&bare),
+            ),
+            (
+                format!("{0}{0}", og("https://pages.example/repo")),
+                Some(&bare),
+            ),
+            (og("https://pages.example/"), None),
+            (og("https://pages.example/repo/"), None),
+            (og("http://pages.example/repo"), None),
+            (og("https://www.pages.example/repo"), None),
+            (og(" "), None),
+            (og("ftp://pages.example/repo"), None),
+            (
+                format!(
+                    "{}{}",
+                    og("https://pages.example/repo"),
+                    og("/repo?tab=readme")
+                ),
+                None,
+            ),
+            (
+                "<meta name='og:url' content='https://pages.example/repo'>".into(),
+                None,
+            ),
+            (String::new(), None),
+        ] {
+            let identity = PageIdentity::new(&final_url, Some(&format!("<head>{head}</head>")));
+            assert_eq!(identity.canonical.as_ref(), expected, "{head}");
+        }
+    }
+
+    #[test]
+    fn a_canonical_link_decides_identity_without_consulting_og_url() {
+        let final_url = Url::parse("https://pages.example/repo?from=x").unwrap();
+        let og = "<meta property='og:url' content='https://pages.example/repo'>";
+        for (canonical, expected) in [
+            (
+                "<link rel='canonical' href='/repo?from=x'>",
+                Some(&final_url),
+            ),
+            (
+                "<link rel='canonical' href='/one'><link rel='canonical' href='/two'>",
+                None,
+            ),
+            ("<link rel='canonical' href=' '>", None),
+        ] {
+            for head in [format!("{canonical}{og}"), format!("{og}{canonical}")] {
+                let identity = PageIdentity::new(&final_url, Some(&head));
+                assert_eq!(identity.canonical.as_ref(), expected, "{head}");
+            }
         }
     }
 }
