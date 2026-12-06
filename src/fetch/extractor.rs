@@ -1,3 +1,5 @@
+use std::iter::successors;
+
 use dom_query::{Document, NodeRef, Selection};
 use dom_smoothie::{Article, Config, Readability, ReadabilityError};
 use tracing::warn;
@@ -66,12 +68,12 @@ fn parse_readability(document: Document, url: &str) -> Result<Article, Readabili
 }
 
 fn byline_comes_from_metadata(html: &str, url: &str) -> bool {
-    readability(Document::from(html), url).map_or(true, |reader| {
-        reader
-            .get_article_metadata(reader.parse_json_ld())
-            .byline
-            .is_some()
-    })
+    let reader = readability(Document::from(html), url)
+        .expect("the first extraction already accepted this url");
+    reader
+        .get_article_metadata(reader.parse_json_ld())
+        .byline
+        .is_some()
 }
 
 fn reparse_if_byline_is_a_list_item_author(html: &str, url: &str, article: Article) -> Article {
@@ -82,40 +84,33 @@ fn reparse_if_byline_is_a_list_item_author(html: &str, url: &str, article: Artic
         return article;
     }
     let document = Document::from(html);
-    let Some(candidate) = first_byline_candidate(&document) else {
-        return article;
-    };
+    let candidate = first_byline_candidate(&document);
     if candidate_byline_text(&candidate) != byline
         || !body_repeats_candidate_with_other_text(&article.content, &candidate)
     {
         return article;
     }
-    let Some(head) = document.head() else {
-        return article;
-    };
-    head.prepend_html(format!(
-        r#"<meta name="author" content="{SUPPRESSED_BYLINE}">"#
-    ));
-    match parse_readability(document, url) {
-        Ok(mut reparsed) => {
-            if reparsed.byline.as_deref() == Some(SUPPRESSED_BYLINE) {
-                reparsed.byline = None;
-            }
-            reparsed
-        }
-        Err(_) => article,
-    }
+    document
+        .head()
+        .expect("html5ever always creates a head element")
+        .prepend_html(format!(
+            r#"<meta name="author" content="{SUPPRESSED_BYLINE}">"#
+        ));
+    let mut reparsed = parse_readability(document, url)
+        .expect("adding one meta element to a document that parsed once keeps it parseable");
+    reparsed.byline = reparsed
+        .byline
+        .filter(|reparsed_byline| reparsed_byline != SUPPRESSED_BYLINE);
+    reparsed
 }
 
-fn first_byline_candidate(document: &Document) -> Option<NodeRef<'_>> {
-    let mut next = next_in_document_order(&document.body()?);
-    while let Some(node) = next {
-        if is_byline_candidate(&node) {
-            return Some(node);
-        }
-        next = next_in_document_order(&node);
-    }
-    None
+fn first_byline_candidate(document: &Document) -> NodeRef<'_> {
+    let body = document
+        .body()
+        .expect("dom_smoothie took the byline from inside the body element");
+    successors(next_in_document_order(&body), next_in_document_order)
+        .find(is_byline_candidate)
+        .expect("dom_smoothie took the byline from the first candidate of the same scan")
 }
 
 fn next_in_document_order<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
@@ -160,14 +155,11 @@ fn body_repeats_candidate_with_other_text(content_html: &str, candidate: &NodeRe
     let Some(class) = candidate.attr("class").filter(|class| !class.is_empty()) else {
         return false;
     };
-    let Some(tag) = candidate.node_name() else {
-        return false;
-    };
     let candidate_text = normalize_spaces(&candidate.text());
     let content = Document::from(content_html);
     content.root().descendants_it().any(|node| {
-        node.has_name(&tag)
-            && node.attr("class").as_deref() == Some(&*class)
+        node.attr("class").as_deref() == Some(&*class)
+            && node.node_name() == candidate.node_name()
             && normalize_spaces(&node.text()) != candidate_text
     })
 }
@@ -215,6 +207,10 @@ mod tests {
     const POST: &str = "This post walks through the release in detail, covering the new features, the fixed bugs, and the migration steps that every reader should follow before upgrading.";
 
     fn quote_list_html(head: &str, authors: &[&str]) -> String {
+        quote_list_html_after(head, "", authors)
+    }
+
+    fn quote_list_html_after(head: &str, before_list: &str, authors: &[&str]) -> String {
         let quotes: String = authors
             .iter()
             .map(|author| {
@@ -224,7 +220,7 @@ mod tests {
             })
             .collect();
         format!(
-            r#"<html><head><title>Quotes</title>{head}</head><body><div class="container"><h1>Quotes</h1>{quotes}</div></body></html>"#
+            r#"<html><head><title>Quotes</title>{head}</head><body>{before_list}<div class="container"><h1>Quotes</h1>{quotes}</div></body></html>"#
         )
     }
 
@@ -334,6 +330,75 @@ mod tests {
             let result = extract_article(&html, "https://example.com", false);
 
             assert_eq!(result.byline.as_deref(), Some("Albert Einstein"), "{meta}");
+        }
+    }
+
+    fn list_html(item_author: impl Fn(&str) -> String, authors: &[&str]) -> String {
+        let items: String = authors
+            .iter()
+            .map(|author| {
+                format!(
+                    r#"<div class="quote"><span class="text">{QUOTE}</span><span>by {}</span></div>"#,
+                    item_author(author)
+                )
+            })
+            .collect();
+        format!(
+            r#"<html><head><title>Quotes</title></head><body><div class="container"><h1>Quotes</h1>{items}</div></body></html>"#
+        )
+    }
+
+    #[test]
+    fn per_item_author_names_marked_with_itemprop_name_stay_in_the_body_and_leave_no_byline() {
+        let authors = ["Albert Einstein", "J.K. Rowling", "Jane Austen"];
+        let html = list_html(
+            |author| {
+                format!(
+                    r#"<span class="author" itemprop="author">Written by <span itemprop="name">{author}</span></span>"#
+                )
+            },
+            &authors,
+        );
+        let result = extract_article(&html, "https://example.com", false);
+
+        assert_eq!(result.byline, None);
+        for author in authors {
+            assert!(
+                result.content_html.contains(author),
+                "{author} missing from {}",
+                result.content_html
+            );
+        }
+    }
+
+    #[test]
+    fn per_item_authors_marked_only_with_rel_author_keep_the_first_as_byline() {
+        let html = list_html(
+            |author| format!(r#"<a rel="author" href="/author">{author}</a>"#),
+            &["Albert Einstein", "J.K. Rowling", "Jane Austen"],
+        );
+        let result = extract_article(&html, "https://example.com", false);
+
+        assert_eq!(result.byline.as_deref(), Some("Albert Einstein"));
+    }
+
+    #[test]
+    fn per_item_authors_after_nested_site_header_leave_no_byline() {
+        let authors = ["Albert Einstein", "J.K. Rowling", "Jane Austen"];
+        let html = quote_list_html_after(
+            "",
+            r#"<header><nav><a href="/">Home</a></nav></header>"#,
+            &authors,
+        );
+        let result = extract_article(&html, "https://example.com", false);
+
+        assert_eq!(result.byline, None);
+        for author in authors {
+            assert!(
+                result.content_html.contains(author),
+                "{author} missing from {}",
+                result.content_html
+            );
         }
     }
 
