@@ -1,31 +1,34 @@
 use std::iter::successors;
+use std::sync::LazyLock;
 
-use dom_query::{Document, NodeRef, Selection};
-use dom_smoothie::Article;
+use dom_query::{Document, Matcher, NodeRef, Selection};
 
-use super::{parse_readability, readability};
+use super::{ReadableArticle, parse_readability, readability};
 
 const SUPPRESSED_BYLINE: &str = "scout-suppressed-byline";
-const BYLINE_SELECTOR: &str = r#"[rel="author"],[itemprop*="author"]"#;
+static BYLINE_MATCHER: LazyLock<Matcher> = LazyLock::new(|| {
+    Matcher::new(r#"[rel="author"],[itemprop*="author"]"#)
+        .expect("the byline selector is valid CSS")
+});
 const BYLINE_MARKERS: [&str; 5] = ["byline", "author", "dateline", "writtenby", "p-author"];
 
 pub(super) fn reparse_if_byline_is_a_list_item_author(
     html: &str,
     url: &str,
-    article: Article,
-) -> Article {
-    let Some(byline) = article.byline.as_deref() else {
+    article: ReadableArticle,
+) -> ReadableArticle {
+    let Some(byline) = article.metadata.byline.as_deref() else {
         return article;
     };
-    if byline_comes_from_metadata(html, url) {
+    let document = Document::from(html);
+    if byline_comes_from_metadata(document.clone(), url) {
         return article;
     }
-    let document = Document::from(html);
     let Some(candidate) = first_byline_candidate(&document) else {
         return article;
     };
     if candidate_byline_text(&candidate) != byline
-        || !body_repeats_candidate_with_other_text(&article.content, &candidate)
+        || !body_repeats_candidate_with_other_text(&article.content_html, &candidate)
     {
         return article;
     }
@@ -37,15 +40,16 @@ pub(super) fn reparse_if_byline_is_a_list_item_author(
         ));
     let mut reparsed = parse_readability(document, url)
         .expect("adding one meta element to a document that parsed once keeps it parseable");
-    reparsed.byline = reparsed
+    reparsed.metadata.byline = reparsed
+        .metadata
         .byline
         .filter(|reparsed_byline| reparsed_byline != SUPPRESSED_BYLINE);
     reparsed
 }
 
-fn byline_comes_from_metadata(html: &str, url: &str) -> bool {
-    let reader = readability(Document::from(html), url)
-        .expect("the first extraction already accepted this url");
+fn byline_comes_from_metadata(document: Document, url: &str) -> bool {
+    let reader =
+        readability(document, url).expect("the first extraction already accepted this url");
     reader
         .get_article_metadata(reader.parse_json_ld())
         .byline
@@ -73,17 +77,14 @@ fn next_in_document_order<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
 }
 
 fn is_byline_candidate(node: &NodeRef) -> bool {
-    let marked = node.is(BYLINE_SELECTOR) || {
-        let class_and_id = [node.attr("class"), node.attr("id")]
+    let marked = node.is_match(&BYLINE_MATCHER)
+        || [node.attr("class"), node.attr("id")]
             .into_iter()
             .flatten()
-            .map(|value| value.to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        BYLINE_MARKERS
-            .iter()
-            .any(|marker| class_and_id.contains(marker))
-    };
+            .any(|value| {
+                let value = value.to_ascii_lowercase();
+                BYLINE_MARKERS.iter().any(|marker| value.contains(marker))
+            });
     marked && (1..100).contains(&node.text().trim().chars().count())
 }
 
