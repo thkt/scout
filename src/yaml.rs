@@ -1,12 +1,17 @@
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::fmt::Write;
 
 use crate::markdown::{ReportFences, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
-    let fences = ReportFences::observe(body);
-    rewrite_markers(body, |offset| !fences.protects(offset))
+    let fences = OnceCell::new();
+    rewrite_markers(body, |offset| {
+        !fences
+            .get_or_init(|| ReportFences::observe(body))
+            .protects(offset)
+    })
 }
 
 fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -71,11 +76,12 @@ pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Co
     match truncate_with_note(&s, max_bytes) {
         Cow::Borrowed(_) => s,
         Cow::Owned(truncated) => {
-            let fences = ReportFences::observe(&truncated);
-            Cow::Owned(rewrite_markers(
-                &truncated,
-                fences.exposes(ReportBody::Fetched),
-            ))
+            let fences = OnceCell::new();
+            Cow::Owned(rewrite_markers(&truncated, |offset| {
+                fences
+                    .get_or_init(|| ReportFences::observe(&truncated))
+                    .exposes(ReportBody::Fetched)(offset)
+            }))
         }
     }
 }

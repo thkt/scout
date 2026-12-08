@@ -342,7 +342,14 @@ fn trim(value: &str) -> &str {
     value.trim_matches(WHITESPACE)
 }
 fn block(value: &str) -> String {
-    block_parts([value].into_iter(), "")
+    if value.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(value.len() + 4);
+    out.push_str("\n\n");
+    out.push_str(value);
+    out.push_str("\n\n");
+    out
 }
 
 fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) -> String {
@@ -358,7 +365,7 @@ fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) ->
 }
 
 fn escape_text(text: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let body = text.trim_ascii_start();
     let indent = text.len() - body.len();
     let space = |c: char| c.is_ascii_whitespace();
