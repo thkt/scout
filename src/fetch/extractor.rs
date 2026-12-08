@@ -1,5 +1,5 @@
 use dom_query::Document;
-use dom_smoothie::{Article, Config, Readability, ReadabilityError};
+use dom_smoothie::{Config, Metadata, Readability, ReadabilityError};
 use tracing::warn;
 
 use super::RedactedLogUrl;
@@ -29,10 +29,10 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
             Ok(article) => {
                 let article = byline::reparse_if_byline_is_a_list_item_author(html, url, article);
                 return ExtractedArticle {
-                    title: (!article.title.is_empty()).then_some(article.title),
-                    byline: article.byline,
-                    published_time: article.published_time,
-                    content_html: article.content.to_string(),
+                    title: (!article.metadata.title.is_empty()).then_some(article.metadata.title),
+                    byline: article.metadata.byline,
+                    published_time: article.metadata.published_time,
+                    content_html: article.content_html,
                     extraction: Extraction::Readability,
                 };
             }
@@ -59,8 +59,17 @@ fn readability(document: Document, url: &str) -> Result<Readability, Readability
     Readability::with_document(document, Some(url), Some(config))
 }
 
-fn parse_readability(document: Document, url: &str) -> Result<Article, ReadabilityError> {
-    readability(document, url).and_then(|mut reader| reader.parse())
+struct ReadableArticle {
+    metadata: Metadata,
+    content_html: String,
+}
+
+fn parse_readability(document: Document, url: &str) -> Result<ReadableArticle, ReadabilityError> {
+    let extracted = readability(document, url)?.extract()?;
+    Ok(ReadableArticle {
+        content_html: extracted.root().html().to_string(),
+        metadata: extracted.metadata,
+    })
 }
 
 #[cfg(test)]
