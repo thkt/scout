@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 mod html;
+use dom_query::{Document, NodeRef};
 use serde::Serialize;
 
 use super::extractor::{ExtractedArticle, Extraction};
@@ -18,6 +19,8 @@ pub(crate) struct FetchResult {
     decode_uncertain: bool,
     #[serde(skip_serializing)]
     access_wall: bool,
+    #[serde(skip_serializing)]
+    text_in_images: bool,
 }
 
 impl FetchResult {
@@ -61,6 +64,7 @@ impl FetchResult {
             }),
             decode_uncertain,
             access_wall: false,
+            text_in_images: false,
         }
     }
 }
@@ -153,7 +157,82 @@ fn looks_like_access_wall(markdown: &str) -> bool {
         .any(|phrase| head.contains(phrase))
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 3] = [
+const TEXT_IN_IMAGES_MAX_CHARS: usize = 1_000;
+const TRACKING_PIXEL_MAX: u32 = 2;
+const ICON_MAX: u32 = 40;
+const DECORATIVE_IMAGE_WORDS: [&str; 7] = [
+    "logo", "favicon", "avatar", "emoji", "sprite", "icon", "badge",
+];
+
+fn looks_like_text_in_images(document: &Document) -> bool {
+    html::raw_text(document.root())
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .nth(TEXT_IN_IMAGES_MAX_CHARS - 1)
+        .is_none()
+        && document.root().descendants_it().any(|node| {
+            node.has_name("picture")
+                || node.has_name("canvas")
+                || (node.has_name("img") && content_image(node))
+                || (node.has_name("object")
+                    && node.attr("type").is_some_and(|kind| {
+                        kind.get(..6)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+                    }))
+        })
+}
+
+fn content_image(img: NodeRef<'_>) -> bool {
+    let size = |name| img.attr(name).and_then(|value| pixel_size(&value));
+    let (width, height) = (size("width"), size("height"));
+    if [width, height]
+        .into_iter()
+        .flatten()
+        .any(|side| side <= TRACKING_PIXEL_MAX)
+        || width
+            .zip(height)
+            .is_some_and(|(width, height)| width < ICON_MAX && height < ICON_MAX)
+    {
+        return false;
+    }
+    let source = img.attr("src").or_else(|| img.attr("data-src"));
+    let file_name = source.as_deref().map(|source| {
+        let path = source.split('?').next().unwrap_or_default();
+        path.rsplit('/').next().unwrap_or_default().to_owned()
+    });
+    !["class", "id", "alt"]
+        .into_iter()
+        .filter_map(|name| img.attr(name).map(|value| value.to_string()))
+        .chain(file_name)
+        .any(|value| names_decoration(&value))
+}
+
+fn pixel_size(value: &str) -> Option<u32> {
+    let value = value.trim().to_ascii_lowercase();
+    let digits = value.strip_suffix("px").unwrap_or(&value);
+    ((1..=5).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+fn names_decoration(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    let letter = |index: usize| {
+        value
+            .as_bytes()
+            .get(index)
+            .is_some_and(u8::is_ascii_alphabetic)
+    };
+    DECORATIVE_IMAGE_WORDS.iter().any(|word| {
+        value.match_indices(word).any(|(start, _)| {
+            let end = start + word.len();
+            start.checked_sub(1).is_none_or(|before| !letter(before))
+                && (!letter(end) || (value.as_bytes()[end] == b's' && !letter(end + 1)))
+        })
+    })
+}
+
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 4] = [
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
@@ -177,6 +256,14 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 3] = [
         fetch_note: "This page looks like a login, access-denied, bot-check or not-found page, not the requested content. Do not trust it as the requested source.",
         research_url_prefix: "Looks like a login, access-denied, bot-check or not-found page, not the requested content: ",
         research_url_suffix: "",
+    },
+    PageDegradation {
+        reason: DegradedReason::TextInImages,
+        applies_to: |page| page.text_in_images,
+        markdown: "> Note: The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.\n\n",
+        fetch_note: "The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.",
+        research_url_prefix: "The extracted body is short and the page contains images; the content may be inside the images: ",
+        research_url_suffix: ". Save an image with scout fetch <image URL> --output <path> to read it.",
     },
 ];
 
@@ -213,6 +300,7 @@ pub(super) fn to_fetch_result(
     FetchResult {
         url,
         access_wall: html_source && looks_like_access_wall(&markdown),
+        text_in_images: html_source && looks_like_text_in_images(&document),
         markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
@@ -226,6 +314,7 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         html_extraction: None,
         decode_uncertain,
         access_wall: false,
+        text_in_images: false,
     }
 }
 
