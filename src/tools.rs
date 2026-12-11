@@ -33,9 +33,9 @@ use crate::parallel::{ParallelClient, ParallelError};
 #[cfg(test)]
 use crate::secret_source::SecretSource;
 use crate::secret_source::{Credential, Secrets};
+use crate::wayback::WaybackClient;
 use crate::yaml::truncate_and_reneutralize;
 
-#[cfg(test)]
 use crate::envelope::DegradedReason;
 
 const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
@@ -51,6 +51,7 @@ pub(crate) struct Scout {
     #[cfg(test)]
     parallel_endpoint: Option<String>,
     github: OnceCell<GitHubClient>,
+    wayback: WaybackClient,
     config: RuntimeConfig,
     secrets: Secrets,
 }
@@ -162,10 +163,17 @@ impl Scout {
     }
 }
 
-fn fetch_output(result: &FetchResult) -> Result<CommandOutput, ScoutError> {
+fn fetch_output(
+    result: &FetchResult,
+    archived_note: Option<String>,
+) -> Result<CommandOutput, ScoutError> {
     let mut body = result.with_heading_offset(2);
     let mut notes = String::new();
     let mut degradation = Degradation::default();
+    if let Some(note) = archived_note {
+        notes = format!("> Note: {note}\n\n");
+        degradation.push(note, DegradedReason::ArchivedCopy);
+    }
     for rule in result.degradations() {
         notes.push_str(rule.markdown);
         degradation.push(rule.fetch_note, rule.reason);
@@ -197,3 +205,5 @@ mod repo_io_tests;
 mod repo_request_flow_tests;
 #[cfg(test)]
 mod test_helpers;
+#[cfg(test)]
+mod wayback_tests;

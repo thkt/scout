@@ -3,15 +3,17 @@ use std::future::Future;
 use std::path::Path;
 
 use futures_util::{FutureExt, TryFutureExt};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
 use crate::envelope::CommandOutput;
+use crate::fetch::converter::FetchResult;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::parallel::{ParallelError, SearchRequest};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::search::{Provider, normalize_sources};
+use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
 
 use super::params::{FetchParams, QUERY, SearchParams, URL};
@@ -150,12 +152,38 @@ impl Scout {
             agent_search: true,
             https_only: false,
         };
-        let result = self
+        let deadline = Instant::now() + self.config.fetch_timeout;
+        let (result, archived_note) = match self
             .within_fetch_timeout(&url, self.fetcher.page(&url, opts))
-            .await?;
+            .await
+        {
+            Err(FetchError::Status(status @ (404 | 410))) if params.wayback => {
+                let copy = timeout_at(deadline, self.archived_copy(&url, opts)).await;
+                let Ok(Some((snapshot, result))) = copy else {
+                    return Err(FetchError::Status(status).into());
+                };
+                let note = format!(
+                    "The page returned {status}. This is the Internet Archive copy captured at {}: {}",
+                    snapshot.timestamp, snapshot.url
+                );
+                (result, Some(note))
+            }
+            page => (page?, None),
+        };
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
-        fetch_output(&result)
+        fetch_output(&result, archived_note)
+    }
+
+    async fn archived_copy(&self, url: &str, opts: PageOptions) -> Option<(Snapshot, FetchResult)> {
+        let snapshot = self.wayback.closest(url).await?;
+        match self.fetcher.archived_page(&snapshot.url, url, opts).await {
+            Ok(result) => Some((snapshot, result)),
+            Err(error) => {
+                warn!(url = %RedactedLogUrl(&snapshot.url), %error, "Wayback copy fetch failed");
+                None
+            }
+        }
     }
 
     async fn fetch_image_to(

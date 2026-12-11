@@ -241,9 +241,30 @@ impl Fetcher {
             .map(|(page, _)| page)
     }
 
+    pub(crate) async fn archived_page(
+        &self,
+        url: &str,
+        original: &str,
+        opts: PageOptions,
+    ) -> Result<FetchResult, FetchError> {
+        self.fetch_page(url, Some(original), opts, false)
+            .await
+            .map(|(page, _)| page)
+    }
+
     pub(crate) async fn page_with_identity(
         &self,
         url: &str,
+        opts: PageOptions,
+        compare: bool,
+    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
+        self.fetch_page(url, None, opts, compare).await
+    }
+
+    async fn fetch_page(
+        &self,
+        url: &str,
+        link_base: Option<&str>,
         opts: PageOptions,
         compare: bool,
     ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
@@ -268,7 +289,8 @@ impl Fetcher {
             ));
         }
         let html = x_page_content(final_url.as_url(), html)?;
-        let extract = |html: &str| extract_article(html, final_url.as_str(), opts.raw);
+        let link_base = link_base.unwrap_or(final_url.as_str());
+        let extract = |html: &str| extract_article(html, link_base, opts.raw);
         let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
             None

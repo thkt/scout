@@ -14,6 +14,7 @@ use crate::secret_source::Secrets;
 use crate::secret_source::{SecretSource, fixed_secrets};
 #[cfg(test)]
 use crate::test_support::{real_resolver, test_client_builder};
+use crate::wayback::WaybackClient;
 
 use super::{RuntimeConfig, Scout, ScoutError};
 
@@ -30,6 +31,7 @@ pub(super) struct ScoutBuilder {
     pub(super) source: Option<SecretSource>,
     pub(super) brave_endpoint: Option<String>,
     pub(super) parallel_endpoint: Option<String>,
+    pub(super) wayback_endpoint: Option<String>,
 }
 
 fn build_scout(
@@ -71,6 +73,7 @@ fn build_scout(
             .dns_resolver(Arc::new(SsrfResolver(dns.clone()))),
     };
     Ok(Scout {
+        wayback: WaybackClient::new(api.clone()),
         http: api,
         search_http: search,
         fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
@@ -119,6 +122,9 @@ impl ScoutBuilder {
         scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_secrets(&[])));
         scout.brave_endpoint = self.brave_endpoint;
         scout.parallel_endpoint = self.parallel_endpoint;
+        scout.wayback = scout
+            .wayback
+            .with_test_endpoint(self.wayback_endpoint.as_deref());
         scout
     }
 }

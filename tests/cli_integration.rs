@@ -276,3 +276,28 @@ fn missing_positional_error_names_the_argument_as_help_does() {
         );
     }
 }
+
+#[test]
+fn wayback_with_output_is_a_usage_error_before_any_request() {
+    let help = common::help_text(scout().arg("fetch"));
+    assert!(help.contains("--wayback"), "{help}");
+    for json in [false, true] {
+        let mut cmd = common::scout_with_clean_env();
+        cmd.args([
+            "fetch",
+            "http://127.0.0.1:9/gone.png",
+            "--wayback",
+            "--output",
+            "gone.png",
+        ])
+        .args(json.then_some("--json"));
+        let output = cmd.output().unwrap();
+        assert_failure_status(&output, 64);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--wayback"), "{stderr}");
+        assert!(stderr.contains("--output"), "{stderr}");
+        if json {
+            assert_cli_failure(&output, 64, "USAGE_ERROR", "--wayback --output");
+        }
+    }
+}
