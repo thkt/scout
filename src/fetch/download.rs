@@ -261,6 +261,7 @@ impl DecodedBody {
 }
 
 async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {
+    use std::io::ErrorKind;
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
@@ -281,7 +282,12 @@ async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {
         .take(MAX_RESPONSE_BYTES as u64 + 1);
     let mut text = String::new();
     tokio::try_join!(
-        async move { stdin.write_all(bytes).await },
+        async move {
+            match stdin.write_all(bytes).await {
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+                written => written,
+            }
+        },
         stdout.read_to_string(&mut text)
     )
     .map_err(FetchError::PdfTool)?;
@@ -289,12 +295,36 @@ async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {
         return Err(FetchError::TooLarge);
     }
     if !child.wait().await.map_err(FetchError::PdfTool)?.success() || text.trim().is_empty() {
-        return Err(FetchError::UnreadablePdf);
+        return Err(if pdftotext_disowns_poppler().await {
+            FetchError::NotPopplerPdftotext
+        } else {
+            FetchError::UnreadablePdf
+        });
     }
     Ok(DecodedBody {
         text,
         uncertain: false,
     })
+}
+
+async fn pdftotext_disowns_poppler() -> bool {
+    use std::process::Stdio;
+    use tokio::process::Command;
+
+    Command::new("pdftotext")
+        .arg("-v")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .is_ok_and(|version| {
+            [version.stdout, version.stderr].iter().all(|stream| {
+                !stream
+                    .to_ascii_lowercase()
+                    .windows(7)
+                    .any(|w| w == b"poppler")
+            })
+        })
 }
 
 fn decode_body(mut bytes: Vec<u8>, charset: Option<&str>) -> DecodedBody {

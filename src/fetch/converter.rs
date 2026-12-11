@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+mod garble;
 mod html;
 use serde::Serialize;
 
@@ -18,6 +19,8 @@ pub(crate) struct FetchResult {
     decode_uncertain: bool,
     #[serde(skip_serializing)]
     access_wall: bool,
+    #[serde(skip_serializing)]
+    pdf_garbled: bool,
 }
 
 impl FetchResult {
@@ -61,6 +64,7 @@ impl FetchResult {
             }),
             decode_uncertain,
             access_wall: false,
+            pdf_garbled: false,
         }
     }
 }
@@ -153,7 +157,7 @@ fn looks_like_access_wall(markdown: &str) -> bool {
         .any(|phrase| head.contains(phrase))
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 3] = [
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 4] = [
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
@@ -177,6 +181,14 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 3] = [
         fetch_note: "This page looks like a login, access-denied, bot-check or not-found page, not the requested content. Do not trust it as the requested source.",
         research_url_prefix: "Looks like a login, access-denied, bot-check or not-found page, not the requested content: ",
         research_url_suffix: "",
+    },
+    PageDegradation {
+        reason: DegradedReason::PdfTextGarbled,
+        applies_to: |page| page.pdf_garbled,
+        markdown: "> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n",
+        fetch_note: "The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.",
+        research_url_prefix: "The text extracted from this PDF looks garbled for: ",
+        research_url_suffix: ". Do not trust it as a faithful primary source.",
     },
 ];
 
@@ -216,6 +228,7 @@ pub(super) fn to_fetch_result(
         markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
+        pdf_garbled: false,
     }
 }
 
@@ -226,6 +239,14 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         html_extraction: None,
         decode_uncertain,
         access_wall: false,
+        pdf_garbled: false,
+    }
+}
+
+pub(crate) fn pdf_text_result(text: &str, url: String) -> FetchResult {
+    FetchResult {
+        pdf_garbled: garble::looks_garbled(text),
+        ..plain_text_result(text, url, false)
     }
 }
 

@@ -29,7 +29,7 @@ use crate::envelope::ErrorCode;
 
 #[cfg(feature = "js-rendering")]
 use cdp::launch::fetch_with_cdp;
-use converter::{FetchResult, plain_text_result, to_fetch_result};
+use converter::{FetchResult, pdf_text_result, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
 use download::PageFormat;
 use extractor::extract_article;
@@ -94,6 +94,9 @@ pub(crate) enum FetchError {
     #[error("PDF has no extractable text or could not be decoded")]
     UnreadablePdf,
 
+    #[error("PDF extraction requires Poppler pdftotext; the pdftotext on PATH is not Poppler")]
+    NotPopplerPdftotext,
+
     #[error("X requires login to read this page")]
     LoginRequired,
 
@@ -140,7 +143,7 @@ impl Classify for FetchError {
     fn classify(&self) -> Classification {
         let data_error = |hint| ErrorCode::DataError.with_hint(hint);
         match self {
-            Self::PdfTool(_) => ErrorCode::IoError.into(),
+            Self::PdfTool(_) | Self::NotPopplerPdftotext => ErrorCode::IoError.into(),
             Self::UnreadablePdf | Self::HttpsRequired | Self::RedirectMissingLocation => {
                 ErrorCode::DataError.into()
             }
@@ -255,7 +258,10 @@ impl Fetcher {
         let identity = compare.then(|| body.identity(&final_url, format));
         let html = body.text;
         let decode_uncertain = body.uncertain;
-        if format == PageFormat::Pdf || (format == PageFormat::SourceText && !opts.js) {
+        if format == PageFormat::Pdf {
+            return Ok((pdf_text_result(&html, final_url.into_string()), identity));
+        }
+        if format == PageFormat::SourceText && !opts.js {
             return Ok((
                 plain_text_result(&html, final_url.into_string(), decode_uncertain),
                 identity,

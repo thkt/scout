@@ -4,7 +4,7 @@ mod common;
 mod common_tests;
 
 use common::assert_cli_failure;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 fn fetch_command() -> Command {
@@ -132,6 +132,129 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     ));
     let error = assert_cli_failure(&output, 74, "IO_ERROR", "missing pdftotext");
     assert!(error["message"].as_str().unwrap().contains("pdftotext"));
+}
+
+#[cfg(unix)]
+fn fetch_pdf_with_fake_pdftotext(script: &str, json: bool) -> Option<Output> {
+    use std::fs::{Permissions, set_permissions, write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir().unwrap();
+    let tool = bin.path().join("pdftotext");
+    write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
+    set_permissions(&tool, Permissions::from_mode(0o755)).unwrap();
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    pdf.resize(1 << 20, b'0');
+    let mut cmd = common::fetch("http://example.com/report.pdf");
+    cmd.env("PATH", bin.path())
+        .env("RUST_LOG", "off")
+        .args(json.then_some("--json"));
+    common::with_http_response(&mut cmd, Some(b"application/pdf"), &pdf)
+}
+
+#[cfg(unix)]
+#[test]
+fn garbled_pdf_text_keeps_its_body_with_a_note_and_exit_1() {
+    let garbled = "\u{E000}\u{FFFD}".repeat(60);
+    let script = format!("/bin/cat >/dev/null\nprintf '%s\\n' 'Primary source: {garbled}'");
+    for json in [false, true] {
+        let output = crate::loopback_or_return!(fetch_pdf_with_fake_pdftotext(&script, json));
+        if json {
+            let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                envelope["notes"],
+                serde_json::json!([
+                    "The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source."
+                ])
+            );
+        }
+        let (markdown, stderr) = common::fetch_markdown(
+            output,
+            json,
+            "http://example.com/report.pdf",
+            Some("PDF_TEXT_GARBLED"),
+        );
+        assert!(stderr.is_empty(), "{stderr}");
+        assert!(markdown.contains(&format!("Primary source: {garbled}")));
+        assert_eq!(
+            markdown.starts_with("> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n"),
+            !json,
+            "{markdown}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_pdf_text_from_poppler_exits_0_without_degraded_reasons() {
+    let url = "http://example.com/report.pdf";
+    for json in [false, true] {
+        let mut cmd = common::fetch(url);
+        cmd.env("RUST_LOG", "off").args(json.then_some("--json"));
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"application/pdf"),
+            include_bytes!("fixtures/library_report.pdf"),
+        ));
+        let (markdown, stderr) = common::fetch_markdown(output, json, url, None);
+        assert!(stderr.is_empty(), "{stderr}");
+        assert!(
+            markdown.contains("renovated so that more people can study there in the evening."),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("> Note:"), "{markdown}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_pdftotext_exits_74_unless_its_version_names_poppler() {
+    let not_poppler =
+        "PDF extraction requires Poppler pdftotext; the pdftotext on PATH is not Poppler";
+    let unreadable = "PDF has no extractable text or could not be decoded";
+    let version = |banner: &str, stream: &str| {
+        format!("if [ \"$1\" = -v ]; then printf '%s\\n' '{banner}' {stream}; exit 0; fi")
+    };
+    let xpdf = version(
+        "pdftotext version 4.05\nCopyright 1996-2024 Glyph & Cog, LLC",
+        ">&2",
+    );
+    for (script, exit, code, message) in [
+        (format!("{xpdf}\nexit 1"), 74, "IO_ERROR", not_poppler),
+        (
+            format!("{xpdf}\n/bin/cat >/dev/null\nexit 0"),
+            74,
+            "IO_ERROR",
+            not_poppler,
+        ),
+        (
+            format!(
+                "{}\nexit 1",
+                version("Copyright 2005-2022 The Poppler Developers", ">&2")
+            ),
+            65,
+            "DATA_ERROR",
+            unreadable,
+        ),
+        (
+            format!(
+                "{}\nexit 1",
+                version("pdftotext version 22.02.0 (POPPLER)", "")
+            ),
+            65,
+            "DATA_ERROR",
+            unreadable,
+        ),
+        (
+            format!("{xpdf}\n/bin/rm \"$0\"\nexit 1"),
+            65,
+            "DATA_ERROR",
+            unreadable,
+        ),
+    ] {
+        let output = crate::loopback_or_return!(fetch_pdf_with_fake_pdftotext(&script, true));
+        let error = assert_cli_failure(&output, exit, code, &script);
+        assert_eq!(error["message"], message, "{script}");
+    }
 }
 
 #[test]

@@ -43,6 +43,7 @@ fn degraded_reason_serializes_screaming_snake_case() {
         (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
         (DecodeUncertain, "DECODE_UNCERTAIN"),
         (AccessWall, "ACCESS_WALL"),
+        (PdfTextGarbled, "PDF_TEXT_GARBLED"),
     ];
     for (reason, expected) in pairs {
         assert_eq!(

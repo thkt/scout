@@ -17,6 +17,7 @@ pub(crate) enum DegradedReason {
     ParallelSearchFailed,
     DecodeUncertain,
     AccessWall,
+    PdfTextGarbled,
 }
 
 #[derive(Debug, Default, Serialize)]

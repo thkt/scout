@@ -279,6 +279,28 @@ fn a_text_response_rendered_through_the_html_path_is_never_flagged_access_wall()
 }
 
 #[test]
+fn only_pdf_text_that_looks_garbled_is_flagged_pdf_text_garbled() {
+    let garbled = "\u{FFFD}".repeat(80);
+    let ordinary =
+        "An ordinary report extracted from a PDF, with enough words to pass eighty characters.";
+    let url = || "https://example.com/a.pdf".to_owned();
+    for (result, expected) in [
+        (
+            pdf_text_result(&garbled, url()),
+            vec![DegradedReason::PdfTextGarbled],
+        ),
+        (pdf_text_result(ordinary, url()), vec![]),
+        (plain_text_result(&garbled, url(), false), vec![]),
+    ] {
+        assert_eq!(reasons(&result), expected, "{}", result.markdown());
+    }
+    assert_eq!(
+        pdf_text_result(&garbled, url()).markdown(),
+        plain_text_result(&garbled, url(), false).markdown()
+    );
+}
+
+#[test]
 fn plain_text_and_pdf_bodies_are_never_flagged_access_wall() {
     let result = plain_text_result(
         "Just a moment... Sign in to continue",
