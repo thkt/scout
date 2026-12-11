@@ -59,6 +59,7 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
                 None,
                 "https://example.com".into(),
                 decode_uncertain,
+                true,
             );
             assert_eq!(
                 result.used_raw_fallback(),
@@ -150,6 +151,7 @@ fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {
         Some(&endpoint),
         "https://example.com/".into(),
         false,
+        true,
     );
     let markdown = result.markdown();
 
@@ -189,4 +191,100 @@ fn plain_text_has_no_html_extraction_or_heading_shift() {
             })
         );
     }
+}
+
+fn reasons(result: &FetchResult) -> Vec<DegradedReason> {
+    result.degradations().map(|item| item.reason).collect()
+}
+
+#[test]
+fn html_pages_whose_head_carries_a_wall_phrase_are_flagged_access_wall() {
+    for (html, wall) in [
+        ("<p>Just a Moment... checking your browser</p>", true),
+        ("<p>Please SIGN IN TO CONTINUE reading</p>", true),
+        ("<p>Making sure you’re not a bot!</p>", true),
+        ("<p>しばらくお待ちください</p>", true),
+        ("<p>Making sure you're not a bot!</p>", true),
+        ("<p>您访问的页面不存在</p>", true),
+        ("<p>ACCÈS REFUSÉ</p>", true),
+        ("<p>Making sure you are not a bot!</p>", false),
+        ("<p>An ordinary article about gardening.</p>", false),
+    ] {
+        for extraction in [
+            Extraction::Readability,
+            Extraction::RawRequested,
+            Extraction::RawFallback,
+        ] {
+            let result = convert(&ExtractedArticle {
+                extraction,
+                ..article(html)
+            });
+            assert_eq!(
+                reasons(&result).contains(&DegradedReason::AccessWall),
+                wall,
+                "{html:?} {extraction:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wall_phrase_in_the_title_frontmatter_flags_access_wall() {
+    let result = convert(&ExtractedArticle {
+        title: Some("Just a moment...".into()),
+        ..article("<p>Enable JavaScript and cookies.</p>")
+    });
+
+    assert_eq!(reasons(&result), [DegradedReason::AccessWall]);
+}
+
+#[test]
+fn access_wall_scans_only_the_first_4000_chars_of_a_page_under_12000_chars() {
+    let phrase = "sign in to continue";
+    let page = |lead: usize, total: usize| {
+        let text = format!("{}{phrase}", "あ".repeat(lead));
+        let pad = total - text.chars().count();
+        format!("{text}{}", "い".repeat(pad))
+    };
+    let frontmatter = "---\n---\n\n".chars().count();
+    let last_start = 4_000 - frontmatter - phrase.chars().count();
+    for (body, wall) in [
+        (page(last_start, 11_999 - frontmatter), true),
+        (page(last_start + 1, 11_999 - frontmatter), false),
+        (page(0, 11_999 - frontmatter), true),
+        (page(0, 12_000 - frontmatter), false),
+    ] {
+        let result = convert(&article(&format!("<p>{body}</p>")));
+        assert_eq!(
+            reasons(&result) == [DegradedReason::AccessWall],
+            wall,
+            "{} chars",
+            result.markdown().chars().count()
+        );
+    }
+}
+
+#[test]
+fn a_text_response_rendered_through_the_html_path_is_never_flagged_access_wall() {
+    for (html_source, expected) in [(true, vec![DegradedReason::AccessWall]), (false, vec![])] {
+        let result = to_fetch_result(
+            &article("<p>Just a moment... Sign in to continue</p>"),
+            None,
+            "https://example.com".into(),
+            false,
+            html_source,
+        );
+        assert_eq!(reasons(&result), expected, "html_source: {html_source}");
+    }
+}
+
+#[test]
+fn plain_text_and_pdf_bodies_are_never_flagged_access_wall() {
+    let result = plain_text_result(
+        "Just a moment... Sign in to continue",
+        "https://example.com".into(),
+        false,
+    );
+
+    assert!(reasons(&result).is_empty());
 }

@@ -43,6 +43,82 @@ fn complete_and_partial_results_keep_the_body_on_stdout_in_both_formats() {
 }
 
 #[test]
+fn access_wall_pages_keep_their_body_with_a_note_and_exit_1() {
+    let page = |head: &str, body: &str| {
+        format!(
+            "<html><head><title>{head}</title></head><body><main><h1>{head}</h1><p>{body}</p></main>\
+            <script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=cf-chl\"></script></body></html>"
+        )
+    };
+    let detail = "Primary source: this text stays in the output so the caller can judge it. \
+        It is long enough for readability extraction without any JavaScript rendering.";
+    let late = format!(
+        "{} sign in to continue",
+        "Ordinary article sentence. ".repeat(200)
+    );
+    let long = format!(
+        "Sign in to continue. {}",
+        "Ordinary article sentence. ".repeat(500)
+    );
+    let url = "http://example.com/";
+    for (content_type, body, reason) in [
+        (
+            "text/html",
+            page("Just a moment...", detail),
+            Some("ACCESS_WALL"),
+        ),
+        (
+            "text/html",
+            page("Sign in to continue", detail),
+            Some("ACCESS_WALL"),
+        ),
+        (
+            "text/html",
+            page("Making sure you’re not a bot", detail),
+            Some("ACCESS_WALL"),
+        ),
+        (
+            "text/html",
+            page("您访问的页面不存在", detail),
+            Some("ACCESS_WALL"),
+        ),
+        ("text/html", page("Gardening notes", &late), None),
+        ("text/html", page("Gardening notes", &long), None),
+        ("text/html", page("Gardening notes", detail), None),
+        (
+            "text/plain; charset=utf-8",
+            format!("Just a moment... {detail}"),
+            None,
+        ),
+        (
+            "application/pdf",
+            include_str!("fixtures/access_wall.pdf").to_owned(),
+            None,
+        ),
+    ] {
+        for json in [false, true] {
+            let mut cmd = common::fetch(url);
+            cmd.env("RUST_LOG", "off").args(json.then_some("--json"));
+            let output = crate::loopback_or_return!(common::with_http_response(
+                &mut cmd,
+                Some(content_type.as_bytes()),
+                body.as_bytes()
+            ));
+            let (markdown, stderr) = common::fetch_markdown(output, json, url, reason);
+            assert!(stderr.is_empty(), "{stderr}");
+            assert!(markdown.contains("Primary source:") || markdown.contains("Ordinary article"));
+            if !json {
+                assert_eq!(
+                    markdown.contains("> Note: This page looks like a login, access-denied, bot-check or not-found page, not the requested content."),
+                    reason.is_some(),
+                    "{markdown}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     let pdf = include_bytes!("fixtures/japanese.pdf");
     let empty_path = tempfile::tempdir().unwrap();
