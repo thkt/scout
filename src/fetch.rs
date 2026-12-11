@@ -328,6 +328,7 @@ impl Fetcher {
                 endpoint.as_deref(),
                 final_url.into_string(),
                 decode_uncertain,
+                format == PageFormat::Html,
             ),
             identity,
         ))

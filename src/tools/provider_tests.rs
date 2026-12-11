@@ -413,6 +413,16 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                     "text/plain; charset=utf-8",
                 ),
             ),
+            (
+                "ACCESS_WALL",
+                body_ok(
+                    b"<html><head><title>Just a moment...</title></head><body><main><p>Checking \
+                    that the connection is secure before the site sends the requested article. \
+                    Enable JavaScript and cookies to continue.</p></main></body></html>"
+                        .as_slice(),
+                    "text/html",
+                ),
+            ),
         ] {
             servers.respond(200, true).await;
             pages.reset().await;
@@ -421,6 +431,12 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
             let output = scout.run_query("research", selected, None).await.unwrap();
             let note = format!("Search provider: {provider}");
             assert!(output.markdown().starts_with(&format!("> {note}\n\n")));
+            assert_eq!(
+                output
+                    .markdown()
+                    .contains("> Note: This page looks like a login"),
+                reason == "ACCESS_WALL"
+            );
             let envelope = serde_json::to_value(output).unwrap();
             assert_eq!(envelope["degraded"], true);
             assert_eq!(envelope["degraded_reasons"], json!([reason]));

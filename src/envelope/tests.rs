@@ -42,6 +42,7 @@ fn degraded_reason_serializes_screaming_snake_case() {
         (BraveSearchFailed, "BRAVE_SEARCH_FAILED"),
         (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
         (DecodeUncertain, "DECODE_UNCERTAIN"),
+        (AccessWall, "ACCESS_WALL"),
     ];
     for (reason, expected) in pairs {
         assert_eq!(

@@ -16,6 +16,7 @@ pub(crate) enum DegradedReason {
     BraveSearchFailed,
     ParallelSearchFailed,
     DecodeUncertain,
+    AccessWall,
 }
 
 #[derive(Debug, Default, Serialize)]

@@ -16,6 +16,8 @@ pub(crate) struct FetchResult {
     html_extraction: Option<Extraction>,
     #[serde(skip_serializing)]
     decode_uncertain: bool,
+    #[serde(skip_serializing)]
+    access_wall: bool,
 }
 
 impl FetchResult {
@@ -58,6 +60,7 @@ impl FetchResult {
                 Extraction::Readability
             }),
             decode_uncertain,
+            access_wall: false,
         }
     }
 }
@@ -71,7 +74,86 @@ pub(crate) struct PageDegradation {
     pub(crate) research_url_suffix: &'static str,
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 2] = [
+const ACCESS_WALL_PHRASES: [&str; 60] = [
+    "404 not found",
+    "page not found",
+    "access denied",
+    "you do not currently have access",
+    "sign in to continue",
+    "log in to continue",
+    "enable javascript",
+    "are you a robot",
+    "captcha",
+    "you're not a bot",
+    "您访问的页面不存在",
+    "您訪問的頁面不存在",
+    "请登录后查看",
+    "請登入後查看",
+    "请先登录",
+    "請先登入",
+    "访问被拒绝",
+    "存取被拒絕",
+    "페이지를 찾을 수 없습니다",
+    "로그인이 필요합니다",
+    "접근이 거부되었습니다",
+    "seite nicht gefunden",
+    "zugriff verweigert",
+    "bitte melden sie sich an, um fortzufahren",
+    "page introuvable",
+    "accès refusé",
+    "veuillez vous connecter pour continuer",
+    "página no encontrada",
+    "acceso denegado",
+    "inicia sesión para continuar",
+    "página não encontrada",
+    "acesso negado",
+    "страница не найдена",
+    "доступ запрещён",
+    "доступ запрещен",
+    "войдите, чтобы продолжить",
+    "الصفحة غير موجودة",
+    "تم رفض الوصول",
+    "just a moment...",
+    "checking your browser",
+    "verify you are human",
+    "cf-chl",
+    "enable javascript and cookies to continue",
+    "attention required! | cloudflare",
+    "しばらくお待ちください",
+    "making sure you're not a bot",
+    "making sure you’re not a bot",
+    "protected by anubis",
+    "has set up anubis to protect",
+    "确认您是真人",
+    "確認您是真人",
+    "请完成安全验证",
+    "請完成安全驗證",
+    "bestätigen sie, dass sie ein mensch sind",
+    "vérifiez que vous êtes humain",
+    "vérification de sécurité en cours",
+    "verifica que eres humano",
+    "verificando que eres humano",
+    "подтвердите, что вы человек",
+    "подтвердите, что вы не робот",
+];
+const ACCESS_WALL_SCAN_CHARS: usize = 4_000;
+const ACCESS_WALL_MAX_CHARS: usize = 12_000;
+
+fn looks_like_access_wall(markdown: &str) -> bool {
+    if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
+        return false;
+    }
+    let head = markdown
+        .chars()
+        .take(ACCESS_WALL_SCAN_CHARS)
+        .collect::<String>()
+        .to_lowercase();
+    ACCESS_WALL_PHRASES
+        .iter()
+        .any(|phrase| head.contains(phrase))
+}
+
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 3] = [
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
@@ -88,6 +170,14 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 2] = [
         research_url_prefix: "Character encoding could not be determined for: ",
         research_url_suffix: ". The body is a best-effort decode and may be garbled.",
     },
+    PageDegradation {
+        reason: DegradedReason::AccessWall,
+        applies_to: |page| page.access_wall,
+        markdown: "> Note: This page looks like a login, access-denied, bot-check or not-found page, not the requested content.\n\n",
+        fetch_note: "This page looks like a login, access-denied, bot-check or not-found page, not the requested content. Do not trust it as the requested source.",
+        research_url_prefix: "Looks like a login, access-denied, bot-check or not-found page, not the requested content: ",
+        research_url_suffix: "",
+    },
 ];
 
 pub(super) fn to_fetch_result(
@@ -95,6 +185,7 @@ pub(super) fn to_fetch_result(
     endpoint: Option<&str>,
     url: String,
     decode_uncertain: bool,
+    html_source: bool,
 ) -> FetchResult {
     let document = html::parse(&article.content_html);
     let raw_title = match article.extraction {
@@ -118,9 +209,11 @@ pub(super) fn to_fetch_result(
         write_yaml_str_whole(&mut fields, "  method", "GET");
     }
 
+    let markdown = format_body(&fields, &html::markdown(&document));
     FetchResult {
         url,
-        markdown: format_body(&fields, &html::markdown(&document)),
+        access_wall: html_source && looks_like_access_wall(&markdown),
+        markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
     }
@@ -132,6 +225,7 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         markdown: format_body("", text),
         html_extraction: None,
         decode_uncertain,
+        access_wall: false,
     }
 }
 

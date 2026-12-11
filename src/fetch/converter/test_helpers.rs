@@ -12,7 +12,7 @@ pub(super) fn article(html: &str) -> ExtractedArticle {
 }
 
 pub(super) fn convert(article: &ExtractedArticle) -> FetchResult {
-    to_fetch_result(article, None, "https://example.com".into(), false)
+    to_fetch_result(article, None, "https://example.com".into(), false, true)
 }
 
 impl FetchResult {
