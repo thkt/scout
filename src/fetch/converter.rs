@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+mod garble;
 mod html;
 use dom_query::{Document, NodeRef};
 use serde::Serialize;
@@ -21,6 +22,8 @@ pub(crate) struct FetchResult {
     access_wall: bool,
     #[serde(skip_serializing)]
     text_in_images: bool,
+    #[serde(skip_serializing)]
+    pdf_garbled: bool,
 }
 
 impl FetchResult {
@@ -65,6 +68,7 @@ impl FetchResult {
             decode_uncertain,
             access_wall: false,
             text_in_images: false,
+            pdf_garbled: false,
         }
     }
 }
@@ -232,7 +236,7 @@ fn names_decoration(value: &str) -> bool {
     })
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 4] = [
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 5] = [
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
@@ -264,6 +268,14 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 4] = [
         fetch_note: "The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.",
         research_url_prefix: "The extracted body is short and the page contains images; the content may be inside the images: ",
         research_url_suffix: ". Save an image with scout fetch <image URL> --output <path> to read it.",
+    },
+    PageDegradation {
+        reason: DegradedReason::PdfTextGarbled,
+        applies_to: |page| page.pdf_garbled,
+        markdown: "> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n",
+        fetch_note: "The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.",
+        research_url_prefix: "The text extracted from this PDF looks garbled for: ",
+        research_url_suffix: ". Do not trust it as a faithful primary source.",
     },
 ];
 
@@ -304,6 +316,7 @@ pub(super) fn to_fetch_result(
         markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
+        pdf_garbled: false,
     }
 }
 
@@ -315,6 +328,14 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         decode_uncertain,
         access_wall: false,
         text_in_images: false,
+        pdf_garbled: false,
+    }
+}
+
+pub(crate) fn pdf_text_result(text: &str, url: String) -> FetchResult {
+    FetchResult {
+        pdf_garbled: garble::looks_garbled(text),
+        ..plain_text_result(text, url, false)
     }
 }
 

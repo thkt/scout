@@ -44,6 +44,7 @@ fn degraded_reason_serializes_screaming_snake_case() {
         (DecodeUncertain, "DECODE_UNCERTAIN"),
         (AccessWall, "ACCESS_WALL"),
         (TextInImages, "TEXT_IN_IMAGES"),
+        (PdfTextGarbled, "PDF_TEXT_GARBLED"),
     ];
     for (reason, expected) in pairs {
         assert_eq!(

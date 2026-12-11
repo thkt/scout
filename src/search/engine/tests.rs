@@ -1,5 +1,5 @@
 use super::*;
-use crate::fetch::converter::plain_text_result;
+use crate::fetch::converter::{pdf_text_result, plain_text_result};
 use crate::fetch::{EgressMode, StaticDnsResolver};
 use crate::test_support::{
     https_fixture_client, long_fenced_blocks, markdown_headings, markdown_prose_and_blocks,
@@ -129,6 +129,29 @@ fn page_degradations_keep_each_note_paired_with_its_reason() {
         [
             "Readability extraction failed for: https://garbled.example (Search provider: Brave)",
             "Character encoding could not be determined for: https://garbled.example. The body is a best-effort decode and may be garbled. (Search provider: Brave)",
+        ]
+    );
+}
+
+#[test]
+fn garbled_pdf_pages_carry_the_garbled_note_inline_and_in_the_research_notes() {
+    let garbled = "\u{E000}".repeat(80);
+    let pages = vec![
+        pdf_text_result(&garbled, "https://first.example/a.pdf".into()),
+        page("https://clean.example", "Readable content."),
+        pdf_text_result(&garbled, "https://second.example/b.pdf".into()),
+    ];
+    let (text, degradation) = report("test", pages).render(Provider::Parallel);
+    assert!(text.starts_with("> Search provider: Parallel\n\n"));
+    let inline = "> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n";
+    assert_eq!(text.matches(inline).count(), 2);
+    assert!(text.contains(&format!("### https://first.example/a.pdf\n\n{inline}---")));
+    let (notes, reasons) = degradation.into_parts();
+    assert_eq!(reasons, [DegradedReason::PdfTextGarbled]);
+    assert_eq!(
+        notes,
+        [
+            "The text extracted from this PDF looks garbled for: https://first.example/a.pdf, https://second.example/b.pdf. Do not trust it as a faithful primary source. (Search provider: Parallel)"
         ]
     );
 }

@@ -18,6 +18,7 @@ pub(crate) enum DegradedReason {
     DecodeUncertain,
     AccessWall,
     TextInImages,
+    PdfTextGarbled,
 }
 
 #[derive(Debug, Default, Serialize)]
