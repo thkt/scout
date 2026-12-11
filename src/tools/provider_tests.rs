@@ -423,6 +423,17 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                     "text/html",
                 ),
             ),
+            (
+                "TEXT_IN_IMAGES",
+                body_ok(
+                    b"<html><head><title>Notice</title></head><body><main><article><p>The \
+                    announcement for this event is published as the image below. Please see the \
+                    image for dates, venues and registration details.</p>\
+                    <img src=\"/notice.png\" width=\"800\"></article></main></body></html>"
+                        .as_slice(),
+                    "text/html",
+                ),
+            ),
         ] {
             servers.respond(200, true).await;
             pages.reset().await;
@@ -436,6 +447,12 @@ async fn degraded_pages_identify_the_provider_in_markdown_and_json_notes() {
                     .markdown()
                     .contains("> Note: This page looks like a login"),
                 reason == "ACCESS_WALL"
+            );
+            assert_eq!(
+                output
+                    .markdown()
+                    .contains("> Note: The extracted body is short and the page contains images"),
+                reason == "TEXT_IN_IMAGES"
             );
             let envelope = serde_json::to_value(output).unwrap();
             assert_eq!(envelope["degraded"], true);
