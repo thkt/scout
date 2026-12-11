@@ -154,7 +154,7 @@ fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
     content
 }
 
-fn raw_text(node: NodeRef<'_>) -> String {
+pub(super) fn raw_text(node: NodeRef<'_>) -> String {
     fn write(node: NodeRef<'_>, out: &mut String) {
         node.query(|tree_node| match &tree_node.data {
             NodeData::Text { contents } => out.push_str(contents),

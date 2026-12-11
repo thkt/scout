@@ -119,6 +119,155 @@ fn access_wall_pages_keep_their_body_with_a_note_and_exit_1() {
 }
 
 #[test]
+fn short_pages_with_content_images_keep_their_body_with_a_note_and_exit_1() {
+    let page = |text: &str, image: &str| {
+        format!(
+            "<html><head><title>Notice</title></head><body><main><article><p>{text}</p>{image}</article></main></body></html>"
+        )
+    };
+    let short = format!("Primary source: {}", "お知らせ".repeat(71));
+    let long = format!("Primary source: {}", "お知らせ".repeat(250));
+    let flagged = Some("TEXT_IN_IMAGES");
+    let url = "http://example.com/";
+    let html = |text: &str, image: &str| ("text/html", page(text, image).into_bytes());
+    for (raw, (content_type, body), reason) in [
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" width="800">"#),
+            flagged,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" width="3">"#),
+            flagged,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" width="32">"#),
+            flagged,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" class="catalogo">"#),
+            flagged,
+        ),
+        (
+            false,
+            html(
+                &short,
+                r#"<picture><source srcset="/notice.webp"></picture>"#,
+            ),
+            flagged,
+        ),
+        (
+            false,
+            html(&short, "<canvas width=\"800\" height=\"600\"></canvas>"),
+            flagged,
+        ),
+        (
+            true,
+            html(
+                &short,
+                r#"<object type="image/png" data="/notice.png"></object>"#,
+            ),
+            flagged,
+        ),
+        (
+            false,
+            html(
+                &short,
+                r#"<object type="image/png" data="/notice.png"></object>"#,
+            ),
+            None,
+        ),
+        (
+            true,
+            html(
+                &short,
+                r#"<picture><source srcset="/notice.webp"></picture>"#,
+            ),
+            flagged,
+        ),
+        (
+            true,
+            html(&short, "<canvas width=\"800\" height=\"600\"></canvas>"),
+            flagged,
+        ),
+        (
+            true,
+            html(&short, r#"<img src="/notice.png" width="800">"#),
+            flagged,
+        ),
+        (
+            false,
+            html(&long, r#"<img src="/notice.png" width="800">"#),
+            None,
+        ),
+        (false, html(&short, ""), None),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" width="2">"#),
+            None,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" width="32" height="32">"#),
+            None,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/notice.png" class="site-logo">"#),
+            None,
+        ),
+        (
+            false,
+            html(&short, r#"<img src="/img/icon_32.png?v=1">"#),
+            None,
+        ),
+        (
+            false,
+            (
+                "text/plain; charset=utf-8",
+                format!("{short} <img src=\"/notice.png\" width=\"800\">").into_bytes(),
+            ),
+            None,
+        ),
+        (
+            false,
+            (
+                "application/pdf",
+                include_bytes!("fixtures/japanese.pdf").to_vec(),
+            ),
+            None,
+        ),
+    ] {
+        for json in [false, true] {
+            let mut cmd = common::fetch(url);
+            cmd.env("RUST_LOG", "off")
+                .args(json.then_some("--json"))
+                .args(raw.then_some("--raw"));
+            let output = crate::loopback_or_return!(common::with_http_response(
+                &mut cmd,
+                Some(content_type.as_bytes()),
+                &body
+            ));
+            let (markdown, stderr) = common::fetch_markdown(output, json, url, reason);
+            assert!(stderr.is_empty(), "{stderr}");
+            if content_type != "application/pdf" {
+                assert!(markdown.contains("Primary source:"), "{markdown}");
+            }
+            if !json {
+                assert_eq!(
+                    markdown.contains("> Note: The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it."),
+                    reason.is_some(),
+                    "{markdown}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     let pdf = include_bytes!("fixtures/japanese.pdf");
     let empty_path = tempfile::tempdir().unwrap();
