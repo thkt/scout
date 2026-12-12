@@ -164,3 +164,36 @@ fn text_over_200000_chars_is_judged_on_four_50000_char_samples() {
         assert_eq!(looks_garbled(&with_broken_at(start)), garbled, "{start}");
     }
 }
+
+#[test]
+fn combined_signals_require_controls_script_changes_and_two_major_scripts() {
+    let sample = |controls: usize, changes: usize, second: usize| {
+        let mut text = format!(
+            "{}{}{} ",
+            "\u{3}".repeat(controls),
+            "ྜホ ".repeat(changes),
+            "ᅜ".repeat(second)
+        );
+        let counted = text.chars().filter(|c| !c.is_whitespace()).count();
+        text.push_str(&"表".repeat(200 - counted));
+        text
+    };
+    assert!(looks_garbled(&sample(8, 5, 6)));
+    assert!(!looks_garbled(&sample(7, 5, 6)));
+    assert!(!looks_garbled(&sample(8, 4, 6)));
+    assert!(!looks_garbled(&sample(8, 5, 5)));
+    assert!(!looks_garbled(
+        &sample(8, 5, 6).replace('\u{3}', "\u{e000}")
+    ));
+}
+
+#[test]
+fn bilingual_tables_and_equations_do_not_need_a_pdf_warning() {
+    for line in [
+        "年度 | 研究成果 | 연구 결과 | 2025 | 1,234 | 56.78%\n",
+        "測定値α = 2π × r² / 4  標準偏差 σ = 0.05  \u{e000}\n",
+        "報告書 1. 集計結果 Table 2. Comparison of annual totals 2024–2025\n",
+    ] {
+        assert!(!looks_garbled(&line.repeat(12)), "{line}");
+    }
+}
