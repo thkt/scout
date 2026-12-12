@@ -32,7 +32,7 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 
 When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the capture time and the copy's URL and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
 
-When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, or a login or bot-check page, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and reads the first readable one. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
+When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and reads the first readable one. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 

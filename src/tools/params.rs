@@ -121,7 +121,7 @@ pub(crate) struct FetchParams {
     /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the capture time and the copy's URL and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) wayback: bool,
-    /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, or a login, access-denied or bot-check page, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and read the first readable one, trying at most 3. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
+    /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, a login, access-denied or bot-check page, or only a redirect notice, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and read the first readable one, trying at most 3. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) oa: bool,
 }

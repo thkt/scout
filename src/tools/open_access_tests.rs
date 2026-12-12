@@ -58,6 +58,15 @@ fn bot_check() -> ResponseTemplate {
     body_ok(html, "text/html")
 }
 
+fn redirect_notice() -> ResponseTemplate {
+    body_ok(
+        r#"<html><head><title>Redirecting</title>
+        <meta http-equiv="refresh" content="2; URL=/destination">
+        </head><body onload="location.href='/destination'"></body></html>"#,
+        "text/html",
+    )
+}
+
 fn landing_page() -> ResponseTemplate {
     let payload = format!("<p>{LANDING_BODY}</p>");
     body_ok(
@@ -167,6 +176,7 @@ async fn landing_pages_on_the_input_or_last_host_are_skipped_and_another_landing
     let scout = library.scout().await;
     let redirect = || ResponseTemplate::new(302).insert_header("Location", PUBLISHER_URL);
     for (label, publisher) in [
+        ("redirect notice", redirect_notice()),
         ("403", ResponseTemplate::new(403)),
         ("bot check", bot_check()),
     ] {
@@ -182,7 +192,14 @@ async fn landing_pages_on_the_input_or_last_host_are_skipped_and_another_landing
             ],
         );
         library.work_returns(json_ok(found)).await;
-        library.page_returns(LANDING_TARGET, landing_page()).await;
+        let final_url = "https://preprint.example/full/7";
+        library
+            .page_returns(
+                LANDING_TARGET,
+                ResponseTemplate::new(302).insert_header("Location", final_url),
+            )
+            .await;
+        library.page_returns("/full/7", landing_page()).await;
 
         let output = scout
             .run_cli(["--json", "fetch", DOI_URL, "--oa"])
@@ -196,10 +213,17 @@ async fn landing_pages_on_the_input_or_last_host_are_skipped_and_another_landing
             json!(["OPEN_ACCESS_COPY"]),
             "{label}"
         );
-        assert_eq!(envelope["data"]["url"], LANDING_URL, "{label}");
+        assert_eq!(envelope["notes"], json!([note(LANDING_URL)]), "{label}");
+        assert!(
+            envelope["data"]["markdown"]
+                .as_str()
+                .unwrap()
+                .contains(LANDING_BODY)
+        );
+        assert_eq!(envelope["data"]["url"], final_url, "{label}");
         assert_request_targets(
             &library.pages,
-            &[DOI_TARGET, PUBLISHER_TARGET, LANDING_TARGET],
+            &[DOI_TARGET, PUBLISHER_TARGET, LANDING_TARGET, "/full/7"],
         )
         .await;
     }
@@ -439,6 +463,49 @@ async fn openalex_is_not_asked_without_oa_a_doi_url_or_a_blocked_first_fetch() {
         (doi_403, false),
         (doi_wall, false),
         (doi_ok, true),
+        ((DOI_URL, DOI_TARGET, redirect_notice()), false),
+        ((PUBLISHER_URL, PUBLISHER_TARGET, redirect_notice()), true),
+        (
+            (
+                DOI_URL,
+                DOI_TARGET,
+                body_ok("<title>Redirecting</title>", "text/html"),
+            ),
+            true,
+        ),
+        (
+            (
+                DOI_URL,
+                DOI_TARGET,
+                body_ok(
+                    r#"<meta http-equiv="refresh" content="30"><title>Status</title>"#,
+                    "text/html",
+                ),
+            ),
+            true,
+        ),
+        (
+            (
+                DOI_URL,
+                DOI_TARGET,
+                body_ok(
+                    "<title>Redirecting</title><p>Short abstract</p>",
+                    "text/html",
+                ),
+            ),
+            true,
+        ),
+        (
+            (
+                DOI_URL,
+                DOI_TARGET,
+                body_ok(
+                    r#"<meta http-equiv="refresh" content="2;url=/next"><title>Redirecting</title><p>Redirecting traffic improves latency.</p>"#,
+                    "text/html",
+                ),
+            ),
+            true,
+        ),
         (doi_500, true),
     ] {
         library.reset().await;
@@ -494,6 +561,40 @@ async fn with_oa_and_wayback_only_the_retry_for_the_first_status_runs() {
     assert_eq!(envelope["degraded_reasons"], json!(["OPEN_ACCESS_COPY"]));
     let requests = checked_requests(&library.api, 1).await;
     assert_eq!(requests[0].url.path(), WORK_PATH);
+}
+
+#[tokio::test]
+async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
+    let library = library_or_skip!();
+    let mut scout = library.scout().await;
+    library.page_returns(DOI_TARGET, redirect_notice()).await;
+    let original = scout
+        .run_cli(["fetch", DOI_URL])
+        .await
+        .unwrap()
+        .emitted_formats(ExitCode::from(1));
+    assert_eq!(
+        original.1["degraded_reasons"],
+        json!(["READABILITY_FALLBACK"])
+    );
+    for delayed in [false, true] {
+        library.reset().await;
+        library.page_returns(DOI_TARGET, redirect_notice()).await;
+        library
+            .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
+            .await;
+        let candidate = if delayed {
+            scout.config.fetch_timeout = Duration::from_millis(500);
+            landing_page().set_delay(Duration::from_secs(3))
+        } else {
+            redirect_notice()
+        };
+        library.page_returns(LANDING_TARGET, candidate).await;
+        let result = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+        assert_eq!(result.emitted_formats(ExitCode::from(1)), original);
+        assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
+        checked_requests(&library.api, 1).await;
+    }
 }
 
 #[tokio::test]

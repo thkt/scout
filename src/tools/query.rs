@@ -176,7 +176,7 @@ impl Scout {
                     .await;
                 copy.ok_or(FetchError::Status(status, last_url))?
             }
-            (Ok(page), Some(doi)) if page.access_wall() => {
+            (Ok(page), Some(doi)) if page.needs_open_access_copy() => {
                 let copy = self
                     .open_access_copy(doi, &url, page.url(), opts, deadline)
                     .await;
@@ -215,14 +215,14 @@ impl Scout {
                     Ok(result) if candidate.pdf && !result.pdf() => {
                         warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                     }
-                    Ok(result) if !result.access_wall() => {
+                    Ok(result) if !result.needs_open_access_copy() => {
                         let note = format!(
                             "The publisher page was not readable. This is an open-access copy found through OpenAlex: {copy_url}"
                         );
                         return Some((result, Some((note, DegradedReason::OpenAccessCopy))));
                     }
                     Ok(_) => {
-                        warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is an access wall");
+                        warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is an access wall or redirect notice");
                     }
                     Err(error) => {
                         warn!(url = %RedactedLogUrl(&copy_url), %error, "open-access copy fetch failed");

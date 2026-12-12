@@ -21,6 +21,8 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing)]
     access_wall: bool,
     #[serde(skip_serializing)]
+    redirect_notice: bool,
+    #[serde(skip_serializing)]
     text_in_images: bool,
     #[serde(skip_serializing)]
     pdf: bool,
@@ -37,8 +39,8 @@ impl FetchResult {
         &self.markdown
     }
 
-    pub(crate) fn access_wall(&self) -> bool {
-        self.access_wall
+    pub(crate) fn needs_open_access_copy(&self) -> bool {
+        self.access_wall || self.redirect_notice
     }
 
     pub(crate) fn pdf(&self) -> bool {
@@ -77,6 +79,7 @@ impl FetchResult {
             }),
             decode_uncertain,
             access_wall: false,
+            redirect_notice: false,
             text_in_images: false,
             pdf: false,
             pdf_garbled: false,
@@ -296,6 +299,25 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 5] = [
     },
 ];
 
+fn has_refresh_target(document: &Document) -> bool {
+    document
+        .select("meta[http-equiv][content]")
+        .nodes()
+        .iter()
+        .any(|meta| {
+            meta.attr("http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
+                && meta.attr("content").is_some_and(|content| {
+                    content
+                        .split_once(';')
+                        .and_then(|(_, target)| target.split_once('='))
+                        .is_some_and(|(key, url)| {
+                            key.trim().eq_ignore_ascii_case("url") && !url.trim().is_empty()
+                        })
+                })
+        })
+}
+
 pub(super) fn to_fetch_result(
     article: &ExtractedArticle,
     endpoint: Option<&str>,
@@ -325,9 +347,12 @@ pub(super) fn to_fetch_result(
         write_yaml_str_whole(&mut fields, "  method", "GET");
     }
 
-    let markdown = format_body(&fields, &html::markdown(&document));
+    let body = html::markdown(&document);
+    let redirect_notice = html_source && body.trim().is_empty() && has_refresh_target(&document);
+    let markdown = format_body(&fields, &body);
     FetchResult {
         url,
+        redirect_notice,
         access_wall: html_source && looks_like_access_wall(&markdown, &document),
         text_in_images: html_source && looks_like_text_in_images(&document),
         markdown,
@@ -345,6 +370,7 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         html_extraction: None,
         decode_uncertain,
         access_wall: false,
+        redirect_notice: false,
         text_in_images: false,
         pdf: false,
         pdf_garbled: false,
