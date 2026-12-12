@@ -303,6 +303,20 @@ fn wayback_with_output_is_a_usage_error_before_any_request() {
 }
 
 #[test]
+fn oa_help_and_readmes_cover_redirect_notices() {
+    let help = common::help_text(scout().arg("fetch"));
+    assert!(
+        help.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("only a redirect notice"),
+        "{help}"
+    );
+    assert!(include_str!("../README.md").contains("only a redirect notice"));
+    assert!(include_str!("../README.ja.md").contains("転送案内だけ"));
+}
+
+#[test]
 fn oa_with_output_is_a_usage_error_before_any_request() {
     let help = common::help_text(scout().arg("fetch"));
     assert!(help.contains("--oa"), "{help}");
