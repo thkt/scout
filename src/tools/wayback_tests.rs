@@ -81,6 +81,40 @@ impl Archive {
 }
 
 #[tokio::test]
+async fn archived_soft_404_keeps_the_capture_and_warns_about_the_missing_page() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    archive.original_returns(404).await;
+    archive.availability_returns(json_ok(capture("200"))).await;
+    let message = "We are sorry, the page you requested cannot be found.";
+    let html = format!(
+        "<title>{message}</title><body><h1>{message}</h1><p>The URL may be misspelled or the page you're looking for is no longer available.</p><img src='/figure.png'></body>"
+    );
+    archive.snapshot_returns(body_ok(html, "text/html")).await;
+
+    let output = scout
+        .run_cli(["fetch", ORIGINAL, "--wayback"])
+        .await
+        .unwrap();
+    let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert!(
+        stdout.contains(message) && stdout.contains("bot-check"),
+        "{stdout}"
+    );
+    assert_eq!(envelope["data"]["url"], SNAPSHOT);
+    assert!(
+        envelope["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains(&format!("captured at {TIMESTAMP}: {SNAPSHOT}"))
+    );
+    assert_eq!(
+        envelope["degraded_reasons"],
+        json!(["ARCHIVED_COPY", "ACCESS_WALL"])
+    );
+}
+
+#[tokio::test]
 async fn a_404_or_410_page_is_read_from_its_wayback_copy_with_a_note_and_exit_1() {
     let archive = archive_or_skip!();
     let scout = archive.scout().await;

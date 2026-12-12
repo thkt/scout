@@ -648,6 +648,11 @@ async fn fetch_and_research_report_interstitials_without_image_advice() {
             "Click the button below to <a href='/'>continue shopping</a><footer>Conditions of Use</footer>",
             "Click the button below",
         ),
+        (
+            "Client Challenge",
+            "A required part of this site couldn’t load. This may be due to a browser extension.",
+            "required part",
+        ),
         ("Notion", "This page couldn’t be found", "couldn’t be found"),
         ("404 您访问的页面找不到了_腾讯网", "404", "找不到了"),
         (
@@ -676,7 +681,9 @@ async fn fetch_and_research_report_interstitials_without_image_advice() {
                     && !reasons.contains(&json!("TEXT_IN_IMAGES")),
                 "{envelope}"
             );
-            if args[0] == "research" {
+            if args[0] == "fetch" {
+                assert_eq!(envelope["data"]["url"], url);
+            } else {
                 assert!(envelope["notes"].to_string().contains(url));
             }
         }
