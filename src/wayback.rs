@@ -5,7 +5,6 @@ use tracing::warn;
 use crate::fetch::RedactedLogUrl;
 use crate::lookup::{self, LookupError};
 
-const AVAILABILITY_URL: &str = "https://archive.org/wayback/available";
 const SNAPSHOT_PREFIX: &str = "https://web.archive.org/web/";
 const TIMESTAMP_DIGITS: usize = 14;
 
@@ -51,37 +50,19 @@ impl Snapshot {
     }
 }
 
-pub(crate) struct WaybackClient {
-    http: Client,
-    endpoint: Url,
-}
+lookup::client!(WaybackClient, "https://archive.org/wayback/available");
 
 impl WaybackClient {
-    pub(crate) fn new(http: Client) -> Self {
-        Self {
-            http,
-            endpoint: Url::parse(AVAILABILITY_URL).expect("valid Wayback availability URL"),
-        }
-    }
-
-    #[cfg(test)]
-    crate::test_support::fixture_endpoint!(endpoint, "valid mock availability URL");
-
     pub(crate) async fn closest(&self, original: &str) -> Result<Option<Snapshot>, LookupError> {
-        match self.lookup(original).await {
-            Ok(closest) => Ok(closest.and_then(|closest| Snapshot::of(original, closest))),
-            Err(error) => {
-                warn!(url = %RedactedLogUrl(original), %error, "Wayback availability lookup failed");
-                Err(error)
-            }
-        }
-    }
-
-    async fn lookup(&self, original: &str) -> Result<Option<Closest>, LookupError> {
         let mut request = self.endpoint.clone();
         request.query_pairs_mut().append_pair("url", original);
-        let availability: Availability = lookup::get(&self.http, request).await?;
-        Ok(availability.archived_snapshots.closest)
+        let availability: Availability = lookup::get(&self.http, request).await.inspect_err(|error| {
+            warn!(url = %RedactedLogUrl(original), %error, "Wayback availability lookup failed");
+        })?;
+        Ok(availability
+            .archived_snapshots
+            .closest
+            .and_then(|closest| Snapshot::of(original, closest)))
     }
 }
 

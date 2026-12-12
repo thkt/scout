@@ -11,7 +11,7 @@ use url::Url;
 use super::{Extraction, FetchResult};
 use crate::classify::Classify;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
-use crate::fetch::FetchError;
+use crate::fetch::{FetchError, PageIdentity};
 use crate::lookup::LookupError;
 use crate::openalex::doi_of;
 use crate::wayback::Snapshot;
@@ -114,6 +114,15 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
+    fn start(attempts: &mut Vec<Self>, source: AttemptSource) -> &mut Self {
+        attempts.push_mut(Self {
+            source,
+            status: None,
+            outcome: "timeout",
+            retry_after_secs: None,
+        })
+    }
+
     pub(crate) async fn lookup<T>(
         attempts: &mut Vec<Self>,
         enabled: bool,
@@ -123,15 +132,8 @@ impl Attempt {
         if !enabled {
             return lookup.await.ok().flatten();
         }
-        attempts.push(Self {
-            source,
-            status: None,
-            outcome: "timeout",
-            retry_after_secs: None,
-        });
-        let result = lookup.await;
-        let event = attempts.last_mut().expect("lookup started");
-        event.outcome = match result {
+        let event = Self::start(attempts, source);
+        event.outcome = match lookup.await {
             Ok(Some(value)) => {
                 attempts.pop();
                 return Some(value);
@@ -153,19 +155,13 @@ impl Attempt {
         attempts: &mut Vec<Self>,
         enabled: bool,
         source: AttemptSource,
-        fetch: impl Future<Output = Result<FetchResult, FetchError>>,
+        fetch: impl Future<Output = Result<(FetchResult, Option<PageIdentity>), FetchError>>,
     ) -> Result<FetchResult, FetchError> {
-        if !enabled {
-            return fetch.await;
-        }
-        attempts.push(Self {
-            source,
-            status: None,
-            outcome: "timeout",
-            retry_after_secs: None,
-        });
-        let result = fetch.await;
-        let attempt = attempts.last_mut().expect("just pushed");
+        let attempt = enabled.then(|| Self::start(attempts, source));
+        let result = fetch.await.map(|(page, _)| page);
+        let Some(attempt) = attempt else {
+            return result;
+        };
         match &result {
             Ok(page) => {
                 attempt.status = page.evidence.as_ref().map(|e| e.provenance.http_status);

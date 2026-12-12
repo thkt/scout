@@ -131,14 +131,8 @@ impl Evidence {
                     suspicious = instruction(&node.text());
                 }
             }
-            self.metadata(&doc);
-            if !partial
-                && self
-                    .quality
-                    .warnings
-                    .iter()
-                    .any(|w| matches!(w, DegradedReason::Paywall))
-            {
+            let restricted = self.metadata(&doc);
+            if restricted && !partial {
                 let lower = body.to_lowercase();
                 if [
                     "subscribe to continue reading",
@@ -172,7 +166,7 @@ impl Evidence {
         }
     }
 
-    fn metadata(&mut self, doc: &Document) {
+    fn metadata(&mut self, doc: &Document) -> bool {
         let p = &mut self.provenance;
         let mut restricted = false;
         for node in doc.root().descendants_it() {
@@ -247,5 +241,6 @@ impl Evidence {
                 "Article metadata declares restricted access; completeness is unknown",
             );
         }
+        restricted
     }
 }

@@ -28,6 +28,7 @@ use tracing::{debug, info, warn};
 
 use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
+use crate::wayback::Snapshot;
 
 #[cfg(feature = "js-rendering")]
 use cdp::launch::fetch_with_cdp;
@@ -39,6 +40,12 @@ use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
 use rendering_heuristics::{is_js_dependent, is_thin_extract};
+
+pub(crate) enum PageRequest<'a> {
+    Direct(&'a str),
+    Compare(&'a str),
+    Archive(&'a Snapshot, &'a str),
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
@@ -324,41 +331,14 @@ impl Fetcher {
 
     pub(crate) async fn page(
         &self,
-        url: &str,
+        request: PageRequest<'_>,
         opts: PageOptions,
-    ) -> Result<FetchResult, FetchError> {
-        self.page_with_identity(url, opts, false)
-            .await
-            .map(|(page, _)| page)
-    }
-
-    pub(crate) async fn archived_page(
-        &self,
-        url: &str,
-        original: &str,
-        opts: PageOptions,
-    ) -> Result<FetchResult, FetchError> {
-        self.fetch_page(url, Some(original), opts, false)
-            .await
-            .map(|(page, _)| page)
-    }
-
-    pub(crate) async fn page_with_identity(
-        &self,
-        url: &str,
-        opts: PageOptions,
-        compare: bool,
     ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
-        self.fetch_page(url, None, opts, compare).await
-    }
-
-    async fn fetch_page(
-        &self,
-        url: &str,
-        link_base: Option<&str>,
-        opts: PageOptions,
-        compare: bool,
-    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
+        let (url, link_base, compare) = match request {
+            PageRequest::Direct(url) => (url, None, false),
+            PageRequest::Compare(url) => (url, None, true),
+            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base), false),
+        };
         #[cfg(not(feature = "js-rendering"))]
         if opts.js {
             return Err(FetchError::BrowserNotFound(
@@ -515,7 +495,7 @@ impl Fetcher {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct PageIdentity {
     pub(crate) final_url: url::Url,
     pub(crate) canonical: Option<url::Url>,

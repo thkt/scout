@@ -63,15 +63,11 @@ pub(super) fn find(pages: &[FetchResult]) -> Vec<Overlap> {
             continue;
         }
         let sketch = shingles(page.external_body());
-        for (other, hash, doi, prior) in &previous {
+        let doi = e.provenance.doi.as_deref().map(str::to_lowercase);
+        for (other, hash, prior_doi, prior) in &previous {
             let basis = if *hash == e.body_sha256.as_str() {
                 "identical_body"
-            } else if e
-                .provenance
-                .doi
-                .as_deref()
-                .is_some_and(|d| Some(d.to_lowercase()) == *doi)
-            {
+            } else if doi.is_some() && &doi == prior_doi {
                 "same_doi"
             } else if similar(&sketch, prior) {
                 "similar_body"
@@ -83,12 +79,7 @@ pub(super) fn find(pages: &[FetchResult]) -> Vec<Overlap> {
                 basis,
             });
         }
-        previous.push((
-            index,
-            e.body_sha256.as_str(),
-            e.provenance.doi.as_deref().map(str::to_lowercase),
-            sketch,
-        ));
+        previous.push((index, e.body_sha256.as_str(), doi, sketch));
     }
     matches
 }

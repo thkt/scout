@@ -4,20 +4,18 @@ namespace Scout.Cli
 
 -- On a clap usage error, args_os skips argv[0]. The first "--" ends option
 -- recognition even if clap stopped parsing before reaching the delimiter.
-inductive Token | json | delimiter | other deriving DecidableEq
+inductive Token | json | evidence | delimiter | other deriving DecidableEq
 def jsonBeforeEnd : List Token → Bool
   | [] | .delimiter :: _ => false
-  | .json :: _ => true
+  | .json :: _ | .evidence :: _ => true
   | .other :: args => jsonBeforeEnd args
 
 theorem json_before_end (args : List Token) :
-    jsonBeforeEnd args = (args.takeWhile (· != .delimiter)).contains .json := by
+    jsonBeforeEnd args = (args.takeWhile (· != .delimiter)).any (fun t => t == .json || t == .evidence) := by
   induction args with
   | nil => rfl
   | cons arg args ih =>
-    have hj : (Token.json != .delimiter) = true := rfl
-    have ho : (Token.other != .delimiter) = true := rfl
-    cases arg <;> simp [jsonBeforeEnd, ih, List.takeWhile, hj, ho]
+    cases arg <;> first | rfl | exact ih
 
 theorem positional_suffix_ignored (pre suffix : List Token) :
     jsonBeforeEnd (pre ++ .delimiter :: suffix) = jsonBeforeEnd pre := by

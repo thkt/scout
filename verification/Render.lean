@@ -88,6 +88,24 @@ theorem render_clears_uncertainty (browser forced plain shell raw thin agent unc
     cases raw <;> cases thin <;> cases uncertain <;> simp_all [dispatch] <;>
     subst returned <;> rfl
 
+def dispatchWithRecovery (browser : Browser)
+    (forced plain shell raw thin agent uncertain recovered : Bool) : Trace :=
+  if recovered && !forced && !plain && !raw then
+    ⟨0, some ⟨.downloaded, agent, uncertain⟩⟩
+  else dispatch browser forced plain shell raw thin agent uncertain
+
+theorem recovery_call_iff (browser forced plain shell raw thin agent uncertain recovered) :
+    (dispatchWithRecovery browser forced plain shell raw thin agent uncertain recovered).browserCalls = 1 ↔
+      browser ≠ .disabled ∧ (forced = true ∨ (plain = false ∧ (raw = true ∨ recovered = false) ∧
+        (shell = true ∨ (raw = false ∧ thin = true)))) := by
+  unfold dispatchWithRecovery
+  split <;> simp only [call_iff] <;> grind
+
+theorem recovered_shell_skips_browser :
+    (dispatch .succeeds false false true false false true false).browserCalls = 1 ∧
+    (dispatchWithRecovery .succeeds false false true false false true false true).browserCalls = 0 :=
+  by decide
+
 -- The list renderer counts direct list items; other DOM children do not enter this sequence.
 def incrementMarker (limit start : Nat) : Nat → Nat
   | 0 => start

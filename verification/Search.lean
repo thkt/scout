@@ -179,3 +179,29 @@ theorem same_group (pages : List Page) (reason : Reason) :
   simp only [membership]
 
 end Scout.Search.PageNotes
+
+namespace Scout.Search
+
+def consume (keep : α → Bool) : Nat → List α → List α
+  | 0, _ | _, [] => []
+  | d + 1, x :: xs =>
+    if keep x then x :: consume keep d xs else consume keep (d + 1) xs
+
+theorem depth_after_duplicates (keep : α → Bool) (depth : Nat) (xs : List α) :
+    consume keep depth xs = (xs.filter keep).take depth := by
+  induction xs generalizing depth with
+  | nil => cases depth <;> rfl
+  | cons x xs ih =>
+    cases depth with
+    | zero => simp [consume]
+    | succ d => cases h : keep x <;> simp [consume, h, ih]
+
+theorem no_underflow (slots remaining dropped : Nat) (batch : slots ≤ remaining)
+    (valid : dropped ≤ slots) :
+    remaining - (slots - dropped) + (slots - dropped) = remaining ∧
+    (slots = remaining → remaining - (slots - dropped) = dropped) := by omega
+
+theorem depth_is_not_request_limit :
+    consume id 1 [false, true] ≠ ([false, true].take 1).filter id := by decide
+
+end Scout.Search
