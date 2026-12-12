@@ -546,3 +546,8 @@ pub(crate) mod browser_fixture;
 
 #[cfg(feature = "js-rendering")]
 mod browser_fixture_tests;
+
+#[cfg(feature = "js-rendering")]
+tokio::task_local! {
+    pub(crate) static BROWSER_FIXTURE: (&'static str, String);
+}
