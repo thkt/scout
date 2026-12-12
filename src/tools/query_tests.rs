@@ -868,3 +868,66 @@ async fn research_evidence_links_distinct_versions_by_declared_doi() {
         json!([{"pages":[0,1],"basis":"same_doi"}])
     );
 }
+
+#[tokio::test]
+async fn evidence_uses_article_metadata_and_distinguishes_a_subscription_cutoff() {
+    let server = mock_server_or_skip!("evidence::restricted_article");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    for (ending, expected) in [
+        ("End of article", json!(["PAYWALL"])),
+        (
+            "Subscribe to continue reading",
+            json!(["PAYWALL", "PARTIAL_CONTENT"]),
+        ),
+    ] {
+        server.reset().await;
+        let html = format!(
+            r#"<meta charset="utf-8"><meta name="citation_doi"><meta name="article:published_time" content=" ">
+            <meta name="description" content="Preview"><meta property="article:modified_time" content="2026-10-13">
+            <script type="application/ld+json">invalid</script>
+            <script type="application/ld+json">{{"@graph":[{{"@type":"Person"}},{{"@type":"NewsArticle","datePublished":"2026-10-01","isAccessibleForFree":"False"}}]}}</script>
+            <p>{}</p><p>{ending}</p>"#,
+            "本文".repeat(80)
+        );
+        expect_get(&server, "/article", 1, body_ok(html, "text/html")).await;
+        let result = scout
+            .run_cli([
+                "fetch",
+                "https://source.example/article",
+                "--raw",
+                "--evidence",
+            ])
+            .await
+            .unwrap();
+        let (_, output) = result.emitted_formats(ExitCode::from(1));
+        let evidence = &output["data"]["evidence"];
+        assert_eq!(evidence["provenance"]["published_at"], "2026-10-01");
+        assert_eq!(evidence["provenance"]["modified_at"], "2026-10-13");
+        assert_eq!(evidence["quality"]["warnings"], expected);
+        assert_eq!(output["degraded_reasons"], expected);
+    }
+}
+
+#[tokio::test]
+async fn evidence_recovers_json_ld_and_ignores_unrelated_or_malformed_scripts() {
+    let server = mock_server_or_skip!("evidence::json_ld");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let text = "復元した記事本文。".repeat(30);
+    let data = json!({"@type":"Article","articleBody":text,"datePublished":"2026-01-02"});
+    let html = format!(
+        r#"<script type="text/javascript">void 0</script>
+        <script type="application/ld+json">invalid</script>
+        <script type="application/ld+json">{data}</script><div id="root">Loading</div>"#
+    );
+    expect_get(&server, "/article", 1, body_ok(html, "text/html")).await;
+    let result = scout
+        .run_cli(["fetch", "https://source.example/article", "--evidence"])
+        .await
+        .unwrap();
+    let data = result.data();
+    assert!(data["markdown"].as_str().unwrap().contains(&text));
+    let p = &data["evidence"]["provenance"];
+    assert_eq!(p["extraction"], "json_ld");
+    assert_eq!(p["render_attempted"], false);
+    assert_eq!(p["published_at"], "2026-01-02");
+}

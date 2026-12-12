@@ -91,4 +91,22 @@ mod tests {
         assert_eq!(lines.len(), MAX_LOCATIONS);
         assert!(capped);
     }
+
+    #[test]
+    fn html_citation_limit_counts_whole_blocks_without_splitting_code() {
+        let block = "```rust\nlet x = 1;\n\nlet y = 2;\n```\n\n";
+        let body = format!("{block}{}", "Paragraph.\n\n".repeat(MAX_LOCATIONS - 1));
+        let (entries, capped) = locations(&body, 0, false, true);
+        assert!(!capped);
+        assert_eq!(entries.len(), MAX_LOCATIONS);
+        assert_eq!(entries[0].kind, "block");
+        assert_eq!(body[..entries[0].end_byte].trim_end(), block.trim_end());
+        let (more, capped) = locations(&format!("{body}Another paragraph."), 0, false, true);
+        assert!(capped);
+        assert_eq!(more.len(), MAX_LOCATIONS);
+        assert_eq!(
+            more.last().unwrap().end_byte,
+            entries.last().unwrap().end_byte
+        );
+    }
 }
