@@ -953,6 +953,9 @@ async fn content_range_requires_a_valid_incomplete_span() {
     for (i, header) in [
         "bytes 0-2/4",
         "bytes 1-3/4",
+        "bytes 4-7/*",
+        "bytes 9-2/*",
+        "bytes a-b/*",
         "bytes 0-2/3",
         "bytes 0-3/3",
         "bytes 2-1/4",
@@ -983,7 +986,7 @@ async fn content_range_requires_a_valid_incomplete_span() {
             .unwrap();
         assert_eq!(
             out.data()["evidence"]["quality"]["warnings"],
-            if i < 2 {
+            if i < 3 {
                 json!(["PARTIAL_CONTENT"])
             } else {
                 json!([])
@@ -1014,4 +1017,30 @@ async fn research_failure_fields_are_opt_in() {
         }
         assert_eq!(out.data()["failed_urls"], json!([expected]));
     }
+}
+
+#[tokio::test]
+async fn research_retains_status_and_retry_delay_on_failures() {
+    let server = mock_server_or_skip!("evidence::failure_status");
+    let scout = scout_with_pages(&server, &["a.example", "b.example"]).await;
+    let rows = ["a", "b"].map(|k| json!({"url":format!("https://{k}.example/{k}"),"title":k}));
+    expect_search_results(&server, "topic", rows).await;
+    expect_get(
+        &server,
+        "/a",
+        1,
+        ResponseTemplate::new(503).insert_header("Retry-After", "120"),
+    )
+    .await;
+    expect_get(&server, "/b", 1, body_ok("unknown", "application/zip")).await;
+    let out = scout
+        .run_cli(["research", "topic", "--depth", "2", "--evidence"])
+        .await
+        .unwrap();
+    let failed = &out.data()["failed_urls"];
+    assert_eq!(failed[0]["retry_after_secs"], 120);
+    assert_eq!(failed[0]["http_status"], 503);
+    assert_eq!(failed[1]["http_status"], 200);
+    assert_eq!(failed[1]["code"], "DATA_ERROR");
+    assert!(failed[1].get("retry_after_secs").is_none());
 }

@@ -434,3 +434,27 @@ async fn wayback_js_preserves_the_original_error_when_the_snapshot_fails() {
         checked_requests(&archive.api, 1).await;
     }
 }
+
+#[tokio::test]
+async fn wayback_evidence_distinguishes_missing_and_failed_lookups() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    for (response, reason) in [
+        (json_ok(json!({"archived_snapshots":{}})), "no_candidates"),
+        (ResponseTemplate::new(503), "http_error"),
+        (body_ok("broken", "application/json"), "invalid_response"),
+    ] {
+        archive.reset().await;
+        archive.original_returns(404).await;
+        archive.availability_returns(response).await;
+        let err = scout
+            .run_cli(["fetch", ORIGINAL, "--wayback", "--evidence"])
+            .await
+            .unwrap_err();
+        err.assert_kind(ErrorCode::NotFound);
+        let j: serde_json::Value = serde_json::from_str(&err.diagnostic_line(true)).unwrap();
+        let lookup = &j["error"]["attempts"][1];
+        assert_eq!(lookup["source"], "wayback_lookup");
+        assert_eq!(lookup["outcome"], reason);
+    }
+}

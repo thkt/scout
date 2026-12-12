@@ -769,3 +769,140 @@ async fn a_candidate_cut_off_by_the_deadline_keeps_its_place_in_the_history() {
         json!({"source":"openalex_landing","status":null,"outcome":"timeout"})
     );
 }
+
+#[tokio::test]
+async fn declared_doi_is_preserved_and_only_conflicts_warn() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    for (declared, mismatch) in [("10.9999/other", true), ("10.1234/paper.42", false)] {
+        library.reset().await;
+        library
+            .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+            .await;
+        library
+            .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
+            .await;
+        let html = format!(r#"<meta name="citation_doi" content="{declared}"><p>Article body</p>"#);
+        library
+            .page_returns(LANDING_TARGET, body_ok(html, "text/html"))
+            .await;
+        let output = scout
+            .run_cli(["fetch", DOI_URL, "--oa", "--evidence"])
+            .await
+            .unwrap();
+        let e = &output.data()["evidence"];
+        assert_eq!(e["provenance"]["doi"], "10.1234/Paper.42");
+        assert_eq!(e["provenance"]["declared_doi"], declared);
+        let (_, json) = output.emitted_formats(ExitCode::from(1));
+        assert_eq!(
+            json["degraded_reasons"],
+            if mismatch {
+                json!(["OPEN_ACCESS_COPY", "DOI_MISMATCH"])
+            } else {
+                json!(["OPEN_ACCESS_COPY"])
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_landings_do_not_hide_a_later_pdf() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    for response in [ResponseTemplate::new(204), body_ok("   ", "text/plain")] {
+        library.reset().await;
+        library
+            .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+            .await;
+        library
+            .work_returns(json_ok(work(
+                &open(None, Some(LANDING_URL)),
+                &[open(Some(PDF_URL), None)],
+            )))
+            .await;
+        library.page_returns(LANDING_TARGET, response).await;
+        library.page_returns(PDF_TARGET, pdf()).await;
+        let output = scout
+            .run_cli(["fetch", DOI_URL, "--oa", "--evidence"])
+            .await
+            .unwrap();
+        assert_eq!(output.data()["url"], PDF_URL);
+        assert_eq!(
+            output.data()["evidence"]["attempts"][1]["outcome"],
+            "empty_content"
+        );
+    }
+}
+
+#[tokio::test]
+async fn openalex_lookup_failures_are_distinct_from_absent_copies() {
+    let library = library_or_skip!();
+    let mut scout = library.scout().await;
+    scout.config.fetch_timeout = Duration::from_secs(1);
+    for (response, outcome, status) in [
+        (json_ok(work(&Value::Null, &[])), "no_candidates", None),
+        (ResponseTemplate::new(429), "http_error", Some(429)),
+        (
+            body_ok("bad json", "application/json"),
+            "invalid_response",
+            None,
+        ),
+        (
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(3)),
+            "timeout",
+            None,
+        ),
+    ] {
+        library.reset().await;
+        library
+            .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+            .await;
+        library.work_returns(response).await;
+        let err = scout
+            .run_cli(["fetch", DOI_URL, "--oa", "--evidence"])
+            .await
+            .unwrap_err();
+        let j: Value = serde_json::from_str(&err.diagnostic_line(true)).unwrap();
+        assert_eq!(j["error"]["message"], "fetch failed: status 403");
+        assert_eq!(
+            j["error"]["attempts"][1],
+            json!({"source":"openalex_lookup","status":status,"outcome":outcome})
+        );
+    }
+}
+
+#[tokio::test]
+async fn page_selection_allows_a_doi_wall_but_requires_a_pdf_copy() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    for response in [bot_check(), redirect_notice()] {
+        library.reset().await;
+        library.page_returns(DOI_TARGET, response).await;
+        library
+            .work_returns(json_ok(work(
+                &open(None, Some(LANDING_URL)),
+                &[open(Some(PDF_URL), None)],
+            )))
+            .await;
+        library.page_returns(LANDING_TARGET, landing_page()).await;
+        library.page_returns(PDF_TARGET, pdf()).await;
+        let output = scout
+            .run_cli(["fetch", DOI_URL, "--oa", "--evidence", "--pages", "1"])
+            .await
+            .unwrap();
+        assert_eq!(output.data()["url"], PDF_URL);
+        assert_eq!(
+            output.data()["evidence"]["attempts"][1]["outcome"],
+            "content_mismatch"
+        );
+        assert_eq!(output.data()["evidence"]["citations"][0]["number"], 1);
+    }
+    library.reset().await;
+    library.page_returns(DOI_TARGET, bot_check()).await;
+    library.work_returns(json_ok(work(&Value::Null, &[]))).await;
+    let err = scout
+        .run_cli(["fetch", DOI_URL, "--oa", "--pages", "1"])
+        .await
+        .unwrap_err();
+    err.assert_kind(ErrorCode::DataError);
+}

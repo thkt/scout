@@ -1,6 +1,6 @@
 mod builder;
 mod config;
-mod doctor;
+pub(crate) mod doctor;
 mod errors;
 mod input;
 mod params;

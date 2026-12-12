@@ -42,6 +42,7 @@ use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
+    pub(crate) inspect_doi_html: bool,
     pub(crate) pages: Option<PdfPages>,
     pub(crate) pdf_limit: PdfInputLimit,
     pub(crate) https_only: bool,
@@ -134,7 +135,10 @@ pub(crate) enum FetchError {
     DnsResolution(String),
 
     #[error("fetch failed: status {0}")]
-    Status(u16, String),
+    Status(u16, String, Option<u64>),
+
+    #[error("{1}")]
+    Response(u16, Box<FetchError>),
 
     #[error("unsupported content type: {0} (expected text, HTML or PDF)")]
     UnsupportedContentType(String),
@@ -143,6 +147,9 @@ pub(crate) enum FetchError {
     NotPdf,
     #[error("PDF extraction requires Poppler pdftotext: {0}")]
     PdfTool(io::Error),
+
+    #[error("requested start page {0} exceeds the PDF page count")]
+    PdfStartOutOfRange(usize),
 
     #[error("PDF has no extractable text or could not be decoded")]
     UnreadablePdf,
@@ -183,9 +190,17 @@ pub(crate) enum FetchError {
 }
 
 impl FetchError {
+    pub(crate) fn retry_after_secs(&self) -> Option<u64> {
+        if let Self::Status(_, _, delay) = self {
+            *delay
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn http_status(&self) -> Option<u16> {
         match self {
-            Self::Status(code, _) => Some(*code),
+            Self::Status(code, _, _) | Self::Response(code, _) => Some(*code),
             Self::Http(e) => e.status().map(|s| s.as_u16()),
             _ => None,
         }
@@ -211,9 +226,10 @@ impl Classify for FetchError {
         let data_error = |hint| ErrorCode::DataError.with_hint(hint);
         match self {
             Self::PdfTool(_) | Self::NotPopplerPdftotext => ErrorCode::IoError.into(),
-            Self::UnreadablePdf | Self::HttpsRequired | Self::RedirectMissingLocation => {
-                ErrorCode::DataError.into()
-            }
+            Self::PdfStartOutOfRange(_)
+            | Self::UnreadablePdf
+            | Self::HttpsRequired
+            | Self::RedirectMissingLocation => ErrorCode::DataError.into(),
             Self::LoginRequired | Self::BrowserNotFound(_) => ErrorCode::UsageError.into(),
             Self::InvalidScheme => data_error("URL must use http:// or https://"),
             Self::InvalidUrl(_) => data_error("URL must include scheme and host"),
@@ -244,7 +260,8 @@ impl Classify for FetchError {
             Self::TooManyRedirects(_) => {
                 data_error("URL has too many redirects; check for a redirect loop")
             }
-            Self::Status(code, _) => {
+            Self::Response(_, error) => error.classify(),
+            Self::Status(code, _, _) => {
                 let class = Classification::from_http_status(*code);
                 let hint = match class.kind {
                     ErrorCode::UsageError if *code == 403 => {
@@ -350,6 +367,26 @@ impl Fetcher {
         }
 
         let response = self.download(url, opts.https_only).await?;
+        let status = response.response.status().as_u16();
+        self.process_response(url, link_base, opts, compare, response)
+            .await
+            .map_err(|error| {
+                if opts.evidence {
+                    FetchError::Response(status, Box::new(error))
+                } else {
+                    error
+                }
+            })
+    }
+
+    async fn process_response(
+        &self,
+        url: &str,
+        link_base: Option<&str>,
+        opts: PageOptions,
+        compare: bool,
+        response: download::FinalResponse,
+    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
         let mut evidence = opts
             .evidence
             .then(|| Evidence::start(url, &response.response));
@@ -358,13 +395,20 @@ impl Fetcher {
         let html = body.text;
         let decode_uncertain = body.uncertain;
         if format == PageFormat::Pdf {
-            if let (Some(e), Some(pages)) = (&mut evidence, opts.pages) {
-                e.first_page = pages.first;
+            let mut html = html;
+            let mut incomplete = false;
+            if let Some(pages) = opts.pages {
+                let count = html.split_terminator('\u{c}').count();
+                incomplete = count < pages.last - pages.first + 1;
+                if let Some(e) = &mut evidence {
+                    e.first_page = pages.first;
+                } else {
+                    html.retain(|ch| ch != '\u{c}');
+                }
             }
-            return Ok((
-                pdf_text_result(&html, final_url.into_string()).attach(evidence, None, false),
-                identity,
-            ));
+            let mut result = pdf_text_result(&html, final_url.into_string());
+            result.incomplete_range = incomplete;
+            return Ok((result.attach(evidence, None, false), identity));
         }
         if format == PageFormat::SourceText && !opts.js {
             return Ok((
@@ -450,15 +494,18 @@ impl Fetcher {
         } else {
             None
         };
+        let page = to_fetch_result(
+            &article,
+            endpoint.as_deref(),
+            final_url.into_string(),
+            decode_uncertain,
+            format == PageFormat::Html,
+        );
+        if opts.pages.is_some() && !page.needs_open_access_copy() {
+            return Err(FetchError::NotPdf);
+        }
         Ok((
-            to_fetch_result(
-                &article,
-                endpoint.as_deref(),
-                final_url.into_string(),
-                decode_uncertain,
-                format == PageFormat::Html,
-            )
-            .attach(
+            page.attach(
                 evidence,
                 (format == PageFormat::Html).then_some(html.as_str()),
                 js_shell,

@@ -3,28 +3,12 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use tracing::warn;
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
+use crate::lookup::{self, LookupError};
 
 const WORKS_URL: &str = "https://api.openalex.org/works/";
 const WORK_FIELDS: &str = "doi,best_oa_location,locations";
 const DOI_URL_PREFIX: &str = "https://doi.org/";
 const MAX_CANDIDATES: usize = 3;
-
-#[derive(Debug, thiserror::Error)]
-enum LookupError {
-    #[error("OpenAlex request failed: {0}")]
-    Network(reqwest::Error),
-    #[error("OpenAlex response too large (>{MAX_API_RESPONSE_BYTES} bytes)")]
-    TooLarge,
-    #[error("OpenAlex response is not the expected JSON: {0}")]
-    Json(#[from] serde_json::Error),
-}
-
-impl From<reqwest::Error> for LookupError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Network(error.without_url())
-    }
-}
 
 #[derive(Deserialize)]
 struct Work {
@@ -123,13 +107,20 @@ impl OpenAlexClient {
     #[cfg(test)]
     crate::test_support::fixture_endpoint!(endpoint, "valid mock OpenAlex works URL");
 
-    pub(crate) async fn open_access_urls(&self, doi: &str, seen: &[&str]) -> Vec<Candidate> {
+    pub(crate) async fn open_access_urls(
+        &self,
+        doi: &str,
+        seen: &[&str],
+    ) -> Result<Option<Vec<Candidate>>, LookupError> {
         let blocked_hosts: Vec<String> = seen.iter().filter_map(|url| host_of(url)).collect();
         match self.lookup(doi).await {
-            Ok(work) => candidates(work, doi, &blocked_hosts),
+            Ok(work) => {
+                let found = candidates(work, doi, &blocked_hosts);
+                Ok((!found.is_empty()).then_some(found))
+            }
             Err(error) => {
                 warn!(doi, %error, "OpenAlex lookup failed");
-                Vec::new()
+                Err(error)
             }
         }
     }
@@ -139,19 +130,7 @@ impl OpenAlexClient {
         let path = format!("{}doi:{doi}", request.path());
         request.set_path(&path);
         request.query_pairs_mut().append_pair("select", WORK_FIELDS);
-        let response = self
-            .http
-            .get(request)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)?;
-        read_json_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || LookupError::TooLarge,
-            LookupError::Json,
-        )
-        .await
+        lookup::get(&self.http, request).await
     }
 }
 

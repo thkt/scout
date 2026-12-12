@@ -60,6 +60,8 @@ struct Failure {
     retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_secs: Option<u64>,
 }
 
 impl Failure {
@@ -69,6 +71,7 @@ impl Failure {
             code,
             retryable: code.is_retryable(),
             http_status: error.http_status(),
+            retry_after_secs: error.retry_after_secs(),
         }
     }
 }

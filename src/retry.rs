@@ -16,6 +16,14 @@ pub(crate) struct RetryPolicy {
     fixed_time: Option<u64>,
 }
 
+pub(crate) fn retry_hint(response: &reqwest::Response) -> Option<u64> {
+    if matches!(response.status().as_u16(), 429 | 503) {
+        RetryPolicy::DEFAULT.retry_after(response.headers())
+    } else {
+        None
+    }
+}
+
 impl RetryPolicy {
     pub(crate) const DEFAULT: Self = Self::new(2);
 
@@ -48,7 +56,7 @@ impl RetryPolicy {
             return Some(secs);
         }
         let target = httpdate::parse_http_date(raw)
-            .inspect_err(|e| warn!(value = %raw, error = %e, "unparseable Retry-After header"))
+            .inspect_err(|e| warn!(error = %e, "unparseable Retry-After header"))
             .ok()?;
         Some(self.seconds_until(epoch_seconds(target)))
     }

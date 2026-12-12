@@ -33,9 +33,9 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 | `doctor` | ローカルの実行環境を確認 | `scout doctor --json` |
 | `repo-overview` | 概要、Issue、PR、リリース、README を表示 | `scout repo-overview thkt/scout` |
 
-`scout doctor` は外部に接続せず、JS 描画機能の有無、pdftotext と Lightpanda のバージョン、検索と GitHub の認証用環境変数が設定されているかを表示します。値の表示、認証の検証、Keychain や gh への問い合わせは行いません。任意ツールが使えない場合も診断は成功します。
+`scout doctor` は外部に接続せず、JS 描画機能の有無、pdftotext と Lightpanda のバージョン、検索と GitHub の認証用環境変数が設定されているかを表示します。値の表示、認証の検証、Keychain や gh への問い合わせは行いません。任意ツールが使えない場合も診断は成功します。タイムアウトや再試行回数の設定に誤りがある場合、`data.invalid_settings` に設定名と許容範囲を列挙します。設定値は表示しません。ほかのコマンドは従来どおり終了 64 で停止します。
 
-`scout fetch URL --pages 120-135 --evidence` は PDF の 120〜135 ページを抽出します。1 ページだけなら `--pages 120` と指定します。PDF 全体をダウンロードするため、通信量と入力上限は変わりません。引用には元のページ番号を使います。
+`scout fetch URL --pages 120-135 --evidence` は PDF の 120〜135 ページを抽出します。1 ページだけなら `--pages 120` と指定します。PDF 全体をダウンロードするため、通信量と入力上限は変わりません。引用には元のページ番号を使います。指定した末尾より前に PDF が終わった場合は、抽出できた本文と `PDF_RANGE_INCOMPLETE` を返し、終了 1 になります。Poppler が開始ページの範囲外を報告した場合は終了 65 です。`--oa --pages` は DOI の確認画面や転送案内を経由しても、PDF だけを採用します。
 
 画面上の本文が短い場合、Scout は JavaScript を試す前に JSON-LD から記事本文を探します。GitHub のファイルページでは埋め込まれたソースコードを読み取れます。`--raw` を付けると、これらの復元と Readability による抽出を省きます。どちらのモードでも非表示の HTML 要素を除きます。
 
@@ -94,10 +94,13 @@ scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
 `fetch` は `data.evidence`、`research` は各ページの `data.fetched_pages[].evidence` を確認します。
 
 - `fetch` の `attempts` は実際に試した取得元の種類、HTTP ステータス（不明なら null）、結果を順に示します。取得失敗時は標準エラーの `error.attempts` に残ります。OpenAlex の版が分かる場合は投稿稿・受理稿・出版版を注記します。
+- 空の公開版は `empty_content` として次の候補に進みます。利用できる候補がなかった場合は `openalex_lookup` または `wayback_lookup` の結果で、`no_candidates`、HTTP エラー、通信障害、応答形式の異常、時間切れを区別します。
+- DOI 指定時の `provenance.doi` は元の DOI です。ページに DOI の宣言があれば `declared_doi` に保持し、大文字小文字を除いて異なる場合は `DOI_MISMATCH` で知らせます。引用前に論文を照合してください。
+- 本文処理が失敗しても受信済みの HTTP ステータスを残します。429・503 の有効な `Retry-After` は `attempts[]` または `failed_urls[]` の `retry_after_secs` に秒数で示します。自動再試行は追加しません。
 - `research` の `data.failed_urls[]` は `url` と `reason` に加え、`code`、`retryable`、判明した場合は `http_status` を返します。
 - `quality.garbled_pages` は文字化けが疑われる PDF ページの番号です（最大 4,096 件）。1 ページでも検出すると `PDF_TEXT_GARBLED` と終了コード 1 を返します。
 - `provenance` に指定 URL、採用した版の取得先、HTTP 転送後の最終 URL、抽出方法、JS 描画の結果を記録します。HTTP ステータス、メディア型、ETag、Last-Modified は描画前の応答に基づきます。公開日時と更新日時はページ側の申告です。OpenAlex が示す版や保存版の時刻も取得できれば記録します。不明な値は null です。
-- `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206、部分応答を示す有効な `Content-Range`、購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、未描画の JS 依存ページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
+- `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206、部分応答を示す有効な `Content-Range`（総サイズ不明でも先頭欠落が分かる場合を含む）、購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、未描画の JS 依存ページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
 - `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。各引用の `sha256` はこの範囲のハッシュです。PDF の改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。`body_sha256` は先頭のメタデータを除いた `body_start_byte` から末尾までのハッシュです。`quality.markdown_truncated` は Markdown 表示の長さ制限を示し、JSON には抽出した全文を残します。
 - `research` の `data.source_overlaps` は、本文の完全一致、同じ DOI、本文の類似を検出したページの組を、0 始まりの配列番号で示します。類似判定は 200 バイト以上の本文から連続する 12 文字を抽出して比較します。262,144 バイトを超える本文は全体から等間隔に 8 か所を抽出します。該当ページも残します。一致がなくても、独立した出典とは限りません。
 

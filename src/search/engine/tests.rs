@@ -490,13 +490,13 @@ fn failure_details_follow_the_cli_retry_contract() {
     use crate::fetch::FetchError;
     for (error, code, retry, status) in [
         (
-            FetchError::Status(404, String::new()),
+            FetchError::Status(404, String::new(), None),
             "NOT_FOUND",
             false,
             Some(404),
         ),
         (
-            FetchError::Status(503, String::new()),
+            FetchError::Status(503, String::new(), None),
             "TEMP_FAILURE",
             true,
             Some(503),

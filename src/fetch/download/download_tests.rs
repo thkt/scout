@@ -112,7 +112,7 @@ async fn non_success_status_returns_a_status_error() {
     let server = mock_server_or_skip!("fetch::download");
     for (route, status) in [("/404", 404), ("/503", 503)] {
         mount_get(&server, route, ResponseTemplate::new(status)).await;
-        assert_matches!(download_default(&server, route).await, Err(FetchError::Status(code, url)) if code == status && url == format!("{}{route}", server.uri()));
+        assert_matches!(download_default(&server, route).await, Err(FetchError::Status(code, url,_)) if code == status && url == format!("{}{route}", server.uri()));
     }
 }
 
@@ -154,7 +154,7 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
                 assert_eq!(url.as_str(), "https://article.example/article?id=12");
                 assert_eq!(body.text, "HTTPS body");
             }
-            "/unavailable" => assert_matches!(result, Err(FetchError::Status(500, _))),
+            "/unavailable" => assert_matches!(result, Err(FetchError::Status(500, _, _))),
             _ => assert_matches!(result, Err(FetchError::HttpsRequired)),
         }
     }
