@@ -95,7 +95,9 @@ pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl fmt::Displ
 
 type LocatedFence = (usize, char, usize);
 
-fn events_with_depth(parser: Parser<'_>) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
+pub(crate) fn events_with_depth(
+    parser: Parser<'_>,
+) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
     let mut depth = 0;
     parser.into_offset_iter().map(move |(event, range)| {
         if matches!(event, Event::End(_)) {

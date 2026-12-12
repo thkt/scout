@@ -252,3 +252,65 @@ async fn relative_links_in_an_html_copy_resolve_against_the_original_url() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn redirected_archive_notes_identify_the_copy_actually_read() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    for (segment, time) in [
+        ("20261212000000id_", "20261212000000"),
+        ("latest", "unknown"),
+    ] {
+        archive.reset().await;
+        archive.original_returns(404).await;
+        archive.availability_returns(json_ok(capture("200"))).await;
+        let path = format!("/web/{segment}/https://gone.example/page");
+        let url = format!("https://web.archive.org{path}");
+        archive
+            .snapshot_returns(ResponseTemplate::new(302).insert_header("Location", url.as_str()))
+            .await;
+        expect_get(
+            &archive.pages,
+            &path,
+            1,
+            body_ok(ARCHIVED_BODY, "text/plain"),
+        )
+        .await;
+        let output = scout
+            .run_cli(["fetch", ORIGINAL, "--wayback"])
+            .await
+            .unwrap();
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert_eq!(envelope["data"]["url"], url);
+        assert_eq!(envelope["degraded_reasons"], json!(["ARCHIVED_COPY"]));
+        assert!(stdout.contains(ARCHIVED_BODY));
+        let note = envelope["notes"][0].as_str().unwrap();
+        assert!(
+            stdout.contains(note)
+                && note.contains(&url)
+                && note.contains(time)
+                && !note.contains(TIMESTAMP),
+            "{note}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evidence_preserves_original_and_archive_urls_separately() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    archive.original_returns(410).await;
+    archive.availability_returns(json_ok(capture("200"))).await;
+    archive
+        .snapshot_returns(body_ok(ARCHIVED_BODY, "text/plain"))
+        .await;
+    let result = scout
+        .run_cli(["fetch", ORIGINAL, "--wayback", "--json", "--evidence"])
+        .await
+        .unwrap();
+    let p = &result.data()["evidence"]["provenance"];
+    assert_eq!(p["requested_url"], ORIGINAL);
+    assert_eq!(p["archive_timestamp"], TIMESTAMP);
+    assert_eq!(p["final_url"], SNAPSHOT);
+    assert_eq!(p["source_kind"], "archived_copy");
+}

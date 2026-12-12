@@ -475,3 +475,49 @@ fn plain_text_and_pdf_bodies_are_never_flagged_text_in_images() {
 
     assert!(reasons(&result).is_empty());
 }
+
+#[test]
+fn indentation_does_not_shift_the_normalized_wall_boundary() {
+    for indent in ["", "\n\t　"] {
+        for end in [4000, 4001] {
+            let prefix = "前".repeat(end - "Protected by Anubis".len());
+            let html = format!(
+                r#"<p>{indent}{prefix}Protected by　 <a href="https://example.com">Anubis</a></p>"#
+            );
+            assert!(html::raw_text(html::parse(&html).root()).starts_with(indent));
+            let result = convert(&article(&html));
+            assert!(!result.markdown().contains("Protected by Anubis"));
+            assert_eq!(result.access_wall, end == 4000);
+        }
+    }
+}
+
+#[test]
+fn interstitials_keep_the_message_without_recommending_images() {
+    for (title, body, blocked) in [
+        (
+            "Amazon.com",
+            "Click the button below\nto <a href='/'>continue shopping</a>",
+            true,
+        ),
+        ("Store", "Product description. Continue shopping", false),
+        ("Notion", "This page couldn’t be found", true),
+        ("404 您访问的页面找不到了_腾讯网", "404", true),
+        ("Page not found", "404", true),
+        ("HTTP 404", "Explaining status codes", false),
+        (
+            "Preparing to download ...",
+            "HHS Vulnerability Disclosure",
+            true,
+        ),
+        ("Paper", "Preparing to download ...", false),
+    ] {
+        let page = convert(&ExtractedArticle {
+            title: Some(title.into()),
+            ..article(&format!("<h1>{body}</h1><img src='/chart.png'>"))
+        });
+        assert!(page.markdown().contains(title));
+        assert_eq!(page.access_wall, blocked, "{title}");
+        assert_eq!(page.text_in_images, !blocked, "{title}");
+    }
+}

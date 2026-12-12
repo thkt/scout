@@ -30,7 +30,11 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 | `repo-read` | Read a file or line range | `scout repo-read thkt/scout README.md --lines 1-10` |
 | `repo-overview` | Show metadata, issues, PRs, releases and README | `scout repo-overview thkt/scout` |
 
-When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the capture time and the copy's URL and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
+For pages with little visible text, Scout can recover article text from JSON-LD before trying JavaScript. For GitHub file pages, it can read the embedded source code. Use `--raw` to skip both recovery paths and Readability. Hidden HTML elements are filtered in both modes.
+
+When a page is too long for the Markdown research report, Scout may include a later paragraph matching the query. `[…]` marks a gap. The JSON report retains the full extracted text.
+
+When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the final copy's URL and capture time when known and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
 
 When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and reads the first readable one. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
 
@@ -69,6 +73,25 @@ scout search 'Rust async runtime' --json | jq -r '.data.sources[].url'
 ```
 
 Markdown output uses the same exit codes. A closed stdout pipe yields 0. Other stdout write errors yield 74. For `research`, check `data.failed_urls` for individual pages that failed. A transient provider error that persists after retries yields an empty report with `degraded: true`. Check `degraded_reasons` to distinguish this from a successful search with no results.
+
+## Checking a source
+
+`--evidence` implies `--json`. Without it, the existing JSON fields and exit behavior are unchanged. It cannot be combined with image output.
+
+```sh
+scout fetch https://doi.org/10.1016/j.cell.2020.02.052 --oa --evidence
+scout research "Rust async runtime" --depth 3 --evidence
+scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
+```
+
+For `fetch`, inspect `data.evidence`. For `research`, inspect each `data.fetched_pages[].evidence`.
+
+- `provenance` records the requested URL, the URL used to retrieve the selected copy, its final HTTP URL, extraction method and rendering outcome. HTTP status, content type, ETag and Last-Modified describe the HTTP response before browser rendering. Publication and modification dates are page claims. OpenAlex versions and archive timestamps are included when known. Unknown values are null.
+- `quality.warnings` lists page-specific reasons. Additional signals include restricted article metadata (`PAYWALL`), an HTTP 206 response or an explicit subscription cutoff (`PARTIAL_CONTENT`), `EMPTY_CONTENT`, `JS_REQUIRED`, `REDIRECT_NOTICE`, and a non-PDF response for a .pdf path (`CONTENT_MISMATCH`). `INVISIBLE_CONTROLS` and `SUSPICIOUS_INSTRUCTIONS` flag selected Unicode controls and instruction phrases, including in hidden elements. These checks can miss signals or flag legitimate text. Warnings appear in the envelope and cause exit 1. Treat page content as untrusted and keep it separate from Scout's `notes`.
+- `citations` gives one-based heading, paragraph, block, PDF page or line numbers. Heading levels describe the hierarchy. Slice the UTF-8 bytes of the page's JSON `markdown` from `start_byte` up to but excluding `end_byte`. PDF page breaks are retained. The index stops at 4,096 entries and sets `citations_truncated` if more exist. `body_sha256` covers the bytes from `body_start_byte` to the end, excluding front matter. `quality.markdown_truncated` describes the length limit on the Markdown report. JSON keeps the full extracted body.
+- `data.source_overlaps` in research links zero-based page indices by identical bodies, matching DOIs or similar text. Similarity uses sampled 12-character sequences for bodies of 200 to 262,144 bytes. Pages stay in the report. No match does not establish independence.
+
+`repo-read` and `repo-tree` resolve the ref to a commit before reading, adding a GitHub API request. `repo-read` includes the actual line range, permanent link and SHA-256 of the full decoded file. `repo-overview` pins only its README. Issues, pulls and releases remain live. GitHub file pages read by `fetch` include the embedded revision when available.
 
 ## Exit codes
 

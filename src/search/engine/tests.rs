@@ -195,6 +195,7 @@ async fn source_fetch_timeout_states_the_timeout_once() {
     .fetch_pages(
         &fetcher,
         1,
+        false,
         Duration::from_secs(1),
         Instant::now() + Duration::from_secs(5),
     )
@@ -461,7 +462,13 @@ async fn unconfirmed_duplicate_checks_log_why_each_candidate_stayed() {
             sources: urls.map(|url| search_result(url, "Same")).into(),
             ..Default::default()
         }
-        .fetch_pages(&fetcher, 0, Duration::from_secs(1), Instant::now() + budget)
+        .fetch_pages(
+            &fetcher,
+            0,
+            false,
+            Duration::from_secs(1),
+            Instant::now() + budget,
+        )
         .await;
         let kept: Vec<_> = report
             .search

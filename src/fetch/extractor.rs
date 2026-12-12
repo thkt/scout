@@ -17,6 +17,8 @@ pub(super) struct ExtractedArticle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extraction {
     Readability,
+    JsonLd,
+    GithubBlob,
     RawRequested,
     RawFallback,
 }
@@ -52,6 +54,7 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
 }
 
 fn readability(document: Document, url: &str) -> Result<Readability, ReadabilityError> {
+    super::visibility::prune(&document);
     let config = Config {
         keep_classes: true,
         ..Config::default()

@@ -21,6 +21,7 @@ async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint()
         let html = body.replace("</head>", &format!("{AGENT_METADATA}</head>"));
         let opts = PageOptions {
             agent_search: true,
+            evidence: true,
             ..Default::default()
         };
         let Some(result) =
@@ -29,6 +30,8 @@ async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint()
             continue;
         };
         let page = result.expect("render succeeds");
+        let provenance = &page.evidence.as_ref().unwrap().provenance;
+        assert!(provenance.render_attempted && provenance.rendered);
         let markdown = page.markdown();
         assert!(
             markdown.contains("Example Domain") && !markdown.contains(replaced),

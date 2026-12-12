@@ -79,6 +79,19 @@ Output:
     RepoOverview(RepositoryArg),
 }
 
+impl Command {
+    pub(crate) fn evidence(&self) -> bool {
+        match self {
+            Self::Search(_) => false,
+            Self::Research(params) => params.evidence,
+            Self::Fetch(params) => params.evidence,
+            Self::RepoRead(params) => params.repo.evidence,
+            Self::RepoTree(params) => params.repo.evidence,
+            Self::RepoOverview(params) => params.evidence,
+        }
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct SearchParams {
     /// Search query. Pass up to 5 short keyword queries (3-6 words each) to search from several angles; Brave searches only the first
@@ -106,19 +119,22 @@ pub(crate) struct SearchParams {
   echo \"https://example.com\" | scout fetch
   scout fetch -")]
 pub(crate) struct FetchParams {
+    /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
+    #[arg(long, conflicts_with = "output")]
+    pub(super) evidence: bool,
     /// URL to fetch (HTTP or HTTPS). If the initial HTTP request returns 500, retry once over HTTPS.
     #[arg(value_name = URL)]
     pub(super) url: Option<String>,
     /// Force JavaScript rendering with Lightpanda (install the lightpanda executable on PATH) (requires the `js-rendering` build feature). Usually unnecessary — auto-detected for SPA pages and pages with too little extracted content.
     #[arg(long)]
     pub(super) js: bool,
-    /// Skip Readability extraction and convert the whole page. Script, style and other active HTML still have their content dropped.
+    /// Skip Readability and structured data recovery and convert the whole page. Hidden elements, scripts and styles are still omitted.
     #[arg(long)]
     pub(super) raw: bool,
     /// Save a PNG, JPEG, GIF or WebP response to this file, byte for byte, and print its path, URL, media type and size instead of a body. Required for an image URL; fails if the file exists or the response is not one of those types.
     #[arg(long, value_name = "PATH")]
     pub(super) output: Option<String>,
-    /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the capture time and the copy's URL and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
+    /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the final copy's URL and capture time when known and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) wayback: bool,
     /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, a login, access-denied or bot-check page, or only a redirect notice, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and read the first readable one, trying at most 3. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
@@ -136,6 +152,9 @@ pub(crate) struct FetchParams {
   scout research \"state management\" --provider brave
   scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\"", results))]
 pub(crate) struct ResearchParams {
+    /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
+    #[arg(long)]
+    pub(super) evidence: bool,
     /// Number of URLs to fetch for deep analysis (1-10)
     #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
     pub(super) depth: u8,
@@ -196,6 +215,10 @@ pub(crate) struct RepoReadParams {
 
 #[derive(Args)]
 pub(crate) struct RepositoryArg {
+    /// Resolve the requested ref to a commit SHA before reading and include citation metadata. Implies --json.
+    #[arg(long)]
+    pub(super) evidence: bool,
+
     /// GitHub repository in "owner/repo" format (e.g., "facebook/react")
     #[arg(value_name = OWNER_REPO)]
     repository: Option<String>,
@@ -391,6 +414,39 @@ mod tests {
         assert!(
             matches!(cli.command, super::Command::Search(p) if p.query.is_empty()),
             "`scout search` must parse as the search command with no query"
+        );
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use crate::cli::Cli;
+    use clap::Parser;
+
+    #[test]
+    fn evidence_accepts_global_json_in_either_position_and_conflicts_with_image_output() {
+        for args in [
+            &[
+                "scout",
+                "--json",
+                "fetch",
+                "https://example.org",
+                "--evidence",
+            ][..],
+            &[
+                "scout",
+                "fetch",
+                "https://example.org",
+                "--evidence",
+                "--json",
+            ],
+            &["scout", "repo-overview", "a/b", "--evidence"],
+        ] {
+            assert!(Cli::try_parse_from(args).unwrap().command.evidence());
+        }
+        assert!(
+            Cli::try_parse_from(["scout", "fetch", "url", "--output", "file", "--evidence"])
+                .is_err()
         );
     }
 }

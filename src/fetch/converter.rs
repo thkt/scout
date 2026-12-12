@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
+pub(crate) mod evidence;
 mod garble;
 mod html;
+pub(super) mod structured;
 use dom_query::{Document, NodeRef};
 use serde::Serialize;
 
@@ -12,6 +14,8 @@ use crate::yaml::{neutralize_yaml_markers, write_yaml_str, write_yaml_str_whole}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct FetchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence: Option<Box<evidence::Evidence>>,
     url: String,
     markdown: String,
     #[serde(skip_serializing)]
@@ -70,6 +74,7 @@ impl FetchResult {
         decode_uncertain: bool,
     ) -> Self {
         Self {
+            evidence: None,
             url: url.into(),
             markdown: markdown.into(),
             html_extraction: Some(if used_raw_fallback {
@@ -96,7 +101,11 @@ pub(crate) struct PageDegradation {
     pub(crate) research_url_suffix: &'static str,
 }
 
-const ACCESS_WALL_PHRASES: [&str; 60] = [
+const ACCESS_WALL_PHRASES: &[&str] = &[
+    "click the button below to continue shopping",
+    "this page couldn’t be found",
+    "this page couldn't be found",
+    "您访问的页面找不到了",
     "404 not found",
     "page not found",
     "access denied",
@@ -161,15 +170,26 @@ const ACCESS_WALL_PHRASES: [&str; 60] = [
 const ACCESS_WALL_SCAN_CHARS: usize = 4_000;
 const ACCESS_WALL_MAX_CHARS: usize = 12_000;
 
-fn looks_like_access_wall(markdown: &str, document: &Document) -> bool {
+fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> bool {
     if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
         return false;
     }
-    let text = html::raw_text(document.root())
+    if title.is_some_and(|t| {
+        matches!(
+            t.trim(),
+            "Preparing to download ..." | "Preparing to download…"
+        )
+    }) && matches!(raw.trim(), "" | "HHS Vulnerability Disclosure")
+    {
+        return true;
+    }
+    // why-not: counting indentation shifts a linked phrase past the 4,000-character boundary; trim both ends and count internal Unicode whitespace runs as one space
+    let text: String = raw
         .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    [markdown, text.as_str()].into_iter().any(|body| {
+        .flat_map(|word| word.chars().chain([' ']))
+        .take(ACCESS_WALL_SCAN_CHARS)
+        .collect();
+    [markdown, text.trim_end()].into_iter().any(|body| {
         let head = body
             .chars()
             .take(ACCESS_WALL_SCAN_CHARS)
@@ -188,9 +208,8 @@ const DECORATIVE_IMAGE_WORDS: [&str; 7] = [
     "logo", "favicon", "avatar", "emoji", "sprite", "icon", "badge",
 ];
 
-fn looks_like_text_in_images(document: &Document) -> bool {
-    html::raw_text(document.root())
-        .chars()
+fn looks_like_text_in_images(document: &Document, raw: &str) -> bool {
+    raw.chars()
         .filter(|ch| !ch.is_whitespace())
         .nth(TEXT_IN_IMAGES_MAX_CHARS - 1)
         .is_none()
@@ -328,14 +347,15 @@ pub(super) fn to_fetch_result(
     let document = html::parse(&article.content_html);
     let raw_title = match article.extraction {
         Extraction::RawRequested | Extraction::RawFallback => html::document_title(&document),
-        Extraction::Readability => None,
+        Extraction::Readability | Extraction::JsonLd | Extraction::GithubBlob => None,
     };
+    let title = article.title.as_deref().or(raw_title.as_deref());
     let mut fields = String::new();
 
     for (key, value) in [
-        ("title", article.title.as_ref().or(raw_title.as_ref())),
-        ("author", article.byline.as_ref()),
-        ("date", article.published_time.as_ref()),
+        ("title", title),
+        ("author", article.byline.as_deref()),
+        ("date", article.published_time.as_deref()),
     ] {
         if let Some(value) = value {
             write_yaml_str(&mut fields, key, value);
@@ -350,11 +370,19 @@ pub(super) fn to_fetch_result(
     let body = html::markdown(&document);
     let redirect_notice = html_source && body.trim().is_empty() && has_refresh_target(&document);
     let markdown = format_body(&fields, &body);
+
+    let raw = if html_source {
+        html::raw_text(document.root())
+    } else {
+        String::new()
+    };
+    let access_wall = html_source && looks_like_access_wall(&markdown, &raw, title);
     FetchResult {
+        evidence: None,
         url,
+        access_wall,
         redirect_notice,
-        access_wall: html_source && looks_like_access_wall(&markdown, &document),
-        text_in_images: html_source && looks_like_text_in_images(&document),
+        text_in_images: html_source && !access_wall && looks_like_text_in_images(&document, &raw),
         markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
@@ -365,6 +393,7 @@ pub(super) fn to_fetch_result(
 
 pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool) -> FetchResult {
     FetchResult {
+        evidence: None,
         url,
         markdown: format_body("", text),
         html_extraction: None,

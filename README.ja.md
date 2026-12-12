@@ -30,7 +30,11 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 | `repo-read` | ファイルの指定行を読む | `scout repo-read thkt/scout README.md --lines 1-10` |
 | `repo-overview` | 概要、Issue、PR、リリース、README を表示 | `scout repo-overview thkt/scout` |
 
-ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には保存の時刻と保存版の URL が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
+画面上の本文が短い場合、Scout は JavaScript を試す前に JSON-LD から記事本文を探します。GitHub のファイルページでは埋め込まれたソースコードを読み取れます。`--raw` を付けると、これらの復元と Readability による抽出を省きます。どちらのモードでも非表示の HTML 要素を除きます。
+
+`research` の Markdown レポートに収まらないページでは、検索語を含む後半の段落を抜粋することがあります。途中の省略箇所は `[…]` で示します。JSON には抽出した全文を残します。
+
+ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には実際に読んだ保存版の URL と保存時刻（特定できなければ不明） が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
 
 論文の DOI の URL（`https://doi.org/...`）が HTTP 401 か 403、ログインや bot 確認の画面を返すときや、転送案内だけが残るときは、`scout fetch URL --oa` で OpenAlex から論文の公開版を探し、読めた最初のものを代わりに読めます。出力には公開版の URL が注記され、終了コードは 1 になります。読める公開版が無いときは、元の結果を返します。`--oa` は `--output` と同時に使えません。
 
@@ -69,6 +73,25 @@ scout search 'Rust async runtime' --json | jq -r '.data.sources[].url'
 ```
 
 Markdown 出力でも終了コードは同じです。標準出力のパイプが閉じていれば 0、その他の書き込みエラーでは 74 を返します。`research` では `data.failed_urls` で失敗したページを確認できます。検索先の一時エラーが再試行後も続いた場合は、空のレポートに `degraded: true` と理由が付きます。検索が成功して結果が0件だった場合と区別するには `degraded_reasons` を確認してください。
+
+## 出典と取得結果を確認する
+
+`--evidence` を付けると JSON 形式で出力します。`--json` は省略できます。指定しない場合は従来の JSON 項目と終了条件を維持します。画像保存用の `--output` とは併用できません。
+
+```sh
+scout fetch https://doi.org/10.1016/j.cell.2020.02.052 --oa --evidence
+scout research "Rust async runtime" --depth 3 --evidence
+scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
+```
+
+`fetch` は `data.evidence`、`research` は各ページの `data.fetched_pages[].evidence` を確認します。
+
+- `provenance` に指定 URL、採用した版の取得先、HTTP 転送後の最終 URL、抽出方法、JS 描画の結果を記録します。HTTP ステータス、メディア型、ETag、Last-Modified は描画前の応答に基づきます。公開日時と更新日時はページ側の申告です。OpenAlex が示す版や保存版の時刻も取得できれば記録します。不明な値は null です。
+- `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206 や購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、未描画の JS 依存ページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
+- `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。PDF の改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。`body_sha256` は先頭のメタデータを除いた `body_start_byte` から末尾までのハッシュです。`quality.markdown_truncated` は Markdown 表示の長さ制限を示し、JSON には抽出した全文を残します。
+- `research` の `data.source_overlaps` は、本文の完全一致、同じ DOI、本文の類似を検出したページの組を、0 始まりの配列番号で示します。類似判定は 200〜262,144 バイトの本文から連続する 12 文字を抽出して比較します。該当ページも残します。一致がなくても、独立した出典とは限りません。
+
+`repo-read` と `repo-tree` は GitHub API への問い合わせを 1 回追加してコミットを確定してから取得します。`repo-read` は実際の行範囲、固定リンク、デコード後のファイル全体の SHA-256 も返します。`repo-overview` で固定するのは README だけです。Issue、PR、リリースは取得時点の情報です。`fetch` で GitHub のファイルページを読む場合は、埋め込まれたコミット情報があれば記録します。
 
 ## 終了コード
 
