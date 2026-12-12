@@ -158,18 +158,24 @@ const ACCESS_WALL_PHRASES: [&str; 60] = [
 const ACCESS_WALL_SCAN_CHARS: usize = 4_000;
 const ACCESS_WALL_MAX_CHARS: usize = 12_000;
 
-fn looks_like_access_wall(markdown: &str) -> bool {
+fn looks_like_access_wall(markdown: &str, document: &Document) -> bool {
     if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
         return false;
     }
-    let head = markdown
-        .chars()
-        .take(ACCESS_WALL_SCAN_CHARS)
-        .collect::<String>()
-        .to_lowercase();
-    ACCESS_WALL_PHRASES
-        .iter()
-        .any(|phrase| head.contains(phrase))
+    let text = html::raw_text(document.root())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    [markdown, text.as_str()].into_iter().any(|body| {
+        let head = body
+            .chars()
+            .take(ACCESS_WALL_SCAN_CHARS)
+            .collect::<String>()
+            .to_lowercase();
+        ACCESS_WALL_PHRASES
+            .iter()
+            .any(|phrase| head.contains(phrase))
+    })
 }
 
 const TEXT_IN_IMAGES_MAX_CHARS: usize = 1_000;
@@ -322,7 +328,7 @@ pub(super) fn to_fetch_result(
     let markdown = format_body(&fields, &html::markdown(&document));
     FetchResult {
         url,
-        access_wall: html_source && looks_like_access_wall(&markdown),
+        access_wall: html_source && looks_like_access_wall(&markdown, &document),
         text_in_images: html_source && looks_like_text_in_images(&document),
         markdown,
         html_extraction: Some(article.extraction),
