@@ -60,7 +60,13 @@ fn host_of(url: &str) -> Option<String> {
     Url::parse(url).ok()?.host_str().map(str::to_owned)
 }
 
-fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<String> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub(crate) url: String,
+    pub(crate) pdf: bool,
+}
+
+fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<Candidate> {
     let matches = work
         .doi
         .as_deref()
@@ -69,7 +75,7 @@ fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<String> {
     if !matches {
         return Vec::new();
     }
-    let mut urls: Vec<String> = Vec::new();
+    let mut found: Vec<Candidate> = Vec::new();
     let locations = work
         .best_oa_location
         .into_iter()
@@ -79,14 +85,16 @@ fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<String> {
         let landing = location
             .landing_page_url
             .filter(|landing| !host_of(landing).is_some_and(|host| blocked_hosts.contains(&host)));
-        for url in location.pdf_url.into_iter().chain(landing) {
-            if !urls.contains(&url) {
-                urls.push(url);
+        let pdf = location.pdf_url.map(|url| Candidate { url, pdf: true });
+        let landing = landing.map(|url| Candidate { url, pdf: false });
+        for candidate in pdf.into_iter().chain(landing) {
+            if !found.iter().any(|known| known.url == candidate.url) {
+                found.push(candidate);
             }
         }
     }
-    urls.truncate(MAX_CANDIDATES);
-    urls
+    found.truncate(MAX_CANDIDATES);
+    found
 }
 
 pub(crate) struct OpenAlexClient {
@@ -105,7 +113,7 @@ impl OpenAlexClient {
     #[cfg(test)]
     crate::test_support::fixture_endpoint!(endpoint, "valid mock OpenAlex works URL");
 
-    pub(crate) async fn open_access_urls(&self, doi: &str, seen: &[&str]) -> Vec<String> {
+    pub(crate) async fn open_access_urls(&self, doi: &str, seen: &[&str]) -> Vec<Candidate> {
         let blocked_hosts: Vec<String> = seen.iter().filter_map(|url| host_of(url)).collect();
         match self.lookup(doi).await {
             Ok(work) => candidates(work, doi, &blocked_hosts),

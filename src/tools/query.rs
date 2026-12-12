@@ -210,18 +210,22 @@ impl Scout {
     ) -> Option<(FetchResult, Option<(String, DegradedReason)>)> {
         let search = async {
             for candidate in self.openalex.open_access_urls(doi, &[url, last_url]).await {
-                match self.fetcher.page(&candidate, opts).await {
+                let copy_url = candidate.url;
+                match self.fetcher.page(&copy_url, opts).await {
+                    Ok(result) if candidate.pdf && !result.pdf() => {
+                        warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
+                    }
                     Ok(result) if !result.access_wall() => {
                         let note = format!(
-                            "The publisher page was not readable. This is an open-access copy found through OpenAlex: {candidate}"
+                            "The publisher page was not readable. This is an open-access copy found through OpenAlex: {copy_url}"
                         );
                         return Some((result, Some((note, DegradedReason::OpenAccessCopy))));
                     }
                     Ok(_) => {
-                        warn!(url = %RedactedLogUrl(&candidate), "open-access copy is an access wall");
+                        warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is an access wall");
                     }
                     Err(error) => {
-                        warn!(url = %RedactedLogUrl(&candidate), %error, "open-access copy fetch failed");
+                        warn!(url = %RedactedLogUrl(&copy_url), %error, "open-access copy fetch failed");
                     }
                 }
             }

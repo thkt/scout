@@ -23,6 +23,8 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing)]
     text_in_images: bool,
     #[serde(skip_serializing)]
+    pdf: bool,
+    #[serde(skip_serializing)]
     pdf_garbled: bool,
 }
 
@@ -37,6 +39,10 @@ impl FetchResult {
 
     pub(crate) fn access_wall(&self) -> bool {
         self.access_wall
+    }
+
+    pub(crate) fn pdf(&self) -> bool {
+        self.pdf
     }
 
     pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
@@ -72,6 +78,7 @@ impl FetchResult {
             decode_uncertain,
             access_wall: false,
             text_in_images: false,
+            pdf: false,
             pdf_garbled: false,
         }
     }
@@ -320,6 +327,7 @@ pub(super) fn to_fetch_result(
         markdown,
         html_extraction: Some(article.extraction),
         decode_uncertain,
+        pdf: false,
         pdf_garbled: false,
     }
 }
@@ -332,12 +340,14 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         decode_uncertain,
         access_wall: false,
         text_in_images: false,
+        pdf: false,
         pdf_garbled: false,
     }
 }
 
 pub(crate) fn pdf_text_result(text: &str, url: String) -> FetchResult {
     FetchResult {
+        pdf: true,
         pdf_garbled: garble::looks_garbled(text),
         ..plain_text_result(text, url, false)
     }
