@@ -239,6 +239,30 @@ fn a_wall_phrase_in_the_title_frontmatter_flags_access_wall() {
 }
 
 #[test]
+fn a_wall_phrase_split_by_a_link_or_markup_whitespace_flags_access_wall() {
+    for html in [
+        r#"<p>Protected by <a href="https://github.com/TecharoHQ/anubis">Anubis</a> From <a href="https://techaro.lol">Techaro</a>.</p>"#,
+        "<p>Protected by\n    <a href=\"https://example.com\">Anubis</a></p>",
+        r#"<p><a href="https://example.com/?cf-chl=1">continue</a></p>"#,
+    ] {
+        for extraction in [
+            Extraction::Readability,
+            Extraction::RawRequested,
+            Extraction::RawFallback,
+        ] {
+            let result = convert(&ExtractedArticle {
+                extraction,
+                ..article(html)
+            });
+            assert!(
+                reasons(&result).contains(&DegradedReason::AccessWall),
+                "{html:?} {extraction:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn access_wall_scans_only_the_first_4000_chars_of_a_page_under_12000_chars() {
     let phrase = "sign in to continue";
     let page = |lead: usize, total: usize| {
@@ -247,7 +271,7 @@ fn access_wall_scans_only_the_first_4000_chars_of_a_page_under_12000_chars() {
         format!("{text}{}", "い".repeat(pad))
     };
     let frontmatter = "---\n---\n\n".chars().count();
-    let last_start = 4_000 - frontmatter - phrase.chars().count();
+    let last_start = 4_000 - phrase.chars().count();
     for (body, wall) in [
         (page(last_start, 11_999 - frontmatter), true),
         (page(last_start + 1, 11_999 - frontmatter), false),
@@ -260,6 +284,24 @@ fn access_wall_scans_only_the_first_4000_chars_of_a_page_under_12000_chars() {
             wall,
             "{} chars",
             result.markdown().chars().count()
+        );
+    }
+}
+
+#[test]
+fn a_wall_phrase_only_in_a_link_url_is_scanned_within_the_first_4000_markdown_chars() {
+    let link_prefix = "---\n---\n\n".chars().count() + "[c](https://example.com/?".chars().count();
+    let last_lead = 4_000 - link_prefix - "cf-chl".chars().count();
+    for (lead, wall) in [(last_lead, true), (last_lead + 1, false)] {
+        let result = convert(&article(&format!(
+            r#"<p>{}<a href="https://example.com/?cf-chl=1">c</a></p>"#,
+            "あ".repeat(lead)
+        )));
+        assert_eq!(
+            reasons(&result) == [DegradedReason::AccessWall],
+            wall,
+            "{}",
+            result.markdown().chars().skip(3_950).collect::<String>()
         );
     }
 }
