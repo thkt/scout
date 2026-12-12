@@ -159,10 +159,27 @@ theorem landing_and_pdf (pdf landing : Option String) (version : Option String) 
       (fun row => row.1.map (fun url => Candidate.mk url row.2 version)) := by
   cases pdf <;> cases landing <;> rfl
 
+inductive CandidateOutcome where
+  | contentMismatch | accessWall | redirectNotice | emptyContent | selected
+  deriving DecidableEq
+
+def candidateOutcome (requiresPdf pdf wall notice empty : Bool) : CandidateOutcome :=
+  if requiresPdf && !pdf then .contentMismatch
+  else if wall then .accessWall
+  else if notice then .redirectNotice
+  else if empty then .emptyContent
+  else .selected
+
 theorem page_eligibility (requiresPdf pdf wall notice empty : Bool) :
-    (if requiresPdf && !pdf then false else !(wall || notice) && !empty) = true ↔
+    candidateOutcome requiresPdf pdf wall notice empty = .selected ↔
       (requiresPdf = true → pdf = true) ∧ wall = false ∧ notice = false ∧ empty = false := by
   cases requiresPdf <;> cases pdf <;> cases wall <;> cases notice <;> cases empty <;> decide
+
+theorem candidate_history (requiresPdf pdf wall notice empty : Bool)
+    (readable : pdf = true → empty = false) :
+    candidateOutcome requiresPdf pdf wall notice empty =
+      candidateOutcome requiresPdf pdf wall notice (!requiresPdf && empty) := by
+  cases requiresPdf <;> cases pdf <;> cases empty <;> simp_all [candidateOutcome]
 
 theorem pdf_range (first last count : Nat) (positive : 1 ≤ first) (ordered : first ≤ last)
     (boundedLast : last ≤ 2147483647) :

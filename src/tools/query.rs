@@ -10,7 +10,7 @@ use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::PageRequest::{Archive, Direct};
 use crate::fetch::converter::FetchResult;
-use crate::fetch::converter::evidence::{Attempt, AttemptSource};
+use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, PdfInputLimit, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelError, SearchRequest};
@@ -210,7 +210,9 @@ impl Scout {
                     return Some((result, note, DegradedReason::ArchivedCopy));
                 }
                 Err(FetchError::Status(401 | 403, last_url, _)) => last_url,
-                Ok(page) if page.needs_open_access_copy() => page.url(),
+                Ok((page, AttemptOutcome::AccessWall | AttemptOutcome::RedirectNotice)) => {
+                    page.url()
+                }
                 _ => return None,
             };
             self.open_access_copy(doi.as_deref()?, &url, last_url, opts, &mut attempts)
@@ -219,7 +221,7 @@ impl Scout {
         let copy = timeout_at(deadline, fallback).await.ok().flatten();
         let (mut result, copy_note) = match (copy, first) {
             (Some((page, note, reason)), _) => (page, Some((note, reason))),
-            (None, Ok(page)) => (page, None),
+            (None, Ok((page, _))) => (page, None),
             (None, Err(error)) => return Err(with_history(error, attempts)),
         };
 
@@ -256,6 +258,7 @@ impl Scout {
             self.fetcher.page(Archive(&snapshot, url), opts),
         )
         .await
+        .map(|(page, _)| page)
         .inspect_err(|error| {
             warn!(url = %RedactedLogUrl(&snapshot.url), %error, "Wayback copy fetch failed");
         })
@@ -291,13 +294,10 @@ impl Scout {
             )
             .await
             {
-                Ok(result) if candidate.pdf && !result.pdf() => {
+                Ok((_, AttemptOutcome::ContentMismatch)) => {
                     warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                 }
-                Ok(mut result)
-                    if !result.needs_open_access_copy()
-                        && !result.external_body().trim().is_empty() =>
-                {
+                Ok((mut result, AttemptOutcome::Selected)) => {
                     let version = if let Some(e) = &mut result.evidence {
                         e.provenance.openalex_version = candidate.version;
                         version_note(e.provenance.openalex_version.as_deref())

@@ -93,7 +93,7 @@ fn safe_url(input: &str) -> String {
     url.into()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AttemptSource {
     Original,
@@ -104,11 +104,41 @@ pub(crate) enum AttemptSource {
     Wayback,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttemptOutcome {
+    Selected,
+    ContentMismatch,
+    AccessWall,
+    RedirectNotice,
+    EmptyContent,
+    NoCandidates,
+    HttpError,
+    NetworkError,
+    InvalidResponse,
+    Timeout,
+    FetchError,
+}
+
+impl AttemptSource {
+    fn outcome(self, page: &FetchResult) -> AttemptOutcome {
+        match self {
+            Self::OpenalexPdf if !page.pdf => AttemptOutcome::ContentMismatch,
+            _ if page.access_wall => AttemptOutcome::AccessWall,
+            _ if page.redirect_notice => AttemptOutcome::RedirectNotice,
+            Self::OpenalexPdf | Self::OpenalexLanding if page.external_body().trim().is_empty() => {
+                AttemptOutcome::EmptyContent
+            }
+            _ => AttemptOutcome::Selected,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Attempt {
     source: AttemptSource,
     status: Option<u16>,
-    outcome: &'static str,
+    outcome: AttemptOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_secs: Option<u64>,
 }
@@ -118,7 +148,7 @@ impl Attempt {
         attempts.push_mut(Self {
             source,
             status: None,
-            outcome: "timeout",
+            outcome: AttemptOutcome::Timeout,
             retry_after_secs: None,
         })
     }
@@ -138,15 +168,15 @@ impl Attempt {
                 attempts.pop();
                 return Some(value);
             }
-            Ok(None) => "no_candidates",
+            Ok(None) => AttemptOutcome::NoCandidates,
             Err(LookupError::Http(status, delay)) => {
                 event.retry_after_secs = delay;
                 event.status = Some(status);
-                "http_error"
+                AttemptOutcome::HttpError
             }
-            Err(LookupError::Network(e)) if e.is_timeout() => "timeout",
-            Err(LookupError::Network(_)) => "network_error",
-            Err(LookupError::TooLarge | LookupError::Json(_)) => "invalid_response",
+            Err(LookupError::Network(e)) if e.is_timeout() => AttemptOutcome::Timeout,
+            Err(LookupError::Network(_)) => AttemptOutcome::NetworkError,
+            Err(LookupError::TooLarge | LookupError::Json(_)) => AttemptOutcome::InvalidResponse,
         };
         None
     }
@@ -156,42 +186,32 @@ impl Attempt {
         enabled: bool,
         source: AttemptSource,
         fetch: impl Future<Output = Result<(FetchResult, Option<PageIdentity>), FetchError>>,
-    ) -> Result<FetchResult, FetchError> {
+    ) -> Result<(FetchResult, AttemptOutcome), FetchError> {
         let attempt = enabled.then(|| Self::start(attempts, source));
-        let result = fetch.await.map(|(page, _)| page);
+        let result = fetch.await.map(|(page, _)| {
+            let outcome = source.outcome(&page);
+            (page, outcome)
+        });
         let Some(attempt) = attempt else {
             return result;
         };
         match &result {
-            Ok(page) => {
+            Ok((page, outcome)) => {
                 attempt.status = page.evidence.as_ref().map(|e| e.provenance.http_status);
-                attempt.outcome =
-                    if matches!(attempt.source, AttemptSource::OpenalexPdf) && !page.pdf {
-                        "content_mismatch"
-                    } else if page.access_wall {
-                        "access_wall"
-                    } else if page.redirect_notice {
-                        "redirect_notice"
-                    } else if matches!(attempt.source, AttemptSource::OpenalexLanding)
-                        && page.external_body().trim().is_empty()
-                    {
-                        "empty_content"
-                    } else {
-                        "selected"
-                    };
+                attempt.outcome = *outcome;
             }
             Err(error) => {
                 attempt.status = error.http_status();
                 attempt.retry_after_secs = error.retry_after_secs();
-                attempt.outcome = if matches!(error,FetchError::Response(_,cause) if matches!(**cause, FetchError::NotPdf))
-                {
-                    "content_mismatch"
-                } else if matches!(error, FetchError::Status(..)) {
-                    "http_error"
-                } else if matches!(error.classify().kind, ErrorCode::Timeout) {
-                    "timeout"
-                } else {
-                    "fetch_error"
+                attempt.outcome = match error {
+                    FetchError::Response(_, cause) if matches!(**cause, FetchError::NotPdf) => {
+                        AttemptOutcome::ContentMismatch
+                    }
+                    FetchError::Status(..) => AttemptOutcome::HttpError,
+                    _ if matches!(error.classify().kind, ErrorCode::Timeout) => {
+                        AttemptOutcome::Timeout
+                    }
+                    _ => AttemptOutcome::FetchError,
                 };
             }
         }
