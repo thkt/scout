@@ -56,6 +56,30 @@ fn github_revision(data: &Value, p: &mut Provenance) -> Option<()> {
     Some(())
 }
 
+pub(super) fn partial_range(value: &str) -> bool {
+    let Some((unit, range)) = value.trim().split_once(' ') else {
+        return false;
+    };
+    let Some((span, size)) = range.split_once('/') else {
+        return false;
+    };
+    let Some((first, last)) = span.split_once('-') else {
+        return false;
+    };
+    let parse = |s: &str| {
+        s.parse::<u64>()
+            .ok()
+            .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let (Some(first), Some(last), Some(size)) = (parse(first), parse(last), parse(size)) else {
+        return false;
+    };
+    unit.eq_ignore_ascii_case("bytes")
+        && first <= last
+        && last < size
+        && (first > 0 || last + 1 < size)
+}
+
 impl Evidence {
     pub(super) fn inspect(&mut self, page: &FetchResult, html: Option<&str>, js_shell: bool) {
         let body = page.external_body();
@@ -67,11 +91,15 @@ impl Evidence {
         } else if body.trim().is_empty() && !page.text_in_images {
             self.warn(DegradedReason::EmptyContent, "No body text was extracted");
         }
-        let partial = self.provenance.http_status == 206;
+        let partial = self.provenance.http_status == 206 || self.partial_range;
         if partial {
             self.warn(
                 DegradedReason::PartialContent,
-                "The server returned HTTP 206 Partial Content",
+                if self.provenance.http_status == 206 {
+                    "The server returned HTTP 206 Partial Content"
+                } else {
+                    "Content-Range indicates that only part of the resource was returned"
+                },
             );
         }
         if !page.pdf && (pdf_path(&self.provenance.retrieved_url) || pdf_path(page.url())) {

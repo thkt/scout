@@ -592,3 +592,106 @@ fn unparsable_http_proxy_value_exits_74_io_error() {
 #[cfg(all(unix, feature = "js-rendering"))]
 #[path = "exit_code_contract/browser_cleanup.rs"]
 mod browser_cleanup;
+
+#[cfg(unix)]
+#[test]
+fn pdf_page_selection_keeps_source_numbers_and_detects_local_corruption() {
+    use ring::digest::{SHA256, digest};
+    let broken = "�".repeat(120);
+    let script = format!(
+        r#"[ "$*" = "-f 120 -l 123 -enc UTF-8 - -" ] || exit 2
+/bin/cat >/dev/null
+printf '{}\f\f見出し\f{}\f'"#,
+        "Readable content ".repeat(1000),
+        broken
+    );
+    let output = crate::loopback_or_return!(with_fake_pdftotext(&script, true, |cmd| {
+        common::with_http_response(
+            cmd.args(["--pages", "120-123", "--evidence"]),
+            Some(b"application/pdf"),
+            b"%PDF-1.4",
+        )
+    }));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        body["degraded_reasons"],
+        serde_json::json!(["PDF_TEXT_GARBLED"])
+    );
+    let e = &body["data"]["evidence"];
+    assert_eq!(e["quality"]["garbled_pages"], serde_json::json!([123]));
+    assert_eq!(e["citations"][0]["number"], 120);
+    let page = &e["citations"][3];
+    assert_eq!(page["number"], 123);
+    let hash = format!("{:?}", digest(&SHA256, broken.as_bytes()));
+    assert_eq!(page["sha256"], hash.strip_prefix("SHA256:").unwrap());
+}
+
+#[test]
+fn invalid_ranges_and_non_pdf_inputs_are_rejected() {
+    for value in ["0", "-1", "3-1", "1-", "1-2-3", "2147483648", "+1"] {
+        let output = fetch_command().args(["--pages", value]).output().unwrap();
+        assert_cli_failure(&output, 64, "USAGE_ERROR", value);
+    }
+    let output = crate::loopback_or_return!(common::with_http_response(
+        fetch_command().args(["--pages", "2"]),
+        Some(b"text/plain"),
+        b"text"
+    ));
+    let err = assert_cli_failure(&output, 65, "DATA_ERROR", "non PDF");
+    assert_eq!(err["message"], "--pages requires a PDF response");
+}
+
+#[test]
+fn doctor_reports_presence_without_printing_credentials() {
+    for json in [false, true] {
+        let output = common::scout_without_env()
+            .env("PATH", "/nonexistent")
+            .env("GH_TOKEN", "sensitive-value")
+            .args(["doctor"])
+            .args(json.then_some("--json"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("sensitive-value"));
+        if json {
+            let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let data = &envelope["data"];
+            assert_eq!(data["environment"]["GH_TOKEN"], true);
+            assert_eq!(data["environment"]["PARALLEL_API_KEY"], false);
+            assert_eq!(data["keychain"], "unchecked");
+            assert_eq!(data["gh"], "unchecked");
+            assert_eq!(data["js_rendering"], cfg!(feature = "js-rendering"));
+            assert!(data["pdftotext"].is_null());
+        } else {
+            assert!(text.contains("GH_TOKEN: set"));
+            assert!(text.contains("Lightpanda: unavailable"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_accepts_version_numbers_only() {
+    use std::fs::{Permissions, set_permissions, write};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, script) in [
+        ("pdftotext", "echo 'pdftotext version 25.1.0' >&2"),
+        ("browser", "echo '1.0.6'"),
+    ] {
+        let path = dir.path().join(name);
+        write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = common::scout_without_env()
+        .env("PATH", dir.path())
+        .env("SCOUT_LIGHTPANDA", dir.path().join("browser"))
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["data"]["pdftotext"], "25.1.0");
+    assert_eq!(envelope["data"]["lightpanda"], "1.0.6");
+}

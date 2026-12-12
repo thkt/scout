@@ -11,7 +11,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, warn};
 use url::Url;
 
-use crate::envelope::{Degradation, DegradedReason};
+use crate::classify::Classify;
+use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
 use crate::fetch::{FetchError, Fetcher, PageOptions};
 use crate::markdown::{escape_md_inline, md_link};
@@ -49,6 +50,27 @@ pub(crate) struct ResearchReport<'q> {
 pub(crate) struct FailedUrl {
     pub(crate) url: String,
     pub(crate) reason: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct Failure {
+    code: ErrorCode,
+    retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+}
+
+impl Failure {
+    fn new(error: &FetchError) -> Self {
+        let code = error.classify().kind;
+        Self {
+            code,
+            retryable: code.is_retryable(),
+            http_status: error.http_status(),
+        }
+    }
 }
 
 impl<'q> SearchResults<'q> {
@@ -137,6 +159,7 @@ impl<'q> SearchResults<'q> {
                             report.failed_urls.push(FailedUrl {
                                 url: source.url.clone(),
                                 reason: e.to_string(),
+                                failure: evidence.then(|| Failure::new(&e)),
                             });
                         }
                     }

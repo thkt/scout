@@ -5,14 +5,15 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub(super) struct Citation {
     kind: &'static str,
-    number: usize,
+    pub(super) number: usize,
+    sha256: String,
     start_byte: usize,
     end_byte: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<usize>,
 }
 
-const MAX_LOCATIONS: usize = 4096;
+pub(super) const MAX_LOCATIONS: usize = 4096;
 
 pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Vec<Citation>, bool) {
     let mut citations = Vec::new();
@@ -45,6 +46,7 @@ pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Ve
                 return (citations, true);
             }
             citations.push(Citation {
+                sha256: super::sha256(&body.as_bytes()[range.clone()]),
                 kind,
                 number,
                 level,
@@ -62,6 +64,7 @@ pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Ve
             let end_byte = start_byte + text.len();
             citations.push(Citation {
                 kind: if pdf { "page" } else { "line" },
+                sha256: super::sha256(text.as_bytes()),
                 number: index + 1,
                 start_byte,
                 end_byte,

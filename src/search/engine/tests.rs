@@ -51,6 +51,7 @@ impl ResearchReport<'_> {
         self.failed_urls.push(FailedUrl {
             url: url.into(),
             reason: reason.into(),
+            failure: None,
         });
     }
 
@@ -480,5 +481,36 @@ async fn unconfirmed_duplicate_checks_log_why_each_candidate_stayed() {
         for event in events {
             assert!(logs_contain(event), "{event}");
         }
+    }
+}
+
+#[test]
+fn failure_details_follow_the_cli_retry_contract() {
+    use super::Failure;
+    use crate::fetch::FetchError;
+    for (error, code, retry, status) in [
+        (
+            FetchError::Status(404, String::new()),
+            "NOT_FOUND",
+            false,
+            Some(404),
+        ),
+        (
+            FetchError::Status(503, String::new()),
+            "TEMP_FAILURE",
+            true,
+            Some(503),
+        ),
+        (
+            FetchError::no_response_within(Duration::from_secs(1)),
+            "TIMEOUT",
+            true,
+            None,
+        ),
+    ] {
+        let details = serde_json::to_value(Failure::new(&error)).unwrap();
+        assert_eq!(details["code"], code);
+        assert_eq!(details["retryable"], retry);
+        assert_eq!(details["http_status"], serde_json::json!(status));
     }
 }

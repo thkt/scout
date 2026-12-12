@@ -347,6 +347,10 @@ async fn evidence_preserves_original_and_archive_urls_separately() {
     assert_eq!(p["archive_timestamp"], TIMESTAMP);
     assert_eq!(p["final_url"], SNAPSHOT);
     assert_eq!(p["source_kind"], "archived_copy");
+    assert_eq!(
+        result.data()["evidence"]["attempts"],
+        json!([{"source":"original","outcome":"http_error","status":410},{"source":"wayback","outcome":"selected","status":200}])
+    );
 }
 
 #[cfg(feature = "js-rendering")]

@@ -18,6 +18,7 @@ pub(crate) use ssrf::{
 pub(crate) use ssrf::{StaticDnsResolver, failing_dns, unexpected_dns};
 
 use std::io;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,12 +42,42 @@ use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
+    pub(crate) pages: Option<PdfPages>,
     pub(crate) pdf_limit: PdfInputLimit,
     pub(crate) https_only: bool,
     pub(crate) js: bool,
     pub(crate) raw: bool,
     pub(crate) agent_search: bool,
     pub(crate) evidence: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PdfPages {
+    pub(crate) first: usize,
+    pub(crate) last: usize,
+}
+
+impl FromStr for PdfPages {
+    type Err = &'static str;
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let (first, last) = input.split_once('-').unwrap_or((input, input));
+        let parse = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .filter(|&n| {
+                    n > 0 && i32::try_from(n).is_ok() && s.bytes().all(|b| b.is_ascii_digit())
+                })
+                .ok_or("expected a positive PDF page number (1..2147483647)")
+        };
+        let pages = Self {
+            first: parse(first)?,
+            last: parse(last)?,
+        };
+        if pages.first > pages.last {
+            return Err("last PDF page precedes the first");
+        }
+        Ok(pages)
+    }
 }
 
 pub(crate) struct Fetcher {
@@ -108,6 +139,8 @@ pub(crate) enum FetchError {
     #[error("unsupported content type: {0} (expected text, HTML or PDF)")]
     UnsupportedContentType(String),
 
+    #[error("--pages requires a PDF response")]
+    NotPdf,
     #[error("PDF extraction requires Poppler pdftotext: {0}")]
     PdfTool(io::Error),
 
@@ -150,6 +183,14 @@ pub(crate) enum FetchError {
 }
 
 impl FetchError {
+    pub(crate) fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Status(code, _) => Some(*code),
+            Self::Http(e) => e.status().map(|s| s.as_u16()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn no_response_within(budget: Duration) -> Self {
         Self::Timeout(format!("no response within {}s", budget.as_secs()))
     }
@@ -190,6 +231,7 @@ impl Classify for FetchError {
             {
                 data_error("scout fetches text, XML, PDF, and PNG, JPEG, GIF or WebP images only")
             }
+            Self::NotPdf => data_error("remove --pages or use a direct PDF URL"),
             Self::NotAnImage(_) => data_error("remove --output to fetch this URL as text"),
             Self::ImageSignatureMismatch(_) => {
                 data_error("the server sent content that does not match its Content-Type")
@@ -205,6 +247,9 @@ impl Classify for FetchError {
             Self::Status(code, _) => {
                 let class = Classification::from_http_status(*code);
                 let hint = match class.kind {
+                    ErrorCode::UsageError if *code == 403 => {
+                        "Access denied; check the site's access policy or try a public copy"
+                    }
                     ErrorCode::UsageError => {
                         "URL requires authentication that scout does not support"
                     }
@@ -313,6 +358,9 @@ impl Fetcher {
         let html = body.text;
         let decode_uncertain = body.uncertain;
         if format == PageFormat::Pdf {
+            if let (Some(e), Some(pages)) = (&mut evidence, opts.pages) {
+                e.first_page = pages.first;
+            }
             return Ok((
                 pdf_text_result(&html, final_url.into_string()).attach(evidence, None, false),
                 identity,

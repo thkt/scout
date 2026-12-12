@@ -169,7 +169,9 @@ impl FinalResponse {
             let cap = opts.pdf_limit.bytes();
             let body =
                 read_body_capped(response, cap, || FetchError::PdfInputTooLarge(cap)).await?;
-            pdf_text(&body, opts.evidence).await?
+            pdf_text(&body, opts).await?
+        } else if opts.pages.is_some() {
+            return Err(FetchError::NotPdf);
         } else {
             let body =
                 read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
@@ -274,15 +276,22 @@ impl DecodedBody {
     }
 }
 
-async fn pdf_text(bytes: &[u8], preserve: bool) -> Result<DecodedBody, FetchError> {
+async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchError> {
     use std::io::{Error, ErrorKind};
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
-    let mut child = Command::new("pdftotext")
+    let mut cmd = Command::new("pdftotext");
+    if let Some(range) = opts.pages {
+        cmd.arg("-f")
+            .arg(range.first.to_string())
+            .arg("-l")
+            .arg(range.last.to_string());
+    }
+    let mut child = cmd
         .args(["-enc", "UTF-8"])
-        .args((!preserve).then_some("-nopgbrk"))
+        .args((!opts.evidence).then_some("-nopgbrk"))
         .args(["-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

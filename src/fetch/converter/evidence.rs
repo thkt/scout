@@ -9,13 +9,21 @@ use serde::Serialize;
 use url::Url;
 
 use super::{Extraction, FetchResult};
-use crate::envelope::{Degradation, DegradedReason};
+use crate::classify::Classify;
+use crate::envelope::{Degradation, DegradedReason, ErrorCode};
+use crate::fetch::FetchError;
 use crate::openalex::doi_of;
 use crate::wayback::Snapshot;
 use citations::Citation;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Evidence {
+    #[serde(skip)]
+    pub(in crate::fetch) first_page: usize,
+    #[serde(skip)]
+    partial_range: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attempts: Vec<Attempt>,
     pub(crate) provenance: Provenance,
     pub(crate) quality: Quality,
     pub(crate) body_sha256: String,
@@ -53,6 +61,8 @@ pub(crate) struct Provenance {
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct Quality {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    garbled_pages: Vec<usize>,
     pub(crate) warnings: Vec<DegradedReason>,
     pub(crate) markdown_truncated: bool,
     hidden_elements_removed: usize,
@@ -80,6 +90,68 @@ fn safe_url(input: &str) -> String {
     url.into()
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttemptSource {
+    Original,
+    OpenalexPdf,
+    OpenalexLanding,
+    Wayback,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Attempt {
+    source: AttemptSource,
+    status: Option<u16>,
+    outcome: &'static str,
+}
+
+impl Attempt {
+    pub(crate) async fn record(
+        attempts: &mut Vec<Self>,
+        enabled: bool,
+        source: AttemptSource,
+        fetch: impl Future<Output = Result<FetchResult, FetchError>>,
+    ) -> Result<FetchResult, FetchError> {
+        if !enabled {
+            return fetch.await;
+        }
+        attempts.push(Self {
+            source,
+            status: None,
+            outcome: "timeout",
+        });
+        let result = fetch.await;
+        let attempt = attempts.last_mut().expect("just pushed");
+        match &result {
+            Ok(page) => {
+                attempt.status = page.evidence.as_ref().map(|e| e.provenance.http_status);
+                attempt.outcome =
+                    if matches!(attempt.source, AttemptSource::OpenalexPdf) && !page.pdf {
+                        "content_mismatch"
+                    } else if page.access_wall {
+                        "access_wall"
+                    } else if page.redirect_notice {
+                        "redirect_notice"
+                    } else {
+                        "selected"
+                    };
+            }
+            Err(error) => {
+                attempt.status = error.http_status();
+                attempt.outcome = if attempt.status.is_some() {
+                    "http_error"
+                } else if matches!(error.classify().kind, ErrorCode::Timeout) {
+                    "timeout"
+                } else {
+                    "fetch_error"
+                };
+            }
+        }
+        result
+    }
+}
+
 impl Evidence {
     pub(in crate::fetch) fn start(url: &str, response: &Response) -> Self {
         let header = |name: &str| {
@@ -92,6 +164,9 @@ impl Evidence {
         };
         let requested_url = safe_url(url);
         Self {
+            first_page: 1,
+            partial_range: header("content-range").is_some_and(|h| signals::partial_range(&h)),
+            attempts: Vec::new(),
             provenance: Provenance {
                 retrieved_url: requested_url.clone(),
                 requested_url,
@@ -167,6 +242,17 @@ impl FetchResult {
             None if self.pdf => "pdf_text",
             None => "plain_text",
         };
+        if self.pdf {
+            e.quality.garbled_pages = self
+                .external_body()
+                .split_terminator('\u{c}')
+                .enumerate()
+                .filter(|(_, page)| !page.trim().is_empty() && super::garble::looks_garbled(page))
+                .map(|(i, _)| i + e.first_page)
+                .take(citations::MAX_LOCATIONS)
+                .collect();
+            self.pdf_garbled |= !e.quality.garbled_pages.is_empty();
+        }
         let body = self.external_body();
         e.body_start_byte = self.markdown.len() - body.len();
         e.body_sha256 = sha256(body.as_bytes());
@@ -190,6 +276,11 @@ impl FetchResult {
             self.pdf,
             self.html_extraction.is_some() && !github,
         );
+        if self.pdf {
+            for citation in &mut e.citations {
+                citation.number += e.first_page - 1;
+            }
+        }
         self.evidence = Some(Box::new(e));
         self
     }

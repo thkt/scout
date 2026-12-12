@@ -12,6 +12,7 @@ use crate::classify::{Classification, Classify};
 use crate::envelope::{Degradation, DegradedReason, ErrorCode, to_json_line};
 #[cfg(test)]
 use crate::fetch::FetchError;
+use crate::fetch::converter::evidence::Attempt;
 use crate::github::GitHubError;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
@@ -24,6 +25,8 @@ pub(crate) struct ScoutError {
     next_step: Option<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) attempts: Vec<Attempt>,
 }
 
 impl fmt::Display for ScoutError {
@@ -56,6 +59,7 @@ impl ScoutError {
             code: class.kind,
             next_step: class.next_step,
             candidates: Vec::new(),
+            attempts: Vec::new(),
         }
     }
 

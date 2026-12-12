@@ -30,7 +30,12 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 | `research` | 検索上位のページを取得してレポートにまとめる | `scout research "Rust async runtime" --depth 3` |
 | `repo-tree` | 条件に合うファイルを一覧表示 | `scout repo-tree thkt/scout --pattern "*.rs"` |
 | `repo-read` | ファイルの指定行を読む | `scout repo-read thkt/scout README.md --lines 1-10` |
+| `doctor` | ローカルの実行環境を確認 | `scout doctor --json` |
 | `repo-overview` | 概要、Issue、PR、リリース、README を表示 | `scout repo-overview thkt/scout` |
+
+`scout doctor` は外部に接続せず、JS 描画機能の有無、pdftotext と Lightpanda のバージョン、検索と GitHub の認証用環境変数が設定されているかを表示します。値の表示、認証の検証、Keychain や gh への問い合わせは行いません。任意ツールが使えない場合も診断は成功します。
+
+`scout fetch URL --pages 120-135 --evidence` は PDF の 120〜135 ページを抽出します。1 ページだけなら `--pages 120` と指定します。PDF 全体をダウンロードするため、通信量と入力上限は変わりません。引用には元のページ番号を使います。
 
 画面上の本文が短い場合、Scout は JavaScript を試す前に JSON-LD から記事本文を探します。GitHub のファイルページでは埋め込まれたソースコードを読み取れます。`--raw` を付けると、これらの復元と Readability による抽出を省きます。どちらのモードでも非表示の HTML 要素を除きます。
 
@@ -88,10 +93,13 @@ scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
 
 `fetch` は `data.evidence`、`research` は各ページの `data.fetched_pages[].evidence` を確認します。
 
+- `fetch` の `attempts` は実際に試した取得元の種類、HTTP ステータス（不明なら null）、結果を順に示します。取得失敗時は標準エラーの `error.attempts` に残ります。OpenAlex の版が分かる場合は投稿稿・受理稿・出版版を注記します。
+- `research` の `data.failed_urls[]` は `url` と `reason` に加え、`code`、`retryable`、判明した場合は `http_status` を返します。
+- `quality.garbled_pages` は文字化けが疑われる PDF ページの番号です（最大 4,096 件）。1 ページでも検出すると `PDF_TEXT_GARBLED` と終了コード 1 を返します。
 - `provenance` に指定 URL、採用した版の取得先、HTTP 転送後の最終 URL、抽出方法、JS 描画の結果を記録します。HTTP ステータス、メディア型、ETag、Last-Modified は描画前の応答に基づきます。公開日時と更新日時はページ側の申告です。OpenAlex が示す版や保存版の時刻も取得できれば記録します。不明な値は null です。
-- `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206 や購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、未描画の JS 依存ページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
-- `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。PDF の改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。`body_sha256` は先頭のメタデータを除いた `body_start_byte` から末尾までのハッシュです。`quality.markdown_truncated` は Markdown 表示の長さ制限を示し、JSON には抽出した全文を残します。
-- `research` の `data.source_overlaps` は、本文の完全一致、同じ DOI、本文の類似を検出したページの組を、0 始まりの配列番号で示します。類似判定は 200〜262,144 バイトの本文から連続する 12 文字を抽出して比較します。該当ページも残します。一致がなくても、独立した出典とは限りません。
+- `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206、部分応答を示す有効な `Content-Range`、購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、未描画の JS 依存ページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
+- `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。各引用の `sha256` はこの範囲のハッシュです。PDF の改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。`body_sha256` は先頭のメタデータを除いた `body_start_byte` から末尾までのハッシュです。`quality.markdown_truncated` は Markdown 表示の長さ制限を示し、JSON には抽出した全文を残します。
+- `research` の `data.source_overlaps` は、本文の完全一致、同じ DOI、本文の類似を検出したページの組を、0 始まりの配列番号で示します。類似判定は 200 バイト以上の本文から連続する 12 文字を抽出して比較します。262,144 バイトを超える本文は全体から等間隔に 8 か所を抽出します。該当ページも残します。一致がなくても、独立した出典とは限りません。
 
 `repo-read` と `repo-tree` は GitHub API への問い合わせを 1 回追加してコミットを確定してから取得します。`repo-read` は実際の行範囲、固定リンク、デコード後のファイル全体の SHA-256 も返します。`repo-overview` で固定するのは README だけです。Issue、PR、リリースは取得時点の情報です。`fetch` で GitHub のファイルページを読む場合は、埋め込まれたコミット情報があれば記録します。
 

@@ -1,5 +1,6 @@
 mod builder;
 mod config;
+mod doctor;
 mod errors;
 mod input;
 mod params;
@@ -150,6 +151,7 @@ impl Scout {
 
     pub(crate) async fn run(&self, cmd: Command) -> Result<CommandOutput, ScoutError> {
         match cmd {
+            Command::Doctor => Ok(doctor::report().await),
             Command::Search(params) => self.run_search(params, None, false).await,
             Command::Fetch(params) => self.fetch(params).await,
             Command::Research(params) => {

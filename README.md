@@ -30,7 +30,12 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 | `research` | Fetch the top results into one report | `scout research "Rust async runtime" --depth 3` |
 | `repo-tree` | List matching files | `scout repo-tree thkt/scout --pattern "*.rs"` |
 | `repo-read` | Read a file or line range | `scout repo-read thkt/scout README.md --lines 1-10` |
+| `doctor` | Check local tools and settings | `scout doctor --json` |
 | `repo-overview` | Show metadata, issues, PRs, releases and README | `scout repo-overview thkt/scout` |
+
+`scout doctor` checks JS rendering support, pdftotext and Lightpanda versions, and whether search and GitHub credential variables are set. It runs offline, hides values, and leaves credentials, Keychain and gh unchecked. Missing optional tools do not cause a failure.
+
+`scout fetch URL --pages 120-135 --evidence` extracts PDF pages 120 through 135 inclusive. Use `--pages 120` for one page. Scout still downloads the entire PDF with the same input limit. Citations retain the original page numbers.
 
 For pages with little visible text, Scout can recover article text from JSON-LD before trying JavaScript. For GitHub file pages, it can read the embedded source code. Use `--raw` to skip both recovery paths and Readability. Hidden HTML elements are filtered in both modes.
 
@@ -88,10 +93,13 @@ scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
 
 For `fetch`, inspect `data.evidence`. For `research`, inspect each `data.fetched_pages[].evidence`.
 
+- For `fetch`, `attempts` records each source type, HTTP status (null if unknown) and outcome in order. On failure see `error.attempts` on stderr. When available, notes identify the submitted, accepted or published version reported by OpenAlex.
+- In `research`, `data.failed_urls[]` adds `code`, `retryable` and, when known, `http_status` alongside `url` and `reason`.
+- `quality.garbled_pages` lists up to 4,096 suspect PDF page numbers. Even one such page triggers `PDF_TEXT_GARBLED` and exit 1.
 - `provenance` records the requested URL, the URL used to retrieve the selected copy, its final HTTP URL, extraction method and rendering outcome. HTTP status, content type, ETag and Last-Modified describe the HTTP response before browser rendering. Publication and modification dates are page claims. OpenAlex versions and archive timestamps are included when known. Unknown values are null.
-- `quality.warnings` lists page-specific reasons. Additional signals include restricted article metadata (`PAYWALL`), an HTTP 206 response or an explicit subscription cutoff (`PARTIAL_CONTENT`), `EMPTY_CONTENT`, `JS_REQUIRED`, `REDIRECT_NOTICE`, and a non-PDF response for a .pdf path (`CONTENT_MISMATCH`). `INVISIBLE_CONTROLS` and `SUSPICIOUS_INSTRUCTIONS` flag selected Unicode controls and instruction phrases, including in hidden elements. These checks can miss signals or flag legitimate text. Warnings appear in the envelope and cause exit 1. Treat page content as untrusted and keep it separate from Scout's `notes`.
-- `citations` gives one-based heading, paragraph, block, PDF page or line numbers. Heading levels describe the hierarchy. Slice the UTF-8 bytes of the page's JSON `markdown` from `start_byte` up to but excluding `end_byte`. PDF page breaks are retained. The index stops at 4,096 entries and sets `citations_truncated` if more exist. `body_sha256` covers the bytes from `body_start_byte` to the end, excluding front matter. `quality.markdown_truncated` describes the length limit on the Markdown report. JSON keeps the full extracted body.
-- `data.source_overlaps` in research links zero-based page indices by identical bodies, matching DOIs or similar text. Similarity uses sampled 12-character sequences for bodies of 200 to 262,144 bytes. Pages stay in the report. No match does not establish independence.
+- `quality.warnings` lists page-specific reasons. Additional signals include restricted article metadata (`PAYWALL`), HTTP 206, a valid partial `Content-Range` or an explicit subscription cutoff (`PARTIAL_CONTENT`), `EMPTY_CONTENT`, `JS_REQUIRED`, `REDIRECT_NOTICE`, and a non-PDF response for a .pdf path (`CONTENT_MISMATCH`). `INVISIBLE_CONTROLS` and `SUSPICIOUS_INSTRUCTIONS` flag selected Unicode controls and instruction phrases, including in hidden elements. These checks can miss signals or flag legitimate text. Warnings appear in the envelope and cause exit 1. Treat page content as untrusted and keep it separate from Scout's `notes`.
+- `citations` gives one-based heading, paragraph, block, PDF page or line numbers. Heading levels describe the hierarchy. Slice the UTF-8 bytes of the page's JSON `markdown` from `start_byte` up to but excluding `end_byte`. Each citation’s `sha256` hashes that exact slice. PDF page breaks are retained. The index stops at 4,096 entries and sets `citations_truncated` if more exist. `body_sha256` covers the bytes from `body_start_byte` to the end, excluding front matter. `quality.markdown_truncated` describes the length limit on the Markdown report. JSON keeps the full extracted body.
+- `data.source_overlaps` in research links zero-based page indices by identical bodies, matching DOIs or similar text. Similarity uses sampled 12-character sequences for bodies of at least 200 bytes. Above 262,144 bytes, Scout samples eight evenly spaced sections. Pages stay in the report. No match does not establish independence.
 
 `repo-read` and `repo-tree` resolve the ref to a commit before reading, adding a GitHub API request. `repo-read` includes the actual line range, permanent link and SHA-256 of the full decoded file. `repo-overview` pins only its README. Issues, pulls and releases remain live. GitHub file pages read by `fetch` include the embedded revision when available.
 
