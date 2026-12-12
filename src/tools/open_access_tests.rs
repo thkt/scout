@@ -73,6 +73,13 @@ fn pdf() -> ResponseTemplate {
     )
 }
 
+fn download_interstitial() -> ResponseTemplate {
+    body_ok(
+        "<html><head><title>Preparing to download ...</title></head><body></body></html>",
+        "text/html",
+    )
+}
+
 fn open(pdf_url: Option<&str>, landing_page_url: Option<&str>) -> Value {
     json!({"is_oa": true, "pdf_url": pdf_url, "landing_page_url": landing_page_url})
 }
@@ -250,6 +257,91 @@ async fn failed_or_walled_candidates_are_skipped_and_at_most_three_are_tried() {
     let err = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap_err();
     err.assert_kind(ErrorCode::UsageError);
     assert_eq!(err.diagnostic_line(true), original_error);
+    assert_request_targets(
+        &library.pages,
+        &[DOI_TARGET, "/copy1.pdf", "/copy2.pdf", "/copy3.pdf"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_pdf_candidate_answered_with_html_is_skipped_for_the_landing_page() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&open(Some(PDF_URL), Some(LANDING_URL)), &[])))
+        .await;
+    library
+        .page_returns(PDF_TARGET, download_interstitial())
+        .await;
+    library.page_returns(LANDING_TARGET, landing_page()).await;
+
+    let output = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+    let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert!(stdout.contains(LANDING_BODY), "{stdout}");
+    assert!(!stdout.contains("Preparing to download"), "{stdout}");
+    assert_eq!(envelope["degraded_reasons"], json!(["OPEN_ACCESS_COPY"]));
+    assert_eq!(envelope["notes"], json!([note(LANDING_URL)]));
+    assert_eq!(envelope["data"]["url"], LANDING_URL);
+    assert_request_targets(&library.pages, &[DOI_TARGET, PDF_TARGET, LANDING_TARGET]).await;
+}
+
+#[tokio::test]
+async fn a_pdf_candidate_answered_with_html_alone_leaves_the_original_error() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    let original_error = scout
+        .run_cli(["fetch", DOI_URL])
+        .await
+        .unwrap_err()
+        .diagnostic_line(true);
+
+    library.reset().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&open(Some(PDF_URL), None), &[])))
+        .await;
+    library
+        .page_returns(PDF_TARGET, download_interstitial())
+        .await;
+    let err = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap_err();
+    err.assert_kind(ErrorCode::UsageError);
+    assert_eq!(err.diagnostic_line(true), original_error);
+    assert_request_targets(&library.pages, &[DOI_TARGET, PDF_TARGET]).await;
+}
+
+#[tokio::test]
+async fn pdf_candidates_answered_with_html_count_toward_the_three_tried() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let mirror = |n: u8| format!("https://mirror.example/copy{n}.pdf");
+    let locations: Vec<Value> = (1..=3).map(|n| open(Some(&mirror(n)), None)).collect();
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(
+            &Value::Null,
+            &[locations, vec![open(None, Some(LANDING_URL))]].concat(),
+        )))
+        .await;
+    for n in 1..=3 {
+        library
+            .page_returns(&format!("/copy{n}.pdf"), download_interstitial())
+            .await;
+    }
+    expect_get(&library.pages, LANDING_TARGET, 0, landing_page()).await;
+
+    let err = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap_err();
+    err.assert_kind(ErrorCode::UsageError);
     assert_request_targets(
         &library.pages,
         &[DOI_TARGET, "/copy1.pdf", "/copy2.pdf", "/copy3.pdf"],

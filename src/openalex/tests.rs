@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Work, candidates, doi_of};
+use super::{Candidate, Work, candidates, doi_of};
 
 const DOI: &str = "10.1234/Paper.42";
 
@@ -10,6 +10,20 @@ fn work(value: Value) -> Work {
 
 fn location(is_oa: Option<bool>, pdf_url: Option<&str>, landing_page_url: Option<&str>) -> Value {
     json!({"is_oa": is_oa, "pdf_url": pdf_url, "landing_page_url": landing_page_url})
+}
+
+fn pdf(url: &str) -> Candidate {
+    Candidate {
+        url: url.into(),
+        pdf: true,
+    }
+}
+
+fn landing(url: &str) -> Candidate {
+    Candidate {
+        url: url.into(),
+        pdf: false,
+    }
 }
 
 fn blocked() -> Vec<String> {
@@ -57,9 +71,9 @@ fn open_locations_give_pdf_then_landing_urls_without_blocked_hosts_or_duplicates
     assert_eq!(
         candidates(found, DOI, &blocked()),
         [
-            "https://repo.example/a.pdf",
-            "https://repo.example/a",
-            "https://preprint.example/b.pdf",
+            pdf("https://repo.example/a.pdf"),
+            landing("https://repo.example/a"),
+            pdf("https://preprint.example/b.pdf"),
         ]
     );
 }
@@ -73,7 +87,10 @@ fn best_oa_location_comes_before_locations() {
     }));
     assert_eq!(
         candidates(found, DOI, &blocked()),
-        ["https://best.example/p.pdf", "https://other.example/p.pdf"]
+        [
+            pdf("https://best.example/p.pdf"),
+            pdf("https://other.example/p.pdf")
+        ]
     );
 }
 
