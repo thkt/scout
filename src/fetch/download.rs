@@ -104,7 +104,10 @@ impl Fetcher {
                 });
             }
             if !status.is_redirection() {
-                return Err(FetchError::Status(status.as_u16()));
+                return Err(FetchError::Status(
+                    status.as_u16(),
+                    current_url.as_str().to_owned(),
+                ));
             }
 
             let location = response

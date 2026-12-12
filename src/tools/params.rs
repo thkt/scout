@@ -102,6 +102,7 @@ pub(crate) struct SearchParams {
   scout fetch https://example.com --raw
   scout fetch https://example.com/logo.png --output logo.png
   scout fetch https://example.com/removed-page --wayback
+  scout fetch https://doi.org/10.7717/peerj.4375 --oa
   echo \"https://example.com\" | scout fetch
   scout fetch -")]
 pub(crate) struct FetchParams {
@@ -120,6 +121,9 @@ pub(crate) struct FetchParams {
     /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the capture time and the copy's URL and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) wayback: bool,
+    /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, or a login, access-denied or bot-check page, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and read the first readable one, trying at most 3. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
+    #[arg(long, conflicts_with = "output")]
+    pub(super) oa: bool,
 }
 
 #[derive(Args)]
@@ -224,7 +228,10 @@ mod tests {
                     "aws.amazon.com",
                 ][..],
             ),
-            ("fetch", &["--output", "--wayback", "404 or 410"]),
+            (
+                "fetch",
+                &["--output", "--wayback", "404 or 410", "--oa", "OpenAlex"],
+            ),
             (
                 "research",
                 &[
@@ -291,27 +298,41 @@ mod tests {
     }
 
     #[test]
-    fn wayback_cannot_be_combined_with_output() {
+    fn wayback_and_oa_cannot_be_combined_with_output() {
         let conflict = |args: &[&str]| Cli::try_parse_from(args).err().map(|error| error.kind());
+        for flag in ["--wayback", "--oa"] {
+            assert_eq!(
+                conflict(&[
+                    "scout",
+                    "fetch",
+                    "https://example.com/a.png",
+                    flag,
+                    "--output",
+                    "a.png"
+                ]),
+                Some(ErrorKind::ArgumentConflict),
+                "{flag}"
+            );
+            assert_eq!(
+                conflict(&["scout", "fetch", "https://example.com/", flag]),
+                None,
+                "{flag}"
+            );
+        }
         assert_eq!(
             conflict(&[
                 "scout",
                 "fetch",
-                "https://example.com/a.png",
-                "--wayback",
-                "--output",
-                "a.png"
+                "https://example.com/",
+                "--oa",
+                "--wayback"
             ]),
-            Some(ErrorKind::ArgumentConflict)
-        );
-        assert_eq!(
-            conflict(&["scout", "fetch", "https://example.com/", "--wayback"]),
             None
         );
     }
 
     #[test]
-    fn both_readmes_describe_wayback_in_their_commands_section() {
+    fn both_readmes_describe_wayback_and_oa_in_their_commands_section() {
         for (readme, heading) in [
             (include_str!("../../README.md"), "\n## Commands\n"),
             (include_str!("../../README.ja.md"), "\n## コマンド\n"),
@@ -320,7 +341,9 @@ mod tests {
             let section = rest
                 .split_once("\n## ")
                 .map_or(rest, |(section, _)| section);
-            assert!(section.contains("--wayback"), "{heading}: {section}");
+            for flag in ["--wayback", "--oa"] {
+                assert!(section.contains(flag), "{heading} {flag}: {section}");
+            }
         }
     }
 

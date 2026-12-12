@@ -32,6 +32,8 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 
 ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には保存の時刻と保存版の URL が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
 
+論文の DOI の URL（`https://doi.org/...`）が HTTP 401 か 403、またはログインや bot 確認の画面を返すときは、`scout fetch URL --oa` で OpenAlex から論文の公開版を探し、読めた最初のものを代わりに読めます。出力には公開版の URL が注記され、終了コードは 1 になります。読める公開版が無いときは、元の結果を返します。`--oa` は `--output` と同時に使えません。
+
 オプションは `scout <command> --help`、タイムアウトや再試行の設定は `scout --help` で確認できます。
 
 ## 認証と検索先

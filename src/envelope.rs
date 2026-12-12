@@ -20,6 +20,7 @@ pub(crate) enum DegradedReason {
     TextInImages,
     PdfTextGarbled,
     ArchivedCopy,
+    OpenAccessCopy,
 }
 
 #[derive(Debug, Default, Serialize)]

@@ -1,0 +1,453 @@
+use crate::test_support::{
+    assert_request_targets, body_ok, checked_requests, expect_get, expect_route, get_route,
+    https_fixture_client, json_ok, mock_server_or_skip, readable_article,
+};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use wiremock::matchers::query_param;
+use wiremock::{MockServer, ResponseTemplate};
+
+use super::{Scout, ScoutBuilder};
+use crate::body_limit::MAX_API_RESPONSE_BYTES;
+use crate::envelope::ErrorCode;
+
+const DOI_URL: &str = "https://doi.org/10.1234/Paper.42";
+const DOI_TARGET: &str = "/10.1234/Paper.42";
+const WORK_PATH: &str = "/works/doi:10.1234/Paper.42";
+const AVAILABILITY_PATH: &str = "/wayback/available";
+const PDF_URL: &str = "https://repo.example/files/paper.pdf";
+const PDF_TARGET: &str = "/files/paper.pdf";
+const PDF_TEXT: &str = "AI評価";
+const LANDING_URL: &str = "https://preprint.example/record/7";
+const LANDING_TARGET: &str = "/record/7";
+const LANDING_BODY: &str = "Open copy of the paper body";
+const PUBLISHER_URL: &str = "https://publisher.example/article/42";
+const PUBLISHER_TARGET: &str = "/article/42";
+const HOSTS: [&str; 6] = [
+    "doi.org",
+    "publisher.example",
+    "repo.example",
+    "preprint.example",
+    "mirror.example",
+    "web.archive.org",
+];
+
+struct Library {
+    api: MockServer,
+    pages: MockServer,
+}
+
+macro_rules! library_or_skip {
+    () => {
+        Library {
+            api: mock_server_or_skip!("open_access_tests::api"),
+            pages: mock_server_or_skip!("open_access_tests::pages"),
+        }
+    };
+}
+
+fn bot_check() -> ResponseTemplate {
+    let html = readable_article(
+        "Just a moment...",
+        "Just a moment...",
+        "",
+        "<p>Verify you are human by completing the action below.</p>",
+    );
+    body_ok(html, "text/html")
+}
+
+fn landing_page() -> ResponseTemplate {
+    let payload = format!("<p>{LANDING_BODY}</p>");
+    body_ok(
+        readable_article("Preprint", "Preprint heading", "By A. Writer", &payload),
+        "text/html",
+    )
+}
+
+fn pdf() -> ResponseTemplate {
+    body_ok(
+        include_bytes!("../../tests/fixtures/japanese.pdf").to_vec(),
+        "application/pdf",
+    )
+}
+
+fn open(pdf_url: Option<&str>, landing_page_url: Option<&str>) -> Value {
+    json!({"is_oa": true, "pdf_url": pdf_url, "landing_page_url": landing_page_url})
+}
+
+fn work(best: &Value, locations: &[Value]) -> Value {
+    json!({
+        "doi": "https://doi.org/10.1234/paper.42",
+        "best_oa_location": best,
+        "locations": locations,
+    })
+}
+
+fn note(url: &str) -> String {
+    format!(
+        "The publisher page was not readable. This is an open-access copy found through OpenAlex: {url}"
+    )
+}
+
+impl Library {
+    async fn scout(&self) -> Scout {
+        let pages = https_fixture_client(&self.pages, &HOSTS).await;
+        ScoutBuilder {
+            openalex_endpoint: Some(format!("{}/works/", self.api.uri())),
+            wayback_endpoint: Some(format!("{}{AVAILABILITY_PATH}", self.api.uri())),
+            ..ScoutBuilder::default()
+        }
+        .with_page_client(pages)
+        .build()
+    }
+
+    async fn page_returns(&self, target: &str, response: ResponseTemplate) {
+        expect_get(&self.pages, target, 1, response).await;
+    }
+
+    async fn work_returns(&self, response: ResponseTemplate) {
+        let route =
+            get_route(WORK_PATH).and(query_param("select", "doi,best_oa_location,locations"));
+        expect_route(&self.api, route, 1, response).await;
+    }
+
+    async fn reset(&self) {
+        self.api.reset().await;
+        self.pages.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_doi_is_read_from_the_open_access_pdf_with_a_note_and_exit_1() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    for (label, first) in [
+        ("403", ResponseTemplate::new(403)),
+        ("401", ResponseTemplate::new(401)),
+        ("bot check", bot_check()),
+    ] {
+        library.reset().await;
+        library.page_returns(DOI_TARGET, first).await;
+        library
+            .work_returns(json_ok(work(&open(Some(PDF_URL), None), &[])))
+            .await;
+        library.page_returns(PDF_TARGET, pdf()).await;
+
+        let output = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert!(
+            stdout.starts_with(&format!("> Note: {}\n\n", note(PDF_URL))),
+            "{label}: {stdout}"
+        );
+        assert!(stdout.contains(PDF_TEXT), "{label}: {stdout}");
+        assert_eq!(
+            envelope["degraded_reasons"],
+            json!(["OPEN_ACCESS_COPY"]),
+            "{label}"
+        );
+        assert_eq!(envelope["notes"], json!([note(PDF_URL)]), "{label}");
+        assert_eq!(envelope["data"]["url"], PDF_URL, "{label}");
+        assert_request_targets(&library.pages, &[DOI_TARGET, PDF_TARGET]).await;
+        checked_requests(&library.api, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn landing_pages_on_the_input_or_last_host_are_skipped_and_another_landing_page_is_read() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let redirect = || ResponseTemplate::new(302).insert_header("Location", PUBLISHER_URL);
+    for (label, publisher) in [
+        ("403", ResponseTemplate::new(403)),
+        ("bot check", bot_check()),
+    ] {
+        library.reset().await;
+        library.page_returns(DOI_TARGET, redirect()).await;
+        library.page_returns(PUBLISHER_TARGET, publisher).await;
+        let found = work(
+            &open(None, Some("https://doi.org/10.1234/paper.42")),
+            &[
+                open(None, Some("https://DOI.org/10.1234/paper.42")),
+                open(None, Some("https://publisher.example/article/42/full")),
+                open(None, Some(LANDING_URL)),
+            ],
+        );
+        library.work_returns(json_ok(found)).await;
+        library.page_returns(LANDING_TARGET, landing_page()).await;
+
+        let output = scout
+            .run_cli(["--json", "fetch", DOI_URL, "--oa"])
+            .await
+            .unwrap();
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert!(stdout.contains(LANDING_BODY), "{label}: {stdout}");
+        assert!(stdout.contains(&note(LANDING_URL)), "{label}: {stdout}");
+        assert_eq!(
+            envelope["degraded_reasons"],
+            json!(["OPEN_ACCESS_COPY"]),
+            "{label}"
+        );
+        assert_eq!(envelope["data"]["url"], LANDING_URL, "{label}");
+        assert_request_targets(
+            &library.pages,
+            &[DOI_TARGET, PUBLISHER_TARGET, LANDING_TARGET],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn failed_or_walled_candidates_are_skipped_and_at_most_three_are_tried() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let mirror = |n: u8| format!("https://mirror.example/copy{n}.pdf");
+    let locations: Vec<Value> = (1..=4).map(|n| open(Some(&mirror(n)), None)).collect();
+    let original_error = {
+        library
+            .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+            .await;
+        scout
+            .run_cli(["fetch", DOI_URL])
+            .await
+            .unwrap_err()
+            .diagnostic_line(true)
+    };
+
+    library.reset().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&Value::Null, &locations)))
+        .await;
+    library
+        .page_returns("/copy1.pdf", ResponseTemplate::new(404))
+        .await;
+    library.page_returns("/copy2.pdf", pdf()).await;
+    let output = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+    let (stdout, _) = output.emitted_formats(ExitCode::from(1));
+    assert!(stdout.contains(&note(&mirror(2))), "{stdout}");
+    assert!(stdout.contains(PDF_TEXT), "{stdout}");
+    assert_request_targets(&library.pages, &[DOI_TARGET, "/copy1.pdf", "/copy2.pdf"]).await;
+
+    library.reset().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&Value::Null, &locations)))
+        .await;
+    library
+        .page_returns("/copy1.pdf", ResponseTemplate::new(404))
+        .await;
+    library.page_returns("/copy2.pdf", bot_check()).await;
+    library
+        .page_returns("/copy3.pdf", ResponseTemplate::new(500))
+        .await;
+    expect_get(&library.pages, "/copy4.pdf", 0, pdf()).await;
+    let err = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap_err();
+    err.assert_kind(ErrorCode::UsageError);
+    assert_eq!(err.diagnostic_line(true), original_error);
+    assert_request_targets(
+        &library.pages,
+        &[DOI_TARGET, "/copy1.pdf", "/copy2.pdf", "/copy3.pdf"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn without_a_readable_open_access_copy_the_original_result_is_returned() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    let original_error = scout
+        .run_cli(["fetch", DOI_URL])
+        .await
+        .unwrap_err()
+        .diagnostic_line(true);
+    let mut other = work(&open(Some(PDF_URL), None), &[]);
+    other["doi"] = json!("https://doi.org/10.1234/paper.43");
+    let closed = work(
+        &json!({"is_oa": false, "pdf_url": PDF_URL, "landing_page_url": null}),
+        &[open(None, Some(DOI_URL))],
+    );
+    for (label, response, candidate) in [
+        ("another DOI", json_ok(other), None),
+        ("no candidates", json_ok(closed), None),
+        ("OpenAlex 503", ResponseTemplate::new(503), None),
+        ("OpenAlex 404", ResponseTemplate::new(404), None),
+        (
+            "OpenAlex over the API cap",
+            body_ok(
+                format!(
+                    "{{\"doi\":null,\"padding\":\"{}\"}}",
+                    "x".repeat(MAX_API_RESPONSE_BYTES)
+                ),
+                "application/json",
+            ),
+            None,
+        ),
+        ("not JSON", body_ok("<html>busy</html>", "text/html"), None),
+        (
+            "candidate fails",
+            json_ok(work(&open(Some(PDF_URL), None), &[])),
+            Some(ResponseTemplate::new(404)),
+        ),
+    ] {
+        for wall in [false, true] {
+            library.reset().await;
+            let first = if wall {
+                bot_check()
+            } else {
+                ResponseTemplate::new(403)
+            };
+            library.page_returns(DOI_TARGET, first).await;
+            library.work_returns(response.clone()).await;
+            let mut targets = vec![DOI_TARGET];
+            if let Some(candidate) = candidate.clone() {
+                library.page_returns(PDF_TARGET, candidate).await;
+                targets.push(PDF_TARGET);
+            }
+
+            let result = scout.run_cli(["fetch", DOI_URL, "--oa"]).await;
+            if wall {
+                let (_, envelope) = result.unwrap().emitted_formats(ExitCode::from(1));
+                assert_eq!(
+                    envelope["degraded_reasons"],
+                    json!(["ACCESS_WALL"]),
+                    "{label}"
+                );
+                assert_eq!(envelope["data"]["url"], DOI_URL, "{label}");
+            } else {
+                let err = result.unwrap_err();
+                err.assert_kind(ErrorCode::UsageError);
+                assert_eq!(err.diagnostic_line(true), original_error, "{label}");
+            }
+            assert_request_targets(&library.pages, &targets).await;
+            checked_requests(&library.api, 1).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn openalex_is_not_asked_without_oa_a_doi_url_or_a_blocked_first_fetch() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let publisher_403 = (PUBLISHER_URL, PUBLISHER_TARGET, ResponseTemplate::new(403));
+    let doi_403 = (DOI_URL, DOI_TARGET, ResponseTemplate::new(403));
+    let doi_wall = (DOI_URL, DOI_TARGET, bot_check());
+    let doi_ok = (DOI_URL, DOI_TARGET, landing_page());
+    let doi_500 = (DOI_URL, DOI_TARGET, ResponseTemplate::new(500));
+    for ((url, target, response), oa) in [
+        (publisher_403, true),
+        (doi_403, false),
+        (doi_wall, false),
+        (doi_ok, true),
+        (doi_500, true),
+    ] {
+        library.reset().await;
+        library.page_returns(target, response).await;
+        let mut args = vec!["fetch", url];
+        if oa {
+            args.push("--oa");
+        }
+        let _ = scout.run_cli(args).await;
+        checked_requests(&library.api, 0).await;
+        assert_request_targets(&library.pages, &[target]).await;
+    }
+}
+
+#[tokio::test]
+async fn with_oa_and_wayback_only_the_retry_for_the_first_status_runs() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let timestamp = "20261211030539";
+    let snapshot_target = format!("/web/{timestamp}id_/{DOI_URL}");
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(404))
+        .await;
+    let capture = json!({"archived_snapshots": {"closest": {
+        "available": true, "status": "200", "timestamp": timestamp,
+        "url": format!("http://web.archive.org/web/{timestamp}/{DOI_URL}"),
+    }}});
+    let availability = get_route(AVAILABILITY_PATH).and(query_param("url", DOI_URL));
+    expect_route(&library.api, availability, 1, json_ok(capture)).await;
+    library.page_returns(&snapshot_target, landing_page()).await;
+    let output = scout
+        .run_cli(["fetch", DOI_URL, "--oa", "--wayback"])
+        .await
+        .unwrap();
+    let (_, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert_eq!(envelope["degraded_reasons"], json!(["ARCHIVED_COPY"]));
+    let requests = checked_requests(&library.api, 1).await;
+    assert_eq!(requests[0].url.path(), AVAILABILITY_PATH);
+
+    library.reset().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&open(Some(PDF_URL), None), &[])))
+        .await;
+    library.page_returns(PDF_TARGET, pdf()).await;
+    let output = scout
+        .run_cli(["fetch", DOI_URL, "--oa", "--wayback"])
+        .await
+        .unwrap();
+    let (_, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert_eq!(envelope["degraded_reasons"], json!(["OPEN_ACCESS_COPY"]));
+    let requests = checked_requests(&library.api, 1).await;
+    assert_eq!(requests[0].url.path(), WORK_PATH);
+}
+
+#[tokio::test]
+async fn an_open_access_search_past_the_fetch_timeout_returns_the_original_error() {
+    let library = library_or_skip!();
+    let mut scout = library.scout().await;
+    scout.config.fetch_timeout = Duration::from_millis(500);
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(
+            json_ok(work(&open(Some(PDF_URL), None), &[])).set_delay(Duration::from_secs(3)),
+        )
+        .await;
+    expect_get(&library.pages, PDF_TARGET, 0..=1, pdf()).await;
+    let err = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap_err();
+    err.assert_kind(ErrorCode::UsageError);
+    assert_eq!(err.message(), "fetch failed: status 403");
+}
+
+#[tokio::test]
+async fn notes_of_the_open_access_copy_follow_the_open_access_note() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let short = format!("Primary source: {}", "お知らせ".repeat(71));
+    let html = format!(
+        "<html><head><title>Notice</title></head><body><main><article><p>{short}</p><img src=\"/scan.png\" width=\"800\"></article></main></body></html>"
+    );
+    library.page_returns(DOI_TARGET, bot_check()).await;
+    library
+        .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
+        .await;
+    library
+        .page_returns(LANDING_TARGET, body_ok(html, "text/html"))
+        .await;
+
+    let output = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+    let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert!(
+        stdout.starts_with(&format!("> Note: {}\n\n> Note: ", note(LANDING_URL))),
+        "{stdout}"
+    );
+    assert_eq!(
+        envelope["degraded_reasons"],
+        json!(["OPEN_ACCESS_COPY", "TEXT_IN_IMAGES"])
+    );
+    assert_eq!(envelope["notes"][0], note(LANDING_URL));
+}

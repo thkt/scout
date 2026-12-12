@@ -29,6 +29,7 @@ use crate::envelope::{CommandOutput, Degradation};
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
 use crate::github::GitHubClient;
+use crate::openalex::OpenAlexClient;
 use crate::parallel::{ParallelClient, ParallelError};
 #[cfg(test)]
 use crate::secret_source::SecretSource;
@@ -52,6 +53,7 @@ pub(crate) struct Scout {
     parallel_endpoint: Option<String>,
     github: OnceCell<GitHubClient>,
     wayback: WaybackClient,
+    openalex: OpenAlexClient,
     config: RuntimeConfig,
     secrets: Secrets,
 }
@@ -165,14 +167,14 @@ impl Scout {
 
 fn fetch_output(
     result: &FetchResult,
-    archived_note: Option<String>,
+    copy_note: Option<(String, DegradedReason)>,
 ) -> Result<CommandOutput, ScoutError> {
     let mut body = result.with_heading_offset(2);
     let mut notes = String::new();
     let mut degradation = Degradation::default();
-    if let Some(note) = archived_note {
+    if let Some((note, reason)) = copy_note {
         notes = format!("> Note: {note}\n\n");
-        degradation.push(note, DegradedReason::ArchivedCopy);
+        degradation.push(note, reason);
     }
     for rule in result.degradations() {
         notes.push_str(rule.markdown);
@@ -195,6 +197,8 @@ mod builder_tests;
 mod concurrency_tests;
 #[cfg(test)]
 mod image_fetch_tests;
+#[cfg(test)]
+mod open_access_tests;
 #[cfg(test)]
 mod provider_tests;
 #[cfg(test)]

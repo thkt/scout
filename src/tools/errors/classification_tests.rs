@@ -13,7 +13,7 @@ fn service_errors_render_actionable_hints() {
             "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
         ),
         (
-            FetchError::Status(404).into(),
+            FetchError::Status(404, "https://example.com/".into()).into(),
             "Check that the URL is correct and the resource exists",
         ),
         (
@@ -103,7 +103,7 @@ fn http_status_table_is_answered_identically_across_backends() {
             brave.into(),
             BraveError::Server(status).into(),
             ParallelError::Http(status).into(),
-            FetchError::Status(status).into(),
+            FetchError::Status(status, "https://example.com/".into()).into(),
         ] {
             error.assert_kind(kind);
         }
