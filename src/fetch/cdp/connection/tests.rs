@@ -9,6 +9,23 @@ use tokio::sync::Barrier;
 use tokio::time::{advance, timeout};
 use tokio_tungstenite::accept_async;
 
+pub(super) fn fixture_response(event: &PausedRequest) -> Option<Value> {
+    use crate::test_support::BROWSER_FIXTURE;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    BROWSER_FIXTURE
+        .try_with(|(url, html)| {
+            assert_eq!(&event.request.url, url);
+            json!({
+                "requestId": event.request_id,
+                "responseCode": 200,
+                "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
+                "body": STANDARD.encode(html),
+            })
+        })
+        .ok()
+}
+
 type Peer = WebSocketStream<TcpStream>;
 
 async fn announced_listener() -> (TcpListener, String) {

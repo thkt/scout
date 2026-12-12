@@ -345,6 +345,12 @@ impl Connection {
         }
         match event {
             Event::Paused(event) => {
+                #[cfg(test)]
+                if let Some(params) = tests::fixture_response(&event) {
+                    let id = self.send("Fetch.fulfillRequest", params, true).await?;
+                    self.interceptions.insert(id);
+                    return Ok(None);
+                }
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
                     let checked = self.checks.next().await.expect("checks are non-empty");
                     self.complete_check(checked).await?;

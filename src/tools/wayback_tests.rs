@@ -348,3 +348,85 @@ async fn evidence_preserves_original_and_archive_urls_separately() {
     assert_eq!(p["final_url"], SNAPSHOT);
     assert_eq!(p["source_kind"], "archived_copy");
 }
+
+#[cfg(feature = "js-rendering")]
+#[tokio::test]
+#[ignore = "requires Lightpanda"]
+async fn wayback_js_renders_the_snapshot_and_preserves_its_source() {
+    use crate::test_support::BROWSER_FIXTURE;
+
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    let html = readable_article(
+        "Archived",
+        "Archived heading",
+        "By A. Writer",
+        r#"
+        <p id="report">Static edition</p>
+        <script>
+        const report = document.getElementById('report');
+        report.textContent = ['Final', 'count', 19 + 23].join(' ');
+        const link = document.createElement('a');
+        link.href = 'details.html';
+        link.textContent = 'Details';
+        report.appendChild(link);
+        </script>"#,
+    );
+    for js in [false, true] {
+        archive.reset().await;
+        archive.original_returns(404).await;
+        archive.availability_returns(json_ok(capture("200"))).await;
+        archive
+            .snapshot_returns(body_ok(html.clone(), "text/html"))
+            .await;
+        let mut args = vec!["fetch", ORIGINAL, "--wayback"];
+        if js {
+            args.push("--js");
+        }
+        let output = BROWSER_FIXTURE
+            .scope((SNAPSHOT, html.clone()), scout.run_cli(args))
+            .await
+            .unwrap();
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        let markdown = envelope["data"]["markdown"].as_str().unwrap();
+        for body in [stdout.as_str(), markdown] {
+            assert_eq!(body.contains("Final count 42"), js, "{body}");
+            assert_eq!(body.contains("Static edition"), !js, "{body}");
+            assert_eq!(
+                body.contains("[Details](https://gone.example/details.html)"),
+                js,
+                "{body}"
+            );
+        }
+        assert_eq!(envelope["data"]["url"], SNAPSHOT);
+        assert_eq!(envelope["degraded_reasons"], json!(["ARCHIVED_COPY"]));
+        let note = format!(
+            "The page returned 404. This is the Internet Archive copy captured at {TIMESTAMP}: {SNAPSHOT}"
+        );
+        assert_eq!(envelope["notes"], json!([note]));
+        assert!(stdout.contains(&note));
+        assert_request_targets(&archive.pages, &[ORIGINAL_TARGET, SNAPSHOT_TARGET]).await;
+        checked_requests(&archive.api, 1).await;
+    }
+}
+
+#[cfg(feature = "js-rendering")]
+#[tokio::test]
+async fn wayback_js_preserves_the_original_error_when_the_snapshot_fails() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    for (status, kind) in [(404, ErrorCode::NotFound), (410, ErrorCode::DataError)] {
+        archive.reset().await;
+        archive.original_returns(status).await;
+        archive.availability_returns(json_ok(capture("200"))).await;
+        archive.snapshot_returns(ResponseTemplate::new(403)).await;
+        let error = scout
+            .run_cli(["fetch", ORIGINAL, "--wayback", "--js"])
+            .await
+            .unwrap_err();
+        error.assert_kind(kind);
+        assert_eq!(error.message(), format!("fetch failed: status {status}"));
+        assert_request_targets(&archive.pages, &[ORIGINAL_TARGET, SNAPSHOT_TARGET]).await;
+        checked_requests(&archive.api, 1).await;
+    }
+}
