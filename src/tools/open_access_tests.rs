@@ -566,7 +566,7 @@ async fn with_oa_and_wayback_only_the_retry_for_the_first_status_runs() {
 #[tokio::test]
 async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
     let library = library_or_skip!();
-    let mut scout = library.scout().await;
+    let scout = library.scout().await;
     library.page_returns(DOI_TARGET, redirect_notice()).await;
     let original = scout
         .run_cli(["fetch", DOI_URL])
@@ -577,24 +577,50 @@ async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
         original.1["degraded_reasons"],
         json!(["READABILITY_FALLBACK"])
     );
-    for delayed in [false, true] {
-        library.reset().await;
-        library.page_returns(DOI_TARGET, redirect_notice()).await;
-        library
-            .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
-            .await;
-        let candidate = if delayed {
-            scout.config.fetch_timeout = Duration::from_millis(500);
-            landing_page().set_delay(Duration::from_secs(3))
-        } else {
-            redirect_notice()
-        };
-        library.page_returns(LANDING_TARGET, candidate).await;
-        let result = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
-        assert_eq!(result.emitted_formats(ExitCode::from(1)), original);
-        assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
-        checked_requests(&library.api, 1).await;
-    }
+    library.reset().await;
+    library.page_returns(DOI_TARGET, redirect_notice()).await;
+    library
+        .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
+        .await;
+    library
+        .page_returns(LANDING_TARGET, redirect_notice())
+        .await;
+    let result = scout.run_cli(["fetch", DOI_URL, "--oa"]).await.unwrap();
+    assert_eq!(result.emitted_formats(ExitCode::from(1)), original);
+    assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
+    checked_requests(&library.api, 1).await;
+}
+
+#[tokio::test]
+async fn a_timed_out_candidate_keeps_the_original_redirect_notice() {
+    let library = library_or_skip!();
+    let mut scout = library.scout().await;
+    // why-not: automatic JS rendering can exhaust the deadline before the candidate is requested
+    library.page_returns(DOI_TARGET, redirect_notice()).await;
+    let original = scout
+        .run_cli(["fetch", DOI_URL, "--raw"])
+        .await
+        .unwrap()
+        .emitted_formats(ExitCode::SUCCESS);
+    library.reset().await;
+    library.page_returns(DOI_TARGET, redirect_notice()).await;
+    library
+        .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
+        .await;
+    library
+        .page_returns(
+            LANDING_TARGET,
+            landing_page().set_delay(Duration::from_secs(3)),
+        )
+        .await;
+    scout.config.fetch_timeout = Duration::from_millis(500);
+    let result = scout
+        .run_cli(["fetch", DOI_URL, "--raw", "--oa"])
+        .await
+        .unwrap();
+    assert_eq!(result.emitted_formats(ExitCode::SUCCESS), original);
+    assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
+    checked_requests(&library.api, 1).await;
 }
 
 #[tokio::test]
