@@ -167,6 +167,7 @@ const ACCESS_WALL_PHRASES: &[&str] = &[
     "подтвердите, что вы человек",
     "подтвердите, что вы не робот",
 ];
+const MISSING_PAGE: &str = "We are sorry, the page you requested cannot be found.";
 const ACCESS_WALL_SCAN_CHARS: usize = 4_000;
 const ACCESS_WALL_MAX_CHARS: usize = 12_000;
 
@@ -189,6 +190,22 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
         .flat_map(|word| word.chars().chain([' ']))
         .take(ACCESS_WALL_SCAN_CHARS)
         .collect();
+    // why-not: matching the body alone would flag troubleshooting articles quoting the error.
+    let known_error = match title.map(str::trim) {
+        // why-not: requiring the repeated heading would miss pages where Readability removed it.
+        Some(MISSING_PAGE) => text.starts_with(MISSING_PAGE)
+            || text.starts_with(
+                "The URL may be misspelled or the page you're looking for is no longer available.",
+            ),
+        Some("Client Challenge") => {
+            text.starts_with("A required part of this site couldn’t load.")
+                || text.starts_with("A required part of this site couldn't load.")
+        }
+        _ => false,
+    };
+    if known_error {
+        return true;
+    }
     [markdown, text.trim_end()].into_iter().any(|body| {
         let head = body
             .chars()

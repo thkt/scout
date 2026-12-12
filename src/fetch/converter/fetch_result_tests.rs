@@ -506,6 +506,32 @@ fn interstitials_keep_the_message_without_recommending_images() {
         ("Page not found", "404", true),
         ("HTTP 404", "Explaining status codes", false),
         (
+            "We are sorry, the page you requested cannot be found.",
+            "We are sorry, the page you requested cannot be found.",
+            true,
+        ),
+        (
+            "Troubleshooting",
+            "We are sorry, the page you requested cannot be found.",
+            false,
+        ),
+        (
+            "We are sorry, the page you requested cannot be found.",
+            "How to fix a broken link",
+            false,
+        ),
+        ("Client Challenge", "How challenge protocols work", false),
+        (
+            "Client Challenge",
+            "A required part of this site couldn't load.",
+            true,
+        ),
+        (
+            "Troubleshooting",
+            "A required part of this site couldn’t load.",
+            false,
+        ),
+        (
             "Preparing to download ...",
             "HHS Vulnerability Disclosure",
             true,
