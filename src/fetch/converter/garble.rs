@@ -63,6 +63,7 @@ const SCRIPTS: [(u32, u32, &str); 50] = [
 pub(super) fn looks_garbled(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let (mut total, mut broken, mut hiragana, mut mojibake, mut transitions) = (0, 0, 0, 0, 0);
+    let mut controls = 0;
     let mut script_counts: Vec<(&str, usize)> = Vec::new();
     let mut previous = None;
     for &ch in sample(&chars).into_iter().flatten() {
@@ -71,7 +72,9 @@ pub(super) fn looks_garbled(text: &str) -> bool {
             continue;
         }
         total += 1;
-        broken += usize::from(ch == '\u{FFFD}' || is_private_use(ch) || ch.is_control());
+        let control = ch.is_control();
+        controls += usize::from(control);
+        broken += usize::from(ch == '\u{FFFD}' || is_private_use(ch) || control);
         hiragana += usize::from(('\u{3041}'..='\u{309F}').contains(&ch));
         mojibake += usize::from(MOJIBAKE.contains(&ch) || ('\u{FF71}'..='\u{FF9F}').contains(&ch));
         if !ch.is_alphabetic() {
@@ -105,7 +108,11 @@ pub(super) fn looks_garbled(text: &str) -> bool {
         .iter()
         .filter(|(_, count)| count * 100 >= total * 3)
         .count();
+    // source: https://github.com/thkt/scout/issues/750
+    let mixed_script_corruption =
+        controls * 100 >= total * 4 && transitions * 40 >= total && major_scripts >= 2;
     broken * 20 >= total
+        || mixed_script_corruption
         || transitions * 20 >= total
         || major_scripts >= 3
         || (mojibake * 5 >= total && hiragana * 50 < total)

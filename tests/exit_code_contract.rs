@@ -394,6 +394,30 @@ fn with_fake_pdftotext(
 
 #[cfg(unix)]
 #[test]
+fn readable_header_does_not_hide_a_garbled_pdf_body() {
+    // source: https://github.com/thkt/scout/issues/750
+    let mut text = format!(
+        "土木学会第71回年次学術講演会\n⥲ྜホ౯ⴠᮐ᪉ᘧ\n{}{}{}",
+        "ྜホ ".repeat(100),
+        "ᅜᅵ ".repeat(60),
+        "\u{3}".repeat(171),
+    );
+    let counted = text.chars().filter(|c| !c.is_whitespace()).count();
+    text.push_str(&"⥲".repeat(3_636 - counted));
+    let script = format!("/bin/cat >/dev/null\nprintf '%s' '{text}'");
+    let output = crate::loopback_or_return!(fetch_pdf_with_fake_pdftotext(&script, true));
+    let (markdown, stderr) = common::fetch_markdown(
+        output,
+        true,
+        "http://example.com/report.pdf",
+        Some("PDF_TEXT_GARBLED"),
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    assert!(markdown.contains(&text));
+}
+
+#[cfg(unix)]
+#[test]
 fn garbled_pdf_text_keeps_its_body_with_a_note_and_exit_1() {
     let garbled = "\u{E000}\u{FFFD}".repeat(60);
     let script = format!("/bin/cat >/dev/null\nprintf '%s\\n' 'Primary source: {garbled}'");
