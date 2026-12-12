@@ -2,10 +2,10 @@ use reqwest::Response;
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION, ToStrError};
 use tracing::{debug, warn};
 
-use super::PageIdentity;
 use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
 use super::ssrf::{RedactedLogUrl, ValidatedUrl, ssrf_check};
 use super::{FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES, RejectedImageType};
+use super::{PageIdentity, PageOptions};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{decode_clean, detect};
 
@@ -142,12 +142,12 @@ impl Fetcher {
 
 impl FinalResponse {
     pub(super) async fn page(self) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
-        self.page_with_breaks(false).await
+        self.page_with_options(PageOptions::default()).await
     }
 
-    pub(super) async fn page_with_breaks(
+    pub(super) async fn page_with_options(
         self,
-        preserve: bool,
+        opts: PageOptions,
     ) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
         let Self { url, response } = self;
         let header = match content_type(&response) {
@@ -165,10 +165,14 @@ impl FinalResponse {
             .map_err(|mime| FetchError::UnsupportedContentType(mime.to_owned()))?;
         let charset = extract_charset(header);
 
-        let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
         let decoded = if format == PageFormat::Pdf {
-            pdf_text(&body, preserve).await?
+            let cap = opts.pdf_limit.bytes();
+            let body =
+                read_body_capped(response, cap, || FetchError::PdfInputTooLarge(cap)).await?;
+            pdf_text(&body, opts.evidence).await?
         } else {
+            let body =
+                read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
             decode_body(body, charset.as_deref())
         };
         Ok((url, format, decoded))
@@ -271,7 +275,7 @@ impl DecodedBody {
 }
 
 async fn pdf_text(bytes: &[u8], preserve: bool) -> Result<DecodedBody, FetchError> {
-    use std::io::ErrorKind;
+    use std::io::{Error, ErrorKind};
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
@@ -292,20 +296,28 @@ async fn pdf_text(bytes: &[u8], preserve: bool) -> Result<DecodedBody, FetchErro
         .take()
         .expect("piped PDF output")
         .take(MAX_RESPONSE_BYTES as u64 + 1);
-    let mut text = String::new();
+    let mut text = Vec::new();
     tokio::try_join!(
         async move {
             match stdin.write_all(bytes).await {
                 Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
-                written => written,
+                written => written.map_err(FetchError::PdfTool),
             }
         },
-        stdout.read_to_string(&mut text)
-    )
-    .map_err(FetchError::PdfTool)?;
-    if text.len() > MAX_RESPONSE_BYTES {
-        return Err(FetchError::TooLarge);
-    }
+        async {
+            stdout
+                .read_to_end(&mut text)
+                .await
+                .map_err(FetchError::PdfTool)?;
+            if text.len() > MAX_RESPONSE_BYTES {
+                return Err(FetchError::PdfTextTooLarge);
+            }
+            Ok(())
+        }
+    )?;
+    let text = String::from_utf8(text).map_err(|error| {
+        FetchError::PdfTool(Error::new(ErrorKind::InvalidData, error.utf8_error()))
+    })?;
     if !child.wait().await.map_err(FetchError::PdfTool)?.success() || text.trim().is_empty() {
         return Err(if pdftotext_disowns_poppler().await {
             FetchError::NotPopplerPdftotext

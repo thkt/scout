@@ -9,7 +9,7 @@ use tracing::{info, warn};
 use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::converter::FetchResult;
-use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
+use crate::fetch::{FetchError, PageOptions, PdfInputLimit, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelError, SearchRequest};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
@@ -158,6 +158,7 @@ impl Scout {
             return self.fetch_image_to(&url, params.js, Path::new(&path)).await;
         }
         let opts = PageOptions {
+            pdf_limit: PdfInputLimit::SingleFetch,
             js: params.js,
             raw: params.raw,
             agent_search: true,

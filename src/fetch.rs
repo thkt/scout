@@ -41,6 +41,7 @@ use rendering_heuristics::{is_js_dependent, is_thin_extract};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
+    pub(crate) pdf_limit: PdfInputLimit,
     pub(crate) https_only: bool,
     pub(crate) js: bool,
     pub(crate) raw: bool,
@@ -56,6 +57,22 @@ pub(crate) struct Fetcher {
 }
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum PdfInputLimit {
+    #[default]
+    Standard,
+    SingleFetch,
+}
+
+impl PdfInputLimit {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Standard => MAX_RESPONSE_BYTES,
+            Self::SingleFetch => 64_000_000,
+        }
+    }
+}
 
 const FETCH_MAX_REDIRECTS: usize = 5;
 
@@ -105,6 +122,12 @@ pub(crate) enum FetchError {
 
     #[error("response too large (>{} bytes)", MAX_RESPONSE_BYTES)]
     TooLarge,
+
+    #[error("PDF input too large (>{0} bytes)")]
+    PdfInputTooLarge(usize),
+
+    #[error("extracted PDF text too large (>{MAX_RESPONSE_BYTES} bytes)")]
+    PdfTextTooLarge,
 
     #[error("--output saves PNG, JPEG, GIF, or WebP only; response content type is {0}")]
     NotAnImage(RejectedImageType),
@@ -173,6 +196,9 @@ impl Classify for FetchError {
             }
             Self::ImageWithJs => data_error("remove --js; an image is saved as the server sent it"),
             Self::TooLarge => data_error("fetch a smaller resource"),
+            Self::PdfInputTooLarge(_) | Self::PdfTextTooLarge => {
+                data_error("fetch a smaller PDF or a single chapter")
+            }
             Self::TooManyRedirects(_) => {
                 data_error("URL has too many redirects; check for a redirect loop")
             }
@@ -282,7 +308,7 @@ impl Fetcher {
         let mut evidence = opts
             .evidence
             .then(|| Evidence::start(url, &response.response));
-        let (final_url, format, body) = response.page_with_breaks(opts.evidence).await?;
+        let (final_url, format, body) = response.page_with_options(opts).await?;
         let identity = compare.then(|| body.identity(&final_url, format));
         let html = body.text;
         let decode_uncertain = body.uncertain;
