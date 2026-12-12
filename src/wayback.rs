@@ -2,28 +2,12 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use tracing::warn;
 
-use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::fetch::RedactedLogUrl;
+use crate::lookup::{self, LookupError};
 
 const AVAILABILITY_URL: &str = "https://archive.org/wayback/available";
 const SNAPSHOT_PREFIX: &str = "https://web.archive.org/web/";
 const TIMESTAMP_DIGITS: usize = 14;
-
-#[derive(Debug, thiserror::Error)]
-enum LookupError {
-    #[error("Wayback availability request failed: {0}")]
-    Network(reqwest::Error),
-    #[error("Wayback availability response too large (>{MAX_API_RESPONSE_BYTES} bytes)")]
-    TooLarge,
-    #[error("Wayback availability response is not the expected JSON: {0}")]
-    Json(#[from] serde_json::Error),
-}
-
-impl From<reqwest::Error> for LookupError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Network(error.without_url())
-    }
-}
 
 #[derive(Deserialize)]
 struct Availability {
@@ -83,12 +67,12 @@ impl WaybackClient {
     #[cfg(test)]
     crate::test_support::fixture_endpoint!(endpoint, "valid mock availability URL");
 
-    pub(crate) async fn closest(&self, original: &str) -> Option<Snapshot> {
+    pub(crate) async fn closest(&self, original: &str) -> Result<Option<Snapshot>, LookupError> {
         match self.lookup(original).await {
-            Ok(closest) => closest.and_then(|closest| Snapshot::of(original, closest)),
+            Ok(closest) => Ok(closest.and_then(|closest| Snapshot::of(original, closest))),
             Err(error) => {
                 warn!(url = %RedactedLogUrl(original), %error, "Wayback availability lookup failed");
-                None
+                Err(error)
             }
         }
     }
@@ -96,19 +80,7 @@ impl WaybackClient {
     async fn lookup(&self, original: &str) -> Result<Option<Closest>, LookupError> {
         let mut request = self.endpoint.clone();
         request.query_pairs_mut().append_pair("url", original);
-        let response = self
-            .http
-            .get(request)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)?;
-        let availability: Availability = read_json_capped(
-            response,
-            MAX_API_RESPONSE_BYTES,
-            || LookupError::TooLarge,
-            LookupError::Json,
-        )
-        .await?;
+        let availability: Availability = lookup::get(&self.http, request).await?;
         Ok(availability.archived_snapshots.closest)
     }
 }

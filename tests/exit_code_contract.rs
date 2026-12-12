@@ -695,3 +695,104 @@ fn doctor_accepts_version_numbers_only() {
     assert_eq!(envelope["data"]["pdftotext"], "25.1.0");
     assert_eq!(envelope["data"]["lightpanda"], "1.0.6");
 }
+
+#[test]
+fn doctor_lists_all_invalid_settings_without_echoing_values() {
+    for json in [true, false] {
+        let out = common::scout_with_clean_env()
+            .env("SCOUT_FETCH_TIMEOUT_SECS", "0")
+            .env("SCOUT_MAX_RETRIES", "private-value")
+            .arg("doctor")
+            .args(json.then_some("--json"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("private-value"));
+        assert!(text.contains("SCOUT_FETCH_TIMEOUT_SECS") && text.contains("SCOUT_MAX_RETRIES"));
+        assert!(text.contains("1..=600") && text.contains("0..=10") && text.contains("pdftotext"));
+    }
+    let out = fetch_command()
+        .env("SCOUT_FETCH_TIMEOUT_SECS", "0")
+        .output()
+        .unwrap();
+    assert_cli_failure(&out, 64, "USAGE_ERROR", "fetch");
+}
+
+#[test]
+fn pdf_range_shortfall_keeps_available_pages_and_numbers() {
+    for evidence in [true, false] {
+        let mut cmd = fetch_command();
+        cmd.args(["--pages", "1-99"])
+            .args(evidence.then_some("--evidence"));
+        let out = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"application/pdf"),
+            include_bytes!("fixtures/japanese.pdf")
+        ));
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            j["degraded_reasons"],
+            serde_json::json!(["PDF_RANGE_INCOMPLETE"])
+        );
+        assert!(j["data"]["markdown"].as_str().unwrap().contains("AI評価"));
+        if evidence {
+            assert_eq!(j["data"]["evidence"]["citations"][0]["number"], 1);
+        }
+    }
+}
+
+#[test]
+fn range_errors_and_broken_pdf_preserve_http_status() {
+    for (range, bytes, expected) in [
+        (
+            "99",
+            include_bytes!("fixtures/japanese.pdf").as_slice(),
+            "requested start page 99",
+        ),
+        (
+            "1",
+            b"%PDF-corrupt".as_slice(),
+            "PDF has no extractable text",
+        ),
+    ] {
+        let output = crate::loopback_or_return!(common::with_http_response(
+            fetch_command().args(["--pages", range, "--evidence"]),
+            Some(b"application/pdf"),
+            bytes
+        ));
+        let err = assert_cli_failure(&output, 65, "DATA_ERROR", "PDF");
+        assert!(
+            err["message"].as_str().unwrap().starts_with(expected),
+            "{err}"
+        );
+        assert_eq!(err["attempts"][0]["status"], 200);
+        assert_eq!(err["attempts"][0]["outcome"], "fetch_error");
+    }
+}
+
+#[test]
+fn retry_after_is_opt_in_and_supports_http_dates() {
+    for (status, header, expected) in [
+        (429, "120", Some(120)),
+        (503, "Sun, 06 Nov 1994 08:49:37 GMT", Some(0)),
+        (429, "invalid", None),
+    ] {
+        let raw =
+            format!("HTTP/1.1 {status} Busy\r\nRetry-After: {header}\r\nContent-Length: 0\r\n\r\n");
+        let out = crate::loopback_or_return!(common::with_raw_response(
+            fetch_command().arg("--evidence"),
+            raw.as_bytes()
+        ));
+        let err = assert_cli_failure(&out, 75, "TEMP_FAILURE", "retry");
+        let attempt = &err["attempts"][0];
+        assert_eq!(attempt["outcome"], "http_error");
+        assert_eq!(
+            attempt
+                .get("retry_after_secs")
+                .and_then(serde_json::Value::as_u64),
+            expected
+        );
+    }
+}

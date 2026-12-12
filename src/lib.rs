@@ -6,6 +6,7 @@ mod cli;
 mod envelope;
 mod fetch;
 mod github;
+mod lookup;
 mod markdown;
 mod openalex;
 mod parallel;
@@ -110,6 +111,13 @@ pub async fn run() -> ExitCode {
     };
     let json_mode = cli.json;
 
+    if matches!(cli.command, tools::Command::Doctor) {
+        return emit_success(
+            tools::doctor::report().await,
+            json_mode,
+            &mut stdout().lock(),
+        );
+    }
     let scout = match Scout::new() {
         Ok(s) => s,
         Err(e) => return emit_error(&e, json_mode),

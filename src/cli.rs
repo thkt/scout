@@ -52,7 +52,7 @@ Tuning (override built-in timeouts and retry budget):
                                 initial attempt (default 2 → 3 total attempts,
                                 range 0-10; set to 0 to disable retry)
 
-Invalid tuning values fail with exit 64 (usage error) before any request is made."
+Invalid tuning values fail with exit 64 before any request. Doctor lists invalid settings and continues."
 )]
 pub(super) struct Cli {
     /// Emit output as a JSON envelope (one line) on stdout

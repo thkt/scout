@@ -32,6 +32,8 @@ pub(crate) struct FetchResult {
     pdf: bool,
     #[serde(skip_serializing)]
     pdf_garbled: bool,
+    #[serde(skip_serializing)]
+    pub(super) incomplete_range: bool,
 }
 
 impl FetchResult {
@@ -88,6 +90,7 @@ impl FetchResult {
             text_in_images: false,
             pdf: false,
             pdf_garbled: false,
+            incomplete_range: false,
         }
     }
 }
@@ -292,7 +295,7 @@ fn names_decoration(value: &str) -> bool {
     })
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 5] = [
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 6] = [
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
@@ -324,6 +327,14 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 5] = [
         fetch_note: "The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.",
         research_url_prefix: "The extracted body is short and the page contains images; the content may be inside the images: ",
         research_url_suffix: ". Save an image with scout fetch <image URL> --output <path> to read it.",
+    },
+    PageDegradation {
+        reason: DegradedReason::PdfRangeIncomplete,
+        applies_to: |page| page.incomplete_range,
+        markdown: "> Note: The PDF ended before the requested last page. Only available pages are included.\n\n",
+        fetch_note: "The PDF ended before the requested last page. Only available pages are included.",
+        research_url_prefix: "Incomplete PDF page range for: ",
+        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::PdfTextGarbled,
@@ -405,6 +416,7 @@ pub(super) fn to_fetch_result(
         decode_uncertain,
         pdf: false,
         pdf_garbled: false,
+        incomplete_range: false,
     }
 }
 
@@ -420,6 +432,7 @@ pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool)
         text_in_images: false,
         pdf: false,
         pdf_garbled: false,
+        incomplete_range: false,
     }
 }
 

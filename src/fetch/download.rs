@@ -8,6 +8,7 @@ use super::{FETCH_MAX_REDIRECTS, FetchError, Fetcher, MAX_RESPONSE_BYTES, Reject
 use super::{PageIdentity, PageOptions};
 use crate::body_limit::{read_body_capped, read_rest_capped};
 use crate::charset::{decode_clean, detect};
+use crate::retry::retry_hint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageFormat {
@@ -107,6 +108,7 @@ impl Fetcher {
                 return Err(FetchError::Status(
                     status.as_u16(),
                     current_url.as_str().to_owned(),
+                    retry_hint(&response),
                 ));
             }
 
@@ -170,7 +172,7 @@ impl FinalResponse {
             let body =
                 read_body_capped(response, cap, || FetchError::PdfInputTooLarge(cap)).await?;
             pdf_text(&body, opts).await?
-        } else if opts.pages.is_some() {
+        } else if opts.pages.is_some() && !(opts.inspect_doi_html && format == PageFormat::Html) {
             return Err(FetchError::NotPdf);
         } else {
             let body =
@@ -279,7 +281,7 @@ impl DecodedBody {
 async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchError> {
     use std::io::{Error, ErrorKind};
     use std::process::Stdio;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, copy, sink};
     use tokio::process::Command;
 
     let mut cmd = Command::new("pdftotext");
@@ -291,11 +293,12 @@ async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchE
     }
     let mut child = cmd
         .args(["-enc", "UTF-8"])
-        .args((!opts.evidence).then_some("-nopgbrk"))
+        .args((!opts.evidence && opts.pages.is_none()).then_some("-nopgbrk"))
         .args(["-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("LC_ALL", "C")
         .kill_on_drop(true)
         .spawn()
         .map_err(FetchError::PdfTool)?;
@@ -305,8 +308,21 @@ async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchE
         .take()
         .expect("piped PDF output")
         .take(MAX_RESPONSE_BYTES as u64 + 1);
+    let mut stderr = child.stderr.take().expect("piped PDF diagnostics");
+    let mut diagnostics = Vec::new();
     let mut text = Vec::new();
     tokio::try_join!(
+        async {
+            (&mut stderr)
+                .take(8192)
+                .read_to_end(&mut diagnostics)
+                .await
+                .map_err(FetchError::PdfTool)?;
+            copy(&mut stderr, &mut sink())
+                .await
+                .map_err(FetchError::PdfTool)?;
+            Ok(())
+        },
         async move {
             match stdin.write_all(bytes).await {
                 Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
@@ -327,7 +343,16 @@ async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchE
     let text = String::from_utf8(text).map_err(|error| {
         FetchError::PdfTool(Error::new(ErrorKind::InvalidData, error.utf8_error()))
     })?;
-    if !child.wait().await.map_err(FetchError::PdfTool)?.success() || text.trim().is_empty() {
+    let success = child.wait().await.map_err(FetchError::PdfTool)?.success();
+    if !success
+        && let Some(range) = opts.pages
+        && String::from_utf8_lossy(&diagnostics)
+            .lines()
+            .any(|line| line.starts_with("Command Line Error: Wrong page range given:"))
+    {
+        return Err(FetchError::PdfStartOutOfRange(range.first));
+    }
+    if !success || text.trim().is_empty() {
         return Err(if pdftotext_disowns_poppler().await {
             FetchError::NotPopplerPdftotext
         } else {

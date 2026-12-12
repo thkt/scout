@@ -44,7 +44,7 @@ async fn version(tool: &OsStr, arg: &str) -> Option<String> {
     Some("unknown".into())
 }
 
-pub(super) async fn report() -> CommandOutput {
+pub(crate) async fn report() -> CommandOutput {
     let binary = env::var_os("SCOUT_LIGHTPANDA").unwrap_or_else(|| "lightpanda".into());
     let (pdf, browser) = tokio::join!(
         version(OsStr::new("pdftotext"), "-v"),
@@ -68,8 +68,13 @@ pub(super) async fn report() -> CommandOutput {
         let _ = writeln!(markdown, "- {key}: {}", if set { "set" } else { "unset" });
     }
     markdown.push_str("- Keychain and gh credentials: unchecked\n");
+    let mut invalid = json!({});
+    for (name, range) in super::config::invalid_settings() {
+        let _ = writeln!(markdown, "- Invalid {name} (expected {range})");
+        invalid[name] = json!(range);
+    }
     CommandOutput::ok(
         markdown,
-        json!({"js_rendering":js,"pdftotext":pdf,"lightpanda":browser,"environment":environment,"keychain":"unchecked","gh":"unchecked"}),
+        json!({"invalid_settings":invalid,"js_rendering":js,"pdftotext":pdf,"lightpanda":browser,"environment":environment,"keychain":"unchecked","gh":"unchecked"}),
     )
 }

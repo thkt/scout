@@ -9,6 +9,10 @@ use crate::retry::RetryPolicy;
 use super::errors::ScoutError;
 
 const TIMEOUT_SECS: RangeInclusive<u64> = 1..=600;
+const FETCH_TIMEOUT: &str = "SCOUT_FETCH_TIMEOUT_SECS";
+const SEARCH_TIMEOUT: &str = "SCOUT_SEARCH_TIMEOUT_SECS";
+const RESEARCH_TIMEOUT: &str = "SCOUT_RESEARCH_TIMEOUT_SECS";
+const GITHUB_TIMEOUT: &str = "SCOUT_GITHUB_TIMEOUT_SECS";
 const MAX_RETRIES: &str = "SCOUT_MAX_RETRIES";
 const RETRIES: RangeInclusive<u32> = 0..=10;
 
@@ -19,6 +23,30 @@ pub(super) struct RuntimeConfig {
     pub(super) research_timeout: Duration,
     pub(super) github_timeout: Duration,
     pub(super) retry: RetryPolicy,
+}
+
+pub(super) fn invalid_settings() -> Vec<(&'static str, String)> {
+    let mut issues = Vec::new();
+    for key in [
+        FETCH_TIMEOUT,
+        SEARCH_TIMEOUT,
+        RESEARCH_TIMEOUT,
+        GITHUB_TIMEOUT,
+    ] {
+        if read_number(&|k| env::var(k), key, 1, TIMEOUT_SECS).is_err() {
+            issues.push((
+                key,
+                format!("{}..={} seconds", TIMEOUT_SECS.start(), TIMEOUT_SECS.end()),
+            ));
+        }
+    }
+    if read_number(&|k| env::var(k), MAX_RETRIES, 0, RETRIES).is_err() {
+        issues.push((
+            MAX_RETRIES,
+            format!("{}..={}", RETRIES.start(), RETRIES.end()),
+        ));
+    }
+    issues
 }
 
 impl RuntimeConfig {
@@ -35,7 +63,7 @@ impl RuntimeConfig {
         get_var: impl Fn(&str) -> Result<String, env::VarError>,
     ) -> Result<Self, ScoutError> {
         macro_rules! config {
-            ($($member:ident, $seconds:ident, $name:literal, $default:literal);+ $(;)?) => {{
+            ($($member:ident, $seconds:ident, $name:ident, $default:literal);+ $(;)?) => {{
                 $(let $seconds = read_number(&get_var, $name, $default, TIMEOUT_SECS)?;)+
                 let max_retries = read_number(
                     &get_var, MAX_RETRIES, RetryPolicy::DEFAULT.max_retries, RETRIES,
@@ -53,10 +81,10 @@ impl RuntimeConfig {
             }};
         }
         config! {
-            fetch_timeout, fetch_timeout_secs, "SCOUT_FETCH_TIMEOUT_SECS", 95;
-            search_timeout, search_timeout_secs, "SCOUT_SEARCH_TIMEOUT_SECS", 45;
-            research_timeout, research_timeout_secs, "SCOUT_RESEARCH_TIMEOUT_SECS", 45;
-            github_timeout, github_timeout_secs, "SCOUT_GITHUB_TIMEOUT_SECS", 180;
+            fetch_timeout, fetch_timeout_secs, FETCH_TIMEOUT, 95;
+            search_timeout, search_timeout_secs, SEARCH_TIMEOUT, 45;
+            research_timeout, research_timeout_secs, RESEARCH_TIMEOUT, 45;
+            github_timeout, github_timeout_secs, GITHUB_TIMEOUT, 180;
         }
     }
 }

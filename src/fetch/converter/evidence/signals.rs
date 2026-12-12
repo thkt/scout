@@ -71,13 +71,16 @@ pub(super) fn partial_range(value: &str) -> bool {
             .ok()
             .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
     };
-    let (Some(first), Some(last), Some(size)) = (parse(first), parse(last), parse(size)) else {
+    let (Some(first), Some(last)) = (parse(first), parse(last)) else {
         return false;
     };
-    unit.eq_ignore_ascii_case("bytes")
-        && first <= last
-        && last < size
-        && (first > 0 || last + 1 < size)
+    if !unit.eq_ignore_ascii_case("bytes") || first > last {
+        return false;
+    }
+    if size == "*" {
+        return first > 0;
+    }
+    parse(size).is_some_and(|size| last < size && (first > 0 || last + 1 < size))
 }
 
 impl Evidence {
@@ -191,13 +194,16 @@ impl Evidence {
                     "article:modified_time" | "dcterms.modified" => {
                         p.modified_at = Some(value.to_owned())
                     }
-                    "citation_doi" | "dc.identifier" if p.doi.is_none() => {
-                        p.doi = doi_of(value).or_else(|| {
+                    "citation_doi" | "dc.identifier" if p.declared_doi.is_none() => {
+                        p.declared_doi = doi_of(value).or_else(|| {
                             (value.starts_with("10.")
                                 && value.contains('/')
                                 && !value.contains(char::is_whitespace))
                             .then(|| value.to_owned())
                         });
+                        if p.doi.is_none() {
+                            p.doi = p.declared_doi.clone();
+                        }
                     }
                     _ => {}
                 }

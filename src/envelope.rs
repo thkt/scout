@@ -19,6 +19,8 @@ pub(crate) enum DegradedReason {
     AccessWall,
     TextInImages,
     PdfTextGarbled,
+    PdfRangeIncomplete,
+    DoiMismatch,
     Paywall,
     PartialContent,
     EmptyContent,

@@ -12,6 +12,7 @@ use super::{Extraction, FetchResult};
 use crate::classify::Classify;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::FetchError;
+use crate::lookup::LookupError;
 use crate::openalex::doi_of;
 use crate::wayback::Snapshot;
 use citations::Citation;
@@ -45,6 +46,8 @@ pub(crate) struct Provenance {
     permalink: Option<String>,
     pub(crate) source_kind: &'static str,
     pub(crate) doi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declared_doi: Option<String>,
     pub(crate) openalex_version: Option<String>,
     pub(crate) archive_timestamp: Option<String>,
     pub(crate) extraction: &'static str,
@@ -94,6 +97,8 @@ fn safe_url(input: &str) -> String {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AttemptSource {
     Original,
+    OpenalexLookup,
+    WaybackLookup,
     OpenalexPdf,
     OpenalexLanding,
     Wayback,
@@ -104,9 +109,46 @@ pub(crate) struct Attempt {
     source: AttemptSource,
     status: Option<u16>,
     outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_secs: Option<u64>,
 }
 
 impl Attempt {
+    pub(crate) async fn lookup<T>(
+        attempts: &mut Vec<Self>,
+        enabled: bool,
+        source: AttemptSource,
+        lookup: impl Future<Output = Result<Option<T>, LookupError>>,
+    ) -> Option<T> {
+        if !enabled {
+            return lookup.await.ok().flatten();
+        }
+        attempts.push(Self {
+            source,
+            status: None,
+            outcome: "timeout",
+            retry_after_secs: None,
+        });
+        let result = lookup.await;
+        let event = attempts.last_mut().expect("lookup started");
+        event.outcome = match result {
+            Ok(Some(value)) => {
+                attempts.pop();
+                return Some(value);
+            }
+            Ok(None) => "no_candidates",
+            Err(LookupError::Http(status, delay)) => {
+                event.retry_after_secs = delay;
+                event.status = Some(status);
+                "http_error"
+            }
+            Err(LookupError::Network(e)) if e.is_timeout() => "timeout",
+            Err(LookupError::Network(_)) => "network_error",
+            Err(LookupError::TooLarge | LookupError::Json(_)) => "invalid_response",
+        };
+        None
+    }
+
     pub(crate) async fn record(
         attempts: &mut Vec<Self>,
         enabled: bool,
@@ -120,6 +162,7 @@ impl Attempt {
             source,
             status: None,
             outcome: "timeout",
+            retry_after_secs: None,
         });
         let result = fetch.await;
         let attempt = attempts.last_mut().expect("just pushed");
@@ -133,13 +176,21 @@ impl Attempt {
                         "access_wall"
                     } else if page.redirect_notice {
                         "redirect_notice"
+                    } else if matches!(attempt.source, AttemptSource::OpenalexLanding)
+                        && page.external_body().trim().is_empty()
+                    {
+                        "empty_content"
                     } else {
                         "selected"
                     };
             }
             Err(error) => {
                 attempt.status = error.http_status();
-                attempt.outcome = if attempt.status.is_some() {
+                attempt.retry_after_secs = error.retry_after_secs();
+                attempt.outcome = if matches!(error,FetchError::Response(_,cause) if matches!(**cause, FetchError::NotPdf))
+                {
+                    "content_mismatch"
+                } else if matches!(error, FetchError::Status(..)) {
                     "http_error"
                 } else if matches!(error.classify().kind, ErrorCode::Timeout) {
                     "timeout"
@@ -175,6 +226,7 @@ impl Evidence {
                 permalink: None,
                 source_kind: "direct",
                 doi: doi_of(url),
+                declared_doi: None,
                 openalex_version: None,
                 archive_timestamp: None,
                 extraction: "plain_text",
@@ -200,7 +252,7 @@ impl Evidence {
     pub(crate) fn copy_from(&mut self, original: &str, reason: DegradedReason) {
         let p = &mut self.provenance;
         p.requested_url = safe_url(original);
-        p.doi = doi_of(original);
+        p.doi = doi_of(original).or_else(|| p.declared_doi.clone());
         p.source_kind = match reason {
             DegradedReason::ArchivedCopy => {
                 p.archive_timestamp = Snapshot::capture_time(&p.final_url).map(str::to_owned);
@@ -210,6 +262,24 @@ impl Evidence {
             _ => return,
         };
         self.quality.warnings.insert(0, reason);
+        self.check_doi();
+    }
+
+    fn check_doi(&mut self) {
+        let p = &self.provenance;
+        if let (Some(requested), Some(declared)) = (&p.doi, &p.declared_doi)
+            && requested.to_lowercase() != declared.to_lowercase()
+            && !self
+                .quality
+                .warnings
+                .iter()
+                .any(|r| matches!(r, DegradedReason::DoiMismatch))
+        {
+            self.warn(
+                DegradedReason::DoiMismatch,
+                "The page declares a different DOI from the requested work. Verify the citation",
+            );
+        }
     }
 
     fn warn(&mut self, reason: DegradedReason, message: &'static str) {
@@ -260,6 +330,7 @@ impl FetchResult {
             .warnings
             .extend(self.degradations().map(|rule| rule.reason));
         e.inspect(&self, html, js_shell);
+        e.check_doi();
         let github = self.html_extraction == Some(Extraction::GithubBlob);
         let (text, start) = if github
             && let Some((fence, rest)) = body.split_once('\n')

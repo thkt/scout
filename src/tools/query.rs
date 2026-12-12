@@ -174,6 +174,7 @@ impl Scout {
             return self.fetch_image_to(&url, params.js, Path::new(&path)).await;
         }
         let opts = PageOptions {
+            inspect_doi_html: false,
             pages: params.pages,
             pdf_limit: PdfInputLimit::SingleFetch,
             js: params.js,
@@ -189,11 +190,20 @@ impl Scout {
             &mut attempts,
             opts.evidence,
             AttemptSource::Original,
-            self.within_fetch_timeout(&url, self.fetcher.page(&url, opts)),
+            self.within_fetch_timeout(
+                &url,
+                self.fetcher.page(
+                    &url,
+                    PageOptions {
+                        inspect_doi_html: doi.is_some() && opts.pages.is_some(),
+                        ..opts
+                    },
+                ),
+            ),
         )
         .await;
         let (mut result, copy_note) = match (first, doi.as_deref()) {
-            (Err(error @ FetchError::Status(status @ (404 | 410), _)), _) if params.wayback => {
+            (Err(error @ FetchError::Status(status @ (404 | 410), _, _)), _) if params.wayback => {
                 let copy =
                     timeout_at(deadline, self.archived_copy(&url, opts, &mut attempts)).await;
                 let Ok(Some(result)) = copy else {
@@ -209,12 +219,15 @@ impl Scout {
                 );
                 (result, Some((note, DegradedReason::ArchivedCopy)))
             }
-            (Err(FetchError::Status(status @ (401 | 403), last_url)), Some(doi)) => {
+            (Err(FetchError::Status(status @ (401 | 403), last_url, delay)), Some(doi)) => {
                 let copy = self
                     .open_access_copy(doi, &url, &last_url, opts, deadline, &mut attempts)
                     .await;
                 let Some(copy) = copy else {
-                    return Err(with_history(FetchError::Status(status, last_url), attempts));
+                    return Err(with_history(
+                        FetchError::Status(status, last_url, delay),
+                        attempts,
+                    ));
                 };
                 copy
             }
@@ -228,6 +241,9 @@ impl Scout {
             (Err(error), _) => return Err(with_history(error, attempts)),
         };
 
+        if opts.pages.is_some() && !result.pdf() {
+            return Err(with_history(FetchError::NotPdf, attempts));
+        }
         info!(url = %RedactedLogUrl(&url), "fetch complete");
         if let Some(e) = &mut result.evidence {
             e.attempts = attempts;
@@ -244,7 +260,13 @@ impl Scout {
         opts: PageOptions,
         attempts: &mut Vec<Attempt>,
     ) -> Option<FetchResult> {
-        let snapshot = self.wayback.closest(url).await?;
+        let snapshot = Attempt::lookup(
+            attempts,
+            opts.evidence,
+            AttemptSource::WaybackLookup,
+            self.wayback.closest(url),
+        )
+        .await?;
         match Attempt::record(
             attempts,
             opts.evidence,
@@ -271,7 +293,14 @@ impl Scout {
         attempts: &mut Vec<Attempt>,
     ) -> Option<(FetchResult, Option<(String, DegradedReason)>)> {
         let search = async {
-            for candidate in self.openalex.open_access_urls(doi, &[url, last_url]).await {
+            let candidates = Attempt::lookup(
+                attempts,
+                opts.evidence,
+                AttemptSource::OpenalexLookup,
+                self.openalex.open_access_urls(doi, &[url, last_url]),
+            )
+            .await?;
+            for candidate in candidates {
                 let copy_url = candidate.url;
                 match Attempt::record(
                     attempts,
@@ -288,7 +317,10 @@ impl Scout {
                     Ok(result) if candidate.pdf && !result.pdf() => {
                         warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                     }
-                    Ok(mut result) if !result.needs_open_access_copy() => {
+                    Ok(mut result)
+                        if !result.needs_open_access_copy()
+                            && !result.external_body().trim().is_empty() =>
+                    {
                         let version = if let Some(e) = &mut result.evidence {
                             e.provenance.openalex_version = candidate.version;
                             version_note(e.provenance.openalex_version.as_deref())
@@ -301,7 +333,7 @@ impl Scout {
                         return Some((result, Some((note, DegradedReason::OpenAccessCopy))));
                     }
                     Ok(_) => {
-                        warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is an access wall or redirect notice");
+                        warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is empty, blocked or a redirect notice");
                     }
                     Err(error) => {
                         warn!(url = %RedactedLogUrl(&copy_url), %error, "open-access copy fetch failed");
