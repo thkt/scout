@@ -11,8 +11,21 @@ pub(super) struct Overlap {
 }
 
 fn shingles(body: &str) -> HashSet<u64> {
-    if !(200..=262_144).contains(&body.len()) {
+    if body.len() < 200 {
         return HashSet::new();
+    }
+    const LIMIT: usize = 262_144;
+    if body.len() > LIMIT {
+        const COUNT: usize = 8;
+        const WIDTH: usize = LIMIT / COUNT;
+        return (0..COUNT)
+            .flat_map(|i| {
+                let start = (body.len() - WIDTH) * i / (COUNT - 1);
+                shingles(
+                    &body[body.ceil_char_boundary(start)..body.floor_char_boundary(start + WIDTH)],
+                )
+            })
+            .collect();
     }
     let chars: Vec<_> = body
         .chars()
@@ -94,4 +107,24 @@ mod tests {
         assert!(!similar(&a, &shingles(&other)));
         assert!(!similar(&shingles("short"), &shingles("short")));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn long_documents_sample_more_than_the_shared_header() {
+    let body: String = (0..15000)
+        .map(|n| format!("第{n}章の本文とデータ {n}\n"))
+        .collect();
+    let other: String = (0..15000)
+        .map(|n| format!("Unrelated source and findings {n}\n"))
+        .collect();
+    let sketch = shingles(&body);
+    assert!(similar(&sketch, &shingles(&format!("転載 {body} 終"))));
+    assert!(!similar(
+        &sketch,
+        &shingles(&format!(
+            "{}{other}",
+            &body[..body.floor_char_boundary(33000)]
+        ))
+    ));
 }

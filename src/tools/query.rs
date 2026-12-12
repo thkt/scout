@@ -9,6 +9,7 @@ use tracing::{info, warn};
 use crate::brave::client::BraveError;
 use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::converter::FetchResult;
+use crate::fetch::converter::evidence::{Attempt, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, PdfInputLimit, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelError, SearchRequest};
@@ -22,6 +23,21 @@ use super::save::{ensure_new_file_can_be_created, save_new_file};
 use super::{Scout, ScoutError, fetch_output, input};
 
 const MAX_OBJECTIVE_CHARS: usize = 4_000;
+
+fn with_history(error: FetchError, attempts: Vec<Attempt>) -> ScoutError {
+    let mut err = ScoutError::from(error);
+    err.attempts = attempts;
+    err
+}
+
+fn version_note(version: Option<&str>) -> &'static str {
+    match version {
+        Some("submittedVersion") => " (submitted manuscript / preprint)",
+        Some("acceptedVersion") => " (accepted manuscript)",
+        Some("publishedVersion") => " (published version)",
+        _ => "",
+    }
+}
 
 impl Scout {
     pub(super) async fn search(
@@ -158,6 +174,7 @@ impl Scout {
             return self.fetch_image_to(&url, params.js, Path::new(&path)).await;
         }
         let opts = PageOptions {
+            pages: params.pages,
             pdf_limit: PdfInputLimit::SingleFetch,
             js: params.js,
             raw: params.raw,
@@ -167,14 +184,20 @@ impl Scout {
         };
         let deadline = Instant::now() + self.config.fetch_timeout;
         let doi = params.oa.then(|| openalex::doi_of(&url)).flatten();
-        let first = self
-            .within_fetch_timeout(&url, self.fetcher.page(&url, opts))
-            .await;
+        let mut attempts = Vec::new();
+        let first = Attempt::record(
+            &mut attempts,
+            opts.evidence,
+            AttemptSource::Original,
+            self.within_fetch_timeout(&url, self.fetcher.page(&url, opts)),
+        )
+        .await;
         let (mut result, copy_note) = match (first, doi.as_deref()) {
             (Err(error @ FetchError::Status(status @ (404 | 410), _)), _) if params.wayback => {
-                let copy = timeout_at(deadline, self.archived_copy(&url, opts)).await;
+                let copy =
+                    timeout_at(deadline, self.archived_copy(&url, opts, &mut attempts)).await;
                 let Ok(Some(result)) = copy else {
-                    return Err(error.into());
+                    return Err(with_history(error, attempts));
                 };
                 let time = Snapshot::capture_time(result.url()).map_or_else(
                     || "(capture time unknown)".to_owned(),
@@ -188,29 +211,48 @@ impl Scout {
             }
             (Err(FetchError::Status(status @ (401 | 403), last_url)), Some(doi)) => {
                 let copy = self
-                    .open_access_copy(doi, &url, &last_url, opts, deadline)
+                    .open_access_copy(doi, &url, &last_url, opts, deadline, &mut attempts)
                     .await;
-                copy.ok_or(FetchError::Status(status, last_url))?
+                let Some(copy) = copy else {
+                    return Err(with_history(FetchError::Status(status, last_url), attempts));
+                };
+                copy
             }
             (Ok(page), Some(doi)) if page.needs_open_access_copy() => {
                 let copy = self
-                    .open_access_copy(doi, &url, page.url(), opts, deadline)
+                    .open_access_copy(doi, &url, page.url(), opts, deadline, &mut attempts)
                     .await;
                 copy.unwrap_or((page, None))
             }
-            (page, _) => (page?, None),
+            (Ok(page), _) => (page, None),
+            (Err(error), _) => return Err(with_history(error, attempts)),
         };
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
-        if let (Some(e), Some((_, reason))) = (&mut result.evidence, &copy_note) {
-            e.copy_from(&url, *reason);
+        if let Some(e) = &mut result.evidence {
+            e.attempts = attempts;
+            if let Some((_, reason)) = &copy_note {
+                e.copy_from(&url, *reason);
+            }
         }
         fetch_output(&result, copy_note)
     }
 
-    async fn archived_copy(&self, url: &str, opts: PageOptions) -> Option<FetchResult> {
+    async fn archived_copy(
+        &self,
+        url: &str,
+        opts: PageOptions,
+        attempts: &mut Vec<Attempt>,
+    ) -> Option<FetchResult> {
         let snapshot = self.wayback.closest(url).await?;
-        match self.fetcher.archived_page(&snapshot.url, url, opts).await {
+        match Attempt::record(
+            attempts,
+            opts.evidence,
+            AttemptSource::Wayback,
+            self.fetcher.archived_page(&snapshot.url, url, opts),
+        )
+        .await
+        {
             Ok(result) => Some(result),
             Err(error) => {
                 warn!(url = %RedactedLogUrl(&snapshot.url), %error, "Wayback copy fetch failed");
@@ -226,20 +268,35 @@ impl Scout {
         last_url: &str,
         opts: PageOptions,
         deadline: Instant,
+        attempts: &mut Vec<Attempt>,
     ) -> Option<(FetchResult, Option<(String, DegradedReason)>)> {
         let search = async {
             for candidate in self.openalex.open_access_urls(doi, &[url, last_url]).await {
                 let copy_url = candidate.url;
-                match self.fetcher.page(&copy_url, opts).await {
+                match Attempt::record(
+                    attempts,
+                    opts.evidence,
+                    if candidate.pdf {
+                        AttemptSource::OpenalexPdf
+                    } else {
+                        AttemptSource::OpenalexLanding
+                    },
+                    self.fetcher.page(&copy_url, opts),
+                )
+                .await
+                {
                     Ok(result) if candidate.pdf && !result.pdf() => {
                         warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                     }
                     Ok(mut result) if !result.needs_open_access_copy() => {
-                        if let Some(e) = &mut result.evidence {
+                        let version = if let Some(e) = &mut result.evidence {
                             e.provenance.openalex_version = candidate.version;
-                        }
+                            version_note(e.provenance.openalex_version.as_deref())
+                        } else {
+                            ""
+                        };
                         let note = format!(
-                            "The publisher page was not readable. This is an open-access copy found through OpenAlex: {copy_url}"
+                            "The publisher page was not readable. This is an open-access copy found through OpenAlex{version}: {copy_url}"
                         );
                         return Some((result, Some((note, DegradedReason::OpenAccessCopy))));
                     }
@@ -313,4 +370,19 @@ pub(super) fn to_data_value<T: serde::Serialize>(
 ) -> Result<serde_json::Value, ScoutError> {
     serde_json::to_value(value)
         .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
+}
+
+#[cfg(test)]
+#[test]
+fn version_labels_require_an_explicit_known_value() {
+    assert_eq!(
+        version_note(Some("acceptedVersion")),
+        " (accepted manuscript)"
+    );
+    assert_eq!(
+        version_note(Some("publishedVersion")),
+        " (published version)"
+    );
+    assert_eq!(version_note(Some("unrecognized")), "");
+    assert_eq!(version_note(None), "");
 }

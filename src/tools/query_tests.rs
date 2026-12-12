@@ -749,6 +749,11 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
     let start = usize::try_from(paragraph["start_byte"].as_u64().unwrap()).unwrap();
     let end = usize::try_from(paragraph["end_byte"].as_u64().unwrap()).unwrap();
     assert!(markdown[start..end].starts_with("本"));
+    use crate::fetch::converter::evidence::sha256;
+    assert_eq!(
+        paragraph["sha256"],
+        sha256(&markdown.as_bytes()[start..end])
+    );
 }
 
 #[tokio::test]
@@ -819,6 +824,8 @@ async fn evidence_cites_github_source_lines_at_the_embedded_revision() {
     );
     assert_eq!(e["citations"][1]["kind"], "line");
     assert_eq!(e["citations"][1]["number"], 2);
+    use crate::fetch::converter::evidence::sha256;
+    assert_eq!(e["citations"][1]["sha256"], sha256(b"today"));
 }
 
 #[cfg(not(feature = "js-rendering"))]
@@ -937,4 +944,74 @@ async fn evidence_recovers_json_ld_and_ignores_unrelated_or_malformed_scripts() 
     assert_eq!(p["extraction"], "json_ld");
     assert_eq!(p["render_attempted"], false);
     assert_eq!(p["published_at"], "2026-01-02");
+}
+
+#[tokio::test]
+async fn content_range_requires_a_valid_incomplete_span() {
+    let server = mock_server_or_skip!("evidence::range");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    for (i, header) in [
+        "bytes 0-2/4",
+        "bytes 1-3/4",
+        "bytes 0-2/3",
+        "bytes 0-3/3",
+        "bytes 2-1/4",
+        "bytes 0-2/*",
+        "bytes 0-2",
+        "bytes */3",
+        "invalid",
+        "items 0-2/4",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = format!("/{i}");
+        expect_get(
+            &server,
+            &path,
+            1,
+            body_ok("abc", "text/plain").insert_header("Content-Range", *header),
+        )
+        .await;
+        let out = scout
+            .run_cli([
+                "fetch",
+                &format!("https://source.example{path}"),
+                "--evidence",
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            out.data()["evidence"]["quality"]["warnings"],
+            if i < 2 {
+                json!(["PARTIAL_CONTENT"])
+            } else {
+                json!([])
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn research_failure_fields_are_opt_in() {
+    for evidence in [false, true] {
+        let server = mock_server_or_skip!("evidence::failures");
+        let scout = scout_with_pages(&server, &["a.example", "b.example"]).await;
+        let rows = ["a", "b"].map(|k| json!({"url":format!("https://{k}.example/{k}"),"title":k}));
+        expect_search_results(&server, "topic", rows).await;
+        expect_get(&server, "/a", 1, ResponseTemplate::new(404)).await;
+        expect_get(&server, "/b", 1, body_ok("document", "text/plain")).await;
+        let mut args = vec!["research", "topic", "--depth", "2", "--json"];
+        if evidence {
+            args.push("--evidence");
+        }
+        let out = scout.run_cli(args).await.unwrap();
+        let mut expected = json!({"url":"https://a.example/a","reason":"fetch failed: status 404"});
+        if evidence {
+            expected["code"] = json!("NOT_FOUND");
+            expected["retryable"] = json!(false);
+            expected["http_status"] = json!(404);
+        }
+        assert_eq!(out.data()["failed_urls"], json!([expected]));
+    }
 }

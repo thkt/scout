@@ -1,3 +1,4 @@
+use crate::fetch::PdfPages;
 use clap::{Args, Subcommand};
 
 use crate::search::{Lang, Provider};
@@ -48,6 +49,9 @@ macro_rules! command_help {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Check optional tools and credential environment variables offline
+    #[command(after_help = "Examples:\n  scout doctor\n  scout doctor --json")]
+    Doctor,
     /// Search the web using Parallel fast or Brave
     #[command(after_help = command_help!(search,
 "  scout search \"Rust async patterns\"
@@ -82,7 +86,7 @@ Output:
 impl Command {
     pub(crate) fn evidence(&self) -> bool {
         match self {
-            Self::Search(_) => false,
+            Self::Doctor | Self::Search(_) => false,
             Self::Research(params) => params.evidence,
             Self::Fetch(params) => params.evidence,
             Self::RepoRead(params) => params.repo.evidence,
@@ -119,6 +123,9 @@ pub(crate) struct SearchParams {
   echo \"https://example.com\" | scout fetch
   scout fetch -")]
 pub(crate) struct FetchParams {
+    /// Extract one PDF page or an inclusive 1-based range. Downloads the entire PDF.
+    #[arg(long, value_name = "N|START-END", conflicts_with = "output")]
+    pub(super) pages: Option<PdfPages>,
     /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
     #[arg(long, conflicts_with = "output")]
     pub(super) evidence: bool,
