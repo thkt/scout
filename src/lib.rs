@@ -7,6 +7,7 @@ mod envelope;
 mod fetch;
 mod github;
 mod markdown;
+mod openalex;
 mod parallel;
 mod redacted;
 mod retry;

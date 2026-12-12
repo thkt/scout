@@ -7,9 +7,10 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::brave::client::BraveError;
-use crate::envelope::CommandOutput;
+use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::converter::FetchResult;
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
+use crate::openalex;
 use crate::parallel::{ParallelError, SearchRequest};
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::search::{Provider, normalize_sources};
@@ -153,26 +154,39 @@ impl Scout {
             https_only: false,
         };
         let deadline = Instant::now() + self.config.fetch_timeout;
-        let (result, archived_note) = match self
+        let doi = params.oa.then(|| openalex::doi_of(&url)).flatten();
+        let first = self
             .within_fetch_timeout(&url, self.fetcher.page(&url, opts))
-            .await
-        {
-            Err(FetchError::Status(status @ (404 | 410))) if params.wayback => {
+            .await;
+        let (result, copy_note) = match (first, doi.as_deref()) {
+            (Err(error @ FetchError::Status(status @ (404 | 410), _)), _) if params.wayback => {
                 let copy = timeout_at(deadline, self.archived_copy(&url, opts)).await;
                 let Ok(Some((snapshot, result))) = copy else {
-                    return Err(FetchError::Status(status).into());
+                    return Err(error.into());
                 };
                 let note = format!(
                     "The page returned {status}. This is the Internet Archive copy captured at {}: {}",
                     snapshot.timestamp, snapshot.url
                 );
-                (result, Some(note))
+                (result, Some((note, DegradedReason::ArchivedCopy)))
             }
-            page => (page?, None),
+            (Err(FetchError::Status(status @ (401 | 403), last_url)), Some(doi)) => {
+                let copy = self
+                    .open_access_copy(doi, &url, &last_url, opts, deadline)
+                    .await;
+                copy.ok_or(FetchError::Status(status, last_url))?
+            }
+            (Ok(page), Some(doi)) if page.access_wall() => {
+                let copy = self
+                    .open_access_copy(doi, &url, page.url(), opts, deadline)
+                    .await;
+                copy.unwrap_or((page, None))
+            }
+            (page, _) => (page?, None),
         };
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
-        fetch_output(&result, archived_note)
+        fetch_output(&result, copy_note)
     }
 
     async fn archived_copy(&self, url: &str, opts: PageOptions) -> Option<(Snapshot, FetchResult)> {
@@ -184,6 +198,36 @@ impl Scout {
                 None
             }
         }
+    }
+
+    async fn open_access_copy(
+        &self,
+        doi: &str,
+        url: &str,
+        last_url: &str,
+        opts: PageOptions,
+        deadline: Instant,
+    ) -> Option<(FetchResult, Option<(String, DegradedReason)>)> {
+        let search = async {
+            for candidate in self.openalex.open_access_urls(doi, &[url, last_url]).await {
+                match self.fetcher.page(&candidate, opts).await {
+                    Ok(result) if !result.access_wall() => {
+                        let note = format!(
+                            "The publisher page was not readable. This is an open-access copy found through OpenAlex: {candidate}"
+                        );
+                        return Some((result, Some((note, DegradedReason::OpenAccessCopy))));
+                    }
+                    Ok(_) => {
+                        warn!(url = %RedactedLogUrl(&candidate), "open-access copy is an access wall");
+                    }
+                    Err(error) => {
+                        warn!(url = %RedactedLogUrl(&candidate), %error, "open-access copy fetch failed");
+                    }
+                }
+            }
+            None
+        };
+        timeout_at(deadline, search).await.ok().flatten()
     }
 
     async fn fetch_image_to(

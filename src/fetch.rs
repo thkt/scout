@@ -83,7 +83,7 @@ pub(crate) enum FetchError {
     DnsResolution(String),
 
     #[error("fetch failed: status {0}")]
-    Status(u16),
+    Status(u16, String),
 
     #[error("unsupported content type: {0} (expected text, HTML or PDF)")]
     UnsupportedContentType(String),
@@ -173,7 +173,7 @@ impl Classify for FetchError {
             Self::TooManyRedirects(_) => {
                 data_error("URL has too many redirects; check for a redirect loop")
             }
-            Self::Status(code) => {
+            Self::Status(code, _) => {
                 let class = Classification::from_http_status(*code);
                 let hint = match class.kind {
                     ErrorCode::UsageError => {

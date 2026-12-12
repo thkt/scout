@@ -35,6 +35,10 @@ impl FetchResult {
         &self.markdown
     }
 
+    pub(crate) fn access_wall(&self) -> bool {
+        self.access_wall
+    }
+
     pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
         let levels = self.html_extraction.map_or(0, |_| offset);
         shift_headings(self.markdown(), levels)

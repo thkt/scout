@@ -301,3 +301,28 @@ fn wayback_with_output_is_a_usage_error_before_any_request() {
         }
     }
 }
+
+#[test]
+fn oa_with_output_is_a_usage_error_before_any_request() {
+    let help = common::help_text(scout().arg("fetch"));
+    assert!(help.contains("--oa"), "{help}");
+    for json in [false, true] {
+        let mut cmd = common::scout_with_clean_env();
+        cmd.args([
+            "fetch",
+            "https://doi.org/10.1234/paper.png",
+            "--oa",
+            "--output",
+            "paper.png",
+        ])
+        .args(json.then_some("--json"));
+        let output = cmd.output().unwrap();
+        assert_failure_status(&output, 64);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--oa"), "{stderr}");
+        assert!(stderr.contains("--output"), "{stderr}");
+        if json {
+            assert_cli_failure(&output, 64, "USAGE_ERROR", "--oa --output");
+        }
+    }
+}

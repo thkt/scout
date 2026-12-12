@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
 };
+use crate::openalex::OpenAlexClient;
 use crate::secret_source::Secrets;
 #[cfg(test)]
 use crate::secret_source::{SecretSource, fixed_secrets};
@@ -32,6 +33,7 @@ pub(super) struct ScoutBuilder {
     pub(super) brave_endpoint: Option<String>,
     pub(super) parallel_endpoint: Option<String>,
     pub(super) wayback_endpoint: Option<String>,
+    pub(super) openalex_endpoint: Option<String>,
 }
 
 fn build_scout(
@@ -74,6 +76,7 @@ fn build_scout(
     };
     Ok(Scout {
         wayback: WaybackClient::new(api.clone()),
+        openalex: OpenAlexClient::new(api.clone()),
         http: api,
         search_http: search,
         fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
@@ -125,6 +128,9 @@ impl ScoutBuilder {
         scout.wayback = scout
             .wayback
             .with_test_endpoint(self.wayback_endpoint.as_deref());
+        scout.openalex = scout
+            .openalex
+            .with_test_endpoint(self.openalex_endpoint.as_deref());
         scout
     }
 }
