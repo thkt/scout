@@ -44,11 +44,17 @@ struct Closest {
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) struct Snapshot {
-    pub(crate) timestamp: String,
     pub(crate) url: String,
 }
 
 impl Snapshot {
+    pub(crate) fn capture_time(url: &str) -> Option<&str> {
+        let (segment, _) = url.strip_prefix(SNAPSHOT_PREFIX)?.split_once('/')?;
+        let stamp = segment.strip_suffix("id_").unwrap_or(segment);
+        (stamp.len() == TIMESTAMP_DIGITS && stamp.bytes().all(|c| c.is_ascii_digit()))
+            .then_some(stamp)
+    }
+
     fn of(original: &str, closest: Closest) -> Option<Self> {
         let timestamp = closest.timestamp?;
         let usable = closest.available == Some(true)
@@ -57,7 +63,6 @@ impl Snapshot {
             && timestamp.bytes().all(|byte| byte.is_ascii_digit());
         usable.then(|| Self {
             url: format!("{SNAPSHOT_PREFIX}{timestamp}id_/{original}"),
-            timestamp,
         })
     }
 }

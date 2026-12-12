@@ -109,3 +109,25 @@ fn script_content_is_dropped_when_readability_falls_back_to_raw_html() {
 
     assert_eq!(convert(&article).markdown(), "---\n---\n\n");
 }
+
+#[test]
+fn hidden_subtrees_are_absent_from_markdown_and_page_diagnostics() {
+    for attr in [
+        "hidden",
+        "aria-hidden='TRUE'",
+        "style='display: none !important'",
+        "style='VISIBILITY:hidden'",
+        "style='opacity: 0'",
+        "style='content-visibility:hidden'",
+    ] {
+        let html = format!(
+            "<div {attr}><p>Access denied</p><img src='/figure.png'></div><p aria-hidden='false' style='opacity:0.1'>Visible</p>"
+        );
+        for raw in [true, false] {
+            let page = convert(&extract_article(&html, "https://example.org/", raw));
+            assert!(page.markdown().contains("Visible"));
+            assert!(!page.markdown().contains("Access denied"), "{attr}");
+            assert!(!page.text_in_images && !page.access_wall);
+        }
+    }
+}

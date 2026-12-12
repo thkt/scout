@@ -134,6 +134,27 @@ impl GitHubClient {
         self.get_json(&format!("/repos/{repo}")).await
     }
 
+    pub(crate) async fn resolve_commit(
+        &self,
+        repo: RepoRef<'_>,
+        reference: &str,
+    ) -> Result<GitRef, GitHubError> {
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        let reference = encode_path(reference).to_string().replace('/', "%2F");
+        let Commit { sha } = self
+            .get_json(&format!("/repos/{repo}/commits/{reference}"))
+            .await?;
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(GitHubError::Decode(
+                "Invalid commit SHA returned by GitHub".into(),
+            ));
+        }
+        GitRef::parse(sha)
+    }
+
     pub(crate) async fn get_tree(
         &self,
         repo: RepoRef<'_>,

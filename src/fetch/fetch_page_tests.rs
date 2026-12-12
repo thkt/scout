@@ -218,3 +218,30 @@ fn x_sidebar_is_excluded_when_the_requested_post_is_present() {
     assert!(post.contains("Original article"));
     assert!(!post.contains("Log in") && !post.contains("Unrelated reply"));
 }
+
+#[tokio::test]
+async fn json_ld_recovers_an_article_before_auto_rendering_but_raw_keeps_the_page() {
+    let loading = "Loading".repeat(15);
+    let body = "Article text & <em>literal</em>. ".repeat(8);
+    let source = format!(
+        r#"<title>Example</title><script type="application/ld+json">{{"@type":"Article","articleBody":"{body}"}}</script><p>{loading}</p>"#
+    );
+    for raw in [false, true] {
+        let Some(result) = fetch_via_proxy(
+            &source,
+            "http://example.com/",
+            real_resolver(),
+            PageOptions {
+                raw,
+                ..Default::default()
+            },
+        )
+        .await
+        else {
+            return;
+        };
+        let page = result.unwrap();
+        assert_eq!(page.markdown().contains("Loading"), raw);
+        assert_eq!(page.markdown().contains("Article text"), !raw);
+    }
+}

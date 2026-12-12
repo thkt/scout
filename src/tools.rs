@@ -126,6 +126,7 @@ impl Scout {
         &self,
         params: params::SearchParams,
         depth: Option<u8>,
+        evidence: bool,
     ) -> Result<CommandOutput, ScoutError> {
         let (label, budget) = if depth.is_some() {
             ("research", self.config.research_timeout)
@@ -136,7 +137,7 @@ impl Scout {
         let mut selected = None;
         timeout_at(
             deadline,
-            self.search(params, depth, &mut selected, deadline),
+            self.search(params, depth, evidence, &mut selected, deadline),
         )
         .await
         .unwrap_or_else(|_| {
@@ -149,9 +150,12 @@ impl Scout {
 
     pub(crate) async fn run(&self, cmd: Command) -> Result<CommandOutput, ScoutError> {
         match cmd {
-            Command::Search(params) => self.run_search(params, None).await,
+            Command::Search(params) => self.run_search(params, None, false).await,
             Command::Fetch(params) => self.fetch(params).await,
-            Command::Research(params) => self.run_search(params.search, Some(params.depth)).await,
+            Command::Research(params) => {
+                self.run_search(params.search, Some(params.depth), params.evidence)
+                    .await
+            }
             Command::RepoTree(params) => {
                 self.with_github_timeout("repo-tree", self.repo_tree(params))
                     .await
@@ -184,8 +188,13 @@ fn fetch_output(
         notes.push_str(&body);
         body = notes.into();
     }
+    result.evidence_notes(&mut degradation);
+    let truncated = body.len() > MAX_FETCH_OUTPUT_BYTES;
     let markdown = truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned();
-    let data = query::to_data_value(result, "fetch result")?;
+    let mut data = query::to_data_value(result, "fetch result")?;
+    if result.evidence.is_some() {
+        data["evidence"]["quality"]["markdown_truncated"] = truncated.into();
+    }
     Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }
 

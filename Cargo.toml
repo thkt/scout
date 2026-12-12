@@ -37,6 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 rustix = { version = "1", features = ["fs", "process"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ring = "0.17"
 tempfile = { version = "3", optional = true }
 thiserror = "2"
 # List Tokio features explicitly to avoid enabling unused fs and parking_lot.

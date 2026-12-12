@@ -43,7 +43,7 @@ pub(crate) struct DownloadedImage {
 #[derive(Debug)]
 pub(super) struct FinalResponse {
     url: ValidatedUrl,
-    response: Response,
+    pub(super) response: Response,
 }
 
 impl Fetcher {
@@ -142,6 +142,13 @@ impl Fetcher {
 
 impl FinalResponse {
     pub(super) async fn page(self) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
+        self.page_with_breaks(false).await
+    }
+
+    pub(super) async fn page_with_breaks(
+        self,
+        preserve: bool,
+    ) -> Result<(ValidatedUrl, PageFormat, DecodedBody), FetchError> {
         let Self { url, response } = self;
         let header = match content_type(&response) {
             Ok(Some(header)) => header,
@@ -160,7 +167,7 @@ impl FinalResponse {
 
         let body = read_body_capped(response, MAX_RESPONSE_BYTES, || FetchError::TooLarge).await?;
         let decoded = if format == PageFormat::Pdf {
-            pdf_text(&body).await?
+            pdf_text(&body, preserve).await?
         } else {
             decode_body(body, charset.as_deref())
         };
@@ -263,14 +270,16 @@ impl DecodedBody {
     }
 }
 
-async fn pdf_text(bytes: &[u8]) -> Result<DecodedBody, FetchError> {
+async fn pdf_text(bytes: &[u8], preserve: bool) -> Result<DecodedBody, FetchError> {
     use std::io::ErrorKind;
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
     let mut child = Command::new("pdftotext")
-        .args(["-enc", "UTF-8", "-nopgbrk", "-", "-"])
+        .args(["-enc", "UTF-8"])
+        .args((!preserve).then_some("-nopgbrk"))
+        .args(["-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

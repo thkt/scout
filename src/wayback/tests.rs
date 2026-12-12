@@ -18,7 +18,6 @@ fn an_available_capture_with_status_200_becomes_an_id_snapshot_of_the_original_u
             closest(Some(true), Some("200"), Some("20261211030539"))
         ),
         Some(Snapshot {
-            timestamp: "20261211030539".into(),
             url: "https://web.archive.org/web/20261211030539id_/https://pages.example/gone?id=1"
                 .into(),
         })

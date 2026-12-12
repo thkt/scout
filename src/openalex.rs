@@ -35,6 +35,7 @@ struct Work {
 
 #[derive(Deserialize)]
 struct Location {
+    version: Option<String>,
     is_oa: Option<bool>,
     pdf_url: Option<String>,
     landing_page_url: Option<String>,
@@ -64,6 +65,7 @@ fn host_of(url: &str) -> Option<String> {
 pub(crate) struct Candidate {
     pub(crate) url: String,
     pub(crate) pdf: bool,
+    pub(crate) version: Option<String>,
 }
 
 fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<Candidate> {
@@ -85,8 +87,16 @@ fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<Candidate>
         let landing = location
             .landing_page_url
             .filter(|landing| !host_of(landing).is_some_and(|host| blocked_hosts.contains(&host)));
-        let pdf = location.pdf_url.map(|url| Candidate { url, pdf: true });
-        let landing = landing.map(|url| Candidate { url, pdf: false });
+        let pdf = location.pdf_url.map(|url| Candidate {
+            url,
+            pdf: true,
+            version: location.version.clone(),
+        });
+        let landing = landing.map(|url| Candidate {
+            url,
+            pdf: false,
+            version: location.version,
+        });
         for candidate in pdf.into_iter().chain(landing) {
             if !found.iter().any(|known| known.url == candidate.url) {
                 found.push(candidate);

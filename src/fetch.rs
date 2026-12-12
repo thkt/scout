@@ -7,6 +7,7 @@ mod extractor;
 mod image_format;
 mod rendering_heuristics;
 mod ssrf;
+mod visibility;
 
 #[cfg(all(test, feature = "js-rendering"))]
 pub(crate) use cdp::launch::CDP_TIMEOUT;
@@ -29,6 +30,7 @@ use crate::envelope::ErrorCode;
 
 #[cfg(feature = "js-rendering")]
 use cdp::launch::fetch_with_cdp;
+use converter::evidence::Evidence;
 use converter::{FetchResult, pdf_text_result, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
 use download::PageFormat;
@@ -43,6 +45,7 @@ pub(crate) struct PageOptions {
     pub(crate) js: bool,
     pub(crate) raw: bool,
     pub(crate) agent_search: bool,
+    pub(crate) evidence: bool,
 }
 
 pub(crate) struct Fetcher {
@@ -275,26 +278,43 @@ impl Fetcher {
             ));
         }
 
-        let (final_url, format, body) = self.download(url, opts.https_only).await?.page().await?;
+        let response = self.download(url, opts.https_only).await?;
+        let mut evidence = opts
+            .evidence
+            .then(|| Evidence::start(url, &response.response));
+        let (final_url, format, body) = response.page_with_breaks(opts.evidence).await?;
         let identity = compare.then(|| body.identity(&final_url, format));
         let html = body.text;
         let decode_uncertain = body.uncertain;
         if format == PageFormat::Pdf {
-            return Ok((pdf_text_result(&html, final_url.into_string()), identity));
+            return Ok((
+                pdf_text_result(&html, final_url.into_string()).attach(evidence, None, false),
+                identity,
+            ));
         }
         if format == PageFormat::SourceText && !opts.js {
             return Ok((
-                plain_text_result(&html, final_url.into_string(), decode_uncertain),
+                plain_text_result(&html, final_url.into_string(), decode_uncertain)
+                    .attach(evidence, None, false),
                 identity,
             ));
         }
         let html = x_page_content(final_url.as_url(), html)?;
         let link_base = link_base.unwrap_or(final_url.as_str());
         let extract = |html: &str| extract_article(html, link_base, opts.raw);
+        let recover = |html: &str| {
+            if opts.raw || format != PageFormat::Html {
+                return None;
+            }
+            converter::structured::recover(html, final_url.as_url())
+        };
+        let js_shell = is_js_dependent(&html);
         let article = if opts.js {
             info!("--js flag set, requesting JS rendering");
             None
-        } else if is_js_dependent(&html) {
+        } else if let Some(recovered) = recover(&html) {
+            Some(recovered)
+        } else if js_shell {
             warn!("JS-dependent page detected, trying JS rendering fallback");
             None
         } else {
@@ -308,6 +328,9 @@ impl Fetcher {
             .as_ref()
             .is_none_or(|a| !opts.raw && is_thin_extract(a))
         {
+            if let Some(e) = &mut evidence {
+                e.provenance.render_attempted = cfg!(feature = "js-rendering");
+            }
             if article.is_some() {
                 warn!(
                     js_rendering_enabled = cfg!(feature = "js-rendering"),
@@ -326,8 +349,11 @@ impl Fetcher {
                 Ok(rendered) => {
                     info!("JS rendering succeeded via CDP");
                     html = x_page_content(final_url.as_url(), rendered)?;
+                    if let Some(e) = &mut evidence {
+                        e.provenance.rendered = true;
+                    }
                     decode_uncertain = false;
-                    article = None;
+                    article = recover(&html);
                 }
                 Err(e) if opts.js => return Err(FetchError::from(e)),
                 Err(e) if article.is_some() => {
@@ -357,6 +383,11 @@ impl Fetcher {
                 final_url.into_string(),
                 decode_uncertain,
                 format == PageFormat::Html,
+            )
+            .attach(
+                evidence,
+                (format == PageFormat::Html).then_some(html.as_str()),
+                js_shell,
             ),
             identity,
         ))

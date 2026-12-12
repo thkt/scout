@@ -28,6 +28,7 @@ impl Scout {
         &self,
         mut params: SearchParams,
         depth: Option<u8>,
+        evidence: bool,
         selected: &mut Option<Provider>,
         deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
@@ -104,7 +105,13 @@ impl Scout {
             Ok(sources) => {
                 results.sources = normalize_sources(sources);
                 results
-                    .fetch_pages(&self.fetcher, depth.unwrap_or(0), FETCH_TIMEOUT, deadline)
+                    .fetch_pages(
+                        &self.fetcher,
+                        depth.unwrap_or(0),
+                        evidence,
+                        FETCH_TIMEOUT,
+                        deadline,
+                    )
                     .await
             }
             Err(e) if depth.is_some() && e.error_kind().is_retryable() => {
@@ -121,7 +128,10 @@ impl Scout {
                 "research complete"
             );
 
-            let (markdown, degradation) = report.render(provider);
+            let (markdown, mut degradation) = report.render(provider);
+            for page in &report.fetched_pages {
+                page.evidence_notes(&mut degradation);
+            }
             let data = to_data_value(&report, "research report")?;
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
@@ -151,6 +161,7 @@ impl Scout {
             js: params.js,
             raw: params.raw,
             agent_search: true,
+            evidence: params.evidence,
             https_only: false,
         };
         let deadline = Instant::now() + self.config.fetch_timeout;
@@ -158,15 +169,19 @@ impl Scout {
         let first = self
             .within_fetch_timeout(&url, self.fetcher.page(&url, opts))
             .await;
-        let (result, copy_note) = match (first, doi.as_deref()) {
+        let (mut result, copy_note) = match (first, doi.as_deref()) {
             (Err(error @ FetchError::Status(status @ (404 | 410), _)), _) if params.wayback => {
                 let copy = timeout_at(deadline, self.archived_copy(&url, opts)).await;
-                let Ok(Some((snapshot, result))) = copy else {
+                let Ok(Some(result)) = copy else {
                     return Err(error.into());
                 };
+                let time = Snapshot::capture_time(result.url()).map_or_else(
+                    || "(capture time unknown)".to_owned(),
+                    |stamp| format!("captured at {stamp}"),
+                );
                 let note = format!(
-                    "The page returned {status}. This is the Internet Archive copy captured at {}: {}",
-                    snapshot.timestamp, snapshot.url
+                    "The page returned {status}. This is the Internet Archive copy {time}: {}",
+                    result.url()
                 );
                 (result, Some((note, DegradedReason::ArchivedCopy)))
             }
@@ -186,13 +201,16 @@ impl Scout {
         };
 
         info!(url = %RedactedLogUrl(&url), "fetch complete");
+        if let (Some(e), Some((_, reason))) = (&mut result.evidence, &copy_note) {
+            e.copy_from(&url, *reason);
+        }
         fetch_output(&result, copy_note)
     }
 
-    async fn archived_copy(&self, url: &str, opts: PageOptions) -> Option<(Snapshot, FetchResult)> {
+    async fn archived_copy(&self, url: &str, opts: PageOptions) -> Option<FetchResult> {
         let snapshot = self.wayback.closest(url).await?;
         match self.fetcher.archived_page(&snapshot.url, url, opts).await {
-            Ok(result) => Some((snapshot, result)),
+            Ok(result) => Some(result),
             Err(error) => {
                 warn!(url = %RedactedLogUrl(&snapshot.url), %error, "Wayback copy fetch failed");
                 None
@@ -215,7 +233,10 @@ impl Scout {
                     Ok(result) if candidate.pdf && !result.pdf() => {
                         warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                     }
-                    Ok(result) if !result.needs_open_access_copy() => {
+                    Ok(mut result) if !result.needs_open_access_copy() => {
+                        if let Some(e) = &mut result.evidence {
+                            e.provenance.openalex_version = candidate.version;
+                        }
                         let note = format!(
                             "The publisher page was not readable. This is an open-access copy found through OpenAlex: {copy_url}"
                         );

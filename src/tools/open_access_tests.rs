@@ -670,3 +670,29 @@ async fn notes_of_the_open_access_copy_follow_the_open_access_note() {
     );
     assert_eq!(envelope["notes"][0], note(LANDING_URL));
 }
+
+#[tokio::test]
+async fn evidence_distinguishes_the_requested_doi_from_the_actual_pdf_version() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    let mut location = open(Some(PDF_URL), None);
+    location["version"] = json!("submittedVersion");
+    library.work_returns(json_ok(work(&location, &[]))).await;
+    library.page_returns(PDF_TARGET, pdf()).await;
+    let output = scout
+        .run_cli(["fetch", DOI_URL, "--oa", "--json", "--evidence"])
+        .await
+        .unwrap();
+    let e = &output.data()["evidence"];
+    let p = &e["provenance"];
+    assert_eq!(p["source_kind"], "open_access_copy");
+    assert_eq!(p["openalex_version"], "submittedVersion");
+    assert_eq!(p["requested_url"], DOI_URL);
+    assert_eq!(p["final_url"], PDF_URL);
+    assert_eq!(e["quality"]["warnings"], json!(["OPEN_ACCESS_COPY"]));
+    assert_eq!(e["citations"][0]["kind"], "page");
+    assert_eq!(e["citations"][0]["number"], 1);
+}

@@ -66,14 +66,17 @@ pub(super) struct Cli {
 
 pub(super) fn parse() -> ControlFlow<ExitCode, Cli> {
     let err = match Cli::try_parse() {
-        Ok(cli) => return Continue(cli),
+        Ok(mut cli) => {
+            cli.json |= cli.command.evidence();
+            return Continue(cli);
+        }
         Err(err) => err,
     };
 
     let json_mode = env::args_os()
         .skip(1)
         .take_while(|arg| arg != "--")
-        .any(|arg| arg == "--json");
+        .any(|arg| arg == "--json" || arg == "--evidence");
     let kind = err.kind();
     if matches!(kind, DisplayHelp | DisplayVersion) {
         let status = stdout_exit(err.print(), ExitCode::SUCCESS, json_mode);

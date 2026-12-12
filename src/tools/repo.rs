@@ -4,9 +4,11 @@ use tokio::time::{Instant, timeout_at};
 use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, Degradation, DegradedReason};
+use crate::fetch::converter::evidence::{fetched_at, sha256};
 use crate::github::format::Overview;
 use crate::github::types::IssueInfo;
 use crate::github::{self, EncodingHint, GitHubClient, GitRef, RepoPath, RepoRef};
+use url::Url;
 
 use super::params::{FILE_PATH, RepoReadParams, RepoTreeParams, RepositoryArg};
 use super::{Scout, ScoutError, input, typo};
@@ -23,6 +25,7 @@ impl Scout {
         &self,
         params: RepoTreeParams,
     ) -> Result<CommandOutput, ScoutError> {
+        let evidence = params.repo.evidence;
         let [repository] = input::resolve([params.repo.into_input()]).await?;
 
         let repo = github::parse_repo(&repository)?;
@@ -35,13 +38,19 @@ impl Scout {
 
         let github = self.github().await;
 
+        let requested = ref_.as_ref().map_or("HEAD", GitRef::as_str).to_owned();
+        let ref_ = if evidence {
+            Some(github.resolve_commit(repo, &requested).await?)
+        } else {
+            ref_
+        };
         let (ref_, mut tree) = github.get_tree(repo, ref_).await.map_err(|(_, e)| e)?;
 
         tree.retain_files(path, matcher.as_ref());
 
         let markdown = tree.markdown(repo, &ref_);
         let (owner, name) = repo.parts();
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "owner": owner,
             "repo": name,
             "ref": ref_,
@@ -49,6 +58,12 @@ impl Scout {
             "truncated": tree.truncated,
         });
 
+        if evidence {
+            data["evidence"] = serde_json::json!({
+                "requested_ref":requested, "commit_sha":ref_, "fetched_at":fetched_at(),
+                "permalink": format!("https://github.com/{repo}/tree/{ref_}"),
+            });
+        }
         info!(files = tree.tree.len(), "repo_tree complete");
         Ok(CommandOutput::ok(markdown, data))
     }
@@ -59,6 +74,7 @@ impl Scout {
     ) -> Result<CommandOutput, ScoutError> {
         let deadline = Instant::now() + self.config.github_timeout;
         let expired = |_| self.github_timeout_error("repo-read");
+        let evidence = params.repo.evidence;
         let inputs = input::resolve([params.repo.into_input(), (params.path, "path", FILE_PATH)]);
         let [repository, path] = timeout_at(deadline, inputs).await.map_err(expired)??;
 
@@ -71,16 +87,22 @@ impl Scout {
         let line_range = parse_option(params.lines.as_deref(), github::parse_line_range)?;
         let hint = parse_option(params.encoding.as_deref(), EncodingHint::parse)?;
 
+        let requested = ref_.as_ref().map_or("HEAD", GitRef::as_str).to_owned();
         let fetch = async {
             let github = self.github().await;
+            let ref_ = if evidence {
+                Some(github.resolve_commit(repo, &requested).await?)
+            } else {
+                ref_
+            };
             let encoded = match github.get_contents(repo, path, ref_.as_ref()).await {
                 Ok(contents) => Some(github.file_body(repo, contents).await?),
                 Err(github::GitHubError::NotFound(_)) => None,
                 Err(error) => return Err(error),
             };
-            Ok((github, encoded))
+            Ok((github, encoded, ref_))
         };
-        let (github, encoded) = timeout_at(deadline, fetch).await.map_err(expired)??;
+        let (github, encoded, ref_) = timeout_at(deadline, fetch).await.map_err(expired)??;
         let Some(encoded) = encoded else {
             let missing = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
             let hint_deadline = deadline.min(Instant::now() + CANDIDATE_FETCH_TIMEOUT);
@@ -91,18 +113,38 @@ impl Scout {
 
         let (encoding, text) = github::decode_content(encoded, hint)?;
         let label = encoding.map(|e| e.name().to_ascii_lowercase());
-        let (total, content) =
-            github::apply_line_range(&text, line_range.unwrap_or(1..=usize::MAX));
+        let range = line_range.unwrap_or(1..=usize::MAX);
+        let (total, content) = github::apply_line_range(&text, range.clone());
 
         let markdown =
             github::format::format_file_content(path.as_str(), total, &content, label.as_deref());
-        let data = serde_json::Value::from_iter([
+        let mut data = serde_json::Value::from_iter([
             ("path", path.as_str().into()),
             ("total_lines", total.into()),
             ("content", serde_json::Value::String(content)),
             ("encoding", label.into()),
         ]);
 
+        if evidence {
+            let sha = ref_.as_ref().expect("resolved before reading").as_str();
+            let mut permalink = Url::parse("https://github.com/").expect("valid GitHub origin");
+            let (owner, name) = repo.parts();
+            permalink
+                .path_segments_mut()
+                .expect("base URL")
+                .extend([owner, name, "blob", sha])
+                .extend(path.as_str().split('/'));
+            let (start, end) = range.into_inner();
+            let end = end.min(total);
+            let lines = (start <= end).then(|| {
+                permalink.set_fragment(Some(&format!("L{start}-L{end}")));
+                [start, end]
+            });
+            data["evidence"] = serde_json::json!({
+                "requested_ref":requested, "commit_sha":sha, "fetched_at":fetched_at(),
+                "permalink":permalink.as_str(), "lines":lines, "decoded_file_sha256":sha256(text.as_bytes()),
+            });
+        }
         info!(path = %path.as_str(), lines = total, "repo_read complete");
         Ok(CommandOutput::ok(markdown, data))
     }
@@ -113,6 +155,7 @@ impl Scout {
     ) -> Result<CommandOutput, ScoutError> {
         use DegradedReason::{IssuesFetchFailed, PullsFetchFailed, ReleasesFetchFailed};
 
+        let evidence = params.evidence;
         let [repository] = input::resolve([params.into_input()]).await?;
 
         let repo = github::parse_repo(&repository)?;
@@ -121,11 +164,20 @@ impl Scout {
 
         let github = self.github().await;
         let repository = github.get_repo(repo).await?;
+        let commit = if evidence {
+            Some(
+                github
+                    .resolve_commit(repo, &repository.default_branch)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let recent =
             |section: &str| format!("{section}?state=open&sort=updated&direction=desc&per_page=5");
         let mut degradation = Degradation::default();
         let (readme, issues, pulls, releases) = tokio::join!(
-            fetch_readme(github, repo, &mut degradation),
+            fetch_readme(github, repo, commit.as_ref(), &mut degradation),
             github.repo_resource(repo, recent("issues")),
             github.repo_resource(repo, recent("pulls")),
             github.repo_resource(repo, "releases?per_page=3"),
@@ -141,7 +193,16 @@ impl Scout {
             degradation,
         };
         let markdown = overview.markdown();
-        let data = super::query::to_data_value(&overview, "repository overview")?;
+        let mut data = super::query::to_data_value(&overview, "repository overview")?;
+        if let Some(commit) = commit {
+            data["evidence"] = serde_json::json!({
+                "fetched_at":fetched_at(),
+                "readme":overview.readme.as_ref().map(|text|serde_json::json!({
+                    "requested_ref":overview.repository.default_branch, "commit_sha":commit.as_str(),
+                    "decoded_file_sha256":sha256(text.as_bytes()),"total_lines": text.lines().count(),
+                }))
+            });
+        }
         info!(
             issues = overview.issues.len(),
             pulls = overview.pulls.len(),
@@ -193,12 +254,19 @@ async fn collect_path_candidates(
 async fn fetch_readme(
     github: &GitHubClient,
     repo: RepoRef<'_>,
+    commit: Option<&GitRef>,
     degradation: &mut Degradation,
 ) -> Option<String> {
     use DegradedReason::{ReadmeBlobFetchFailed, ReadmeDecodeFailed, ReadmeFetchFailed};
 
     let entry = github
-        .repo_resource(repo, "readme")
+        .repo_resource(
+            repo,
+            commit.map_or_else(
+                || "readme".to_owned(),
+                |sha| format!("readme?ref={}", sha.as_str()),
+            ),
+        )
         .await
         .inspect_err(|e| {
             if !matches!(e, github::GitHubError::NotFound(_)) {

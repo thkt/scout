@@ -150,3 +150,52 @@ async fn repo_overview_requests_readme_and_lists_concurrently_after_the_repo() {
         }
     }
 }
+
+#[tokio::test]
+async fn evidence_pins_the_request_before_citing_only_the_returned_lines() {
+    use serde_json::json;
+    let server = mock_server_or_skip!("repo::evidence");
+    let sha = "abcdef0123456789abcdef0123456789abcdef01";
+    expect_repo_get(&server, "commits/main", json_ok(json!({"sha":sha}))).await;
+    expect_repo_get(
+        &server,
+        &format!("contents/src/lib.rs?ref={sha}"),
+        json_ok(json!({"sha":"blob","content":"YQpiCmMK"})),
+    )
+    .await;
+    let scout = scout_with_github(&server.uri());
+    let out = scout
+        .run_cli([
+            "repo-read",
+            "owner/repo",
+            "src/lib.rs",
+            "--ref",
+            "main",
+            "--lines",
+            "2-8",
+            "--json",
+            "--evidence",
+        ])
+        .await
+        .unwrap();
+    let e = &out.data()["evidence"];
+    assert_eq!(e["commit_sha"], sha);
+    assert_eq!(e["lines"], json!([2, 3]));
+    assert_eq!(
+        e["permalink"],
+        format!("https://github.com/owner/repo/blob/{sha}/src/lib.rs#L2-L3")
+    );
+    expect_repo_get(&server, "commits/HEAD", json_ok(json!({"sha":sha}))).await;
+    expect_repo_get(
+        &server,
+        &format!("git/trees/{sha}?recursive=1"),
+        json_ok(json!({"tree":[],"truncated":false})),
+    )
+    .await;
+    let tree = scout
+        .run_cli(["repo-tree", "owner/repo", "--json", "--evidence"])
+        .await
+        .unwrap();
+    assert_eq!(tree.data()["evidence"]["commit_sha"], sha);
+    assert_eq!(tree.data()["ref"], sha);
+}

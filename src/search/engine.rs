@@ -1,4 +1,6 @@
 mod candidates;
+mod excerpt;
+mod overlap;
 use candidates::{comparison_groups, is_duplicate};
 use std::fmt::Write;
 use std::mem;
@@ -12,7 +14,7 @@ use url::Url;
 use crate::envelope::{Degradation, DegradedReason};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
 use crate::fetch::{FetchError, Fetcher, PageOptions};
-use crate::markdown::{escape_md_inline, md_link, truncate_with_note};
+use crate::markdown::{escape_md_inline, md_link};
 use crate::search::Provider;
 use crate::search::SearchResult;
 use crate::yaml::{ReportBody, finish_report_body};
@@ -37,6 +39,8 @@ pub(crate) struct ResearchReport<'q> {
     pub(crate) search: SearchResults<'q>,
     pub(crate) fetched_pages: Vec<FetchResult>,
     pub(crate) failed_urls: Vec<FailedUrl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_overlaps: Option<Vec<overlap::Overlap>>,
     #[serde(skip)]
     search_failure: Option<String>,
 }
@@ -52,6 +56,7 @@ impl<'q> SearchResults<'q> {
         self,
         fetcher: &Fetcher,
         depth: u8,
+        evidence: bool,
         source_timeout: Duration,
         command_deadline: Instant,
     ) -> ResearchReport<'q> {
@@ -84,6 +89,7 @@ impl<'q> SearchResults<'q> {
                                     &source.url,
                                     PageOptions {
                                         https_only: true,
+                                        evidence,
                                         ..PageOptions::default()
                                     },
                                     !memberships.is_empty(),
@@ -141,6 +147,15 @@ impl<'q> SearchResults<'q> {
         if report.fetched_pages.is_empty() && !report.failed_urls.is_empty() {
             warn!(failed = report.failed_urls.len(), "all page fetches failed");
         }
+        if evidence {
+            for page in &mut report.fetched_pages {
+                let truncated = page.with_heading_offset(3).len() > MAX_PAGE_BYTES;
+                if let Some(e) = &mut page.evidence {
+                    e.quality.markdown_truncated = truncated;
+                }
+            }
+            report.source_overlaps = Some(overlap::find(&report.fetched_pages));
+        }
         report
     }
 }
@@ -191,7 +206,7 @@ impl<'q> ResearchReport<'q> {
                 out.push_str(rule.markdown);
             }
             let content = page.with_heading_offset(3);
-            let body = truncate_with_note(&content, MAX_PAGE_BYTES);
+            let body = excerpt::excerpt(&content, self.search.query);
             out.push_str(&finish_report_body(&body, ReportBody::Fetched));
             out.push_str("\n\n");
         }

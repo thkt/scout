@@ -2053,6 +2053,7 @@ dependencies = [
  "pulldown-cmark",
  "rcgen",
  "reqwest",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

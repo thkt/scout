@@ -9,11 +9,14 @@ use html5ever::{ParseOpts, QualName, parse_document};
 use std::fmt::Write;
 use std::iter::repeat_n;
 
+use crate::fetch::visibility;
 use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
 pub(super) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
-    parse_document(Document::default(), ParseOpts::default()).one(&*source)
+    let doc = parse_document(Document::default(), ParseOpts::default()).one(&*source);
+    visibility::prune(&doc);
+    doc
 }
 
 pub(super) fn markdown(document: &Document) -> String {

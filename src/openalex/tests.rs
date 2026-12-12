@@ -15,6 +15,7 @@ fn location(is_oa: Option<bool>, pdf_url: Option<&str>, landing_page_url: Option
 fn pdf(url: &str) -> Candidate {
     Candidate {
         url: url.into(),
+        version: None,
         pdf: true,
     }
 }
@@ -22,6 +23,7 @@ fn pdf(url: &str) -> Candidate {
 fn landing(url: &str) -> Candidate {
     Candidate {
         url: url.into(),
+        version: None,
         pdf: false,
     }
 }

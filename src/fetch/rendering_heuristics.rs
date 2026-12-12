@@ -70,6 +70,12 @@ fn visible_text(html: &str, skip_script_style: bool) -> impl Iterator<Item = cha
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
 pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
+    if matches!(
+        article.extraction,
+        Extraction::JsonLd | Extraction::GithubBlob
+    ) {
+        return false;
+    }
     article.extraction == Extraction::RawFallback
         || visible_text(&article.content_html, false)
             .filter(|ch| !ch.is_whitespace())
