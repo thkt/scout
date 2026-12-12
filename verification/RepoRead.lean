@@ -118,3 +118,21 @@ theorem bounded_ranking_count (k : Nat) (keys initial : List Nat) :
   simp [Nat.min_le_left]
 
 end Scout.RepoRead
+
+namespace Scout.RepoRead
+
+def pinnedTree (requested : Option String) (resolve : String → Option String) :=
+  let name := requested.getD "HEAD"
+  (name, (resolve name).elim [] (fun sha => treeRequests (some sha) none))
+
+theorem pinned_tree_or_stop (requested : Option String) (resolve : String → Option String) :
+    (pinnedTree requested resolve).2 =
+      ((resolve (requested.getD "HEAD")).toList.map TreeRequest.tree) := by
+  simp only [pinnedTree]
+  cases resolve (requested.getD "HEAD") <;> rfl
+
+theorem read_link_range (start stop total : Nat) :
+    (start ≤ min stop total ↔ start ≤ stop ∧ start ≤ total) ∧
+    (start > total → ¬ start ≤ min stop total) := by omega
+
+end Scout.RepoRead

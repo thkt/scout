@@ -4,6 +4,26 @@ use serde::de::DeserializeOwned;
 use crate::body_limit::{MAX_API_RESPONSE_BYTES, read_json_capped};
 use crate::retry::retry_hint;
 
+macro_rules! client {
+    ($name:ident, $url:literal) => {
+        pub(crate) struct $name {
+            http: Client,
+            endpoint: Url,
+        }
+
+        impl $name {
+            pub(crate) fn new(http: Client) -> Self {
+                let endpoint = Url::parse($url).expect("valid lookup URL");
+                Self { http, endpoint }
+            }
+
+            #[cfg(test)]
+            crate::test_support::fixture_endpoint!(endpoint, "valid mock lookup URL");
+        }
+    };
+}
+pub(crate) use client;
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LookupError {
     #[error("HTTP {0}")]

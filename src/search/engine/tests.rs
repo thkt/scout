@@ -55,7 +55,7 @@ impl ResearchReport<'_> {
         });
     }
 
-    fn brave_markdown(&self) -> String {
+    fn brave_markdown(&mut self) -> String {
         self.render(Provider::Brave).0
     }
 }
@@ -314,7 +314,7 @@ fn truncated_fences_keep_research_sections_independent() {
 #[test]
 fn closing_fence_tabs_leave_sources_visible_and_fetched_page_data_intact() {
     let body = "~~~\ncode\tline\t\n~~~\t";
-    let report = report(
+    let mut report = report(
         "q",
         vec![plain_text_result(body, "https://example.com".into(), false)],
     );

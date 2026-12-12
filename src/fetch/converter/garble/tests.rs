@@ -32,8 +32,16 @@ fn fewer_than_80_non_whitespace_chars_are_never_garbled() {
 
 #[test]
 fn script_changes_inside_a_word_at_five_percent_are_garbled() {
-    assert!(looks_garbled(&format!("αбαбα{}", "a".repeat(75))));
-    assert!(!looks_garbled(&format!("αбαб{}", "a".repeat(76))));
+    for ch in "бԱאبअঅਅઅଅஅఅಅഅඅกກཀကაក".chars() {
+        assert!(
+            looks_garbled(&format!("α{ch}α{ch}α{}", "a".repeat(75))),
+            "{ch}"
+        );
+        assert!(
+            !looks_garbled(&format!("α{ch}α{ch}{}", "a".repeat(76))),
+            "{ch}"
+        );
+    }
     for pair in ["aα", "aб", "あ한", "한あ", "α1б", "α б", "αሀб"] {
         let text = format!("{}{}", format!("{pair} ").repeat(20), "a".repeat(80));
         assert!(!looks_garbled(&text), "{pair:?}");

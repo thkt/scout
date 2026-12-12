@@ -24,10 +24,11 @@ use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::watch;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
+use crate::wayback::Snapshot;
 
 #[cfg(feature = "js-rendering")]
 use cdp::launch::fetch_with_cdp;
@@ -38,7 +39,13 @@ use download::PageFormat;
 use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
-use rendering_heuristics::{is_js_dependent, is_thin_extract};
+use rendering_heuristics::{RenderPlan, is_js_dependent};
+
+pub(crate) enum PageRequest<'a> {
+    Direct(&'a str),
+    Compare(&'a str),
+    Archive(&'a Snapshot, &'a str),
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
@@ -324,41 +331,14 @@ impl Fetcher {
 
     pub(crate) async fn page(
         &self,
-        url: &str,
+        request: PageRequest<'_>,
         opts: PageOptions,
-    ) -> Result<FetchResult, FetchError> {
-        self.page_with_identity(url, opts, false)
-            .await
-            .map(|(page, _)| page)
-    }
-
-    pub(crate) async fn archived_page(
-        &self,
-        url: &str,
-        original: &str,
-        opts: PageOptions,
-    ) -> Result<FetchResult, FetchError> {
-        self.fetch_page(url, Some(original), opts, false)
-            .await
-            .map(|(page, _)| page)
-    }
-
-    pub(crate) async fn page_with_identity(
-        &self,
-        url: &str,
-        opts: PageOptions,
-        compare: bool,
     ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
-        self.fetch_page(url, None, opts, compare).await
-    }
-
-    async fn fetch_page(
-        &self,
-        url: &str,
-        link_base: Option<&str>,
-        opts: PageOptions,
-        compare: bool,
-    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
+        let (url, link_base, compare) = match request {
+            PageRequest::Direct(url) => (url, None, false),
+            PageRequest::Compare(url) => (url, None, true),
+            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base), false),
+        };
         #[cfg(not(feature = "js-rendering"))]
         if opts.js {
             return Err(FetchError::BrowserNotFound(
@@ -377,6 +357,37 @@ impl Fetcher {
                     error
                 }
             })
+    }
+
+    #[cfg(feature = "js-rendering")]
+    async fn render_page(
+        &self,
+        plan: &RenderPlan,
+        url: &ssrf::ValidatedUrl,
+        https_only: bool,
+        evidence: &mut Option<Evidence>,
+    ) -> Result<Option<String>, FetchError> {
+        if matches!(plan, RenderPlan::Ready(_)) {
+            return Ok(None);
+        }
+        if let Some(e) = evidence {
+            e.provenance.render_attempted = true;
+        }
+        match fetch_with_cdp(url, https_only, Arc::clone(&self.dns), &self.cancel).await {
+            Ok(html) => {
+                tracing::info!("JS rendering succeeded via CDP");
+                if let Some(e) = evidence {
+                    e.provenance.rendered = true;
+                }
+                return Ok(Some(html));
+            }
+            Err(e) if matches!(plan, RenderPlan::Forced) => return Err(e.into()),
+            Err(e) if matches!(plan, RenderPlan::Thin(_)) => {
+                warn!(error = %e, "JS rendering fallback failed, using original extraction");
+            }
+            Err(e) => warn!(error = %e, "JS rendering failed, using original HTML"),
+        }
+        Ok(None)
     }
 
     async fn process_response(
@@ -427,66 +438,32 @@ impl Fetcher {
             converter::structured::recover(html, final_url.as_url())
         };
         let js_shell = is_js_dependent(&html);
-        let article = if opts.js {
-            info!("--js flag set, requesting JS rendering");
-            None
-        } else if let Some(recovered) = recover(&html) {
-            Some(recovered)
-        } else if js_shell {
-            warn!("JS-dependent page detected, trying JS rendering fallback");
-            None
-        } else {
-            Some(extract(&html))
-        };
+        let plan = RenderPlan::choose(opts, js_shell, || recover(&html), || extract(&html));
 
         #[cfg(feature = "js-rendering")]
-        let (mut html, mut article, mut decode_uncertain) = (html, article, decode_uncertain);
-
-        if article
-            .as_ref()
-            .is_none_or(|a| !opts.raw && is_thin_extract(a))
-        {
-            if let Some(e) = &mut evidence {
-                e.provenance.render_attempted = cfg!(feature = "js-rendering");
-            }
-            if article.is_some() {
-                warn!(
-                    js_rendering_enabled = cfg!(feature = "js-rendering"),
-                    "extraction yielded too little content for the downloaded page"
-                );
-            }
-            #[cfg(feature = "js-rendering")]
-            match fetch_with_cdp(
-                &final_url,
-                opts.https_only,
-                Arc::clone(&self.dns),
-                &self.cancel,
-            )
-            .await
-            {
-                Ok(rendered) => {
-                    info!("JS rendering succeeded via CDP");
-                    html = x_page_content(final_url.as_url(), rendered)?;
-                    if let Some(e) = &mut evidence {
-                        e.provenance.rendered = true;
-                    }
-                    decode_uncertain = false;
-                    article = recover(&html);
-                }
-                Err(e) if opts.js => return Err(FetchError::from(e)),
-                Err(e) if article.is_some() => {
-                    warn!(error = %e, "JS rendering fallback failed, using original extraction");
-                }
-                Err(e) => warn!(error = %e, "JS rendering failed, using original HTML"),
-            }
-            #[cfg(not(feature = "js-rendering"))]
-            if article.is_none() {
+        let rendered = self
+            .render_page(&plan, &final_url, opts.https_only, &mut evidence)
+            .await?;
+        #[cfg(not(feature = "js-rendering"))]
+        let rendered = {
+            if matches!(plan, RenderPlan::Shell) {
                 warn!(
                     "JS rendering unavailable (js-rendering feature not enabled), using original HTML"
                 );
             }
-        }
-        let article = article.unwrap_or_else(|| extract(&html));
+            None
+        };
+        let (html, article, decode_uncertain) = if let Some(rendered) = rendered {
+            let html = x_page_content(final_url.as_url(), rendered)?;
+            let article = recover(&html).unwrap_or_else(|| extract(&html));
+            (html, article, false)
+        } else {
+            let article = match plan {
+                RenderPlan::Ready(article) | RenderPlan::Thin(article) => article,
+                RenderPlan::Shell | RenderPlan::Forced => extract(&html),
+            };
+            (html, article, decode_uncertain)
+        };
 
         debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
         let endpoint = if opts.agent_search {
@@ -515,7 +492,7 @@ impl Fetcher {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct PageIdentity {
     pub(crate) final_url: url::Url,
     pub(crate) canonical: Option<url::Url>,

@@ -1,3 +1,4 @@
+use super::PageRequest::Direct;
 use super::ssrf::EgressMode;
 use super::*;
 use crate::test_support::{
@@ -19,7 +20,7 @@ async fn loopback_is_blocked_in_direct_and_proxied_modes_and_logs_omit_userinfo(
         ("http://127.0.0.1/secret", direct),
     ] {
         let fetcher = Fetcher::new(no_redirect_client(), real_resolver(), mode);
-        let result = fetcher.page(url, PageOptions::default()).await;
+        let result = fetcher.page(Direct(url), PageOptions::default()).await;
         assert_matches!(result, Err(FetchError::InternalHost));
         assert!(logs_contain("blocked fetch to internal/private host"));
     }
@@ -39,9 +40,8 @@ async fn a_domain_resolving_public_at_preflight_and_private_at_connect_is_blocke
         .unwrap();
     let preflight: Arc<dyn DnsResolver> = Arc::new(StaticDnsResolver::public());
     let fetcher = Fetcher::new(client, preflight, EgressMode::Direct);
-    let result = fetcher
-        .page("http://rebind.example.com/", PageOptions::default())
-        .await;
+    let request = Direct("http://rebind.example.com/");
+    let result = fetcher.page(request, PageOptions::default()).await;
     assert!(
         result.is_err(),
         "DNS rebind to private IP must be blocked at connect, got: {result:?}"
@@ -60,7 +60,8 @@ async fn js_flag_without_js_rendering_feature_returns_browser_not_found() {
         js: true,
         ..Default::default()
     };
-    let result = fetcher.page("https://example.com/page", opts).await;
+    let request = Direct("https://example.com/page");
+    let result = fetcher.page(request, opts).await;
 
     assert_matches!(
         &result,
@@ -101,9 +102,9 @@ pub(super) async fn fetch_via_proxy(
         .build()
         .unwrap();
     let fetcher = Fetcher::new(client, dns, EgressMode::Proxied(proxy_url));
-    let result = fetcher.page(url, opts).await;
+    let result = fetcher.page(Direct(url), opts).await;
     join_server_thread(handle);
-    Some(result)
+    Some(result.map(|(page, _)| page))
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 use super::extractor::{ExtractedArticle, Extraction};
-use super::find_ascii_ci;
+use super::{PageOptions, find_ascii_ci};
+use tracing::{info, warn};
 
 const BODY_TEXT_THRESHOLD: usize = 100;
 
@@ -69,13 +70,45 @@ fn visible_text(html: &str, skip_script_style: bool) -> impl Iterator<Item = cha
 
 const EXTRACT_TEXT_THRESHOLD: usize = 50;
 
-pub(super) fn is_thin_extract(article: &ExtractedArticle) -> bool {
-    if matches!(
-        article.extraction,
-        Extraction::JsonLd | Extraction::GithubBlob
-    ) {
-        return false;
+pub(super) enum RenderPlan {
+    Ready(ExtractedArticle),
+    Forced,
+    Shell,
+    Thin(ExtractedArticle),
+}
+
+impl RenderPlan {
+    pub(super) fn choose(
+        opts: PageOptions,
+        js_shell: bool,
+        recover: impl FnOnce() -> Option<ExtractedArticle>,
+        extract: impl FnOnce() -> ExtractedArticle,
+    ) -> Self {
+        if opts.js {
+            info!("--js flag set, requesting JS rendering");
+            return Self::Forced;
+        }
+        if let Some(article) = recover() {
+            return Self::Ready(article);
+        }
+        if js_shell {
+            warn!("JS-dependent page detected, trying JS rendering fallback");
+            return Self::Shell;
+        }
+        let article = extract();
+        if !opts.raw && is_thin_extract(&article) {
+            warn!(
+                js_rendering_enabled = cfg!(feature = "js-rendering"),
+                "extraction yielded too little content for the downloaded page"
+            );
+            Self::Thin(article)
+        } else {
+            Self::Ready(article)
+        }
     }
+}
+
+fn is_thin_extract(article: &ExtractedArticle) -> bool {
     article.extraction == Extraction::RawFallback
         || visible_text(&article.content_html, false)
             .filter(|ch| !ch.is_whitespace())

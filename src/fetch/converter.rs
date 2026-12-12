@@ -37,6 +37,22 @@ pub(crate) struct FetchResult {
 }
 
 impl FetchResult {
+    fn new(url: String, markdown: String, decode_uncertain: bool) -> Self {
+        Self {
+            evidence: None,
+            url,
+            markdown,
+            html_extraction: None,
+            decode_uncertain,
+            access_wall: false,
+            redirect_notice: false,
+            text_in_images: false,
+            pdf: false,
+            pdf_garbled: false,
+            incomplete_range: false,
+        }
+    }
+
     pub(crate) fn url(&self) -> &str {
         &self.url
     }
@@ -76,21 +92,12 @@ impl FetchResult {
         decode_uncertain: bool,
     ) -> Self {
         Self {
-            evidence: None,
-            url: url.into(),
-            markdown: markdown.into(),
             html_extraction: Some(if used_raw_fallback {
                 Extraction::RawFallback
             } else {
                 Extraction::Readability
             }),
-            decode_uncertain,
-            access_wall: false,
-            redirect_notice: false,
-            text_in_images: false,
-            pdf: false,
-            pdf_garbled: false,
-            incomplete_range: false,
+            ..Self::new(url.into(), markdown.into(), decode_uncertain)
         }
     }
 }
@@ -151,10 +158,8 @@ const ACCESS_WALL_PHRASES: &[&str] = &[
     "checking your browser",
     "verify you are human",
     "cf-chl",
-    "enable javascript and cookies to continue",
     "attention required! | cloudflare",
     "しばらくお待ちください",
-    "making sure you're not a bot",
     "making sure you’re not a bot",
     "protected by anubis",
     "has set up anubis to protect",
@@ -406,34 +411,16 @@ pub(super) fn to_fetch_result(
     };
     let access_wall = html_source && looks_like_access_wall(&markdown, &raw, title);
     FetchResult {
-        evidence: None,
-        url,
         access_wall,
         redirect_notice,
         text_in_images: html_source && !access_wall && looks_like_text_in_images(&document, &raw),
-        markdown,
         html_extraction: Some(article.extraction),
-        decode_uncertain,
-        pdf: false,
-        pdf_garbled: false,
-        incomplete_range: false,
+        ..FetchResult::new(url, markdown, decode_uncertain)
     }
 }
 
 pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool) -> FetchResult {
-    FetchResult {
-        evidence: None,
-        url,
-        markdown: format_body("", text),
-        html_extraction: None,
-        decode_uncertain,
-        access_wall: false,
-        redirect_notice: false,
-        text_in_images: false,
-        pdf: false,
-        pdf_garbled: false,
-        incomplete_range: false,
-    }
+    FetchResult::new(url, format_body("", text), decode_uncertain)
 }
 
 pub(crate) fn pdf_text_result(text: &str, url: String) -> FetchResult {

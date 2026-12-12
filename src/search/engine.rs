@@ -14,7 +14,7 @@ use url::Url;
 use crate::classify::Classify;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::converter::{FetchResult, PAGE_DEGRADATIONS};
-use crate::fetch::{FetchError, Fetcher, PageOptions};
+use crate::fetch::{FetchError, Fetcher, PageOptions, PageRequest};
 use crate::markdown::{escape_md_inline, md_link};
 use crate::search::Provider;
 use crate::search::SearchResult;
@@ -93,6 +93,11 @@ impl<'q> SearchResults<'q> {
         let mut sources = mem::take(&mut report.search.sources)
             .into_iter()
             .zip(memberships);
+        let opts = PageOptions {
+            https_only: true,
+            evidence,
+            ..PageOptions::default()
+        };
         let mut remaining = usize::from(depth);
         while sources.len() > 0 {
             let fetch_body = remaining > 0;
@@ -108,22 +113,16 @@ impl<'q> SearchResults<'q> {
                     MAX_CONCURRENT_PAGE_FETCHES,
                     |(source, memberships, identity, page)| async move {
                         if fetch_body {
-                            let result = timeout(
-                                source_timeout,
-                                fetcher.page_with_identity(
-                                    &source.url,
-                                    PageOptions {
-                                        https_only: true,
-                                        evidence,
-                                        ..PageOptions::default()
-                                    },
-                                    !memberships.is_empty(),
-                                ),
-                            )
-                            .await
-                            .unwrap_or_else(|_| {
-                                Err(FetchError::no_response_within(source_timeout))
-                            });
+                            let request = if memberships.is_empty() {
+                                PageRequest::Direct(&source.url)
+                            } else {
+                                PageRequest::Compare(&source.url)
+                            };
+                            let result = timeout(source_timeout, fetcher.page(request, opts))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err(FetchError::no_response_within(source_timeout))
+                                });
                             *page = Some(result.map(|(body, evidence)| {
                                 *identity = evidence;
                                 body
@@ -174,12 +173,6 @@ impl<'q> SearchResults<'q> {
             warn!(failed = report.failed_urls.len(), "all page fetches failed");
         }
         if evidence {
-            for page in &mut report.fetched_pages {
-                let truncated = page.with_heading_offset(3).len() > MAX_PAGE_BYTES;
-                if let Some(e) = &mut page.evidence {
-                    e.quality.markdown_truncated = truncated;
-                }
-            }
             report.source_overlaps = Some(overlap::find(&report.fetched_pages));
         }
         report
@@ -195,7 +188,7 @@ impl<'q> ResearchReport<'q> {
         }
     }
 
-    pub(crate) fn render(&self, provider: Provider) -> (String, Degradation) {
+    pub(crate) fn render(&mut self, provider: Provider) -> (String, Degradation) {
         let mut out = String::new();
         let mut degradation = Degradation::default();
         let source = format_args!("Search provider: {provider}");
@@ -203,8 +196,13 @@ impl<'q> ResearchReport<'q> {
             let mut pages = self
                 .fetched_pages
                 .iter()
-                .filter(move |page| (rule.applies_to)(page));
-            Some((rule, pages.next()?, pages))
+                .filter(|page| (rule.applies_to)(page));
+            let mut note = format!("{}{}", rule.research_url_prefix, pages.next()?.url());
+            for page in pages {
+                let _ = write!(note, ", {}", page.url());
+            }
+            let _ = write!(note, "{} ({source})", rule.research_url_suffix);
+            Some((note, rule.reason))
         });
         if let Some(error) = &self.search_failure {
             let _ = writeln!(
@@ -226,7 +224,7 @@ impl<'q> ResearchReport<'q> {
         if !self.fetched_pages.is_empty() {
             out.push_str("***\n\n## Fetched Pages\n\n");
         }
-        for page in &self.fetched_pages {
+        for page in &mut self.fetched_pages {
             let _ = writeln!(out, "### {}\n", escape_md_inline(page.url()));
             for rule in page.degradations() {
                 out.push_str(rule.markdown);
@@ -235,6 +233,10 @@ impl<'q> ResearchReport<'q> {
             let body = excerpt::excerpt(&content, self.search.query);
             out.push_str(&finish_report_body(&body, ReportBody::Fetched));
             out.push_str("\n\n");
+            let truncated = content.len() > MAX_PAGE_BYTES;
+            if let Some(e) = &mut page.evidence {
+                e.quality.markdown_truncated = truncated;
+            }
         }
 
         if !self.failed_urls.is_empty() {
@@ -258,13 +260,11 @@ impl<'q> ResearchReport<'q> {
             }
             out.push('\n');
         }
-        for (page_degradation, first, pages) in groups.into_iter().flatten() {
-            let mut note = format!("{}{}", page_degradation.research_url_prefix, first.url());
-            for page in pages {
-                let _ = write!(note, ", {}", page.url());
-            }
-            let _ = write!(note, "{} ({source})", page_degradation.research_url_suffix);
-            degradation.push(note, page_degradation.reason);
+        for (note, reason) in groups.into_iter().flatten() {
+            degradation.push(note, reason);
+        }
+        for page in &self.fetched_pages {
+            page.evidence_notes(&mut degradation);
         }
 
         out.push_str("## Sources\n\n");
