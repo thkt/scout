@@ -170,7 +170,7 @@ fn fetch_output_places_notes_before_shifted_headings() {
         ] {
             let page = FetchResult::for_test("https://example.com", input, raw, uncertain);
             assert_eq!(
-                fetch_output(&page).unwrap().render(false),
+                fetch_output(&page, None).unwrap().render(false),
                 format!("{}{expected}", prefix.concat())
             );
         }
@@ -192,7 +192,7 @@ fn truncated_fetch_reports_shifted_byte_counts_and_neutralizes_exposed_markers()
         let cut = shifted[..100_000].rfind('\n').unwrap();
         let expected_body = shifted[..=cut].replace("\n---\n", "\n***\n");
         let page = FetchResult::for_test("https://example.com", markdown, false, false);
-        let output = fetch_output(&page).unwrap().render(false);
+        let output = fetch_output(&page, None).unwrap().render(false);
         let (body, shown) = split_truncation(&output, shifted.len());
         assert_eq!((shown, shifted.len()), counts);
         assert_eq!(shown, cut + 1);
@@ -316,7 +316,7 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
         false,
     );
     assert_eq!(
-        fetch_output(&result).unwrap().render(false),
+        fetch_output(&result, None).unwrap().render(false),
         "---\n---\n\nTitle\n=====\n# comment\n~~~\nbody\n~~~\t\n\n"
     );
 }
@@ -342,7 +342,7 @@ fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
     for (raw, uncertain) in [(true, false), (false, true), (true, true)] {
         let render = |markdown: String| {
             let page = FetchResult::for_test("https://example.com", markdown, raw, uncertain);
-            fetch_output(&page).unwrap().render(false)
+            fetch_output(&page, None).unwrap().render(false)
         };
         let notes = render(String::new());
         let room = MAX_FETCH_OUTPUT_BYTES - notes.len();

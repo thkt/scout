@@ -30,6 +30,8 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 | `repo-read` | Read a file or line range | `scout repo-read thkt/scout README.md --lines 1-10` |
 | `repo-overview` | Show metadata, issues, PRs, releases and README | `scout repo-overview thkt/scout` |
 
+When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the capture time and the copy's URL and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
+
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 
 ## Credentials and search providers

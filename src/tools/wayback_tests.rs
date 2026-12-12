@@ -1,0 +1,254 @@
+use crate::test_support::{
+    assert_request_targets, body_ok, checked_requests, expect_get, expect_route, get_route,
+    https_fixture_client, json_ok, mock_server_or_skip, readable_article,
+};
+use std::process::ExitCode;
+
+use serde_json::{Value, json};
+use wiremock::matchers::query_param;
+use wiremock::{MockServer, ResponseTemplate};
+
+use super::{Scout, ScoutBuilder};
+use crate::body_limit::MAX_API_RESPONSE_BYTES;
+use crate::envelope::ErrorCode;
+
+const ORIGINAL: &str = "https://gone.example/page?id=7&lang=en";
+const ORIGINAL_TARGET: &str = "/page?id=7&lang=en";
+const TIMESTAMP: &str = "20261211030539";
+const SNAPSHOT: &str =
+    "https://web.archive.org/web/20261211030539id_/https://gone.example/page?id=7&lang=en";
+const SNAPSHOT_TARGET: &str = "/web/20261211030539id_/https://gone.example/page?id=7&lang=en";
+const AVAILABILITY_PATH: &str = "/wayback/available";
+const ARCHIVED_BODY: &str = "Archived primary source body";
+
+struct Archive {
+    api: MockServer,
+    pages: MockServer,
+}
+
+macro_rules! archive_or_skip {
+    () => {
+        Archive {
+            api: mock_server_or_skip!("wayback_tests::api"),
+            pages: mock_server_or_skip!("wayback_tests::pages"),
+        }
+    };
+}
+
+fn capture(status: &str) -> Value {
+    json!({"archived_snapshots": {"closest": {
+        "available": true,
+        "status": status,
+        "timestamp": TIMESTAMP,
+        "url": format!("http://web.archive.org/web/{TIMESTAMP}/{ORIGINAL}"),
+    }}})
+}
+
+impl Archive {
+    async fn scout(&self) -> Scout {
+        let pages = https_fixture_client(&self.pages, &["gone.example", "web.archive.org"]).await;
+        ScoutBuilder {
+            wayback_endpoint: Some(format!("{}{AVAILABILITY_PATH}", self.api.uri())),
+            ..ScoutBuilder::default()
+        }
+        .with_page_client(pages)
+        .build()
+    }
+
+    async fn original_returns(&self, status: u16) {
+        expect_get(&self.pages, "/page", 1, ResponseTemplate::new(status)).await;
+    }
+
+    async fn availability_returns(&self, response: ResponseTemplate) {
+        let route = get_route(AVAILABILITY_PATH).and(query_param("url", ORIGINAL));
+        expect_route(&self.api, route, 1, response).await;
+    }
+
+    async fn snapshot_returns(&self, response: ResponseTemplate) {
+        expect_get(
+            &self.pages,
+            "/web/20261211030539id_/https://gone.example/page",
+            1,
+            response,
+        )
+        .await;
+    }
+
+    async fn reset(&self) {
+        self.api.reset().await;
+        self.pages.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn a_404_or_410_page_is_read_from_its_wayback_copy_with_a_note_and_exit_1() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    for status in [404, 410] {
+        archive.reset().await;
+        archive.original_returns(status).await;
+        archive.availability_returns(json_ok(capture("200"))).await;
+        archive
+            .snapshot_returns(body_ok(ARCHIVED_BODY, "text/plain"))
+            .await;
+
+        let output = scout
+            .run_cli(["fetch", ORIGINAL, "--wayback"])
+            .await
+            .unwrap();
+        let note = format!(
+            "The page returned {status}. This is the Internet Archive copy captured at {TIMESTAMP}: {SNAPSHOT}"
+        );
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert!(
+            stdout.starts_with(&format!("> Note: {note}\n\n")),
+            "{stdout}"
+        );
+        assert!(stdout.contains(ARCHIVED_BODY), "{stdout}");
+        assert_eq!(envelope["degraded"], true);
+        assert_eq!(envelope["degraded_reasons"], json!(["ARCHIVED_COPY"]));
+        assert_eq!(envelope["notes"], json!([note]));
+        assert_eq!(envelope["data"]["url"], SNAPSHOT);
+        assert_request_targets(&archive.pages, &[ORIGINAL_TARGET, SNAPSHOT_TARGET]).await;
+        checked_requests(&archive.api, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn without_a_usable_wayback_copy_the_original_not_found_error_is_returned() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    archive.original_returns(404).await;
+    let original_error = scout
+        .run_cli(["fetch", ORIGINAL])
+        .await
+        .unwrap_err()
+        .diagnostic_line(true);
+    let oversized = format!(
+        "{{\"archived_snapshots\":{{}},\"padding\":\"{}\"}}",
+        "x".repeat(MAX_API_RESPONSE_BYTES)
+    );
+    let no_snapshot = json_ok(json!({"archived_snapshots": {}}));
+    for (label, availability, snapshot) in [
+        ("no snapshot", no_snapshot, None),
+        ("capture status 404", json_ok(capture("404")), None),
+        ("availability 503", ResponseTemplate::new(503), None),
+        (
+            "availability not JSON",
+            body_ok("<html>busy</html>", "text/html"),
+            None,
+        ),
+        (
+            "availability over the API cap",
+            body_ok(oversized, "application/json"),
+            None,
+        ),
+        (
+            "snapshot 404",
+            json_ok(capture("200")),
+            Some(ResponseTemplate::new(404)),
+        ),
+    ] {
+        archive.reset().await;
+        archive.original_returns(404).await;
+        archive.availability_returns(availability).await;
+        let mut targets = vec![ORIGINAL_TARGET];
+        if let Some(response) = snapshot {
+            archive.snapshot_returns(response).await;
+            targets.push(SNAPSHOT_TARGET);
+        }
+
+        let err = scout
+            .run_cli(["fetch", ORIGINAL, "--wayback"])
+            .await
+            .unwrap_err();
+        err.assert_kind(ErrorCode::NotFound);
+        assert_eq!(err.diagnostic_line(true), original_error, "{label}");
+        assert_request_targets(&archive.pages, &targets).await;
+        checked_requests(&archive.api, 1).await;
+    }
+}
+
+#[tokio::test]
+async fn a_410_without_a_wayback_copy_keeps_its_data_error() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    archive.original_returns(410).await;
+    archive
+        .availability_returns(json_ok(json!({"archived_snapshots": {}})))
+        .await;
+    let err = scout
+        .run_cli(["fetch", ORIGINAL, "--wayback"])
+        .await
+        .unwrap_err();
+    err.assert_kind(ErrorCode::DataError);
+    assert_eq!(err.message(), "fetch failed: status 410");
+    checked_requests(&archive.api, 1).await;
+}
+
+#[tokio::test]
+async fn the_wayback_api_is_not_asked_unless_wayback_is_set_and_the_page_returned_404_or_410() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    for (status, wayback, kind) in [
+        (403, true, ErrorCode::UsageError),
+        (500, true, ErrorCode::TempFailure),
+        (404, false, ErrorCode::NotFound),
+        (410, false, ErrorCode::DataError),
+    ] {
+        archive.reset().await;
+        archive.original_returns(status).await;
+        let mut args = vec!["fetch", ORIGINAL];
+        if wayback {
+            args.push("--wayback");
+        }
+        let err = scout.run_cli(args).await.unwrap_err();
+        err.assert_kind(kind);
+        assert_eq!(err.message(), format!("fetch failed: status {status}"));
+        checked_requests(&archive.api, 0).await;
+        assert_request_targets(&archive.pages, &[ORIGINAL_TARGET]).await;
+    }
+}
+
+#[tokio::test]
+async fn relative_links_in_an_html_copy_resolve_against_the_original_url() {
+    let archive = archive_or_skip!();
+    let scout = archive.scout().await;
+    let original = "https://gone.example/dir/page";
+    let snapshot = format!("https://web.archive.org/web/{TIMESTAMP}id_/{original}");
+    expect_get(&archive.pages, "/dir/page", 1, ResponseTemplate::new(404)).await;
+    let route = get_route(AVAILABILITY_PATH).and(query_param("url", original));
+    expect_route(&archive.api, route, 1, json_ok(capture("200"))).await;
+    let links = r#"<p>Read <a href="/next">next</a>, <a href="other.html">other</a> and <a href="https://elsewhere.example/x">abs</a>.</p>"#;
+    let html = readable_article("Archived", "Archived heading", "By A. Writer", links);
+    expect_get(
+        &archive.pages,
+        format!("/web/{TIMESTAMP}id_/{original}"),
+        1,
+        body_ok(html, "text/html"),
+    )
+    .await;
+
+    let output = scout
+        .run_cli(["fetch", original, "--wayback"])
+        .await
+        .unwrap();
+    let markdown = output.markdown();
+    for link in [
+        "[next](https://gone.example/next)",
+        "[other](https://gone.example/dir/other.html)",
+        "[abs](https://elsewhere.example/x)",
+    ] {
+        assert!(markdown.contains(link), "{link}: {markdown}");
+    }
+    assert!(
+        !markdown.contains("](https://web.archive.org"),
+        "{markdown}"
+    );
+    assert_eq!(output.data()["url"], snapshot.as_str());
+    assert_request_targets(
+        &archive.pages,
+        &["/dir/page", &format!("/web/{TIMESTAMP}id_/{original}")],
+    )
+    .await;
+}

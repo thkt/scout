@@ -30,6 +30,8 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 | `repo-read` | ファイルの指定行を読む | `scout repo-read thkt/scout README.md --lines 1-10` |
 | `repo-overview` | 概要、Issue、PR、リリース、README を表示 | `scout repo-overview thkt/scout` |
 
+ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には保存の時刻と保存版の URL が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
+
 オプションは `scout <command> --help`、タイムアウトや再試行の設定は `scout --help` で確認できます。
 
 ## 認証と検索先

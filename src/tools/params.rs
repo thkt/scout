@@ -101,6 +101,7 @@ pub(crate) struct SearchParams {
   scout fetch https://example.com --js
   scout fetch https://example.com --raw
   scout fetch https://example.com/logo.png --output logo.png
+  scout fetch https://example.com/removed-page --wayback
   echo \"https://example.com\" | scout fetch
   scout fetch -")]
 pub(crate) struct FetchParams {
@@ -116,6 +117,9 @@ pub(crate) struct FetchParams {
     /// Save a PNG, JPEG, GIF or WebP response to this file, byte for byte, and print its path, URL, media type and size instead of a body. Required for an image URL; fails if the file exists or the response is not one of those types.
     #[arg(long, value_name = "PATH")]
     pub(super) output: Option<String>,
+    /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the capture time and the copy's URL and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
+    #[arg(long, conflicts_with = "output")]
+    pub(super) wayback: bool,
 }
 
 #[derive(Args)]
@@ -220,7 +224,7 @@ mod tests {
                     "aws.amazon.com",
                 ][..],
             ),
-            ("fetch", &["--output"]),
+            ("fetch", &["--output", "--wayback", "404 or 410"]),
             (
                 "research",
                 &[
@@ -284,6 +288,40 @@ mod tests {
             checked >= 25,
             "expected every subcommand's examples to be checked, got {checked}"
         );
+    }
+
+    #[test]
+    fn wayback_cannot_be_combined_with_output() {
+        let conflict = |args: &[&str]| Cli::try_parse_from(args).err().map(|error| error.kind());
+        assert_eq!(
+            conflict(&[
+                "scout",
+                "fetch",
+                "https://example.com/a.png",
+                "--wayback",
+                "--output",
+                "a.png"
+            ]),
+            Some(ErrorKind::ArgumentConflict)
+        );
+        assert_eq!(
+            conflict(&["scout", "fetch", "https://example.com/", "--wayback"]),
+            None
+        );
+    }
+
+    #[test]
+    fn both_readmes_describe_wayback_in_their_commands_section() {
+        for (readme, heading) in [
+            (include_str!("../../README.md"), "\n## Commands\n"),
+            (include_str!("../../README.ja.md"), "\n## コマンド\n"),
+        ] {
+            let (_, rest) = readme.split_once(heading).expect("commands section");
+            let section = rest
+                .split_once("\n## ")
+                .map_or(rest, |(section, _)| section);
+            assert!(section.contains("--wayback"), "{heading}: {section}");
+        }
     }
 
     #[test]

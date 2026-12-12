@@ -16,6 +16,7 @@ mod signals;
 #[cfg(test)]
 mod test_support;
 mod tools;
+mod wayback;
 mod yaml;
 
 const USER_AGENT: &str = concat!("scout/", env!("CARGO_PKG_VERSION"));
