@@ -283,8 +283,101 @@ fn missing_pdf_extractor_exits_74_with_an_io_error_on_stderr() {
     assert!(error["message"].as_str().unwrap().contains("pdftotext"));
 }
 
+#[test]
+fn fetch_rejects_oversized_declared_pdf_and_html_before_reading_the_body() {
+    for (mime, size, message) in [
+        (
+            "application/pdf",
+            64_000_001,
+            "PDF input too large (>64000000 bytes)",
+        ),
+        (
+            "text/html",
+            10_000_001,
+            "response too large (>10000000 bytes)",
+        ),
+    ] {
+        let raw =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {size}\r\n\r\n");
+        let output = crate::loopback_or_return!(common::with_raw_response(
+            &mut fetch_command(),
+            raw.as_bytes()
+        ));
+        let error = assert_cli_failure(&output, 65, "DATA_ERROR", mime);
+        assert_eq!(error["message"], message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn streamed_pdf_input_allows_exactly_64_mb_without_a_declared_length() {
+    let mut raw =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nConnection: close\r\n\r\n".to_vec();
+    raw.reserve_exact(64_000_001);
+    raw.resize(raw.len() + 64_000_000, b'x');
+    let script = "/bin/cat >/dev/null\nprintf 'Full report'";
+    let output = crate::loopback_or_return!(with_fake_pdftotext(script, true, |cmd| {
+        common::with_raw_response(cmd, &raw)
+    }));
+    assert!(output.status.success(), "{output:?}");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        envelope["data"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Full report")
+    );
+    raw.push(b'x');
+    let output = crate::loopback_or_return!(common::with_raw_response(&mut fetch_command(), &raw));
+    let error = assert_cli_failure(&output, 65, "DATA_ERROR", "streamed PDF");
+    assert_eq!(error["message"], "PDF input too large (>64000000 bytes)");
+}
+
+#[cfg(unix)]
+#[test]
+fn extracted_pdf_text_has_its_own_byte_limit_even_inside_utf8() {
+    for (bytes, suffix, exit) in [
+        (10_000_000, "", 0),
+        (10_000_001, "", 65),
+        (10_000_000, "日", 65),
+    ] {
+        let script = format!("/bin/cat >/dev/null\nprintf '%0{bytes}d%s' 1 '{suffix}'");
+        let output = crate::loopback_or_return!(fetch_pdf_with_fake_pdftotext(&script, true));
+        if exit == 0 {
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert!(output.stdout.len() >= bytes);
+        } else {
+            let error = assert_cli_failure(&output, exit, "DATA_ERROR", "PDF text");
+            assert_eq!(
+                error["message"],
+                "extracted PDF text too large (>10000000 bytes)"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_within_the_pdf_text_limit_is_still_a_tool_error() {
+    let output = crate::loopback_or_return!(fetch_pdf_with_fake_pdftotext(r"printf '\377'", true));
+    assert_cli_failure(&output, 74, "IO_ERROR", "invalid PDF text");
+}
+
 #[cfg(unix)]
 fn fetch_pdf_with_fake_pdftotext(script: &str, json: bool) -> Option<Output> {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    pdf.resize(1 << 20, b'0');
+    with_fake_pdftotext(script, json, |cmd| {
+        common::with_http_response(cmd, Some(b"application/pdf"), &pdf)
+    })
+}
+
+#[cfg(unix)]
+fn with_fake_pdftotext(
+    script: &str,
+    json: bool,
+    run: impl FnOnce(&mut Command) -> Option<Output>,
+) -> Option<Output> {
     use std::fs::{Permissions, set_permissions, write};
     use std::os::unix::fs::PermissionsExt;
 
@@ -292,13 +385,11 @@ fn fetch_pdf_with_fake_pdftotext(script: &str, json: bool) -> Option<Output> {
     let tool = bin.path().join("pdftotext");
     write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
     set_permissions(&tool, Permissions::from_mode(0o755)).unwrap();
-    let mut pdf = b"%PDF-1.4\n".to_vec();
-    pdf.resize(1 << 20, b'0');
     let mut cmd = common::fetch("http://example.com/report.pdf");
     cmd.env("PATH", bin.path())
         .env("RUST_LOG", "off")
         .args(json.then_some("--json"));
-    common::with_http_response(&mut cmd, Some(b"application/pdf"), &pdf)
+    run(&mut cmd)
 }
 
 #[cfg(unix)]

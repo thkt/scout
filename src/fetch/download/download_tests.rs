@@ -178,11 +178,19 @@ async fn oversized_page_and_png_bodies_are_rejected() {
     for (route, body) in [
         ("/huge", ResponseTemplate::new(200).set_body_string(text)),
         ("/huge.png", body_ok(png, "image/png")),
+        (
+            "/research.pdf",
+            body_ok(vec![0; MAX_RESPONSE_BYTES + 1], "application/pdf"),
+        ),
     ] {
         expect_get(&server, route, 1, body).await;
         let response = get(&server, route).await.unwrap();
         let result = response.read_body_for_test(route.ends_with(".png")).await;
-        assert_matches!(result, Err(FetchError::TooLarge), "{route}");
+        if route == "/research.pdf" {
+            assert_matches!(result, Err(FetchError::PdfInputTooLarge(10_000_000)));
+        } else {
+            assert_matches!(result, Err(FetchError::TooLarge), "{route}");
+        }
     }
 }
 

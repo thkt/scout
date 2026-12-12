@@ -19,6 +19,8 @@ Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag
 
 To read text from PDFs with `fetch` or `research`, install Poppler (`brew install poppler` on macOS or `apt install poppler-utils` on Debian/Ubuntu). Image-only PDFs require OCR.
 
+`fetch` accepts PDF files up to 64,000,000 bytes. For concurrent downloads, `research` limits each PDF to 10,000,000 bytes. Both commands limit extracted UTF-8 text to 10,000,000 bytes per PDF. Large PDFs take more time and memory to process. Use a chapter PDF when available.
+
 ## Commands
 
 | Command | Purpose | Example |

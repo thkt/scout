@@ -19,6 +19,8 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 
 `fetch` と `research` で PDF のテキストを読むには Poppler が必要です。macOS では `brew install poppler`、Debian や Ubuntu では `apt install poppler-utils` でインストールできます。画像だけの PDF は、先に OCR でテキストに変換してください。
 
+`fetch` は PDF 入力を 64,000,000 バイトまで受け付けます。複数の資料を並行取得する `research` の PDF 入力と、両コマンドで抽出した UTF-8 テキストの上限は、各資料につき 10,000,000 バイトです。大型 PDF は処理時間とメモリ消費が増えるため、必要な章の分割版があればそちらを利用してください。
+
 ## コマンド
 
 | コマンド | 用途 | 実行例 |
