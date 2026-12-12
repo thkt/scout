@@ -190,9 +190,9 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
         .flat_map(|word| word.chars().chain([' ']))
         .take(ACCESS_WALL_SCAN_CHARS)
         .collect();
-    // These messages also appear in troubleshooting articles. Require the matching page title.
+    // why-not: matching the body alone would flag troubleshooting articles quoting the error.
     let known_error = match title.map(str::trim) {
-        // Readability may remove a heading that repeats the title.
+        // why-not: requiring the repeated heading would miss pages where Readability removed it.
         Some(MISSING_PAGE) => text.starts_with(MISSING_PAGE)
             || text.starts_with(
                 "The URL may be misspelled or the page you're looking for is no longer available.",
