@@ -25,10 +25,7 @@ fn anchor_output_depends_on_label_and_destination() {
             r##"<p><a>plain text</a> and <a href="#nav"></a></p>"##,
             "plain text and",
         ),
-        (
-            "<pre><a href='x'> \t\n</a>end</pre>",
-            "```\n[](x) \t\nend\n```",
-        ),
+        ("<pre><a href='x'> \t\n</a>end</pre>", "```\n \t\nend\n```"),
         (r#"<p><a href="" title="here"></a>tail</p>"#, "tail"),
     ]);
     let url = "https://example.com/target";

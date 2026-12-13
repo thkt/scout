@@ -104,7 +104,7 @@ pub(super) async fn fetch_via_proxy(
     let fetcher = Fetcher::new(client, dns, EgressMode::Proxied(proxy_url));
     let result = fetcher.page(Direct(url), opts).await;
     join_server_thread(handle);
-    Some(result.map(|(page, _)| page))
+    Some(result)
 }
 
 #[tokio::test]
@@ -137,7 +137,6 @@ async fn raw_and_extracted_articles_keep_fences_and_tables() {
             let body = page.markdown();
             assert!(body.contains(&format!("\n{expected}\n")), "{body}");
             if !raw {
-                assert!(!page.used_raw_fallback());
                 assert!(!body.contains("Site navigation"), "{body}");
             }
         }

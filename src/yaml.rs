@@ -3,7 +3,6 @@ use std::cell::OnceCell;
 use std::fmt::Write;
 
 use crate::markdown::{ReportFences, truncate_with_note};
-use crate::search::engine::MAX_PAGE_BYTES;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> Cow<'_, str> {
     let fences = OnceCell::new();
@@ -49,32 +48,6 @@ fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> Option<String
     Some(out)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ReportBody {
-    Fetched,
-    Readme,
-}
-
-impl ReportFences {
-    fn exposes(&self, kind: ReportBody) -> impl Fn(usize) -> bool {
-        move |offset| match kind {
-            ReportBody::Fetched => self.dangling.is_some_and(|(start, ..)| offset >= start),
-            ReportBody::Readme => !self.protects(offset),
-        }
-    }
-}
-
-pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
-    let fences = ReportFences::observe(body);
-    let body = match kind {
-        ReportBody::Fetched => fences.normalize_closing_tabs(Cow::Borrowed(body)),
-        ReportBody::Readme => Cow::Borrowed(body),
-    };
-    let mut out = rewrite_markers(&body, fences.exposes(kind)).map_or(body, Cow::Owned);
-    fences.close_dangling(&mut out);
-    out
-}
-
 pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Cow<'_, str> {
     match truncate_with_note(&s, max_bytes) {
         Cow::Borrowed(_) => s,
@@ -84,7 +57,8 @@ pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Co
                 rewrite_markers(&truncated, |offset| {
                     fences
                         .get_or_init(|| ReportFences::observe(&truncated))
-                        .exposes(ReportBody::Fetched)(offset)
+                        .dangling
+                        .is_some_and(|start| offset >= start)
                 })
                 .unwrap_or(truncated),
             )
@@ -92,11 +66,8 @@ pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Co
     }
 }
 
-const MAX_FIELD_BYTES: usize = MAX_PAGE_BYTES / 10;
-const FRONTMATTER_FIELDS: usize = 3;
+const MAX_FIELD_BYTES: usize = 450;
 const MAX_ESCAPED_FIELD_BYTES: usize = 2 * MAX_FIELD_BYTES;
-const _: () =
-    assert!(FRONTMATTER_FIELDS * (MAX_ESCAPED_FIELD_BYTES + '…'.len_utf8()) < MAX_PAGE_BYTES);
 
 pub(crate) fn write_yaml_str(out: &mut String, key: &str, value: &str) {
     write_yaml_field(out, key, value, MAX_FIELD_BYTES, MAX_ESCAPED_FIELD_BYTES);

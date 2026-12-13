@@ -1,6 +1,5 @@
 -- Fetcher::page after a successful HTTP download. The disabled/forced error
--- actually occurs before the download. A source identifies the document read,
--- not the result of Readability extraction or endpoint discovery.
+-- actually occurs before the download. A source identifies the document read.
 namespace Scout.Render
 
 -- Lightpanda uses the explicit override first. Otherwise it picks the first

@@ -51,7 +51,7 @@ fn access_wall_pages_keep_their_body_with_a_note_and_exit_1() {
         )
     };
     let detail = "Primary source: this text stays in the output so the caller can judge it. \
-        It is long enough for readability extraction without any JavaScript rendering.";
+        This article is available without JavaScript rendering.";
     let late = format!(
         "{} sign in to continue",
         "Ordinary article sentence. ".repeat(200)
@@ -178,7 +178,7 @@ fn short_pages_with_content_images_keep_their_body_with_a_note_and_exit_1() {
                 &short,
                 r#"<object type="image/png" data="/notice.png"></object>"#,
             ),
-            None,
+            flagged,
         ),
         (
             true,
@@ -258,7 +258,7 @@ fn short_pages_with_content_images_keep_their_body_with_a_note_and_exit_1() {
             }
             if !json {
                 assert_eq!(
-                    markdown.contains("> Note: The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it."),
+                    markdown.contains("> Note: The extracted body is short and the page contains images; the content may be inside the images."),
                     reason.is_some(),
                     "{markdown}"
                 );
@@ -663,83 +663,6 @@ fn invalid_ranges_and_non_pdf_inputs_are_rejected() {
     ));
     let err = assert_cli_failure(&output, 65, "DATA_ERROR", "non PDF");
     assert_eq!(err["message"], "--pages requires a PDF response");
-}
-
-#[test]
-fn doctor_reports_presence_without_printing_credentials() {
-    for json in [false, true] {
-        let output = common::scout_without_env()
-            .env("PATH", "/nonexistent")
-            .env("GH_TOKEN", "sensitive-value")
-            .args(["doctor"])
-            .args(json.then_some("--json"))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert!(!text.contains("sensitive-value"));
-        if json {
-            let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let data = &envelope["data"];
-            assert_eq!(data["environment"]["GH_TOKEN"], true);
-            assert_eq!(data["environment"]["PARALLEL_API_KEY"], false);
-            assert_eq!(data["keychain"], "unchecked");
-            assert_eq!(data["gh"], "unchecked");
-            assert_eq!(data["js_rendering"], cfg!(feature = "js-rendering"));
-            assert!(data["pdftotext"].is_null());
-        } else {
-            assert!(text.contains("GH_TOKEN: set"));
-            assert!(text.contains("Lightpanda: unavailable"));
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn doctor_accepts_version_numbers_only() {
-    use std::fs::{Permissions, set_permissions, write};
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    for (name, script) in [
-        ("pdftotext", "echo 'pdftotext version 25.1.0' >&2"),
-        ("browser", "echo '1.0.6'"),
-    ] {
-        let path = dir.path().join(name);
-        write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        set_permissions(path, Permissions::from_mode(0o755)).unwrap();
-    }
-    let output = common::scout_without_env()
-        .env("PATH", dir.path())
-        .env("SCOUT_LIGHTPANDA", dir.path().join("browser"))
-        .args(["doctor", "--json"])
-        .output()
-        .unwrap();
-    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(envelope["data"]["pdftotext"], "25.1.0");
-    assert_eq!(envelope["data"]["lightpanda"], "1.0.6");
-}
-
-#[test]
-fn doctor_lists_all_invalid_settings_without_echoing_values() {
-    for json in [true, false] {
-        let out = common::scout_with_clean_env()
-            .env("SCOUT_FETCH_TIMEOUT_SECS", "0")
-            .env("SCOUT_MAX_RETRIES", "private-value")
-            .arg("doctor")
-            .args(json.then_some("--json"))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let text = String::from_utf8(out.stdout).unwrap();
-        assert!(!text.contains("private-value"));
-        assert!(text.contains("SCOUT_FETCH_TIMEOUT_SECS") && text.contains("SCOUT_MAX_RETRIES"));
-        assert!(text.contains("1..=600") && text.contains("0..=10") && text.contains("pdftotext"));
-    }
-    let out = fetch_command()
-        .env("SCOUT_FETCH_TIMEOUT_SECS", "0")
-        .output()
-        .unwrap();
-    assert_cli_failure(&out, 64, "USAGE_ERROR", "fetch");
 }
 
 #[test]

@@ -31,16 +31,6 @@ impl Format {
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum DegradedReason {
-    IssuesFetchFailed,
-    PullsFetchFailed,
-    ReleasesFetchFailed,
-    ReadmeFetchFailed,
-    ReadmeBlobFetchFailed,
-    ReadmeDecodeFailed,
-    UrlFetchFailed,
-    ReadabilityFallback,
-    BraveSearchFailed,
-    ParallelSearchFailed,
     DecodeUncertain,
     AccessWall,
     TextInImages,
@@ -76,15 +66,6 @@ impl Degradation {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.notes.is_empty()
-    }
-
-    pub(crate) fn notes(&self) -> &[Cow<'static, str>] {
-        &self.notes
-    }
-
-    #[cfg(test)]
-    pub(crate) fn into_parts(self) -> (Vec<Cow<'static, str>>, Vec<DegradedReason>) {
-        (self.notes, self.degraded_reasons)
     }
 }
 

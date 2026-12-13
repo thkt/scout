@@ -11,8 +11,6 @@ use super::errors::ScoutError;
 const TIMEOUT_SECS: RangeInclusive<u64> = 1..=600;
 const FETCH_TIMEOUT: &str = "SCOUT_FETCH_TIMEOUT_SECS";
 const SEARCH_TIMEOUT: &str = "SCOUT_SEARCH_TIMEOUT_SECS";
-const RESEARCH_TIMEOUT: &str = "SCOUT_RESEARCH_TIMEOUT_SECS";
-const GITHUB_TIMEOUT: &str = "SCOUT_GITHUB_TIMEOUT_SECS";
 const MAX_RETRIES: &str = "SCOUT_MAX_RETRIES";
 const RETRIES: RangeInclusive<u32> = 0..=10;
 
@@ -20,33 +18,7 @@ const RETRIES: RangeInclusive<u32> = 0..=10;
 pub(super) struct RuntimeConfig {
     pub(super) fetch_timeout: Duration,
     pub(super) search_timeout: Duration,
-    pub(super) research_timeout: Duration,
-    pub(super) github_timeout: Duration,
     pub(super) retry: RetryPolicy,
-}
-
-pub(super) fn invalid_settings() -> Vec<(&'static str, String)> {
-    let mut issues = Vec::new();
-    for key in [
-        FETCH_TIMEOUT,
-        SEARCH_TIMEOUT,
-        RESEARCH_TIMEOUT,
-        GITHUB_TIMEOUT,
-    ] {
-        if read_number(&|k| env::var(k), key, 1, TIMEOUT_SECS).is_err() {
-            issues.push((
-                key,
-                format!("{}..={} seconds", TIMEOUT_SECS.start(), TIMEOUT_SECS.end()),
-            ));
-        }
-    }
-    if read_number(&|k| env::var(k), MAX_RETRIES, 0, RETRIES).is_err() {
-        issues.push((
-            MAX_RETRIES,
-            format!("{}..={}", RETRIES.start(), RETRIES.end()),
-        ));
-    }
-    issues
 }
 
 impl RuntimeConfig {
@@ -83,8 +55,6 @@ impl RuntimeConfig {
         config! {
             fetch_timeout, fetch_timeout_secs, FETCH_TIMEOUT, 95;
             search_timeout, search_timeout_secs, SEARCH_TIMEOUT, 45;
-            research_timeout, research_timeout_secs, RESEARCH_TIMEOUT, 45;
-            github_timeout, github_timeout_secs, GITHUB_TIMEOUT, 180;
         }
     }
 }
@@ -133,14 +103,12 @@ mod tests {
 
     use super::*;
 
-    const OVERRIDES: [(&str, &str); 5] = [
+    const OVERRIDES: [(&str, &str); 3] = [
         ("SCOUT_FETCH_TIMEOUT_SECS", "120"),
         ("SCOUT_SEARCH_TIMEOUT_SECS", "102"),
-        ("SCOUT_RESEARCH_TIMEOUT_SECS", "103"),
-        ("SCOUT_GITHUB_TIMEOUT_SECS", "200"),
         ("SCOUT_MAX_RETRIES", "3"),
     ];
-    const DEFAULTS: [u64; 5] = [95, 45, 45, 180, 2];
+    const DEFAULTS: [u64; 3] = [95, 45, 2];
 
     fn load(settings: &[(&str, &str)]) -> Result<RuntimeConfig, ScoutError> {
         RuntimeConfig::from_env_with(|key| {
@@ -152,16 +120,11 @@ mod tests {
         })
     }
 
-    fn assert_settings(cfg: RuntimeConfig, expected: [u64; 5]) {
-        let [fetch, search, research, github, retries] = expected;
+    fn assert_settings(cfg: RuntimeConfig, expected: [u64; 3]) {
+        let [fetch, search, retries] = expected;
         assert_eq!(
-            [
-                cfg.fetch_timeout,
-                cfg.search_timeout,
-                cfg.research_timeout,
-                cfg.github_timeout
-            ],
-            [fetch, search, research, github].map(Duration::from_secs)
+            [cfg.fetch_timeout, cfg.search_timeout],
+            [fetch, search].map(Duration::from_secs)
         );
         assert_eq!(u64::from(cfg.retry.max_retries), retries);
     }
@@ -253,15 +216,9 @@ mod tests {
         #[cfg(feature = "js-rendering")]
         use crate::fetch::CDP_TIMEOUT;
         use crate::search::REQUEST_TIMEOUT;
-        use crate::search::engine::FETCH_TIMEOUT;
-        use crate::tools::builder::HTTP_TIMEOUT;
-        use crate::tools::repo::CANDIDATE_FETCH_TIMEOUT;
 
         let cfg = RuntimeConfig::for_test();
         assert!(cfg.search_timeout > REQUEST_TIMEOUT * 2);
-        assert!(cfg.research_timeout > REQUEST_TIMEOUT + FETCH_TIMEOUT);
-        assert!(cfg.github_timeout > HTTP_TIMEOUT);
-        assert!(cfg.github_timeout > CANDIDATE_FETCH_TIMEOUT);
         #[cfg(feature = "js-rendering")]
         assert!(cfg.fetch_timeout > CDP_TIMEOUT);
     }

@@ -1,13 +1,14 @@
+use crate::brave::client::BraveError;
+use crate::fetch::FetchError;
 use crate::test_support::{expect_get, test_client};
 
 use super::*;
 use crate::fetch::RejectedImageType;
-use crate::github::GitHubError;
 use crate::parallel::ParallelError;
 
 #[test]
 fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
-    use ErrorCode::{DataError, Internal, IoError, NotFound, TempFailure, Timeout, UsageError};
+    use ErrorCode::{DataError, Internal, IoError, TempFailure, Timeout, UsageError};
 
     fn check<E: Classify>(cases: impl IntoIterator<Item = (E, ErrorCode)>) {
         for (source, kind) in cases {
@@ -16,21 +17,6 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
             error.assert_diagnostic(kind, &message, error.next_step(), &[]);
         }
     }
-    check([
-        (GitHubError::Forbidden("denied".into()), UsageError),
-        (GitHubError::InvalidRepo("bad".into()), DataError),
-        (GitHubError::InvalidRef("bad".into()), DataError),
-        (GitHubError::InvalidPath("bad".into()), DataError),
-        (GitHubError::InvalidLineRange("bad".into()), DataError),
-        (GitHubError::InvalidPattern("bad".into()), DataError),
-        (GitHubError::NonUtf8("bad".into()), DataError),
-        (GitHubError::PathIsDirectory("src/".into()), DataError),
-        (GitHubError::NotFound("/test".into()), NotFound),
-        (GitHubError::NotFound("retry may succeed".into()), NotFound),
-        (GitHubError::Decode("schema".into()), Internal),
-        (GitHubError::ResponseTooLarge, Internal),
-        (GitHubError::RateLimited { retry_after: None }, TempFailure),
-    ]);
     check([
         (
             FetchError::BrowserNotFound("not installed".into()),
@@ -98,7 +84,6 @@ async fn refused_connections_are_retryable_and_service_clients_redact_the_url() 
         error.assert_kind(ErrorCode::TempFailure);
     }
     check::<BraveError>("brave", true).await;
-    check::<GitHubError>("github", true).await;
     check::<ParallelError>("parallel", true).await;
     check::<FetchError>("fetch_error_http_connection_refused", false).await;
 }
@@ -119,7 +104,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         expect_get(
             &server,
             "/",
-            4,
+            3,
             ResponseTemplate::new(200).set_body_string(body),
         )
         .await;
@@ -135,7 +120,6 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         };
         for error in [
             ScoutError::from(FetchError::Http(decode_error().await)),
-            GitHubError::Network(decode_error().await).into(),
             BraveError::Network(decode_error().await).into(),
             ParallelError::Network(decode_error().await).into(),
         ] {

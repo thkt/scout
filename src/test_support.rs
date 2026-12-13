@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder};
 use wiremock::matchers::{method, path};
@@ -16,8 +15,6 @@ use wiremock::{Mock, MockBuilder, MockServer, Respond, ResponseTemplate, Times};
 use crate::fetch::{DnsResolver, TokioDnsResolver};
 
 use crate::search::SearchResult;
-
-pub(crate) mod http_fixture;
 
 macro_rules! fixture_endpoint {
     ($field:ident, $invalid:literal) => {
@@ -37,20 +34,6 @@ pub(crate) fn search_result(url: impl Into<String>, title: &str) -> SearchResult
         title: title.into(),
         description: String::new(),
     }
-}
-
-pub(crate) fn repo_metadata(slug: &str) -> serde_json::Value {
-    serde_json::json!({
-        "full_name": slug,
-        "description": null,
-        "html_url": format!("https://github.com/{slug}"),
-        "default_branch": "main",
-        "language": null,
-        "stargazers_count": 0,
-        "forks_count": 0,
-        "open_issues_count": 0,
-        "license": null,
-    })
 }
 
 pub(crate) fn real_resolver() -> Arc<dyn DnsResolver> {
@@ -81,13 +64,16 @@ pub(crate) async fn https_fixture_client_builder(
     use tokio::net::{TcpListener, TcpStream};
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider;
     use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
 
     let names: Vec<String> = hosts.iter().map(|host| String::from(*host)).collect();
     let credentials = rcgen::generate_simple_self_signed(names).unwrap();
     let cert = credentials.cert.der();
     let key = PrivatePkcs8KeyDer::from(credentials.signing_key.serialize_der());
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key.into())
         .unwrap();
@@ -155,18 +141,6 @@ pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) ->
     words
 }
 
-pub(crate) fn markdown_headings(output: &str, rank: HeadingLevel) -> Vec<&str> {
-    Parser::new(output)
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::Heading { level, .. }) if level == rank => {
-                Some(output[range].trim_end())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 #[track_caller]
 pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
     let (body, note) = output
@@ -182,38 +156,6 @@ pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
     assert_eq!(shown, count.to_string());
     assert!(count < total);
     (body, count)
-}
-
-pub(crate) fn long_fenced_blocks(
-    lines: usize,
-) -> impl Iterator<Item = (&'static str, String, &'static str)> {
-    let padding = "let x = 1;\n".repeat(lines);
-    [
-        ("```rust", "~~~", "```"),
-        ("~~~~rust", "~~~", "~~~~"),
-        ("`````rust", "````", "`````"),
-        ("   ```rust", "``` not a close", "```"),
-    ]
-    .into_iter()
-    .map(move |(opening, decoy, closing)| {
-        let body = format!("{opening}\n{decoy}\n---\n...\n{padding}\n{closing}\n");
-        (opening, body, closing)
-    })
-}
-
-pub(crate) fn markdown_prose_and_blocks(markdown: &str) -> (String, Vec<String>) {
-    let mut prose = String::new();
-    let mut blocks = Vec::new();
-    let mut block = None;
-    for event in Parser::new(markdown) {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => block = Some(String::new()),
-            Event::End(TagEnd::CodeBlock) => blocks.push(block.take().unwrap()),
-            Event::Text(text) => block.as_mut().unwrap_or(&mut prose).push_str(&text),
-            _ => {}
-        }
-    }
-    (prose, blocks)
 }
 
 pub(crate) fn redirect(location: &'static str) -> ResponseTemplate {

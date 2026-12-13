@@ -1,7 +1,7 @@
 use crate::test_support::{
     WINDOWS_1252_HTML, any_path, body_ok, expect_get, expect_route, get_route,
-    https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs,
-    recorded_requests, redirect, split_truncation,
+    https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs, redirect,
+    split_truncation,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -90,68 +90,9 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
     }
 }
 
-#[tokio::test]
-async fn research_search_failure_is_distinct_from_successful_zero_results() {
-    const WARNING: &str = "> Warning: Brave search failed; this is a degraded report, not a successful search with no results.\n\n";
-    let server = mock_server_or_skip!("tools::research_search");
-    let scout = scout_with_brave(&server.uri());
-    let empty = json!({"web": {"results": []}});
-    let unavailable = ResponseTemplate::new(503).set_body_json(&empty);
-    for (query, depth, status, attempts) in [
-        ("foo", 1, 503, 3),
-        ("foo", 1, 200, 1),
-        ("foo", 1, 401, 1),
-        ("型安全 TypeScript", 3, 200, 1),
-    ] {
-        server.reset().await;
-        let mut response = ResponseTemplate::new(status);
-        if status != 401 {
-            response = response.set_body_json(&empty);
-        }
-        expect_auto_search(&server, query, response, attempts).await;
-        let result = scout
-            .run_cli(["research", query, "--depth", &depth.to_string()])
-            .await;
-        server.verify().await;
-        if status == 401 {
-            let err = result.unwrap_err();
-            err.assert_diagnostic(ErrorCode::UsageError, err.message(), err.next_step(), &[]);
-            continue;
-        }
-        let result = result.unwrap();
-        let expected_exit = if status == 503 {
-            ExitCode::from(1)
-        } else {
-            ExitCode::SUCCESS
-        };
-        let data = json!({"query":query,"queries":[query],"sources":[],"fetched_pages":[],"failed_urls":[]});
-        let (stdout, envelope) = result.emitted_formats(expected_exit);
-        let prefix = if status == 503 {
-            let note = "Brave search failed: Brave API server error (HTTP 503)";
-            assert_eq!(
-                envelope,
-                json!({"data":data, "degraded":true, "degraded_reasons":["BRAVE_SEARCH_FAILED"], "notes":[note]})
-            );
-            WARNING
-        } else {
-            assert_eq!(envelope, json!({"data":data, "degraded":false, "notes":[]}));
-            ""
-        };
-        assert_eq!(
-            stdout,
-            format!("{prefix}# Research: {query}\n\n## Sources\n\n(no results)\n")
-        );
-    }
-    server.reset().await;
-    expect_auto_search(&server, "foo", unavailable, 3).await;
-    let err = scout.run_cli(["search", "foo"]).await.unwrap_err();
-    server.verify().await;
-    err.assert_kind(ErrorCode::TempFailure);
-}
-
 #[test]
 fn fetch_output_places_notes_before_shifted_headings() {
-    const RAW: &str = "> Note: Readability extraction failed. Showing raw page conversion.\n\n";
+    const EMPTY_MAIN: &str = "> Note: The main content area is empty. The remaining text may be site navigation or a footer.\n\n";
     const DECODE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
     for (input, expected) in [
         (
@@ -161,13 +102,13 @@ fn fetch_output_places_notes_before_shifted_headings() {
         ("# Raw Title\nBody", "### Raw Title\nBody"),
         ("# Title\nBody", "### Title\nBody"),
     ] {
-        for (raw, uncertain, prefix) in [
+        for (empty_main, uncertain, prefix) in [
             (false, false, &[][..]),
-            (true, false, &[RAW]),
+            (true, false, &[EMPTY_MAIN]),
             (false, true, &[DECODE]),
-            (true, true, &[RAW, DECODE]),
+            (true, true, &[EMPTY_MAIN, DECODE]),
         ] {
-            let page = FetchResult::for_test("https://example.com", input, raw, uncertain);
+            let page = FetchResult::for_test("https://example.com", input, empty_main, uncertain);
             assert_eq!(
                 fetch_output(page, None, Format::Markdown)
                     .unwrap()
@@ -229,7 +170,7 @@ fn serialization_failure_is_an_internal_error_with_exit_70() {
 }
 
 #[tokio::test]
-async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research_omits_it() {
+async fn fetch_shows_the_redirect_targets_announced_search_endpoint() {
     let server = mock_server_or_skip!("query::announced_search");
     let initial = "https://start.example/start";
     let final_url = "https://docs.example/article";
@@ -239,13 +180,11 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
         <meta name="agent:endpoint" content="{endpoint}"><meta name="agent:method" content="GET">
         </head><body><nav>Site navigation</nav><article><h1>Scout Test</h1>
         <p>This article explains how to search the documentation. It contains enough prose
-        for Readability to extract the article and discard the surrounding navigation.</p>
+        to distinguish the article from the surrounding navigation.</p>
         </article></body></html>"#
     );
     mount_get(&server, "/start", redirect(final_url)).await;
     mount_get(&server, "/article", body_ok(html, "text/html")).await;
-    let rows = json!([{"url": initial, "title": "Scout Test"}]);
-    expect_search_results(&server, "docs", rows).await;
     let scout = scout_with_pages(&server, &["start.example", "docs.example"]).await;
 
     let title = "---\ntitle: \"Scout Test\"\n";
@@ -262,32 +201,6 @@ async fn fetch_shows_the_redirect_targets_announced_search_endpoint_and_research
             assert_eq!(markdown.contains("Site navigation"), raw);
         }
     }
-
-    let report = scout
-        .run_cli(["research", "docs", "--depth", "1"])
-        .await
-        .unwrap();
-    let page = &report.data()["fetched_pages"][0];
-    assert_eq!(page["url"], final_url);
-    assert!(
-        page["markdown"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{title}---\n\n"))
-    );
-    for markdown in [report.markdown(), page["markdown"].as_str().unwrap()] {
-        assert!(!markdown.contains("agent:"));
-        assert!(markdown.contains("This article explains"));
-    }
-
-    let requests = recorded_requests(&server).await;
-    let paths: Vec<_> = requests.iter().map(|r| r.url.path()).collect();
-    assert_eq!(
-        paths,
-        [
-            "/start", "/article", "/start", "/article", "/", "/start", "/article"
-        ]
-    );
 }
 
 #[tokio::test]
@@ -346,9 +259,10 @@ async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout()
 
 #[test]
 fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
-    for (raw, uncertain) in [(true, false), (false, true), (true, true)] {
+    for (empty_main, uncertain) in [(true, false), (false, true), (true, true)] {
         let render = |markdown: String| {
-            let page = FetchResult::for_test("https://example.com", markdown, raw, uncertain);
+            let page =
+                FetchResult::for_test("https://example.com", markdown, empty_main, uncertain);
             fetch_output(page, None, Format::Markdown)
                 .unwrap()
                 .render(false)
@@ -459,140 +373,31 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
 }
 
 #[tokio::test]
-async fn unrelated_search_hits_reaching_the_same_page_refill_depth_in_rank_order() {
-    let server = mock_server_or_skip!("research::redirects");
+async fn search_keeps_the_highest_ranked_alias_and_the_next_distinct_source() {
+    let server = mock_server_or_skip!("tools::search_candidates");
+    let first = "https://pages.example/guide?highlight=term";
+    let second = "https://pages.example/guide";
+    let third = "https://other.example/reference";
+    expect_search_results(
+        &server,
+        "term",
+        json!([
+            {"url":first,"title":"Guide","description":"first"},
+            {"url":second,"title":"Other title","description":"second"},
+            {"url":third,"title":"Reference","description":"third"}
+        ]),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/guide",
+        body_ok("<link rel='canonical' href='/guide'>", "text/html"),
+    )
+    .await;
     let scout = scout_with_pages(&server, &["pages.example"]).await;
-    let sources = ["intro", "guide", "start", "variant", "mirror", "more"]
-        .map(|name| json!({"url":format!("https://pages.example/{name}"), "title":name}));
-    expect_search_results(&server, "docs", &sources).await;
-    for route in ["/intro", "/guide", "/start"] {
-        mount_get(&server, route, redirect("/landing")).await;
-    }
-    mount_get(&server, "/variant", redirect("/landing?ref=docs")).await;
-    get_route("/landing")
-        .and(query_param("page", "2"))
-        .respond_with(body_ok("Another article", "text/plain"))
-        .mount(&server)
-        .await;
-    for route in ["/landing", "/mirror"] {
-        mount_get(&server, route, body_ok("Same article", "text/plain")).await;
-    }
-    mount_get(&server, "/more", redirect("/landing?page=2")).await;
-
-    let result = scout
-        .run_cli(["research", "docs", "--evidence"])
-        .await
-        .unwrap();
-    assert_eq!(
-        result.urls("fetched_pages"),
-        [
-            "https://pages.example/landing",
-            "https://pages.example/mirror",
-            "https://pages.example/landing?page=2"
-        ]
-    );
-    assert_eq!(result.urls("sources")[0], "https://pages.example/intro");
-    assert_eq!(
-        result.data()["source_overlaps"],
-        json!([{"pages":[0,1],"basis":"identical_body"}])
-    );
-}
-
-#[tokio::test]
-async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
-    let server = mock_server_or_skip!("search::canonical");
-    let host = "https://pages.example";
-    let rows = [
-        ("/article", "First title", true),
-        ("/article?read=full", "Full text", false),
-        ("/engineering/old", "First title", true),
-        ("/other", "First title", true),
-        ("/unavailable", "First title", true),
-        ("/old-link", "Redirect", true),
-        ("/target", "Redirect", false),
-        ("/engineering/guide", "Guide", true),
-        ("/research/guide/", "", true),
-        ("/current/setup", "New setup", true),
-        ("/old/setup", "Old setup", false),
-        ("/old/install", "Installer", true),
-        ("/new/install", "Installation", false),
-        ("/a/overview", "First title", true),
-        ("/b/overview", "Redirect", true),
-        ("/external/guide", "Syndicated", true),
-        ("/another/guide", "Reprint", true),
-        ("/solo?q=1", "Singleton", true),
-    ];
-    let expected: Vec<_> = rows
-        .iter()
-        .filter(|(_, _, retained)| *retained)
-        .map(|(path, _, _)| format!("{host}{path}"))
-        .collect();
-    let sources =
-        rows.map(|(path, title, _)| json!({"url":format!("{host}{path}"), "title":title}));
-    let scout = scout_with_pages(&server, &["pages.example"]).await;
-    for cmd in ["search", "research"] {
-        server.reset().await;
-        expect_search_results(&server, "evals", &sources).await;
-        let html = |head: &str| {
-            body_ok(
-                format!(
-                    "<html><head>{head}</head><body><article><p>{}</p></article></body></html>",
-                    "Readable article content. ".repeat(30)
-                ),
-                "text/html",
-            )
-        };
-        let canonical = |url: &str| html(&format!("<link rel='canonical' href='{url}'>"));
-        for (route, count, response) in [
-            ("/article", 2, canonical("/research/article")),
-            (
-                "/engineering/old",
-                1,
-                html("<base href='/research/'><link rel='alternate CANONICAL' href='article'>"),
-            ),
-            ("/other", 1, canonical("/other")),
-            ("/unavailable", 1, ResponseTemplate::new(503)),
-            ("/old-link", 1, redirect("/target")),
-            ("/target", 2, html("")),
-            ("/engineering/guide", 1, canonical("/docs/guide")),
-            ("/research/guide/", 1, canonical("/docs/guide")),
-            ("/old/setup", 1, redirect("/current/setup")),
-            ("/current/setup", 2, html("")),
-            ("/old/install", 1, redirect("/new/install")),
-            ("/new/install", 2, html("")),
-            ("/a/overview", 1, redirect("/login")),
-            ("/b/overview", 1, redirect("/login")),
-            ("/login", 2, canonical("/login")),
-            (
-                "/external/guide",
-                1,
-                canonical("https://other.example/guide"),
-            ),
-            (
-                "/another/guide",
-                1,
-                canonical("https://other.example/guide"),
-            ),
-            ("/solo", 0, html("")),
-        ] {
-            expect_get(&server, route, count, response).await;
-        }
-        let mut args = vec![cmd, "evals"];
-        if cmd == "research" {
-            args.extend(["--depth", "2"]);
-        }
-        let result = scout.run_cli(args).await.unwrap();
-        let data = result.data();
-        assert_eq!(result.urls("sources"), expected);
-        assert_eq!(data["sources"][0]["title"], "First title");
-        if cmd == "research" {
-            assert_eq!(result.urls("fetched_pages"), expected[..2]);
-            assert_eq!(data["failed_urls"], json!([]));
-        } else {
-            assert_eq!(result.markdown(), expected.join("\n"));
-        }
-        server.verify().await;
-    }
+    let result = scout.run_cli(["search", "term"]).await.unwrap();
+    assert_eq!(result.markdown(), format!("{first}\n{third}"));
+    assert_eq!(result.data()["sources"][0]["description"], "first");
 }
 
 #[tokio::test]
@@ -658,7 +463,7 @@ async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_re
             Some("--objective is empty"),
         ),
         (
-            vec!["research", "words", "--objective", &long],
+            vec!["search", "words", "--objective", &long],
             Some("--objective exceeds 4000 characters"),
         ),
         (vec!["search", "words", "--objective", &fitting], None),
@@ -693,13 +498,8 @@ async fn an_empty_main_does_not_turn_the_site_footer_into_a_complete_source() {
     let scout = scout_with_pages(&server, &["source.example"]).await;
     let url = "https://source.example/page";
     let html = "<title>Requested article</title><main><div hidden>Private</div></main><footer>About our catalog and the services we provide to our customers.</footer>";
-    expect_get(&server, "/page", 4, body_ok(html, "text/html")).await;
-    expect_search_results(&server, "docs", json!([{"url":url,"title":"source"}])).await;
-    for args in [
-        vec!["fetch", url],
-        vec!["fetch", url, "--raw"],
-        vec!["research", "docs"],
-    ] {
+    expect_get(&server, "/page", 3, body_ok(html, "text/html")).await;
+    for args in [vec!["fetch", url], vec!["fetch", url, "--raw"]] {
         let output = scout.run_cli(args).await.unwrap();
         let (markdown, envelope) = output.emitted_formats(ExitCode::from(1));
         assert!(markdown.contains("main content") && markdown.contains("About our catalog"));
@@ -714,21 +514,7 @@ async fn an_empty_main_does_not_turn_the_site_footer_into_a_complete_source() {
 }
 
 #[tokio::test]
-async fn research_keeps_the_source_url_when_the_body_is_blank() {
-    let server = mock_server_or_skip!("query::blank");
-    let scout = scout_with_pages(&server, &["source.example"]).await;
-    let url = "https://source.example/page";
-    expect_get(&server, "/page", 1, body_ok("  ", "text/plain")).await;
-    expect_search_results(&server, "docs", json!([{"url":url,"title":"source"}])).await;
-    let output = scout.run_cli(["research", "docs"]).await.unwrap();
-    let (markdown, envelope) = output.emitted_formats(ExitCode::from(1));
-    assert!(markdown.contains(url) && markdown.contains("No body text was extracted"));
-    assert_eq!(envelope["degraded_reasons"], json!(["EMPTY_CONTENT"]));
-    assert!(envelope["notes"][0].as_str().unwrap().contains(url));
-}
-
-#[tokio::test]
-async fn fetch_and_research_report_interstitials_without_image_advice() {
+async fn fetch_reports_interstitials_without_image_advice() {
     let server = mock_server_or_skip!("query::interstitials");
     let scout = scout_with_pages(&server, &["source.example"]).await;
     let url = "https://source.example/page";
@@ -754,36 +540,28 @@ async fn fetch_and_research_report_interstitials_without_image_advice() {
         server.reset().await;
         let html =
             format!("<title>{title}</title><body><h1>{body}</h1><img src='/figure.png'></body>");
-        expect_get(&server, "/page", 2, body_ok(html, "text/html")).await;
-        expect_search_results(&server, "docs", json!([{"url":url,"title":"source"}])).await;
-        for args in [["fetch", url], ["research", "docs"]] {
-            let output = scout.run_cli(args).await.unwrap();
-            let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
-            assert!(
-                stdout.contains(message)
-                    && stdout.contains("bot-check")
-                    && !stdout.contains("Save an image"),
-                "{stdout}"
-            );
-            let reasons = envelope["degraded_reasons"].as_array().unwrap();
-            assert!(
-                reasons.contains(&json!("ACCESS_WALL"))
-                    && !reasons.contains(&json!("TEXT_IN_IMAGES")),
-                "{envelope}"
-            );
-            if args[0] == "fetch" {
-                assert_eq!(envelope["data"]["url"], url);
-            } else {
-                assert!(envelope["notes"].to_string().contains(url));
-            }
-        }
+        expect_get(&server, "/page", 1, body_ok(html, "text/html")).await;
+        let output = scout.run_cli(["fetch", url]).await.unwrap();
+        let (stdout, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert!(
+            stdout.contains(message)
+                && stdout.contains("bot-check")
+                && !stdout.contains("Save an image"),
+            "{stdout}"
+        );
+        let reasons = envelope["degraded_reasons"].as_array().unwrap();
+        assert!(
+            reasons.contains(&json!("ACCESS_WALL")) && !reasons.contains(&json!("TEXT_IN_IMAGES")),
+            "{envelope}"
+        );
+        assert_eq!(envelope["data"]["url"], url);
     }
 }
 
-fn assert_evidence_order(output: &CommandOutput, pages: usize) {
+fn assert_evidence_order(output: &CommandOutput) {
     let line = output.clone().render(true);
     let sections: Vec<_> = line.split(r#""evidence":{"#).skip(1).collect();
-    assert_eq!(sections.len(), pages);
+    assert_eq!(sections.len(), 1);
     for section in sections {
         let (summary, _) = section.split_once(r#""citations":["#).unwrap();
         assert!(summary.contains(r#""provenance":{"#));
@@ -887,7 +665,7 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
         .run_cli(["fetch", url, "--raw", "--json", "--evidence"])
         .await
         .unwrap();
-    assert_evidence_order(&result, 1);
+    assert_evidence_order(&result);
     let (_, out) = result.emitted_formats(ExitCode::from(1));
     let data = &out["data"];
     let e = &data["evidence"];
@@ -927,48 +705,6 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
     assert_eq!(
         paragraph["sha256"],
         sha256(&markdown.as_bytes()[start..end])
-    );
-}
-
-#[tokio::test]
-async fn research_evidence_retains_matching_sources_and_localizes_warnings() {
-    let server = mock_server_or_skip!("evidence::research");
-    let scout = scout_with_pages(&server, &["a.example", "b.example", "c.example"]).await;
-    let rows = ["a", "b", "c"]
-        .map(|key| json!({"url":format!("https://{key}.example/{key}"),"title":key}));
-    expect_search_results(&server, "topic", rows).await;
-    let text = "text ".repeat(1200);
-    for path in ["/a", "/b"] {
-        expect_get(&server, path, 1, body_ok(text.as_str(), "text/plain")).await;
-    }
-    expect_get(
-        &server,
-        "/c",
-        1,
-        ResponseTemplate::new(206).set_body_raw("third", "text/plain"),
-    )
-    .await;
-    let result = scout
-        .run_cli(["research", "topic", "--depth", "3", "--json", "--evidence"])
-        .await
-        .unwrap();
-    assert_evidence_order(&result, 3);
-    let wire = result.clone().render(true);
-    let (pages, _) = wire.split_once(r#""sources":["#).unwrap();
-    assert!(pages.contains(r#""fetched_pages":["#));
-    let (_, out) = result.emitted_formats(ExitCode::from(1));
-    let pages = &out["data"]["fetched_pages"];
-    assert_eq!(pages.as_array().unwrap().len(), 3);
-    assert_eq!(pages[0]["evidence"]["quality"]["warnings"], json!([]));
-    assert_eq!(pages[0]["evidence"]["quality"]["markdown_truncated"], true);
-    assert!(pages[0]["markdown"].as_str().unwrap().ends_with(&text));
-    assert_eq!(
-        pages[2]["evidence"]["quality"]["warnings"],
-        json!(["PARTIAL_CONTENT"])
-    );
-    assert_eq!(
-        out["data"]["source_overlaps"],
-        json!([{"pages":[0,1],"basis":"identical_body"}])
     );
 }
 
@@ -1109,30 +845,19 @@ async fn immediate_refresh_uses_the_final_base_and_keeps_the_requested_url() {
         body_ok("Original article", "text/plain"),
     )
     .await;
-    expect_search_results(&server, "docs", json!([{"url":url,"title":"docs"}])).await;
-    for args in [
-        ["fetch", url, "--evidence"],
-        ["research", "docs", "--evidence"],
-    ] {
-        let out = scout.run_cli(args).await.unwrap();
-        let data = out.data();
-        let page = if args[0] == "fetch" {
-            data
-        } else {
-            &data["fetched_pages"][0]
-        };
-        assert_eq!(page["url"], target);
-        assert!(
-            page["markdown"]
-                .as_str()
-                .unwrap()
-                .contains("Original article")
-        );
-        let provenance = &page["evidence"]["provenance"];
-        assert_eq!(provenance["requested_url"], url);
-        assert_eq!(provenance["final_url"], target);
-        assert!(out.degraded_reasons().is_empty());
-    }
+    let out = scout.run_cli(["fetch", url, "--evidence"]).await.unwrap();
+    let page = out.data();
+    assert_eq!(page["url"], target);
+    assert!(
+        page["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Original article")
+    );
+    let provenance = &page["evidence"]["provenance"];
+    assert_eq!(provenance["requested_url"], url);
+    assert_eq!(provenance["final_url"], target);
+    assert!(out.degraded_reasons().is_empty());
 }
 
 #[tokio::test]
@@ -1196,7 +921,7 @@ async fn immediate_refresh_preserves_notices_and_never_replaces_readable_text() 
         assert_eq!(out.data()["url"], url, "{value}");
         assert_eq!(
             out.data()["evidence"]["quality"]["warnings"],
-            json!(["READABILITY_FALLBACK", "REDIRECT_NOTICE"]),
+            json!(["REDIRECT_NOTICE"]),
             "{value}"
         );
     }
@@ -1213,30 +938,6 @@ async fn immediate_refresh_preserves_notices_and_never_replaces_readable_text() 
     mount_get(&server, "/article", body_ok("Replacement", "text/plain")).await;
     let out = scout.run_cli(["fetch", url, "--raw"]).await.unwrap();
     assert!(out.markdown().contains("Existing text"));
-}
-
-#[tokio::test]
-async fn research_evidence_links_distinct_versions_by_declared_doi() {
-    let server = mock_server_or_skip!("evidence::doi");
-    let scout = scout_with_pages(&server, &["a.example", "b.example"]).await;
-    let rows =
-        ["a", "b"].map(|key| json!({"url":format!("https://{key}.example/{key}"),"title":key}));
-    expect_search_results(&server, "topic", rows).await;
-    for (key, id) in [("a", "10.1234/ABC"), ("b", "https://doi.org/10.1234/abc")] {
-        let html = format!(
-            r#"<meta name="citation_doi" content="{id}"><article><p>{}</p></article>"#,
-            key.repeat(200)
-        );
-        expect_get(&server, &format!("/{key}"), 1, body_ok(html, "text/html")).await;
-    }
-    let out = scout
-        .run_cli(["research", "topic", "--depth", "2", "--evidence"])
-        .await
-        .unwrap();
-    assert_eq!(
-        out.data()["source_overlaps"],
-        json!([{"pages":[0,1],"basis":"same_doi"}])
-    );
 }
 
 #[tokio::test]
@@ -1382,51 +1083,85 @@ async fn content_range_requires_a_valid_incomplete_span() {
 }
 
 #[tokio::test]
-async fn research_failure_fields_are_opt_in() {
-    for evidence in [false, true] {
-        let server = mock_server_or_skip!("evidence::failures");
-        let scout = scout_with_pages(&server, &["a.example", "b.example"]).await;
-        let rows = ["a", "b"].map(|k| json!({"url":format!("https://{k}.example/{k}"),"title":k}));
-        expect_search_results(&server, "topic", rows).await;
-        expect_get(&server, "/a", 1, ResponseTemplate::new(404)).await;
-        expect_get(&server, "/b", 1, body_ok("document", "text/plain")).await;
-        let mut args = vec!["research", "topic", "--depth", "2", "--json"];
-        if evidence {
-            args.push("--evidence");
-        }
-        let out = scout.run_cli(args).await.unwrap();
-        let mut expected = json!({"url":"https://a.example/a","reason":"fetch failed: status 404"});
-        if evidence {
-            expected["code"] = json!("NOT_FOUND");
-            expected["retryable"] = json!(false);
-            expected["http_status"] = json!(404);
-        }
-        assert_eq!(out.data()["failed_urls"], json!([expected]));
-    }
-}
+async fn confirmed_aliases_preserve_rank_and_distinct_paths() {
+    let server = mock_server_or_skip!("search::canonical");
+    let host = "https://pages.example";
+    let rows = [
+        ("/article", "First title", true),
+        ("/article?read=full", "Full text", false),
+        ("/engineering/old", "First title", true),
+        ("/other", "First title", true),
+        ("/unavailable", "First title", true),
+        ("/old-link", "Redirect", true),
+        ("/target", "Redirect", false),
+        ("/engineering/guide", "Guide", true),
+        ("/research/guide/", "", true),
+        ("/current/setup", "New setup", true),
+        ("/old/setup", "Old setup", false),
+        ("/old/install", "Installer", true),
+        ("/new/install", "Installation", false),
+        ("/a/overview", "First title", true),
+        ("/b/overview", "Redirect", true),
+        ("/external/guide", "Syndicated", true),
+        ("/another/guide", "Reprint", true),
+        ("/solo?q=1", "Singleton", true),
+    ];
+    let expected: Vec<_> = rows
+        .iter()
+        .filter(|(_, _, retained)| *retained)
+        .map(|(path, _, _)| format!("{host}{path}"))
+        .collect();
+    let sources =
+        rows.map(|(path, title, _)| json!({"url":format!("{host}{path}"), "title":title}));
+    let scout = scout_with_pages(&server, &["pages.example"]).await;
 
-#[tokio::test]
-async fn research_retains_status_and_retry_delay_on_failures() {
-    let server = mock_server_or_skip!("evidence::failure_status");
-    let scout = scout_with_pages(&server, &["a.example", "b.example"]).await;
-    let rows = ["a", "b"].map(|k| json!({"url":format!("https://{k}.example/{k}"),"title":k}));
-    expect_search_results(&server, "topic", rows).await;
-    expect_get(
-        &server,
-        "/a",
-        1,
-        ResponseTemplate::new(503).insert_header("Retry-After", "120"),
-    )
-    .await;
-    expect_get(&server, "/b", 1, body_ok("unknown", "application/zip")).await;
-    let out = scout
-        .run_cli(["research", "topic", "--depth", "2", "--evidence"])
-        .await
-        .unwrap();
-    let failed = &out.data()["failed_urls"];
-    assert_eq!(failed[0]["retry_after_secs"], 120);
-    assert_eq!(failed[0]["http_status"], 503);
-    assert_eq!(failed[1]["http_status"], 200);
-    assert_eq!(failed[1]["code"], "DATA_ERROR");
-    assert!(failed[1].get("retry_after_secs").is_none());
+    expect_search_results(&server, "evals", &sources).await;
+    let html = |head: &str| {
+        body_ok(
+            format!(
+                "<html><head>{head}</head><body><article><p>{}</p></article></body></html>",
+                "Readable article content. ".repeat(30)
+            ),
+            "text/html",
+        )
+    };
+    let canonical = |url: &str| html(&format!("<link rel='canonical' href='{url}'>"));
+    for (route, count, response) in [
+        ("/article", 2, canonical("/research/article")),
+        (
+            "/engineering/old",
+            1,
+            html("<base href='/research/'><link rel='alternate CANONICAL' href='article'>"),
+        ),
+        ("/other", 1, canonical("/other")),
+        ("/unavailable", 1, ResponseTemplate::new(503)),
+        ("/old-link", 1, redirect("/target")),
+        ("/target", 2, html("")),
+        ("/engineering/guide", 1, canonical("/docs/guide")),
+        ("/research/guide/", 1, canonical("/docs/guide")),
+        ("/old/setup", 1, redirect("/current/setup")),
+        ("/current/setup", 2, html("")),
+        ("/old/install", 1, redirect("/new/install")),
+        ("/new/install", 2, html("")),
+        ("/a/overview", 1, redirect("/login")),
+        ("/b/overview", 1, redirect("/login")),
+        ("/login", 2, canonical("/login")),
+        (
+            "/external/guide",
+            1,
+            canonical("https://other.example/guide"),
+        ),
+        (
+            "/another/guide",
+            1,
+            canonical("https://other.example/guide"),
+        ),
+        ("/solo", 0, html("")),
+    ] {
+        expect_get(&server, route, count, response).await;
+    }
+    let result = scout.run_cli(["search", "evals"]).await.unwrap();
+    assert_eq!(result.data()["sources"][0]["title"], "First title");
+    assert_eq!(result.markdown(), expected.join("\n"));
+    server.verify().await;
 }

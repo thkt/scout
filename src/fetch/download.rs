@@ -179,7 +179,7 @@ impl FinalResponse {
         let charset = extract_charset(header);
 
         let decoded = if format == PageFormat::Pdf {
-            let cap = opts.pdf_limit.bytes();
+            let cap = 64_000_000;
             let body =
                 read_body_capped(response, cap, || FetchError::PdfInputTooLarge(cap)).await?;
             pdf_text(&body, opts).await?
@@ -414,7 +414,7 @@ fn decode_body(mut bytes: Vec<u8>, charset: Option<&str>) -> DecodedBody {
                     "unknown charset label, trying detection then UTF-8"
                 );
             }
-            detect(&mut bytes).ok().map(|(_, text)| text)
+            detect(&mut bytes)
         });
     let uncertain = text.is_none();
     let text = text.unwrap_or_else(|| {

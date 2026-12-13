@@ -62,7 +62,6 @@ theorem whole_field (xs : List Char) (sourceCap encodedCap : Nat)
   simp [field, sourcePrefix, fit_preserves_fitting _ _ _ raw,
     fit_preserves_fitting _ _ _ encoded]
 
-example : 3 * (900 + 3) < 4500 := by decide
 example : escape (Char.ofNat 12) = [92,120,48,67] := by decide
 example : escape (Char.ofNat 0x85) = [92,120,56,53] := by decide
 example : escape (Char.ofNat 0xFFFF) = [92,117,70,70,70,70] := by decide
@@ -87,7 +86,7 @@ end Scout.YamlScalar
 
 namespace Scout.YamlMarkers
 
--- truncate_and_reneutralize and the fetched report body rewrite from the line
+-- truncate_and_reneutralize rewrites from the line
 -- where the Markdown parser opened the fence that the cut left unclosed. Selecting lines by position gives the same
 -- lines as rewriting the suffix that starts at that line.
 theorem rewrite_from_opener (rewrite : α → α) (before after : List α) :

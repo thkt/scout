@@ -18,12 +18,12 @@ fn complete_output_serializes_with_empty_notes() {
 #[test]
 fn partial_output_preserves_ordered_notes_and_reasons() {
     let mut degradation = Degradation::default();
-    degradation.push("first", DegradedReason::IssuesFetchFailed);
-    degradation.push("second", DegradedReason::PullsFetchFailed);
+    degradation.push("first", DegradedReason::DecodeUncertain);
+    degradation.push("second", DegradedReason::EmptyMain);
     let output = CommandOutput::with_degradation("md".into(), serde_json::Value::Null, degradation);
     assert_eq!(
         output.render(true),
-        r#"{"data":null,"degraded":true,"notes":["first","second"],"degraded_reasons":["ISSUES_FETCH_FAILED","PULLS_FETCH_FAILED"]}"#
+        r#"{"data":null,"degraded":true,"notes":["first","second"],"degraded_reasons":["DECODE_UNCERTAIN","EMPTY_MAIN"]}"#
     );
 }
 
@@ -31,16 +31,6 @@ fn partial_output_preserves_ordered_notes_and_reasons() {
 fn degraded_reason_serializes_screaming_snake_case() {
     use DegradedReason::*;
     let pairs = [
-        (IssuesFetchFailed, "ISSUES_FETCH_FAILED"),
-        (PullsFetchFailed, "PULLS_FETCH_FAILED"),
-        (ReleasesFetchFailed, "RELEASES_FETCH_FAILED"),
-        (ReadmeFetchFailed, "README_FETCH_FAILED"),
-        (ReadmeBlobFetchFailed, "README_BLOB_FETCH_FAILED"),
-        (ReadmeDecodeFailed, "README_DECODE_FAILED"),
-        (UrlFetchFailed, "URL_FETCH_FAILED"),
-        (ReadabilityFallback, "READABILITY_FALLBACK"),
-        (BraveSearchFailed, "BRAVE_SEARCH_FAILED"),
-        (ParallelSearchFailed, "PARALLEL_SEARCH_FAILED"),
         (DecodeUncertain, "DECODE_UNCERTAIN"),
         (AccessWall, "ACCESS_WALL"),
         (TextInImages, "TEXT_IN_IMAGES"),

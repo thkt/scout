@@ -29,7 +29,7 @@
   ],
   [
     "<pre>a <div>b</div></pre>",
-    "```\na \n\nb\n```"
+    "```\na \nb\n```"
   ],
   [
     "<img src=\"/a(b).png\" alt=\"hello\" title=\"world\">",

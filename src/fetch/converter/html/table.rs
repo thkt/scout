@@ -30,7 +30,7 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
         };
         match name.local.as_ref() {
             "caption" => {
-                output.push_str(trim(&children(group, false)));
+                output.push_str(trim(&children(group)));
                 output.push('\n');
             }
             kind @ ("thead" | "tbody" | "tfoot") => {
@@ -43,11 +43,11 @@ pub(super) fn render(table: NodeRef<'_>) -> String {
         }
     }
     if width == 0 {
-        return block(trim(&children(table, false)));
+        return block(trim(&children(table)));
     }
     let mut rows = rows.into_iter().peekable();
     let header = header.or_else(|| rows.next_if(|row| cells(*row).all(|cell| cell.has_name("th"))));
-    let values = |row| cells(row).map(|cell| children(cell, false));
+    let values = |row| cells(row).map(|cell| children(cell));
     write_row(&mut output, header.into_iter().flat_map(values), width);
     write_row(&mut output, repeat("---"), width);
     for row in rows {

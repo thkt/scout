@@ -36,19 +36,8 @@ fn commands_do_not_consult_unneeded_github_credentials() {
         cmd.env("PATH", dir.path()).env("SCOUT_GH_MARKER", &marker);
         cmd
     };
-    for (args, expected_code) in [
-        (vec!["search", "query"], 64),
-        (vec!["research", "query"], 64),
-        (
-            vec!["repo-tree", "owner/repo", "--path", "../etc/passwd"],
-            65,
-        ),
-        (vec!["repo-tree", "owner/repo", "--ref", "main..evil"], 65),
-        (vec!["repo-read", "owner/repo", "../etc/passwd"], 65),
-    ] {
-        common::run(command().args(&args), expected_code);
-        assert!(!marker.exists(), "{args:?} invoked gh auth token");
-    }
+    common::run(command().args(["search", "query"]), 64);
+    assert!(!marker.exists(), "search invoked gh auth token");
 
     let output = crate::loopback_or_return!(with_raw_response(
         command().args(["fetch", "http://example.com/body"]),
@@ -102,13 +91,6 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
             code: "DATA_ERROR",
             message: "invalid URL: relative URL without a base",
             hint: "URL must include scheme and host",
-        },
-        Case {
-            args: ["repo-tree", "no-slash-here"],
-            exit: 65,
-            code: "DATA_ERROR",
-            message: "Invalid repository format: expected 'owner/repo', got 'no-slash-here'",
-            hint: "Use 'owner/repo' format, e.g., 'facebook/react'",
         },
         Case {
             args: ["search", "test query"],
@@ -225,18 +207,11 @@ async fn stalled_stdin_counts_against_the_command_deadline() {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    for (budget, args, message) in [
-        (
-            "SCOUT_GITHUB_TIMEOUT_SECS",
-            &["repo-read", "-", "file"][..],
-            "repo-read timed out after 1s",
-        ),
-        (
-            "SCOUT_RESEARCH_TIMEOUT_SECS",
-            &["research", "-"],
-            "research timed out after 1s",
-        ),
-    ] {
+    for (budget, args, message) in [(
+        "SCOUT_SEARCH_TIMEOUT_SECS",
+        &["search", "-"],
+        "search timed out after 1s",
+    )] {
         let mut cmd = common::scout_with_clean_env();
         cmd.env(budget, "1").arg("--json").args(args);
         let mut child = common::spawn_piped(cmd);
@@ -255,13 +230,8 @@ fn missing_positional_error_names_the_argument_as_help_does() {
     use std::process::Stdio;
 
     for (command, args, value_name) in [
-        ("search", vec![], "QUERY"),
-        ("research", vec![], "QUERY"),
+        ("search", Vec::<&str>::new(), "QUERY"),
         ("fetch", vec![], "URL"),
-        ("repo-tree", vec![], "OWNER/REPO"),
-        ("repo-overview", vec![], "OWNER/REPO"),
-        ("repo-read", vec![], "OWNER/REPO"),
-        ("repo-read", vec!["owner/repo"], "FILE_PATH"),
     ] {
         let help = common::help_text(scout().arg(command));
         let usage = help
@@ -285,6 +255,20 @@ fn missing_positional_error_names_the_argument_as_help_does() {
             "{command} {args:?} error must name <{value_name}>:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn oa_help_and_readmes_cover_redirect_notices() {
+    let help = common::help_text(scout().arg("fetch"));
+    assert!(
+        help.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("only a redirect notice"),
+        "{help}"
+    );
+    assert!(include_str!("../README.md").contains("only a redirect notice"));
+    assert!(include_str!("../README.ja.md").contains("転送案内だけ"));
 }
 
 #[test]
@@ -313,18 +297,4 @@ fn copy_flags_conflict_with_image_output_before_any_request() {
             }
         }
     }
-}
-
-#[test]
-fn oa_help_and_readmes_cover_redirect_notices() {
-    let help = common::help_text(scout().arg("fetch"));
-    assert!(
-        help.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .contains("only a redirect notice"),
-        "{help}"
-    );
-    assert!(include_str!("../README.md").contains("only a redirect notice"));
-    assert!(include_str!("../README.ja.md").contains("転送案内だけ"));
 }

@@ -1,4 +1,4 @@
-use super::super::blank;
+use super::super::{Extraction, blank};
 use crate::markdown::events_with_depth;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
@@ -7,7 +7,7 @@ use std::ops::Range;
 #[derive(Debug, Serialize)]
 pub(super) struct Citation {
     kind: &'static str,
-    pub(super) number: usize,
+    number: usize,
     sha256: String,
     start_byte: usize,
     end_byte: usize,
@@ -17,7 +17,23 @@ pub(super) struct Citation {
 
 pub(super) const MAX_LOCATIONS: usize = 4096;
 
-pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Vec<Citation>, bool) {
+pub(super) fn locations(
+    body: &str,
+    offset: usize,
+    extraction: Extraction,
+    first_page: usize,
+) -> (Vec<Citation>, bool) {
+    let (body, offset) = match extraction {
+        Extraction::EmptyMain => return (Vec::new(), false),
+        Extraction::GithubBlob
+            if let Some((fence, rest)) = body.split_once('\n')
+                && let Some((code, closing)) = rest.rsplit_once('\n')
+                && fence == closing =>
+        {
+            (code, offset + fence.len() + 1)
+        }
+        _ => (body, offset),
+    };
     let mut citations = Vec::new();
     let mut record = |kind, number, level, range: Range<usize>| {
         if citations.len() == MAX_LOCATIONS {
@@ -33,7 +49,10 @@ pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Ve
         });
         true
     };
-    if html {
+    if !matches!(
+        extraction,
+        Extraction::PlainText | Extraction::GithubBlob | Extraction::PdfText
+    ) {
         let mut headings = 0;
         let mut paragraphs = 0;
         let mut blocks = 0;
@@ -75,17 +94,17 @@ pub(super) fn locations(body: &str, offset: usize, pdf: bool, html: bool) -> (Ve
             }
         }
     } else {
-        let (sep, kind) = if pdf {
-            ('\u{c}', "page")
+        let (sep, kind, first) = if extraction == Extraction::PdfText {
+            ('\u{c}', "page", first_page)
         } else {
-            ('\n', "line")
+            ('\n', "line", 1)
         };
         for (index, text) in body.split_terminator(sep).enumerate() {
-            if !pdf && blank(text) {
+            if extraction != Extraction::PdfText && blank(text) {
                 continue;
             }
             let range = body.substr_range(text).expect("line or page in body");
-            if !record(kind, index + 1, None, range.into()) {
+            if !record(kind, index + first, None, range.into()) {
                 return (citations, true);
             }
         }
@@ -100,11 +119,11 @@ mod tests {
     #[test]
     fn invisible_joiners_alone_are_not_citations_but_emoji_stay_intact() {
         let body = "👩\u{200d}💻\n\n\u{200d}\n\n猫";
-        for html in [false, true] {
-            let (entries, _) = locations(body, 0, false, html);
+        for (extraction, number) in [(Extraction::PlainText, 5), (Extraction::Document, 3)] {
+            let (entries, _) = locations(body, 0, extraction, 1);
             assert_eq!(entries.len(), 2);
             assert_eq!(body[..entries[0].end_byte].trim(), "👩\u{200d}💻");
-            assert_eq!(entries[1].number, if html { 3 } else { 5 });
+            assert_eq!(entries[1].number, number);
         }
     }
 
@@ -115,7 +134,7 @@ mod tests {
             "{}猫 [](url)\n\n[doc](url)\n\n`[](code)`\n\n![](image)",
             links.repeat(MAX_LOCATIONS / 2)
         );
-        let (entries, capped) = locations(&body, 0, false, true);
+        let (entries, capped) = locations(&body, 0, Extraction::Document, 1);
         assert!(!capped);
         assert_eq!(entries.len(), 4);
         assert_eq!(entries[0].number, MAX_LOCATIONS + 1);
@@ -129,7 +148,7 @@ mod tests {
     #[test]
     fn blank_lines_keep_source_numbers_without_spending_citation_slots() {
         let body = format!("\n猫\n \t\n{}\n", "y\n".repeat(MAX_LOCATIONS - 1));
-        let (lines, capped) = locations(&body, 9, false, false);
+        let (lines, capped) = locations(&body, 9, Extraction::PlainText, 1);
         assert!(!capped);
         assert_eq!(lines.len(), MAX_LOCATIONS);
         assert_eq!(
@@ -142,7 +161,7 @@ mod tests {
 
     #[test]
     fn evidence_preserves_blank_pdf_pages_and_caps_indices_without_cutting_text() {
-        let (pages, capped) = locations("猫\u{c}\u{c}dog\u{c}", 9, true, false);
+        let (pages, capped) = locations("猫\u{c}\u{c}dog\u{c}", 9, Extraction::PdfText, 1);
         assert!(!capped);
         assert_eq!(pages.len(), 3);
         assert_eq!(pages[1].start_byte, pages[1].end_byte);
@@ -150,7 +169,12 @@ mod tests {
             (pages[2].number, pages[2].start_byte, pages[2].end_byte),
             (3, 14, 17)
         );
-        let (lines, capped) = locations(&"x\n".repeat(MAX_LOCATIONS + 1), 0, false, false);
+        let (lines, capped) = locations(
+            &"x\n".repeat(MAX_LOCATIONS + 1),
+            0,
+            Extraction::PlainText,
+            1,
+        );
         assert_eq!(lines.len(), MAX_LOCATIONS);
         assert!(capped);
     }
@@ -159,12 +183,17 @@ mod tests {
     fn html_citation_limit_counts_whole_blocks_without_splitting_code() {
         let block = "```rust\nlet x = 1;\n\nlet y = 2;\n```\n\n";
         let body = format!("{block}{}", "Paragraph.\n\n".repeat(MAX_LOCATIONS - 1));
-        let (entries, capped) = locations(&body, 0, false, true);
+        let (entries, capped) = locations(&body, 0, Extraction::Document, 1);
         assert!(!capped);
         assert_eq!(entries.len(), MAX_LOCATIONS);
         assert_eq!(entries[0].kind, "block");
         assert_eq!(body[..entries[0].end_byte].trim_end(), block.trim_end());
-        let (more, capped) = locations(&format!("{body}Another paragraph."), 0, false, true);
+        let (more, capped) = locations(
+            &format!("{body}Another paragraph."),
+            0,
+            Extraction::Document,
+            1,
+        );
         assert!(capped);
         assert_eq!(more.len(), MAX_LOCATIONS);
         assert_eq!(

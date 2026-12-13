@@ -118,14 +118,6 @@ theorem retry_after_first_limit (slots : Nat) (hint : Option Nat) (later : Nat �
     1 < attempts again (slots + 1) ↔ ∀ s ∈ hint, s ≤ 300 := by
   cases hint <;> simp [retry_reaches]
 
--- fetch_pages fills one slot per attempted source. The list models a completed
--- collection in input order, including failed fetches.
-theorem research_accounts_for_each (outcomes : List Bool) :
-    (outcomes.filter id).length + (outcomes.filter (! ·)).length = outcomes.length := by
-  induction outcomes with
-  | nil => rfl
-  | cons b rest ih => cases b <;> simp_all <;> omega
-
 -- Each Rust push appends to the two wire arrays. A consumer reading index i
 -- must get the message AND reason for the same original event, in emission order.
 inductive NotePushes {α β : Type} : List (α × β) → List α → List β → Prop
@@ -139,157 +131,6 @@ theorem notes_and_reasons {events : List (α × β)} {notes reasons}
   induction h with
   | empty => simp
   | push _ ih => simp [ih.1, ih.2]
-
--- repo-read: convert a valid inclusive 1-based range to a half-open slice.
-theorem repo_slice (start stop total : Nat) (hs : 1 ≤ start)
-    (hin : start ≤ total) (ordered : start ≤ stop) :
-    start - 1 < min stop total ∧ min stop total ≤ total := by omega
-
--- apply_line_range uses str::lines() for xs, start.saturating_sub(1) for skip,
--- and the line count for an omitted stop. Beyond EOF it emits a separate diagnostic.
-theorem repo_window (xs : List α) (skip stop : Nat) :
-    (xs.take stop).drop skip = xs.extract skip (max skip (min stop xs.length)) := by
-  simp only [List.drop_take, List.extract_eq_take_drop, List.take_eq_take_iff, List.length_drop]
-  omega
-
-theorem repo_window_count (xs : List α) (skip stop : Nat) :
-    ((xs.take stop).drop skip).length = min stop xs.length - skip := by simp
-
--- CLI --lines uses inclusive 1-based line numbers. For a valid starting
--- line, each output position identifies the original line, including repeated
--- or empty lines. xs[i]? is none past EOF; EOF diagnostics are a separate path.
-theorem repo_line_at (xs : List α) (start stop offset : Nat) (positive : 0 < start) :
-    ((xs.take stop).drop (start-1))[offset]? =
-      (if start + offset ≤ stop then xs[start + offset - 1]? else none) := by
-  rw [List.getElem?_drop, List.getElem?_take]
-  grind
-
--- parse_repo: both splitn(3, '/') and split('/') expose the same first two
--- fields, including empty ones. Neither parser inspects the remaining fields.
-def repoFields (input : String) : List String :=
-  let bare := ((input.dropPrefix? "https://github.com/").orElse
-    (fun _ => input.dropPrefix? "http://github.com/")).getD input.toSlice
-  ((bare.dropEndWhile '/').dropSuffix ".git").toString.splitOn "/"
-
-def repoName (s : String) : Bool :=
-  !s.isEmpty && s != "." && s != ".." &&
-    s.toList.all (fun c => c.isAlphanum || ['-', '_', '.'].contains c)
-
-def repoSlug (fields : List String) : Option (String × String) :=
-  let owner := fields[0]?.getD ""
-  let name := fields[1]?.getD ""
-  if repoName owner && repoName name then some (owner, name) else none
-
-theorem repo_slug_contract (fields : List String) (owner name : String) :
-    repoSlug fields = some (owner, name) ↔
-      (∃ tail, fields = owner :: name :: tail) ∧ repoName owner ∧ repoName name := by
-  match fields with
-  | [] | [_] => simp [repoSlug, repoName]
-  | _ :: _ :: _ =>
-    simp [repoSlug]
-    grind
-
--- A GitHub repository identifier shown to a user should be reusable as the
--- positional argument identifying that same repository.
-def reusableRepoDisplay (input : String) : Prop :=
-  ∀ owner name, repoSlug (repoFields input) = some (owner, name) →
-    repoSlug (repoFields (owner ++ "/" ++ name)) = some (owner, name)
-
-theorem repo_display_counterexample : ¬ reusableRepoDisplay "o/r.git.git" := by
-  intro reusable
-  have roundTrip : repoSlug (repoFields "o/r.git") = some ("o", "r.git") :=
-    reusable "o" "r.git" (by cbv)
-  have parsed : repoSlug (repoFields "o/r.git") = some ("o", "r") := by cbv
-  simp [parsed] at roundTrip
-
-inductive RepoDecodePath | hint | bom | guess deriving DecidableEq
-
--- Results abstract the actual decoder calls, including binary rejection in
--- the guess path. encoding_rs supplies canonical names and identifies UTF-8.
-def decodePath (hint bom : Bool) : RepoDecodePath :=
-  if hint then .hint else if bom then .bom else .guess
-
-def labeledDecode {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
-    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
-    Except ε (Option enc × text) :=
-  let declared := fun (p : enc × text) => (some p.1, p.2)
-  if hint then (result .hint).map declared
-  else if bom then (result .bom).map declared
-  else (result .guess).map fun (e, t) => (if e = utf8 then none else some e, t)
-
-theorem repo_label_absent_iff {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
-    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) (t : text) :
-    labeledDecode utf8 hint bom result = .ok (none, t) ↔
-      hint = false ∧ bom = false ∧ result .guess = .ok (utf8, t) := by
-  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
-    simp_all [labeledDecode, decodePath, Except.map] <;> grind
-
-theorem repo_readme_decode_agrees {ε enc text : Type} [DecidableEq enc] (utf8 : enc)
-    (hint bom : Bool) (result : RepoDecodePath → Except ε (enc × text)) :
-    (labeledDecode utf8 hint bom result).map Prod.snd =
-      (result (decodePath hint bom)).map Prod.snd := by
-  cases h : result (decodePath hint bom) <;> cases hint <;> cases bom <;>
-    simp_all [labeledDecode, decodePath, Except.map]
-
--- A tree entry survives only when it satisfies every selected filter.
-def treeKeep (blob path glob : Bool) := blob && path && glob
-theorem tree_filters (b p g : Bool) : treeKeep b p g = true ↔
-    b = true ∧ p = true ∧ g = true := by cases b <;> cases p <;> cases g <;> decide
-
--- A user can track occurrences, including duplicates: every eligible input
--- occurs once at its original rank among eligible inputs, and nothing else occurs.
-inductive Selection (p : α → Bool) : List α → List α → Prop
-  | empty : Selection p [] []
-  | keep : p x = true → Selection p xs ys → Selection p (x :: xs) (x :: ys)
-  | skip : p x = false → Selection p xs ys → Selection p (x :: xs) ys
-
-theorem filter_selection (xs : List α) (p : α → Bool) : Selection p xs (xs.filter p) := by
-  induction xs with
-  | nil => exact .empty
-  | cons x xs ih =>
-    cases h : p x <;> simp [h]
-    · exact .skip h ih
-    · exact .keep h ih
-
--- Vec::retain visits entries in order with the combined predicate. The path
--- and glob predicates describe the matchers' answers for each entry.
-theorem tree_selection (xs : List α) (blob path glob : α → Bool) :
-    Selection (fun x => treeKeep (blob x) (path x) (glob x)) xs
-      (xs.filter fun x => treeKeep (blob x) (path x) (glob x)) := filter_selection ..
-
--- research: sources paired with completed outcomes in input-rank order.
--- Only the top depth are attempted. Repeated sources retain their occurrences.
-theorem research_selection (sources : List α) (depth : Nat) (ok : α → Bool) :
-    let attempted := sources.take depth
-    Selection ok attempted (attempted.filter ok) ∧
-      Selection (! ok ·) attempted (attempted.filter (! ok ·)) :=
-  ⟨filter_selection .., filter_selection ..⟩
-
--- repo-overview: ordered (section, result) observations for the list queries.
--- A failed section contributes its own reason even if a different section succeeded.
-def sectionReasons : List (α × Bool) → List α
-  | [] => []
-  | (reason, succeeded) :: tail =>
-    if succeeded then sectionReasons tail else reason :: sectionReasons tail
-
-theorem failed_sections (sections : List (α × Bool)) :
-    ∃ failed, Selection (fun item => !item.2) sections failed ∧
-      sectionReasons sections = failed.map Prod.fst := by
-  refine ⟨_, filter_selection .., ?_⟩
-  induction sections with
-  | nil => rfl
-  | cons pair tail ih => obtain ⟨r, b⟩ := pair; cases b <;> simp [sectionReasons, ih]
-
--- Joining by section fixes the output order even when the failures arrive in another order.
-theorem overview_failure_order [DecidableEq α] (order arrivals reordered : List α)
-    (same : arrivals.Perm reordered) :
-    sectionReasons (order.map fun r => (r, !arrivals.contains r)) =
-      order.filter (fun r => reordered.contains r) := by
-  induction order with
-  | nil => rfl
-  | cons r rest ih =>
-    have eq := same.contains_eq (a := r)
-    cases h : arrivals.contains r <;> simp_all [sectionReasons]
 
 -- fetch --output promises the original bytes up to the download limit.
 -- The transport here reaches EOF without error. The initial head and declared
@@ -351,21 +192,6 @@ theorem snippet_before_transport_error (room : Nat) (eof : Bool) (chunks : List 
 -- can also expand a one-byte diagnostic (U+FFFD is three bytes).
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
 example : '�'.utf8Size > 1 := by decide
-
--- A single stdin buffer can be consumed at most once across any number of args.
-def stdinUses (available : Bool) : List Bool → Nat
-  | [] => 0
-  | wants :: rest => if wants then (if available then 1 + stdinUses false rest else 0) else stdinUses available rest
-theorem stdin_uses_exact (a : Bool) (xs : List Bool) :
-    stdinUses a xs = (a && xs.contains true).toNat := by
-  induction xs generalizing a with
-  | nil => cases a <;> rfl
-  | cons w rest ih => cases a <;> cases w <;> simp [stdinUses, ih]
-theorem stdin_bound (a : Bool) (xs : List Bool) : stdinUses a xs ≤ a.toNat := by
-  rw [stdin_uses_exact]
-  cases a <;> cases xs.contains true <;> decide
--- Resolving repository and path independently would offer the same buffer twice.
-example : stdinUses true [true, true] = 1 ∧ stdinUses true [true] + stdinUses true [true] = 2 := by decide
 
 -- Old watch::Sender::send stores nothing at zero receivers. send_replace stores
 -- the new value for any receiver count. No transition resets it during a run.
@@ -433,13 +259,22 @@ theorem heading_gap_preserved (source emitted later : List UInt8) (copied start 
 theorem fence_wider (longest run : Nat) (h : run ≤ longest) :
     run < max 2 longest + 1 ∧ 3 ≤ max 2 longest + 1 := by omega
 
--- GitHubClient::file_body selects one logical blob lookup. Its HTTP request can retry.
-def needsBlob (inlineSize : Option Nat) := inlineSize.getD 0 == 0
-theorem blob_request_iff (size : Option Nat) :
-    needsBlob size = true ↔ size = none ∨ size = some 0 := by
-  cases size <;> simp [needsBlob]
+-- A user can track occurrences, including duplicates: every eligible input
+-- occurs once at its original rank among eligible inputs, and nothing else occurs.
+inductive Selection (p : α → Bool) : List α → List α → Prop
+  | empty : Selection p [] []
+  | keep : p x = true → Selection p xs ys → Selection p (x :: xs) (x :: ys)
+  | skip : p x = false → Selection p xs ys → Selection p (x :: xs) ys
 
--- Both providers discard empty URLs and filter CR/LF before search or research consumes the rows.
+theorem filter_selection (xs : List α) (p : α → Bool) : Selection p xs (xs.filter p) := by
+  induction xs with
+  | nil => exact .empty
+  | cons x xs ih =>
+    cases h : p x <;> simp [h]
+    · exact .skip h ih
+    · exact .keep h ih
+
+-- Both providers discard empty URLs and filter CR/LF before search consumes the rows.
 -- A missing Brave web object is modeled by none; Parallel supplies a list.
 def cleanUrl (u : List UInt8) := !(u.isEmpty || u.contains 13 || u.contains 10)
 def searchResults (web : Option (List (List UInt8))) := (web.getD []).filter cleanUrl
@@ -568,43 +403,6 @@ theorem prefix_offsets_preserved (chars : List Char) (k : Nat) (tabs : Bool := f
 -- why selecting the last complete line requires a truncation precondition.
 example : cut 3 3 2 ≠ 2 := by decide
 
--- tools::typo: each admitted DP computation spends its full rectangular
--- interior. A rejected computation exits before touching the matrix.
-def remainingCells : Nat → List Nat → Option Nat
-  | left, [] => some left
-  | left, cost :: rest =>
-    if cost ≤ left then remainingCells (left - cost) rest else none
-
-theorem dp_budget {left after : Nat} (costs : List Nat)
-    (ok : remainingCells left costs = some after) : costs.sum + after = left := by
-  induction costs generalizing left with
-  | nil => simp_all [remainingCells]
-  | cons c cs ih =>
-    simp only [remainingCells] at ok
-    split at ok
-    · have tail := ih ok
-      simp only [List.sum_cons]
-      omega
-    · contradiction
-
--- osa_distance_chars seeds row zero with column indices. Row one skips the
--- transposition branch. Thereafter each cell reads the two previous rows and
--- the already-written cell to its left. This proof assumes the step recurrence.
--- short_path_scores_match_non_overlapping_edit_scripts separately exercises
--- the Rust distance against an edit-script oracle on bounded input.
-def rollingRows {α : Type} (step : Nat → α → α → α) (first second : α) : Nat → α × α
-  | 0 => (first, second)
-  | n + 1 =>
-    let (older, previous) := rollingRows step first second n
-    (previous, step n older previous)
-
-theorem osa_rows_agree {α : Type} (row : Nat → α) (step : Nat → α → α → α)
-    (recurrence : ∀ n, step n (row n) (row (n+1)) = row (n+2)) (n : Nat) :
-    rollingRows step (row 0) (row 1) n = (row n, row (n+1)) := by
-  induction n with
-  | zero => rfl
-  | succ n ih => simp [rollingRows, ih, recurrence]
-
 -- Lifecycle observations from a connected CDP session. Other messages do
 -- not add a load. Eligibility to read the DOM requires a load from this very
 -- navigation, with both IDs on the same event (not on separate events).
@@ -650,7 +448,6 @@ theorem pending_checks (n cap : Nat) (positive : 0 < cap) (bounded : n ≤ cap) 
     (if n = cap then n - 1 else n) + 1 ≤ cap ∧ (n = cap → 0 < n) := by
   split <;> omega
 
--- GitHub reset and HTTP-date Retry-After use the same saturating difference.
 theorem expired_hint (target now : Nat) : target - now = 0 ↔ target ≤ now := by omega
 
 -- Successful finite read_to_end through Read::take(cap+1), before UTF-8
@@ -665,52 +462,6 @@ theorem stdin_probe_exact (cap : Nat) (bytes : List UInt8) :
   by_cases h : bytes.length ≤ cap
   · simp [stdinProbe, h, List.take_of_length_le (by omega : bytes.length ≤ cap+1)] <;> omega
   · simp [stdinProbe, h, Nat.min_eq_left (by omega : cap+1 ≤ bytes.length)]
-
--- repo-overview asks for one mixed issues page, then drops pull requests.
--- True denotes an ordinary issue. Even five available issues need not appear.
-theorem overview_first_page (rows : List Bool) (n : Nat) :
-    ((rows.take n).filter id).length ≤ min n rows.length := by
-  simpa using List.length_filter_le (p := id) (l := rows.take n)
-
-example : let rows := List.replicate 5 false ++ List.replicate 5 true
-          (rows.take 5).filter id = [] ∧ ((rows.filter id).take 5).length = 5 := by decide
-
--- A consumer that sees only the first n entries cannot reconstruct the
--- rest of a remote list. Keep all observed metadata fixed. This applies when
--- no independent length, continuation data, or later entries are available.
-theorem unseen_suffix_ambiguous (page : List α) (extra : α) (recover : List α → List α) :
-    ¬ (recover (page.take page.length) = page ∧
-       recover ((page ++ [extra]).take page.length) = page ++ [extra]) := by
-  simp only [List.take_length, List.take_left]
-  rintro ⟨a, b⟩
-  have impossible := congrArg List.length (a.symm.trans b)
-  simp at impossible
-
--- repo-tree emits raw paths in its fenced block. Size-less entries append LF.
--- Two lists with the same file count and different paths can produce identical bytes.
-def treePathRows (paths : List (List UInt8)) := paths.flatMap (· ++ [10])
-theorem tree_rows_collision :
-    treePathRows [[97,10,98],[99]] = treePathRows [[97],[98,10,99]] := by decide
-
--- RepoPath::parse rejects before get_contents. TreeEntry::path is a plain
--- string from the response and never passes through this positional parser.
-def readablePath (path : String) : Bool :=
-  let chars := path.toList
-  !(chars.isEmpty || chars.head? == some '/' || chars.contains (Char.ofNat 0) ||
-    chars.contains '\n' || chars.contains '\r' || (chars.splitOn '/').contains ['.', '.'])
-
-theorem listed_path_unreadable : let path := "a\nb"
-    treePathRows [path.toUTF8.data.toList] = [97,10,98,10] ∧ readablePath path = false := by decide
-
--- Successful candidate matching selects near blobs from the same path language
--- as repo-read, ranks them, and returns at most the requested prefix. An aborted
--- scan returns no candidates. Neither the score nor ties can admit a rejected path.
-theorem suggested_path_readable (blobs : List String) (near : String → Bool)
-    (le : String → String → Bool) (n : Nat) {path : String}
-    (hint : path ∈ ((((blobs.filter readablePath).filter near).mergeSort le).take n)) :
-    readablePath path = true := by
-  have kept := List.mem_mergeSort.mp (List.mem_of_mem_take hint)
-  exact (List.mem_filter.mp (List.mem_filter.mp kept).1).2
 
 -- Generic MIME sniffing appends entire reqwest chunks until 12 bytes or EOF.
 -- The later read_rest_capped receives the full head and the untouched tail.

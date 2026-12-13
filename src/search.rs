@@ -1,9 +1,18 @@
+mod candidates;
+pub(crate) use candidates::distinct_sources;
 use std::fmt;
 use std::time::Duration;
 
 use url::{Url, form_urlencoded};
 
-pub(crate) mod engine;
+#[derive(Debug, Default, serde::Serialize)]
+pub(crate) struct SearchResults<'q> {
+    pub(crate) query: &'q str,
+    pub(crate) queries: &'q [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) objective: Option<&'q str>,
+    pub(crate) sources: Vec<SearchResult>,
+}
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 

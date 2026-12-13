@@ -3,22 +3,19 @@ name = "scout"
 version = "5.0.0"
 edition = "2024"
 rust-version = "1.100.1"
-description = "CLI tool for web search (Parallel and Brave Search), page fetching, and GitHub repository exploration"
+description = "CLI tool for web search (Parallel and Brave Search) and page fetching"
 license = "MIT"
 repository = "https://github.com/thkt/scout"
 
 [dependencies]
-base64 = "0.23"
 bytes = "1"
 chardetng = "1"
 clap = { version = "4", features = ["derive"] }
 dom_query = { version = "0.30", default-features = false }
-dom_smoothie = "0.20"
 encoding_rs = "0.8"
 fastrand = "2"
 # Avoid the unused executor and I/O dependencies of the futures facade.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-globset = "0.4"
 # Keep html5ever aligned with dom_query's TreeSink API.
 html5ever = "0.40.1"
 httpdate = "1"
@@ -60,11 +57,10 @@ url = "2"
 js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 
 [dev-dependencies]
+base64 = "0.23"
 flate2 = "1"
 # `poll!` in tests.
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 # `Response::json` is banned in production (clippy.toml); tests use it to produce real reqwest errors.
 reqwest = { version = "0.13", default-features = false, features = ["json"] }

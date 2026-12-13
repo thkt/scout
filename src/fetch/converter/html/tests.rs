@@ -69,14 +69,14 @@ fn raw_preformatted_text_has_distinct_dom_text_rules() {
 }
 
 #[test]
-fn preformatted_children_preserve_raw_text_and_normalize_element_boundaries() {
+fn preformatted_whitespace_is_independent_of_element_boundaries() {
     for (body, expected) in [
         ("文\n\n\n  末", "文\n\n\n  末"),
-        ("文\n\n\n<!--empty-->  末", "文\n\n  末"),
-        ("文\n\n\n<span>  末</span>", "文\n\n末"),
-        ("文\n\n\n<span>\n  末</span>", "文\n\n  末"),
-        ("文\n\n\n<span>\n\n\n  末</span>", "文\n\n  末"),
-        ("文 <span>  末</span>", "文 末"),
+        ("文\n\n\n<!--empty-->  末", "文\n\n\n  末"),
+        ("文\n\n\n<span>  末</span>", "文\n\n\n  末"),
+        ("文\n\n\n<span>\n  末</span>", "文\n\n\n\n  末"),
+        ("文\n\n\n<span>\n\n\n  末</span>", "文\n\n\n\n\n\n  末"),
+        ("文 <span>  末</span>", "文   末"),
     ] {
         assert_eq!(
             convert(&format!("<pre>{body}</pre>")),
@@ -215,10 +215,10 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
         for (source, code) in [
             ("hello", "hello"),
             (" hello ", "  hello  "),
-            ("a <em>b</em> c", "a *b* c"),
+            ("a <em>b</em> c", "a b c"),
             (" a ", "  a  "),
             ("a\nb", "a b"),
-            ("a<br>b", "a   b"),
+            ("a<br>b", "a b"),
         ] {
             assert_markdown(
                 &format!("<p>{before} <code>{source}</code> {after}</p>"),
@@ -514,15 +514,15 @@ fn adjacent_destination_escapes_and_title_placement() {
 }
 
 #[test]
-fn math_span_uses_dom_ancestry_independently_of_whitespace_mode() {
+fn math_spans_inside_code_keep_only_their_text() {
     let span = "<span class='math math-inline'>a_b</span>";
     for (open, close, expected) in [
-        ("<code>", "</code>", "`$a_b$`"),
-        ("<pre><ul><li>", "</li></ul></pre>", "```\n*   a\\_b\n```"),
+        ("<code>", "</code>", "`a_b`"),
+        ("<pre><ul><li>", "</li></ul></pre>", "```\na_b\n```"),
         (
             "<pre><table><tr><td>",
             "</td></tr></table></pre>",
-            "```\n|  |\n| --- |\n| a\\_b |\n```",
+            "```\na_b\n```",
         ),
         (
             "<table><tr><td><pre><code>",

@@ -21,7 +21,6 @@ async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint()
         let html = body.replace("</head>", &format!("{AGENT_METADATA}</head>"));
         let opts = PageOptions {
             js: true,
-            agent_search: true,
             evidence: true,
             ..Default::default()
         };
@@ -55,7 +54,6 @@ async fn script_shell_and_short_article_keep_the_download_and_endpoint_by_defaul
         for raw in [false, true] {
             let opts = PageOptions {
                 raw,
-                agent_search: true,
                 evidence: true,
                 ..Default::default()
             };
