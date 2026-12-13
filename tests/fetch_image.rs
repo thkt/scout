@@ -141,7 +141,7 @@ fn assert_saved(
         assert_eq!(fs::read(path).unwrap(), body);
         let bytes = body.len();
         let expected = if json_mode {
-            let data = json!({"path":path, "url":url, "content_type":mime, "bytes":bytes});
+            let data = json!({"bytes":bytes, "content_type":mime, "path":path, "url":url});
             format!("{{\"data\":{data},\"degraded\":false,\"notes\":[]}}\n")
         } else {
             let path = path

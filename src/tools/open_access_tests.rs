@@ -575,7 +575,7 @@ async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
         .emitted_formats(ExitCode::from(1));
     assert_eq!(
         original.1["degraded_reasons"],
-        json!(["READABILITY_FALLBACK"])
+        json!(["READABILITY_FALLBACK", "REDIRECT_NOTICE"])
     );
     library.reset().await;
     library.page_returns(DOI_TARGET, redirect_notice()).await;
@@ -595,13 +595,12 @@ async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
 async fn a_timed_out_candidate_keeps_the_original_redirect_notice() {
     let library = library_or_skip!();
     let mut scout = library.scout().await;
-    // why-not: automatic JS rendering can exhaust the deadline before the candidate is requested
     library.page_returns(DOI_TARGET, redirect_notice()).await;
     let original = scout
         .run_cli(["fetch", DOI_URL, "--raw"])
         .await
         .unwrap()
-        .emitted_formats(ExitCode::SUCCESS);
+        .emitted_formats(ExitCode::from(1));
     library.reset().await;
     library.page_returns(DOI_TARGET, redirect_notice()).await;
     library
@@ -618,7 +617,7 @@ async fn a_timed_out_candidate_keeps_the_original_redirect_notice() {
         .run_cli(["fetch", DOI_URL, "--raw", "--oa"])
         .await
         .unwrap();
-    assert_eq!(result.emitted_formats(ExitCode::SUCCESS), original);
+    assert_eq!(result.emitted_formats(ExitCode::from(1)), original);
     assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
     checked_requests(&library.api, 1).await;
 }
@@ -809,7 +808,14 @@ async fn declared_doi_is_preserved_and_only_conflicts_warn() {
 async fn empty_landings_do_not_hide_a_later_pdf() {
     let library = library_or_skip!();
     let scout = library.scout().await;
-    for response in [ResponseTemplate::new(204), body_ok("   ", "text/plain")] {
+    for response in [
+        ResponseTemplate::new(204),
+        body_ok("   ", "text/plain"),
+        body_ok(
+            "<div role='main'></div><footer>About our journal</footer>",
+            "text/html",
+        ),
+    ] {
         library.reset().await;
         library
             .page_returns(DOI_TARGET, ResponseTemplate::new(403))

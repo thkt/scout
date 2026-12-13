@@ -48,23 +48,26 @@ impl Scout {
 
         tree.retain_files(path, matcher.as_ref());
 
-        let markdown = tree.markdown(repo, &ref_);
-        let (owner, name) = repo.parts();
-        let mut data = serde_json::json!({
-            "owner": owner,
-            "repo": name,
-            "ref": ref_,
-            "entries": tree.tree,
-            "truncated": tree.truncated,
-        });
-
-        if evidence {
-            data["evidence"] = serde_json::json!({
-                "requested_ref":requested, "commit_sha":ref_, "fetched_at":fetched_at(),
-                "permalink": format!("https://github.com/{repo}/tree/{ref_}"),
-            });
-        }
+        let markdown = self.format.markdown(|| tree.markdown(repo, &ref_));
         info!(files = tree.tree.len(), "repo_tree complete");
+        let data = self.format.json(|| {
+            let (owner, name) = repo.parts();
+            let mut data = serde_json::json!({
+                "owner": owner,
+                "repo": name,
+                "ref": ref_,
+                "entries": tree.tree,
+                "truncated": tree.truncated,
+            });
+
+            if evidence {
+                data["evidence"] = serde_json::json!({
+                    "requested_ref":requested, "commit_sha":ref_, "fetched_at":fetched_at(),
+                    "permalink": format!("https://github.com/{repo}/tree/{ref_}"),
+                });
+            }
+            data
+        });
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -106,7 +109,7 @@ impl Scout {
         let Some(encoded) = encoded else {
             let missing = ScoutError::from(github::GitHubError::NotFound(path.as_str().to_owned()));
             let hint_deadline = deadline.min(Instant::now() + CANDIDATE_FETCH_TIMEOUT);
-            let lookup = collect_path_candidates(github, repo, ref_, path.as_str());
+            let lookup = collect_path_candidates(&github, repo, ref_, path.as_str());
             let candidates = timeout_at(hint_deadline, lookup).await.unwrap_or_default();
             return Err(missing.with_candidates(candidates));
         };
@@ -116,36 +119,41 @@ impl Scout {
         let range = line_range.unwrap_or(1..=usize::MAX);
         let (total, content) = github::apply_line_range(&text, range.clone());
 
-        let markdown =
-            github::format::format_file_content(path.as_str(), total, &content, label.as_deref());
-        let mut data = serde_json::Value::from_iter([
-            ("path", path.as_str().into()),
-            ("total_lines", total.into()),
-            ("content", serde_json::Value::String(content)),
-            ("encoding", label.into()),
-        ]);
-
-        if evidence {
-            let sha = ref_.as_ref().expect("resolved before reading").as_str();
-            let mut permalink = Url::parse("https://github.com/").expect("valid GitHub origin");
-            let (owner, name) = repo.parts();
-            permalink
-                .path_segments_mut()
-                .expect("base URL")
-                .extend([owner, name, "blob", sha])
-                .extend(path.as_str().split('/'));
-            let (start, end) = range.into_inner();
-            let end = end.min(total);
-            let lines = (start <= end).then(|| {
-                permalink.set_fragment(Some(&format!("L{start}-L{end}")));
-                [start, end]
-            });
-            data["evidence"] = serde_json::json!({
-                "requested_ref":requested, "commit_sha":sha, "fetched_at":fetched_at(),
-                "permalink":permalink.as_str(), "lines":lines, "decoded_file_sha256":sha256(text.as_bytes()),
-            });
-        }
+        let markdown = self.format.markdown(|| {
+            github::format::format_file_content(path.as_str(), total, &content, label.as_deref())
+        });
         info!(path = %path.as_str(), lines = total, "repo_read complete");
+        let data = self.format.json(|| {
+            let mut data = serde_json::Value::from_iter([
+                ("path", path.as_str().into()),
+                ("total_lines", total.into()),
+                ("content", serde_json::Value::String(content)),
+                ("encoding", label.into()),
+            ]);
+
+            if evidence {
+                let sha = ref_.as_ref().expect("resolved before reading").as_str();
+                let mut permalink = Url::parse("https://github.com/").expect("valid GitHub origin");
+                let (owner, name) = repo.parts();
+                permalink
+                    .path_segments_mut()
+                    .expect("base URL")
+                    .extend([owner, name, "blob", sha])
+                    .extend(path.as_str().split('/'));
+                let (start, end) = range.into_inner();
+                let end = end.min(total);
+                let lines = (start <= end).then(|| {
+                    permalink.set_fragment(Some(&format!("L{start}-L{end}")));
+                    [start, end]
+                });
+                data["evidence"] = serde_json::json!({
+                    "requested_ref": requested, "commit_sha": sha, "fetched_at": fetched_at(),
+                    "permalink": permalink.as_str(), "lines": lines,
+                    "decoded_file_sha256": sha256(text.as_bytes()),
+                });
+            }
+            data
+        });
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -177,7 +185,7 @@ impl Scout {
             |section: &str| format!("{section}?state=open&sort=updated&direction=desc&per_page=5");
         let mut degradation = Degradation::default();
         let (readme, issues, pulls, releases) = tokio::join!(
-            fetch_readme(github, repo, commit.as_ref(), &mut degradation),
+            fetch_readme(&github, repo, commit.as_ref(), &mut degradation),
             github.repo_resource(repo, recent("issues")),
             github.repo_resource(repo, recent("pulls")),
             github.repo_resource(repo, "releases?per_page=3"),
@@ -192,8 +200,8 @@ impl Scout {
             releases: degradation.overview_list(releases, "releases", ReleasesFetchFailed),
             degradation,
         };
-        let markdown = overview.markdown();
-        let mut data = super::query::to_data_value(&overview, "repository overview")?;
+        let markdown = self.format.markdown(|| overview.markdown());
+        let mut data = self.format.data(&overview, "repository overview")?;
         if let Some(commit) = commit {
             data["evidence"] = serde_json::json!({
                 "fetched_at":fetched_at(),

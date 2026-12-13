@@ -796,3 +796,65 @@ fn retry_after_is_opt_in_and_supports_http_dates() {
         );
     }
 }
+
+#[test]
+fn only_the_shortened_display_exits_partial_and_json_keeps_the_full_text() {
+    let body = "line of readable text\n".repeat(5000);
+    for flag in [None, Some("--json"), Some("--evidence")] {
+        let mut cmd = common::fetch("http://example.com/");
+        cmd.args(flag);
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"text/plain; charset=utf-8"),
+            body.as_bytes()
+        ));
+        if flag.is_none() {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .contains("(truncated: showing")
+            );
+        } else {
+            assert!(output.status.success());
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["degraded"], false);
+            assert!(
+                result["data"]["markdown"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&body)
+            );
+            if flag == Some("--evidence") {
+                assert_eq!(
+                    result["data"]["evidence"]["quality"]["markdown_truncated"],
+                    true
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_text_is_incomplete_with_or_without_evidence() {
+    let url = "http://example.com/";
+    for body in ["", " \n\u{3000}\t"] {
+        for flag in [None, Some("--json"), Some("--evidence")] {
+            let mut cmd = common::fetch(url);
+            cmd.args(flag);
+            let output = crate::loopback_or_return!(common::with_http_response(
+                &mut cmd,
+                Some(b"text/plain; charset=utf-8"),
+                body.as_bytes()
+            ));
+            let (markdown, _) =
+                common::fetch_markdown(output, flag.is_some(), url, Some("EMPTY_CONTENT"));
+            if flag.is_none() {
+                assert!(
+                    markdown.contains("No body text was extracted"),
+                    "{markdown}"
+                );
+            }
+        }
+    }
+}

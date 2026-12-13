@@ -144,31 +144,33 @@ async fn raw_and_extracted_articles_keep_fences_and_tables() {
     }
 }
 
-// why-not: with js-rendering this test launches Lightpanda, whose profile directory interferes with the concurrent CDP cleanup test
-#[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
-#[tracing_test::traced_test]
-async fn a_page_whose_extracted_body_is_below_the_threshold_warns_that_extraction_was_thin() {
-    let thin_page_without_script_or_spa_root =
-        "<html><head><title>T</title></head><body><article><p>x</p></article></body></html>";
-    let result = crate::loopback_or_return!(
-        fetch_via_proxy(
-            thin_page_without_script_or_spa_root,
-            "http://example.com/article",
-            real_resolver(),
-            PageOptions::default(),
+async fn default_fetch_keeps_the_downloaded_text_without_rendering() {
+    let opts = PageOptions {
+        evidence: true,
+        ..Default::default()
+    };
+    for marker in [
+        "",
+        r#"<script type="application/ld+json">{"@type":"WebPage"}</script>"#,
+        r#"<!-- <script src="old.js"></script> -->"#,
+        r#"<script src="app.js"></script>"#,
+        r#"<script>document.body.textContent = 'Sign in';</script>"#,
+    ] {
+        let resolver = Arc::new(StaticDnsResolver::single("10.0.0.1"));
+        let html = format!(
+            "<html><head>{marker}</head><body><article><p>Brief note.</p></article></body></html>"
+        );
+        let page = crate::loopback_or_return!(
+            fetch_via_proxy(&html, "http://example.com/", resolver, opts).await
         )
-        .await
-    );
-
-    assert!(
-        result.is_ok(),
-        "a thin page must still return a body, not an error: {result:?}"
-    );
-    assert!(
-        logs_contain("extraction yielded too little content"),
-        "Fetcher::page must warn when is_thin_extract gates the CDP fallback"
-    );
+        .unwrap();
+        assert!(page.markdown().contains("Brief note."));
+        assert!(
+            !page.evidence.unwrap().provenance.render_attempted,
+            "{marker}"
+        );
+    }
 }
 
 #[test]
@@ -221,7 +223,7 @@ fn x_sidebar_is_excluded_when_the_requested_post_is_present() {
 }
 
 #[tokio::test]
-async fn json_ld_recovers_an_article_before_auto_rendering_but_raw_keeps_the_page() {
+async fn json_ld_recovers_an_article_but_raw_keeps_the_page() {
     let loading = "Loading".repeat(15);
     let body = "Article text & <em>literal</em>. ".repeat(8);
     let source = format!(

@@ -1,4 +1,4 @@
-use crate::envelope::CommandOutput;
+use crate::envelope::{CommandOutput, Format};
 use serde_json::json;
 use std::env;
 use std::ffi::OsStr;
@@ -44,37 +44,41 @@ async fn version(tool: &OsStr, arg: &str) -> Option<String> {
     Some("unknown".into())
 }
 
-pub(crate) async fn report() -> CommandOutput {
+pub(crate) async fn report(format: Format) -> CommandOutput {
     let binary = env::var_os("SCOUT_LIGHTPANDA").unwrap_or_else(|| "lightpanda".into());
     let (pdf, browser) = tokio::join!(
         version(OsStr::new("pdftotext"), "-v"),
         version(&binary, "version")
     );
     let js = cfg!(feature = "js-rendering");
+    let environment = [
+        "PARALLEL_API_KEY",
+        "BRAVE_SEARCH_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+    ]
+    .map(|key| (key, env::var(key).is_ok_and(|s| !s.trim().is_empty())));
+    let invalid = super::config::invalid_settings();
+    if format == Format::Json {
+        let data = json!({
+            "invalid_settings": serde_json::Value::from_iter(invalid),
+            "js_rendering": js, "pdftotext": pdf, "lightpanda": browser,
+            "environment": serde_json::Value::from_iter(environment),
+            "keychain": "unchecked", "gh": "unchecked"
+        });
+        return CommandOutput::ok(String::new(), data);
+    }
     let mut markdown = format!(
         "# Scout doctor\n\n- JS rendering compiled in: {js}\n- pdftotext: {}\n- Lightpanda: {}\n",
         pdf.as_deref().unwrap_or("unavailable"),
         browser.as_deref().unwrap_or("unavailable")
     );
-    let mut environment = json!({});
-    for key in [
-        "PARALLEL_API_KEY",
-        "BRAVE_SEARCH_API_KEY",
-        "GITHUB_TOKEN",
-        "GH_TOKEN",
-    ] {
-        let set = env::var(key).is_ok_and(|s| !s.trim().is_empty());
-        environment[key] = json!(set);
+    for (key, set) in environment {
         let _ = writeln!(markdown, "- {key}: {}", if set { "set" } else { "unset" });
     }
     markdown.push_str("- Keychain and gh credentials: unchecked\n");
-    let mut invalid = json!({});
-    for (name, range) in super::config::invalid_settings() {
+    for (name, range) in invalid {
         let _ = writeln!(markdown, "- Invalid {name} (expected {range})");
-        invalid[name] = json!(range);
     }
-    CommandOutput::ok(
-        markdown,
-        json!({"invalid_settings":invalid,"js_rendering":js,"pdftotext":pdf,"lightpanda":browser,"environment":environment,"keychain":"unchecked","gh":"unchecked"}),
-    )
+    CommandOutput::ok(markdown, serde_json::Value::Null)
 }

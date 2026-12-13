@@ -30,5 +30,5 @@ fn zero_connections_panics_with_the_given_consequence() {
 #[test]
 #[should_panic(expected = "must be valid JSON")]
 fn invalid_utf8_inside_a_diagnostic_is_rejected() {
-    super::common::parse_envelope(b"info\n{\"error\":\"\xff\"}\n", "damaged diagnostic");
+    super::common::parse_envelope(b"{\"error\":\"\xff\"}\n", "damaged diagnostic");
 }

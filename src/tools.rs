@@ -21,17 +21,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use reqwest::Client;
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
 
-use crate::brave::client::{BraveClient, BraveError};
-use crate::envelope::{CommandOutput, Degradation};
+use crate::envelope::{CommandOutput, Degradation, Format};
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
 use crate::github::GitHubClient;
 use crate::openalex::OpenAlexClient;
-use crate::parallel::{ParallelClient, ParallelError};
 #[cfg(test)]
 use crate::secret_source::SecretSource;
 use crate::secret_source::{Credential, Secrets};
@@ -43,40 +41,20 @@ use crate::envelope::DegradedReason;
 const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
+    format: Format,
     http: Client,
     search_http: Client,
     fetcher: Fetcher,
-    brave: OnceCell<BraveClient>,
-    parallel: OnceCell<ParallelClient>,
     #[cfg(test)]
     brave_endpoint: Option<String>,
     #[cfg(test)]
     parallel_endpoint: Option<String>,
-    github: OnceCell<GitHubClient>,
+    #[cfg(test)]
+    github_endpoint: Option<String>,
     wayback: WaybackClient,
     openalex: OpenAlexClient,
     config: RuntimeConfig,
     secrets: Secrets,
-}
-
-macro_rules! search_client {
-    ($field:ident, $credential:ident, $client:ident, $error:ident, $endpoint:ident) => {
-        async fn $field(&self) -> Result<&$client, $error> {
-            self.$field
-                .get_or_try_init(|| async {
-                    let key = self
-                        .secrets
-                        .fetch(Credential::$credential)
-                        .await?
-                        .ok_or($error::ApiKeyNotSet)?;
-                    let client = $client::new(self.search_http.clone(), key, self.config.retry);
-                    #[cfg(test)]
-                    let client = client.with_test_endpoint(self.$endpoint.as_deref());
-                    Ok(client)
-                })
-                .await
-        }
-    };
 }
 
 impl Scout {
@@ -84,23 +62,13 @@ impl Scout {
         self.fetcher.cancel_handle()
     }
 
-    async fn github(&self) -> &GitHubClient {
-        self.github
-            .get_or_init(|| async {
-                let token = self.secrets.optional_token(Credential::GitHub).await;
-                GitHubClient::from_secret(self.http.clone(), token, self.config.retry)
-            })
-            .await
+    async fn github(&self) -> GitHubClient {
+        let token = self.secrets.optional_token(Credential::GitHub).await;
+        let client = GitHubClient::from_secret(self.http.clone(), token, self.config.retry);
+        #[cfg(test)]
+        let client = client.with_test_endpoint(self.github_endpoint.as_deref());
+        client
     }
-
-    search_client!(brave, Brave, BraveClient, BraveError, brave_endpoint);
-    search_client!(
-        parallel,
-        Parallel,
-        ParallelClient,
-        ParallelError,
-        parallel_endpoint
-    );
 
     async fn with_github_timeout(
         &self,
@@ -150,8 +118,10 @@ impl Scout {
     }
 
     pub(crate) async fn run(&self, cmd: Command) -> Result<CommandOutput, ScoutError> {
-        match cmd {
-            Command::Doctor => Ok(doctor::report().await),
+        let page_evidence =
+            cmd.evidence() && matches!(cmd, Command::Fetch(_) | Command::Research(_));
+        let mut output = match cmd {
+            Command::Doctor => Ok(doctor::report(self.format).await),
             Command::Search(params) => self.run_search(params, None, false).await,
             Command::Fetch(params) => self.fetch(params).await,
             Command::Research(params) => {
@@ -167,15 +137,33 @@ impl Scout {
                 self.with_github_timeout("repo-overview", self.repo_overview(params))
                     .await
             }
+        }?;
+        if !page_evidence {
+            output.sort_data_keys();
         }
+        Ok(output)
+    }
+}
+
+impl Format {
+    fn data<T: serde::Serialize>(
+        self,
+        value: &T,
+        what: &str,
+    ) -> Result<serde_json::Value, ScoutError> {
+        if self == Self::Markdown {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::to_value(value)
+            .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
     }
 }
 
 fn fetch_output(
-    result: &FetchResult,
+    mut result: FetchResult,
     copy_note: Option<(String, DegradedReason)>,
+    format: Format,
 ) -> Result<CommandOutput, ScoutError> {
-    let mut body = result.with_heading_offset(2);
     let mut notes = String::new();
     let mut degradation = Degradation::default();
     if let Some((note, reason)) = copy_note {
@@ -186,17 +174,21 @@ fn fetch_output(
         notes.push_str(rule.markdown);
         degradation.push(rule.fetch_note, rule.reason);
     }
-    if !notes.is_empty() {
-        notes.push_str(&body);
-        body = notes.into();
-    }
     result.evidence_notes(&mut degradation);
-    let truncated = body.len() > MAX_FETCH_OUTPUT_BYTES;
-    let markdown = truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned();
-    let mut data = query::to_data_value(result, "fetch result")?;
-    if result.evidence.is_some() {
-        data["evidence"]["quality"]["markdown_truncated"] = truncated.into();
-    }
+    let notes_len = notes.len();
+    let markdown = format.markdown(|| {
+        let mut body = result.with_heading_offset(2);
+        if !notes.is_empty() {
+            notes.push_str(&body);
+            body = notes.into();
+        }
+        if format == Format::Markdown && body.len() > MAX_FETCH_OUTPUT_BYTES {
+            degradation.push("Markdown display truncated", DegradedReason::PartialContent);
+        }
+        truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
+    });
+    result.record_display_limit(2, notes_len, MAX_FETCH_OUTPUT_BYTES);
+    let data = format.data(&result, "fetch result")?;
     Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }
 

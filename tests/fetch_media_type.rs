@@ -96,7 +96,7 @@ fn fetch(
 
 #[cfg(feature = "js-rendering")]
 #[test]
-fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
+fn only_explicit_js_requires_lightpanda() {
     let empty_path = tempfile::tempdir().unwrap();
     let shell = "<body><div id=\"root\">Loading shell</div><script src=\"app.js\"></script></body>";
     let article = format!(
@@ -111,7 +111,7 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
             Some("Complete article content."),
             false,
         ),
-        (shell, &[], Some("Loading shell"), true),
+        (shell, &[], Some("Loading shell"), false),
     ] {
         let mut cmd = common::fetch("http://article.example/page");
         cmd.env("PATH", empty_path.path()).args(flags);
@@ -131,7 +131,7 @@ fn missing_lightpanda_guidance_depends_on_whether_rendering_is_needed() {
         if let Some(expected) = expected_body {
             assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
-            assert_eq!(stderr.contains("using original HTML"), hint);
+            assert!(!stderr.contains("using original HTML"));
         } else {
             common::assert_cli_failure(&output, 64, "USAGE_ERROR", "forced JS");
         }
@@ -193,4 +193,18 @@ fn x_login_wall_is_a_fetch_error_with_no_article_output() {
     ));
     common::assert_failure_status(&output, 64);
     assert!(String::from_utf8_lossy(&output.stderr).contains("X requires login"));
+}
+
+#[test]
+fn json_success_preserves_warnings_without_progress_logs() {
+    let (_, stderr) = crate::loopback_or_return!(fetch(
+        Some(b"\xff"),
+        "<p>Visible text</p>",
+        &["--raw", "--json"]
+    ));
+    assert!(
+        stderr.contains("Content-Type header is not valid ASCII"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("fetch complete"), "{stderr}");
 }

@@ -58,6 +58,17 @@ impl Fetcher {
             .await
     }
 
+    pub(super) async fn download_once(&self, target: &str) -> Option<FinalResponse> {
+        let url = ssrf_check(target, self.dns.as_ref(), &self.egress)
+            .await
+            .ok()?;
+        let response = self.client.get(url.as_url().clone()).send().await.ok()?;
+        response
+            .status()
+            .is_success()
+            .then_some(FinalResponse { url, response })
+    }
+
     pub(crate) async fn page_identity(&self, url: &str) -> Result<PageIdentity, FetchError> {
         let download = self.download(url, true).await?;
         let mime = content_type(&download.response)

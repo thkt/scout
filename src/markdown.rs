@@ -119,8 +119,9 @@ pub(crate) struct ReportFences {
 }
 
 impl ReportFences {
-    pub(crate) fn close_dangling(&self, out: &mut String) {
+    pub(crate) fn close_dangling(&self, out: &mut Cow<'_, str>) {
         if let Some((_, marker, width)) = self.dangling {
+            let out = out.to_mut();
             if !out.ends_with('\n') {
                 out.push('\n');
             }

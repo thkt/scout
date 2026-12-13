@@ -1,22 +1,14 @@
 use super::test_helpers::{failed_lookup, mount_overview};
 use super::*;
-use crate::classify::Classify;
 use crate::envelope::ErrorCode;
 use crate::fetch::{DnsResolver, EgressMode, StaticDnsResolver, failing_dns, unexpected_dns};
 use crate::github::parse_repo;
-use crate::redacted::Redacted;
 use crate::retry::RetryPolicy;
 use crate::test_support::{
     PROXIED_ARTICLE, any_path, body_ok, checked_requests, expect_get, expect_route,
     join_server_thread, json_ok, mock_server_or_skip, spawn_forward_proxy, try_spawn_mock_server,
 };
 use std::array;
-use std::collections::VecDeque;
-use std::fmt::Debug;
-use std::iter::repeat_n;
-use std::ptr;
-use std::sync::Mutex;
-use tokio::task::yield_now;
 use wiremock::{MockServer, ResponseTemplate};
 
 #[tokio::test]
@@ -88,41 +80,9 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
     join_server_thread(handle);
 }
 
-fn scripted_scout(
-    answers: impl IntoIterator<Item = (Credential, Option<&'static str>)>,
-) -> (Scout, impl Fn() -> usize) {
-    let answers = Arc::new(Mutex::new(VecDeque::from_iter(answers)));
-    let queue = answers.clone();
-    let scout = scout_with_source(Box::new(move |credential| {
-        let (expected, value) = queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected credential lookup");
-        assert_eq!(credential, expected);
-        Box::pin(async move {
-            yield_now().await;
-            Ok(value.and_then(Redacted::new))
-        })
-    }));
-    (scout, move || answers.lock().unwrap().len())
-}
-
-fn scout_with_source(source: SecretSource) -> Scout {
-    ScoutBuilder {
-        source: Some(source),
-        ..ScoutBuilder::default()
-    }
-    .build()
-}
-
-async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<String> {
+async fn github_authorization(scout: &Scout, server: &MockServer) -> Option<String> {
     expect_route(server, any_path("GET"), 1, ResponseTemplate::new(404)).await;
-    let github = scout
-        .github
-        .take()
-        .unwrap()
-        .with_test_endpoint(Some(&server.uri()));
+    let github = scout.github().await.with_test_endpoint(Some(&server.uri()));
     let _ = github.get_repo(parse_repo("owner/repo").unwrap()).await;
     let requests = checked_requests(server, 1).await;
     requests[0]
@@ -132,79 +92,25 @@ async fn github_authorization(scout: &mut Scout, server: &MockServer) -> Option<
 }
 
 #[tokio::test]
-async fn github_client_resolves_its_token_once_and_sends_it_as_bearer_or_no_authorization_when_absent()
- {
+async fn github_sends_bearer_only_when_a_token_is_available() {
     for (value, expected) in [
         (Some("injected-token"), Some("Bearer injected-token")),
         (None, None),
     ] {
-        let (mut scout, remaining) = scripted_scout([(Credential::GitHub, value)]);
-        assert_eq!(remaining(), 1);
-        let (first, second) = tokio::join!(scout.github(), scout.github());
-        assert!(ptr::eq(first, second));
-        assert!(ptr::eq(first, scout.github().await));
-        assert_eq!(remaining(), 0);
+        let secrets = value.map(|token| ("GITHUB_TOKEN", token));
+        let scout = ScoutBuilder::with_secrets(secrets.as_slice()).build();
         let Some(server) = try_spawn_mock_server("github::authorization").await else {
             continue;
         };
         assert_eq!(
-            github_authorization(&mut scout, &server).await.as_deref(),
+            github_authorization(&scout, &server).await.as_deref(),
             expected
         );
     }
 }
 
 #[tokio::test]
-async fn overlapping_first_uses_share_one_authenticated_client_per_service() {
-    async fn check<'a, T: 'a, E: Debug, F: Future<Output = Result<&'a T, E>>>(
-        load: impl Fn() -> F,
-        cancel: bool,
-    ) {
-        let mut owner = Box::pin(load());
-        let mut waiter = Box::pin(load());
-        assert!(futures_util::poll!(&mut owner).is_pending());
-        assert!(futures_util::poll!(&mut waiter).is_pending());
-        if cancel {
-            drop(owner);
-            owner = Box::pin(load());
-        }
-        let (first, second) = tokio::join!(waiter, owner);
-        let first = first.unwrap();
-        assert!(ptr::eq(first, second.unwrap()));
-        assert!(ptr::eq(first, load().await.unwrap()));
-    }
-    for cancel in [false, true] {
-        let attempts = 1 + usize::from(cancel);
-        let answers = [
-            (Credential::Brave, Some("key-from-source")),
-            (Credential::Parallel, Some("parallel-from-source")),
-        ];
-        let (scout, remaining) =
-            scripted_scout(answers.into_iter().flat_map(|a| repeat_n(a, attempts)));
-        assert_eq!(remaining(), answers.len() * attempts);
-        check(|| scout.brave(), cancel).await;
-        check(|| scout.parallel(), cancel).await;
-        assert_eq!(remaining(), 0);
-    }
-}
-
-#[tokio::test]
-async fn required_credentials_are_resolved_again_after_an_error() {
-    let (scout, remaining) = scripted_scout([
-        (Credential::Brave, None),
-        (Credential::Brave, Some("key-from-source")),
-    ]);
-    let err = scout
-        .run_cli(["search", "rust", "--provider", "brave"])
-        .await
-        .unwrap_err();
-    assert_eq!(err.error_kind(), ErrorCode::UsageError);
-    scout.brave().await.unwrap();
-    assert_eq!(remaining(), 0);
-}
-
-#[tokio::test]
-async fn repo_and_fetch_never_resolve_a_secret() {
+async fn fetch_needs_no_credentials_and_repo_only_uses_github() {
     let server = mock_server_or_skip!("tools::builder_no_secret");
     mount_overview(
         &server,
@@ -216,7 +122,8 @@ async fn repo_and_fetch_never_resolve_a_secret() {
 
     let scout = ScoutBuilder {
         source: Some(Box::new(|key| {
-            panic!("unexpected credential lookup: {key:?}")
+            assert_eq!(key, Credential::GitHub);
+            Box::pin(async { Ok(None) })
         })),
         egress: EgressMode::Proxied(server.uri()),
         ..ScoutBuilder::default()
@@ -245,19 +152,12 @@ async fn repo_and_fetch_never_resolve_a_secret() {
 }
 
 #[tokio::test]
-async fn for_test_resolves_no_secret() {
-    let scout = ScoutBuilder::default().build();
-
-    let brave = scout.brave().await.unwrap_err();
-    std::assert_matches!(brave, BraveError::ApiKeyNotSet);
-
-    assert_eq!(brave.classify().kind, ErrorCode::UsageError);
-}
-
-#[tokio::test]
 async fn github_uses_anonymous_access_when_credential_lookup_fails() {
     let server = mock_server_or_skip!("builder::github_lookup_unavailable");
-    let mut scout = scout_with_source(failed_lookup(Credential::GitHub));
-    scout.github().await;
-    assert!(github_authorization(&mut scout, &server).await.is_none());
+    let scout = ScoutBuilder {
+        source: Some(failed_lookup(Credential::GitHub)),
+        ..Default::default()
+    }
+    .build();
+    assert!(github_authorization(&scout, &server).await.is_none());
 }

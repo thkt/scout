@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use serde::ser::Error as _;
 
-use super::query::to_data_value;
 use super::test_helpers::*;
 use super::*;
 use crate::envelope::ErrorCode;
@@ -170,7 +169,9 @@ fn fetch_output_places_notes_before_shifted_headings() {
         ] {
             let page = FetchResult::for_test("https://example.com", input, raw, uncertain);
             assert_eq!(
-                fetch_output(&page, None).unwrap().render(false),
+                fetch_output(page, None, Format::Markdown)
+                    .unwrap()
+                    .render(false),
                 format!("{}{expected}", prefix.concat())
             );
         }
@@ -192,7 +193,9 @@ fn truncated_fetch_reports_shifted_byte_counts_and_neutralizes_exposed_markers()
         let cut = shifted[..100_000].rfind('\n').unwrap();
         let expected_body = shifted[..=cut].replace("\n---\n", "\n***\n");
         let page = FetchResult::for_test("https://example.com", markdown, false, false);
-        let output = fetch_output(&page, None).unwrap().render(false);
+        let output = fetch_output(page, None, Format::Markdown)
+            .unwrap()
+            .render(false);
         let (body, shown) = split_truncation(&output, shifted.len());
         assert_eq!((shown, shifted.len()), counts);
         assert_eq!(shown, cut + 1);
@@ -214,7 +217,9 @@ impl serde::Serialize for FailingSerialize {
 
 #[test]
 fn serialization_failure_is_an_internal_error_with_exit_70() {
-    let err = to_data_value(&FailingSerialize, "fetch result").unwrap_err();
+    let err = Format::Json
+        .data(&FailingSerialize, "fetch result")
+        .unwrap_err();
     err.assert_kind(ErrorCode::Internal);
     assert!(
         err.message().contains("failed to serialize fetch result"),
@@ -316,7 +321,9 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
         false,
     );
     assert_eq!(
-        fetch_output(&result, None).unwrap().render(false),
+        fetch_output(result, None, Format::Markdown)
+            .unwrap()
+            .render(false),
         "---\n---\n\nTitle\n=====\n# comment\n~~~\nbody\n~~~\t\n\n"
     );
 }
@@ -342,9 +349,12 @@ fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
     for (raw, uncertain) in [(true, false), (false, true), (true, true)] {
         let render = |markdown: String| {
             let page = FetchResult::for_test("https://example.com", markdown, raw, uncertain);
-            fetch_output(&page, None).unwrap().render(false)
+            fetch_output(page, None, Format::Markdown)
+                .unwrap()
+                .render(false)
         };
-        let notes = render(String::new());
+        let sample = render("x".into());
+        let notes = sample.strip_suffix('x').unwrap();
         let room = MAX_FETCH_OUTPUT_BYTES - notes.len();
         let fill = "x".repeat(room - 1);
         for (body, kept) in [
@@ -446,6 +456,46 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
             .collect();
         assert_eq!(result.markdown(), expected.join("\n"));
     }
+}
+
+#[tokio::test]
+async fn unrelated_search_hits_reaching_the_same_page_refill_depth_in_rank_order() {
+    let server = mock_server_or_skip!("research::redirects");
+    let scout = scout_with_pages(&server, &["pages.example"]).await;
+    let sources = ["intro", "guide", "start", "variant", "mirror", "more"]
+        .map(|name| json!({"url":format!("https://pages.example/{name}"), "title":name}));
+    expect_search_results(&server, "docs", &sources).await;
+    for route in ["/intro", "/guide", "/start"] {
+        mount_get(&server, route, redirect("/landing")).await;
+    }
+    mount_get(&server, "/variant", redirect("/landing?ref=docs")).await;
+    get_route("/landing")
+        .and(query_param("page", "2"))
+        .respond_with(body_ok("Another article", "text/plain"))
+        .mount(&server)
+        .await;
+    for route in ["/landing", "/mirror"] {
+        mount_get(&server, route, body_ok("Same article", "text/plain")).await;
+    }
+    mount_get(&server, "/more", redirect("/landing?page=2")).await;
+
+    let result = scout
+        .run_cli(["research", "docs", "--evidence"])
+        .await
+        .unwrap();
+    assert_eq!(
+        result.urls("fetched_pages"),
+        [
+            "https://pages.example/landing",
+            "https://pages.example/mirror",
+            "https://pages.example/landing?page=2"
+        ]
+    );
+    assert_eq!(result.urls("sources")[0], "https://pages.example/intro");
+    assert_eq!(
+        result.data()["source_overlaps"],
+        json!([{"pages":[0,1],"basis":"identical_body"}])
+    );
 }
 
 #[tokio::test]
@@ -638,6 +688,46 @@ async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_re
 }
 
 #[tokio::test]
+async fn an_empty_main_does_not_turn_the_site_footer_into_a_complete_source() {
+    let server = mock_server_or_skip!("query::empty_main");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let url = "https://source.example/page";
+    let html = "<title>Requested article</title><main><div hidden>Private</div></main><footer>About our catalog and the services we provide to our customers.</footer>";
+    expect_get(&server, "/page", 4, body_ok(html, "text/html")).await;
+    expect_search_results(&server, "docs", json!([{"url":url,"title":"source"}])).await;
+    for args in [
+        vec!["fetch", url],
+        vec!["fetch", url, "--raw"],
+        vec!["research", "docs"],
+    ] {
+        let output = scout.run_cli(args).await.unwrap();
+        let (markdown, envelope) = output.emitted_formats(ExitCode::from(1));
+        assert!(markdown.contains("main content") && markdown.contains("About our catalog"));
+        assert!(!markdown.contains("Private"));
+        assert_eq!(envelope["degraded_reasons"], json!(["EMPTY_MAIN"]));
+    }
+    let output = scout.run_cli(["fetch", url, "--evidence"]).await.unwrap();
+    let evidence = &output.data()["evidence"];
+    assert_eq!(evidence["quality"]["warnings"], json!(["EMPTY_MAIN"]));
+    assert_eq!(evidence["citations"], json!([]));
+    assert_eq!(evidence["citations_truncated"], false);
+}
+
+#[tokio::test]
+async fn research_keeps_the_source_url_when_the_body_is_blank() {
+    let server = mock_server_or_skip!("query::blank");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let url = "https://source.example/page";
+    expect_get(&server, "/page", 1, body_ok("  ", "text/plain")).await;
+    expect_search_results(&server, "docs", json!([{"url":url,"title":"source"}])).await;
+    let output = scout.run_cli(["research", "docs"]).await.unwrap();
+    let (markdown, envelope) = output.emitted_formats(ExitCode::from(1));
+    assert!(markdown.contains(url) && markdown.contains("No body text was extracted"));
+    assert_eq!(envelope["degraded_reasons"], json!(["EMPTY_CONTENT"]));
+    assert!(envelope["notes"][0].as_str().unwrap().contains(url));
+}
+
+#[tokio::test]
 async fn fetch_and_research_report_interstitials_without_image_advice() {
     let server = mock_server_or_skip!("query::interstitials");
     let scout = scout_with_pages(&server, &["source.example"]).await;
@@ -690,6 +780,50 @@ async fn fetch_and_research_report_interstitials_without_image_advice() {
     }
 }
 
+fn assert_evidence_order(output: &CommandOutput, pages: usize) {
+    let line = output.clone().render(true);
+    let sections: Vec<_> = line.split(r#""evidence":{"#).skip(1).collect();
+    assert_eq!(sections.len(), pages);
+    for section in sections {
+        let (summary, _) = section.split_once(r#""citations":["#).unwrap();
+        assert!(summary.contains(r#""provenance":{"#));
+        assert!(summary.contains(r#""warnings":["#));
+    }
+}
+
+#[tokio::test]
+async fn evidence_keeps_declared_language_links_separate_from_the_body() {
+    let server = mock_server_or_skip!("evidence::language_links");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let html = r#"<head><base href="/docs/">
+        <link rel="alternate" hreflang="ja" href="guide">
+        <link rel="next ALTERNATE" hreflang="en-GB" href="https://other.example/manual">
+        <link rel="canonical" hreflang="fr" href="/canonical">
+        <link rel="alternate" href="/feed">
+        <link rel="alternate" hreflang=" " href="/unknown">
+        <link rel="alternate" hreflang="de" href="">
+        <link rel="alternate" hreflang="es" href="mailto:editor@example.com">
+        </head><main><p>The page describes a local convention. Its text and citations must remain independent of the language links declared in the head.</p></main>"#;
+    expect_get(&server, "/start", 2, body_ok(html, "text/html")).await;
+    let url = "https://source.example/start";
+    let normal = scout.run_cli(["fetch", url, "--json"]).await.unwrap();
+    let result = scout.run_cli(["fetch", url, "--evidence"]).await.unwrap();
+    assert_eq!(result.data()["markdown"], normal.data()["markdown"]);
+    assert!(
+        !result.data()["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("other.example")
+    );
+    assert_eq!(
+        result.data()["evidence"]["provenance"]["language_alternates"],
+        json!([
+            {"hreflang":"ja", "url":"https://source.example/docs/guide"},
+            {"hreflang":"en-GB", "url":"https://other.example/manual"}
+        ])
+    );
+}
+
 #[tokio::test]
 async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown() {
     let server = mock_server_or_skip!("evidence::page");
@@ -715,6 +849,7 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
         .run_cli(["fetch", url, "--raw", "--json", "--evidence"])
         .await
         .unwrap();
+    assert_evidence_order(&result, 1);
     let (_, out) = result.emitted_formats(ExitCode::from(1));
     let data = &out["data"];
     let e = &data["evidence"];
@@ -723,6 +858,7 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
     assert_eq!(p["final_url"], url);
     assert_eq!(p["extraction"], "raw");
     assert_eq!(p["etag"], "\"v1\"");
+    assert!(p.get("language_alternates").is_none());
     assert_eq!(p["published_at"], "2025-02-03");
     assert_eq!(p["modified_at"], "2025-04-05");
     assert_eq!(e["quality"]["hidden_elements_removed"], 1);
@@ -778,6 +914,10 @@ async fn research_evidence_retains_matching_sources_and_localizes_warnings() {
         .run_cli(["research", "topic", "--depth", "3", "--json", "--evidence"])
         .await
         .unwrap();
+    assert_evidence_order(&result, 3);
+    let wire = result.clone().render(true);
+    let (pages, _) = wire.split_once(r#""sources":["#).unwrap();
+    assert!(pages.contains(r#""fetched_pages":["#));
     let (_, out) = result.emitted_formats(ExitCode::from(1));
     let pages = &out["data"]["fetched_pages"];
     assert_eq!(pages.as_array().unwrap().len(), 3);
@@ -828,12 +968,49 @@ async fn evidence_cites_github_source_lines_at_the_embedded_revision() {
     assert_eq!(e["citations"][1]["sha256"], sha256(b"today"));
 }
 
-#[cfg(not(feature = "js-rendering"))]
 #[tokio::test]
-async fn evidence_reports_empty_js_shells_and_redirect_notices_separately() {
+async fn evidence_limits_js_required_to_empty_or_waiting_pages_with_script_evidence() {
     let server = mock_server_or_skip!("evidence::shell");
     let scout = scout_with_pages(&server, &["source.example"]).await;
     for (source, expected) in [
+        (
+            r#"<script src="a.js"></script><p>Loading instructions</p>"#,
+            json!([]),
+        ),
+        (r#"<div id="app">Loading…</div>"#, json!(["JS_REQUIRED"])),
+        (
+            r#"<div id="app">読み込み中です。</div>"#,
+            json!(["JS_REQUIRED"]),
+        ),
+        (
+            r#"<script src="a.js"></script><p>Please enable JavaScript.</p>"#,
+            json!(["ACCESS_WALL", "JS_REQUIRED"]),
+        ),
+        (
+            r#"<div id="root">How to enable JavaScript</div>"#,
+            json!([]),
+        ),
+        (
+            "<div id='root'>Loading, please wait...</div>",
+            json!(["JS_REQUIRED"]),
+        ),
+        (
+            "<p>You need to enable JavaScript to run this app.</p>",
+            json!(["ACCESS_WALL"]),
+        ),
+        (
+            "<p>Please enable JavaScript in your browser to continue.</p>",
+            json!(["ACCESS_WALL"]),
+        ),
+        (
+            "<p>Learn how to enable JavaScript to run this app.</p>",
+            json!([]),
+        ),
+        ("<p>Loading...</p>", json!([])),
+        (
+            r#"<script type="application/ld+json">{"@type":"WebPage"}</script><p>Loading instructions</p>"#,
+            json!([]),
+        ),
         (
             "<div id='root'></div><script src='/app.js'></script>",
             json!(["EMPTY_CONTENT", "JS_REQUIRED"]),
@@ -856,7 +1033,148 @@ async fn evidence_reports_empty_js_shells_and_redirect_notices_separately() {
             .await
             .unwrap();
         assert_eq!(out.data()["evidence"]["quality"]["warnings"], expected);
+        if expected == json!(["JS_REQUIRED"]) {
+            let envelope = json!(out);
+            let note = envelope["notes"][0].as_str().unwrap();
+            assert!(note.contains("Lightpanda"), "{note}");
+            assert_eq!(
+                note.contains("scout fetch --js"),
+                cfg!(feature = "js-rendering")
+            );
+            assert_eq!(
+                note.contains("--features js-rendering"),
+                !cfg!(feature = "js-rendering")
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn immediate_refresh_uses_the_final_base_and_keeps_the_requested_url() {
+    let server = mock_server_or_skip!("refresh::article");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let url = "https://source.example/start";
+    let target = "https://source.example/docs/current";
+    mount_get(&server, "/start", redirect("/docs/index")).await;
+    mount_get(
+        &server,
+        "/docs/index",
+        body_ok(
+            r#"<meta http-equiv="Refresh" content="0; URL='current'">"#,
+            "text/html",
+        ),
+    )
+    .await;
+    mount_get(
+        &server,
+        "/docs/current",
+        body_ok("Original article", "text/plain"),
+    )
+    .await;
+    expect_search_results(&server, "docs", json!([{"url":url,"title":"docs"}])).await;
+    for args in [
+        ["fetch", url, "--evidence"],
+        ["research", "docs", "--evidence"],
+    ] {
+        let out = scout.run_cli(args).await.unwrap();
+        let data = out.data();
+        let page = if args[0] == "fetch" {
+            data
+        } else {
+            &data["fetched_pages"][0]
+        };
+        assert_eq!(page["url"], target);
+        assert!(
+            page["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("Original article")
+        );
+        let provenance = &page["evidence"]["provenance"];
+        assert_eq!(provenance["requested_url"], url);
+        assert_eq!(provenance["final_url"], target);
+        assert!(out.degraded_reasons().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn immediate_refresh_checks_origin_after_resolving_the_document_base() {
+    let server = mock_server_or_skip!("refresh::base");
+    let scout = scout_with_pages(&server, &["source.example", "other.example"]).await;
+    let url = "https://source.example/start";
+    for (base, expected) in [
+        ("/docs/", "https://source.example/docs/article"),
+        ("//other.example/docs/", url),
+    ] {
+        server.reset().await;
+        let html =
+            format!("<base href='{base}'><meta http-equiv='refresh' content='0;url=article'>");
+        mount_get(&server, "/start", body_ok(html, "text/html")).await;
+        mount_get(&server, "/docs/article", body_ok("Article", "text/plain")).await;
+        let out = scout.run_cli(["fetch", url, "--raw"]).await.unwrap();
+        assert_eq!(out.data()["url"], expected);
+    }
+}
+
+#[tokio::test]
+async fn immediate_refresh_preserves_notices_and_never_replaces_readable_text() {
+    let server = mock_server_or_skip!("refresh::notice");
+    let mut scout = scout_with_pages(&server, &["source.example", "other.example"]).await;
+    scout.config.fetch_timeout = Duration::from_millis(500);
+    let url = "https://source.example/start";
+    let notice = |value: &str| {
+        body_ok(
+            format!("<meta http-equiv='refresh' content='{value}'>"),
+            "text/html",
+        )
+    };
+    for value in [
+        "2;url=/article",
+        "0;url=//other.example/article",
+        "0;url=/chain",
+        "0;url=/missing",
+        "0;url=/empty",
+        "0;url=/bounce",
+        "0;url=/slow",
+    ] {
+        server.reset().await;
+        mount_get(&server, "/start", notice(value)).await;
+        mount_get(&server, "/chain", notice("0;url=/article")).await;
+        mount_get(
+            &server,
+            "/bounce",
+            redirect("https://other.example/article"),
+        )
+        .await;
+        mount_get(
+            &server,
+            "/slow",
+            body_ok("Late article", "text/plain").set_delay(Duration::from_secs(3)),
+        )
+        .await;
+        mount_get(&server, "/empty", body_ok(" ", "text/plain")).await;
+        mount_get(&server, "/article", body_ok("Replacement", "text/plain")).await;
+        let out = scout.run_cli(["fetch", url, "--evidence"]).await.unwrap();
+        assert_eq!(out.data()["url"], url, "{value}");
+        assert_eq!(
+            out.data()["evidence"]["quality"]["warnings"],
+            json!(["READABILITY_FALLBACK", "REDIRECT_NOTICE"]),
+            "{value}"
+        );
+    }
+    server.reset().await;
+    mount_get(
+        &server,
+        "/start",
+        body_ok(
+            "<meta http-equiv='refresh' content='0;url=/article'><p>Existing text</p>",
+            "text/html",
+        ),
+    )
+    .await;
+    mount_get(&server, "/article", body_ok("Replacement", "text/plain")).await;
+    let out = scout.run_cli(["fetch", url, "--raw"]).await.unwrap();
+    assert!(out.markdown().contains("Existing text"));
 }
 
 #[tokio::test]
@@ -919,6 +1237,36 @@ async fn evidence_uses_article_metadata_and_distinguishes_a_subscription_cutoff(
         assert_eq!(evidence["provenance"]["modified_at"], "2026-10-13");
         assert_eq!(evidence["quality"]["warnings"], expected);
         assert_eq!(output["degraded_reasons"], expected);
+    }
+}
+
+#[tokio::test]
+async fn recovered_text_dates_and_access_status_belong_to_the_requested_article() {
+    let server = mock_server_or_skip!("evidence::identity");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let other = json!({"@type":"Article","url":"/other","articleBody":"Wrong article. ".repeat(100),
+        "datePublished":"2024-01-01","isAccessibleForFree":false});
+    let requested = json!({"@type":"Article","mainEntityOfPage":{"@id":"/article#page"},
+        "articleBody":"Requested article. ".repeat(10),"datePublished":"2026-01-02"});
+    for scripts in [
+        vec![json!({"@graph":[other, requested]})],
+        vec![other.clone(), requested.clone()],
+    ] {
+        server.reset().await;
+        let html = scripts
+            .iter()
+            .map(|data| format!(r#"<script type="application/ld+json">{data}</script>"#))
+            .collect::<String>();
+        expect_get(&server, "/article", 1, body_ok(html, "text/html")).await;
+        let result = scout
+            .run_cli(["fetch", "https://source.example/article", "--evidence"])
+            .await
+            .unwrap();
+        let data = result.data();
+        let body = data["markdown"].as_str().unwrap();
+        assert!(body.contains("Requested article") && !body.contains("Wrong article"));
+        assert_eq!(data["evidence"]["provenance"]["published_at"], "2026-01-02");
+        assert_eq!(data["evidence"]["quality"]["warnings"], json!([]));
     }
 }
 

@@ -52,7 +52,7 @@ pub(crate) enum Command {
     /// Check optional tools and credential environment variables offline
     #[command(after_help = "Examples:\n  scout doctor\n  scout doctor --json")]
     Doctor,
-    /// Search the web using Parallel fast or Brave
+    #[command(about = "List candidate URLs. Use scout fetch to read the sources you choose")]
     #[command(after_help = command_help!(search,
 "  scout search \"Rust async patterns\"
   scout search \"状態管理\" --lang ja
@@ -61,9 +61,11 @@ pub(crate) enum Command {
   scout search \"Rust async patterns\" --provider brave
   scout search \"tokio cancel safety\" \"select macro cancel\" --objective \"Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials\"", results))]
     Search(SearchParams),
-    /// Fetch a web page and convert it to clean Markdown
+    #[command(about = "Read one URL. --json puts the full extracted text in data.markdown")]
     Fetch(FetchParams),
-    /// Deep research: search the web, fetch top results, and compile a report
+    #[command(
+        about = "Preview top results as excerpts. --json puts full extracted text in data.fetched_pages[].markdown"
+    )]
     Research(ResearchParams),
     /// List files in a remote GitHub repository
     RepoTree(RepoTreeParams),
@@ -115,13 +117,18 @@ pub(crate) struct SearchParams {
 #[derive(Args)]
 #[command(after_help = "Examples:
   scout fetch https://example.com
-  scout fetch https://example.com --js
+  scout fetch https://example.com --evidence
   scout fetch https://example.com --raw
   scout fetch https://example.com/logo.png --output logo.png
   scout fetch https://example.com/removed-page --wayback
   scout fetch https://doi.org/10.7717/peerj.4375 --oa
   echo \"https://example.com\" | scout fetch
-  scout fetch -")]
+  scout fetch -
+
+Plain Markdown stops at 100,000 bytes (exit 1). Use --json for the full extraction.
+Even without warnings, check that the page contains the evidence you need.
+If extraction skipped a section, try --raw. If only navigation or a loading
+message appears, check --js availability and compare with the original.")]
 pub(crate) struct FetchParams {
     /// Extract one PDF page or an inclusive 1-based range. Downloads the entire PDF.
     #[arg(long, value_name = "N|START-END", conflicts_with = "output")]
@@ -132,8 +139,14 @@ pub(crate) struct FetchParams {
     /// URL to fetch (HTTP or HTTPS). If the initial HTTP request returns 500, retry once over HTTPS.
     #[arg(value_name = URL)]
     pub(super) url: Option<String>,
-    /// Force JavaScript rendering with Lightpanda (install the lightpanda executable on PATH) (requires the `js-rendering` build feature). Usually unnecessary — auto-detected for SPA pages and pages with too little extracted content.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = if cfg!(feature = "js-rendering") {
+            "Run JavaScript with Lightpanda. Check installation with scout doctor. Off by default"
+        } else {
+            "JavaScript rendering is unavailable in this build. Requires --features js-rendering and Lightpanda"
+        }
+    )]
     pub(super) js: bool,
     /// Skip Readability and structured data recovery and convert the whole page. Hidden elements, scripts and styles are still omitted.
     #[arg(long)]
@@ -156,14 +169,16 @@ pub(crate) struct FetchParams {
   scout research \"型安全\" --lang ja --depth 3
   echo \"state management\" | scout research
   scout research -
-  scout research \"state management\" --provider brave
-  scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\"", results))]
+  scout research \"state management\" --provider brave --json
+  scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\"
+
+Even at exit 0, excerpts can omit key details. Read the saved JSON if available.
+Use scout fetch for a specific source. If a source is missing, search for it separately.", results))]
 pub(crate) struct ResearchParams {
     /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
     #[arg(long)]
     pub(super) evidence: bool,
-    /// Number of URLs to fetch for deep analysis (1-10)
-    #[arg(short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
+    #[arg(help = "Number of top results to fetch (1-10)", short, long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
     pub(super) depth: u8,
     #[command(flatten)]
     pub(super) search: SearchParams,
@@ -250,6 +265,8 @@ mod tests {
             (
                 "search",
                 &[
+                    "candidate URLs",
+                    "scout fetch",
                     "BRAVE_SEARCH_API_KEY",
                     "up to 10 sources",
                     "og:url",
@@ -260,11 +277,28 @@ mod tests {
             ),
             (
                 "fetch",
-                &["--output", "--wayback", "404 or 410", "--oa", "OpenAlex"],
+                &[
+                    "data.markdown",
+                    if cfg!(feature = "js-rendering") {
+                        "scout doctor"
+                    } else {
+                        "unavailable in this build"
+                    },
+                    "without warnings",
+                    "--output",
+                    "--wayback",
+                    "404 or 410",
+                    "--oa",
+                    "OpenAlex",
+                ],
             ),
             (
                 "research",
                 &[
+                    "excerpts",
+                    "data.fetched_pages[].markdown",
+                    "scout fetch",
+                    "exit 0",
                     "BRAVE_SEARCH_API_KEY",
                     "up to 10 sources",
                     "og:url",
@@ -328,37 +362,15 @@ mod tests {
     }
 
     #[test]
-    fn wayback_and_oa_cannot_be_combined_with_output() {
-        let conflict = |args: &[&str]| Cli::try_parse_from(args).err().map(|error| error.kind());
-        for flag in ["--wayback", "--oa"] {
-            assert_eq!(
-                conflict(&[
-                    "scout",
-                    "fetch",
-                    "https://example.com/a.png",
-                    flag,
-                    "--output",
-                    "a.png"
-                ]),
-                Some(ErrorKind::ArgumentConflict),
-                "{flag}"
-            );
-            assert_eq!(
-                conflict(&["scout", "fetch", "https://example.com/", flag]),
-                None,
-                "{flag}"
-            );
+    fn image_output_conflicts_with_copy_and_evidence_flags() {
+        for flag in ["--wayback", "--oa", "--evidence"] {
+            let args = ["scout", "fetch", "https://example.com/", flag];
+            assert!(Cli::try_parse_from(args).is_ok());
+            let with_output = args.into_iter().chain(["--output", "a.png"]);
+            let conflict = Cli::try_parse_from(with_output).err().unwrap();
+            assert_eq!(conflict.kind(), ErrorKind::ArgumentConflict, "{flag}");
         }
-        assert_eq!(
-            conflict(&[
-                "scout",
-                "fetch",
-                "https://example.com/",
-                "--oa",
-                "--wayback"
-            ]),
-            None
-        );
+        assert!(Cli::try_parse_from(["scout", "fetch", "url", "--oa", "--wayback"]).is_ok());
     }
 
     #[test]
@@ -423,37 +435,15 @@ mod tests {
             "`scout search` must parse as the search command with no query"
         );
     }
-}
-
-#[cfg(test)]
-mod evidence_tests {
-    use crate::cli::Cli;
-    use clap::Parser;
 
     #[test]
-    fn evidence_accepts_global_json_in_either_position_and_conflicts_with_image_output() {
+    fn evidence_accepts_global_json_in_either_position() {
         for args in [
-            &[
-                "scout",
-                "--json",
-                "fetch",
-                "https://example.org",
-                "--evidence",
-            ][..],
-            &[
-                "scout",
-                "fetch",
-                "https://example.org",
-                "--evidence",
-                "--json",
-            ],
+            &["scout", "--json", "fetch", "url", "--evidence"][..],
+            &["scout", "fetch", "url", "--evidence", "--json"],
             &["scout", "repo-overview", "a/b", "--evidence"],
         ] {
             assert!(Cli::try_parse_from(args).unwrap().command.evidence());
         }
-        assert!(
-            Cli::try_parse_from(["scout", "fetch", "url", "--output", "file", "--evidence"])
-                .is_err()
-        );
     }
 }

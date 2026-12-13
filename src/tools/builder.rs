@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Proxy};
-use tokio::sync::OnceCell;
 
 use crate::fetch::{
     DnsResolver, EgressMode, Fetcher, SsrfResolver, TokioDnsResolver, detect_egress_mode,
@@ -17,7 +16,7 @@ use crate::secret_source::{SecretSource, fixed_secrets};
 use crate::test_support::{real_resolver, test_client_builder};
 use crate::wayback::WaybackClient;
 
-use super::{RuntimeConfig, Scout, ScoutError};
+use super::{Format, RuntimeConfig, Scout, ScoutError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -41,6 +40,7 @@ fn build_scout(
     egress: EgressMode,
     dns: Arc<dyn DnsResolver>,
     config: RuntimeConfig,
+    format: Format,
 ) -> Result<Scout, ScoutError> {
     let client = || {
         base()
@@ -75,6 +75,7 @@ fn build_scout(
             .dns_resolver(Arc::new(SsrfResolver(dns.clone()))),
     };
     Ok(Scout {
+        format,
         wayback: WaybackClient::new(api.clone()),
         openalex: OpenAlexClient::new(api.clone()),
         http: api,
@@ -82,9 +83,8 @@ fn build_scout(
         fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
         config,
         secrets: Secrets::default(),
-        github: OnceCell::new(),
-        brave: OnceCell::new(),
-        parallel: OnceCell::new(),
+        #[cfg(test)]
+        github_endpoint: None,
         #[cfg(test)]
         brave_endpoint: None,
         #[cfg(test)]
@@ -97,19 +97,25 @@ impl Scout {
         clippy::disallowed_methods,
         reason = "each client has its own proxy policy"
     )]
-    pub(crate) fn new() -> Result<Self, ScoutError> {
+    pub(crate) fn new(format: Format) -> Result<Self, ScoutError> {
         let config = RuntimeConfig::from_env()?;
         let egress = detect_egress_mode(|name| env::var(name).ok());
         let dns: Arc<dyn DnsResolver> = Arc::new(TokioDnsResolver);
-        build_scout(Client::builder, egress, dns, config)
+        build_scout(Client::builder, egress, dns, config, format)
     }
 }
 
 #[cfg(test)]
 impl ScoutBuilder {
     fn test_scout(egress: EgressMode, base: fn() -> ClientBuilder) -> Scout {
-        build_scout(base, egress, real_resolver(), RuntimeConfig::for_test())
-            .expect("test client init")
+        build_scout(
+            base,
+            egress,
+            real_resolver(),
+            RuntimeConfig::for_test(),
+            Format::Both,
+        )
+        .expect("test client init")
     }
 
     pub(super) fn with_secrets(secrets: &[(&'static str, &'static str)]) -> Self {

@@ -56,9 +56,9 @@ fn per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline() 
     assert_eq!(result.byline, None);
     for author in authors {
         assert!(
-            result.content_html.contains(author),
+            result.content_html().contains(author),
             "{author} missing from {}",
-            result.content_html
+            result.content_html()
         );
     }
 }
@@ -70,9 +70,9 @@ fn injected_author_placeholder_appears_in_neither_byline_nor_body() {
 
     assert_eq!(result.byline, None);
     assert!(
-        !result.content_html.contains(SUPPRESSED_BYLINE),
+        !result.content_html().contains(SUPPRESSED_BYLINE),
         "{}",
-        result.content_html
+        result.content_html()
     );
 }
 
@@ -86,24 +86,18 @@ fn article_byline_survives_when_same_class_repeats_only_outside_the_extracted_bo
 
     assert_eq!(result.byline.as_deref(), Some("By Jane Roe"));
     assert!(
-        !result.content_html.contains("Ann Lee"),
+        !result.content_html().contains("Ann Lee"),
         "{}",
-        result.content_html
+        result.content_html()
     );
 }
 
 #[test]
-fn byline_survives_when_every_repeated_author_field_names_the_same_person() {
+fn identical_post_signatures_stay_with_each_post() {
     let result = extract_article(&blog_list_html("Matt"), "https://example.com", false);
 
-    assert_eq!(result.byline.as_deref(), Some("Matt"));
-    assert!(
-        result
-            .content_html
-            .contains(r#"<span class="author">Matt</span>"#),
-        "{}",
-        result.content_html
-    );
+    assert_eq!(result.byline, None);
+    assert_eq!(result.content_html().matches("Matt").count(), 3);
 }
 
 #[test]
@@ -162,22 +156,25 @@ fn per_item_author_names_marked_with_itemprop_name_stay_in_the_body_and_leave_no
     assert_eq!(result.byline, None);
     for author in authors {
         assert!(
-            result.content_html.contains(author),
+            result.content_html().contains(author),
             "{author} missing from {}",
-            result.content_html
+            result.content_html()
         );
     }
 }
 
 #[test]
-fn per_item_authors_marked_only_with_rel_author_keep_the_first_as_byline() {
+fn rel_author_signatures_stay_with_each_item() {
     let html = list_html(
         |author| format!(r#"<a rel="author" href="/author">{author}</a>"#),
         &["Albert Einstein", "J.K. Rowling", "Jane Austen"],
     );
     let result = extract_article(&html, "https://example.com", false);
 
-    assert_eq!(result.byline.as_deref(), Some("Albert Einstein"));
+    assert_eq!(result.byline, None);
+    for name in ["Albert Einstein", "J.K. Rowling", "Jane Austen"] {
+        assert!(result.content_html().contains(name));
+    }
 }
 
 #[test]
@@ -193,9 +190,70 @@ fn per_item_authors_after_nested_site_header_leave_no_byline() {
     assert_eq!(result.byline, None);
     for author in authors {
         assert!(
-            result.content_html.contains(author),
+            result.content_html().contains(author),
             "{author} missing from {}",
-            result.content_html
+            result.content_html()
         );
     }
+}
+
+#[test]
+fn navigation_labels_are_not_page_authors() {
+    for label in ["Authorization (EN)", "Menu entry"] {
+        let html = format!(
+            r#"<nav><a id="docs-authorization" href="/auth">{label}</a></nav><article><p>{POST}</p><p>{POST}</p></article>"#
+        );
+        let result = extract_article(&html, "https://example.com", false);
+        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.byline, None);
+    }
+}
+
+#[test]
+fn authorization_heading_is_not_removed_from_the_article() {
+    let html = format!(
+        r#"<article><h2 id="authorization">Permissions</h2><p>{POST}</p><p>{POST}</p></article>"#
+    );
+    let result = extract_article(&html, "https://example.com", false);
+    assert!(result.content_html().contains("Permissions"));
+    assert_eq!(result.byline, None);
+}
+
+#[test]
+fn article_metadata_belongs_to_the_requested_url() {
+    let html = format!(
+        r#"<head><title>Current article</title><script type="application/ld+json">
+    [{{"@type":"Article","url":"/other","headline":"Wrong article","author":{{"name":"Other"}},"datePublished":"1999-01-01"}},
+     {{"@type":"Article","url":"/post","author":{{"name":"Writer"}},"datePublished":"2026-01-02"}}]</script></head>
+    <article><p>{POST}</p><p>{POST}</p></article>"#
+    );
+    let post = extract_article(&html, "https://example.com/post", false);
+    assert_eq!(post.byline.as_deref(), Some("Writer"));
+    assert_eq!(post.published_time.as_deref(), Some("2026-01-02"));
+    let index = extract_article(&html, "https://example.com/", false);
+    assert_eq!((index.byline, index.published_time), (None, None));
+}
+
+#[test]
+fn multiline_signatures_stay_with_the_body_below_the_heading() {
+    let html = format!(
+        r#"<main><div class="Article"><h1>Title</h1><p class="author">Writer<br>4 August 2010</p><div class="markdown">{}</div></div></main>"#,
+        format!("<p>{POST}</p>").repeat(20)
+    );
+    let result = extract_article(&html, "https://example.com", false);
+    assert_eq!(result.byline, None);
+    assert!(result.content_html().contains("Writer"));
+    assert!(result.content_html().contains("4 August 2010"));
+}
+
+#[test]
+fn page_authors_keep_their_order_without_promoting_item_signatures() {
+    let html = quote_list_html(
+        r#"<meta name="author" content="First"><meta name="author" content="Second">"#,
+        &["Writer A", "Writer B"],
+    );
+    let result = extract_article(&html, "https://example.com", false);
+    assert_eq!(result.byline.as_deref(), Some("First, Second"));
+    assert!(result.content_html().contains("Writer A"));
+    assert!(result.content_html().contains("Writer B"));
 }

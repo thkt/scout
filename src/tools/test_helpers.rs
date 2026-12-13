@@ -88,8 +88,7 @@ pub(super) async fn mount_repo_info(server: &MockServer) {
 
 impl Scout {
     pub(super) fn with_github_endpoint(mut self, endpoint: &str) -> Self {
-        self.github =
-            GitHubClient::with_base_url(self.http.clone(), endpoint, self.config.retry).into();
+        self.github_endpoint = Some(endpoint.into());
         self
     }
 }

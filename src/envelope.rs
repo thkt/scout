@@ -1,5 +1,31 @@
 use serde::Serialize;
-use std::{borrow::Cow, mem};
+use std::borrow::Cow;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Markdown,
+    Json,
+    #[cfg(test)]
+    Both,
+}
+
+impl Format {
+    pub(crate) fn json(self, render: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
+        if self == Self::Markdown {
+            serde_json::Value::Null
+        } else {
+            render()
+        }
+    }
+
+    pub(crate) fn markdown(self, render: impl FnOnce() -> String) -> String {
+        if self == Self::Json {
+            String::new()
+        } else {
+            render()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -24,6 +50,7 @@ pub(crate) enum DegradedReason {
     Paywall,
     PartialContent,
     EmptyContent,
+    EmptyMain,
     JsRequired,
     RedirectNotice,
     ContentMismatch,
@@ -90,9 +117,12 @@ impl CommandOutput {
         }
     }
 
-    pub(crate) fn render(mut self, json_mode: bool) -> String {
+    pub(crate) fn sort_data_keys(&mut self) {
+        self.data.sort_all_objects();
+    }
+
+    pub(crate) fn render(self, json_mode: bool) -> String {
         if json_mode {
-            drop(mem::take(&mut self.markdown));
             to_json_line(&self)
         } else {
             self.markdown

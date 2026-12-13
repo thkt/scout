@@ -12,6 +12,8 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::classify::{Classification, Classify};
+use crate::envelope::ErrorCode;
 use crate::redacted::Redacted;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +50,12 @@ impl Credential {
 pub(crate) struct SecretLookupError {
     credential: Credential,
     reason: String,
+}
+
+impl Classify for SecretLookupError {
+    fn classify(&self) -> Classification {
+        ErrorCode::IoError.into()
+    }
 }
 
 impl SecretLookupError {

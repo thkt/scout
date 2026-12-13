@@ -536,6 +536,13 @@ fn interstitials_keep_the_message_without_recommending_images() {
             "HHS Vulnerability Disclosure",
             true,
         ),
+        (
+            "pubmed.ncbi.nlm.nih.gov",
+            "HHS Vulnerability Disclosure",
+            true,
+        ),
+        ("Paper", "HHS Vulnerability Disclosure", false),
+        ("Paper", "Paper text. HHS Vulnerability Disclosure", false),
         ("Paper", "Preparing to download ...", false),
     ] {
         let page = convert(&ExtractedArticle {

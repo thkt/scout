@@ -26,7 +26,7 @@ async fn repo_read_emits_the_same_encoding_label_in_markdown_and_json() {
         let numbered = format!("    1\t{body}");
         let suffix = label.map_or_default(|name| format!(" [encoding: {name}]"));
         let data =
-            json!({"path":"test.txt", "total_lines":1, "content":numbered, "encoding":label});
+            json!({"content":numbered, "encoding":label, "path":"test.txt", "total_lines":1});
         let targets = [
             "/repos/owner/repo/contents/test.txt",
             "/repos/owner/repo/git/blobs/abc123",

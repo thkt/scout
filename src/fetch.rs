@@ -5,7 +5,6 @@ pub(crate) mod converter;
 mod download;
 mod extractor;
 mod image_format;
-mod rendering_heuristics;
 mod ssrf;
 mod visibility;
 
@@ -24,7 +23,8 @@ use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::watch;
-use tracing::{debug, warn};
+use tokio::time::{Instant, timeout_at};
+use tracing::debug;
 
 use crate::classify::{Classification, Classify};
 use crate::envelope::ErrorCode;
@@ -39,8 +39,6 @@ use download::PageFormat;
 use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
-use rendering_heuristics::{RenderPlan, is_js_dependent};
-
 pub(crate) enum PageRequest<'a> {
     Direct(&'a str),
     Compare(&'a str),
@@ -49,6 +47,7 @@ pub(crate) enum PageRequest<'a> {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
+    pub(crate) deadline: Option<Instant>,
     pub(crate) inspect_doi_html: bool,
     pub(crate) pages: Option<PdfPages>,
     pub(crate) pdf_limit: PdfInputLimit,
@@ -348,7 +347,8 @@ impl Fetcher {
 
         let response = self.download(url, opts.https_only).await?;
         let status = response.response.status().as_u16();
-        self.process_response(url, link_base, opts, compare, response)
+        let original = self
+            .process_response(url, link_base, opts, compare, response)
             .await
             .map_err(|error| {
                 if opts.evidence {
@@ -356,38 +356,26 @@ impl Fetcher {
                 } else {
                     error
                 }
-            })
-    }
-
-    #[cfg(feature = "js-rendering")]
-    async fn render_page(
-        &self,
-        plan: &RenderPlan,
-        url: &ssrf::ValidatedUrl,
-        https_only: bool,
-        evidence: &mut Option<Evidence>,
-    ) -> Result<Option<String>, FetchError> {
-        if matches!(plan, RenderPlan::Ready(_)) {
-            return Ok(None);
+            })?;
+        if link_base.is_some() {
+            return Ok(original);
         }
-        if let Some(e) = evidence {
-            e.provenance.render_attempted = true;
-        }
-        match fetch_with_cdp(url, https_only, Arc::clone(&self.dns), &self.cancel).await {
-            Ok(html) => {
-                tracing::info!("JS rendering succeeded via CDP");
-                if let Some(e) = evidence {
-                    e.provenance.rendered = true;
-                }
-                return Ok(Some(html));
-            }
-            Err(e) if matches!(plan, RenderPlan::Forced) => return Err(e.into()),
-            Err(e) if matches!(plan, RenderPlan::Thin(_)) => {
-                warn!(error = %e, "JS rendering fallback failed, using original extraction");
-            }
-            Err(e) => warn!(error = %e, "JS rendering failed, using original HTML"),
-        }
-        Ok(None)
+        let Some(target) = original.0.immediate_refresh() else {
+            return Ok(original);
+        };
+        let follow = async {
+            let response = self.download_once(target).await?;
+            let next = self
+                .process_response(url, None, opts, compare, response)
+                .await
+                .ok()?;
+            (!next.0.has_no_body() && !next.0.needs_open_access_copy()).then_some(next)
+        };
+        let replacement = match opts.deadline {
+            Some(deadline) => timeout_at(deadline, follow).await.ok().flatten(),
+            None => follow.await,
+        };
+        Ok(replacement.unwrap_or(original))
     }
 
     async fn process_response(
@@ -419,53 +407,42 @@ impl Fetcher {
             }
             let mut result = pdf_text_result(&html, final_url.into_string());
             result.incomplete_range = incomplete;
-            return Ok((result.attach(evidence, None, false), identity));
+            return Ok((result.attach(evidence, None), identity));
         }
         if format == PageFormat::SourceText && !opts.js {
             return Ok((
                 plain_text_result(&html, final_url.into_string(), decode_uncertain)
-                    .attach(evidence, None, false),
+                    .attach(evidence, None),
                 identity,
             ));
         }
         let html = x_page_content(final_url.as_url(), html)?;
-        let link_base = link_base.unwrap_or(final_url.as_str());
-        let extract = |html: &str| extract_article(html, link_base, opts.raw);
-        let recover = |html: &str| {
-            if opts.raw || format != PageFormat::Html {
-                return None;
-            }
-            converter::structured::recover(html, final_url.as_url())
-        };
-        let js_shell = is_js_dependent(&html);
-        let plan = RenderPlan::choose(opts, js_shell, || recover(&html), || extract(&html));
-
         #[cfg(feature = "js-rendering")]
-        let rendered = self
-            .render_page(&plan, &final_url, opts.https_only, &mut evidence)
+        let (html, decode_uncertain) = if opts.js {
+            let rendered = fetch_with_cdp(
+                &final_url,
+                opts.https_only,
+                Arc::clone(&self.dns),
+                &self.cancel,
+            )
             .await?;
-        #[cfg(not(feature = "js-rendering"))]
-        let rendered = {
-            if matches!(plan, RenderPlan::Shell) {
-                warn!(
-                    "JS rendering unavailable (js-rendering feature not enabled), using original HTML"
-                );
+            if let Some(e) = &mut evidence {
+                e.provenance.render_attempted = true;
+                e.provenance.rendered = true;
             }
+            (x_page_content(final_url.as_url(), rendered)?, false)
+        } else {
+            (html, decode_uncertain)
+        };
+
+        let recovered = if !opts.raw && format == PageFormat::Html {
+            converter::structured::recover(&html, final_url.as_url())
+        } else {
             None
         };
-        let (html, article, decode_uncertain) = if let Some(rendered) = rendered {
-            let html = x_page_content(final_url.as_url(), rendered)?;
-            let article = recover(&html).unwrap_or_else(|| extract(&html));
-            (html, article, false)
-        } else {
-            let article = match plan {
-                RenderPlan::Ready(article) | RenderPlan::Thin(article) => article,
-                RenderPlan::Shell | RenderPlan::Forced => extract(&html),
-            };
-            (html, article, decode_uncertain)
-        };
-
-        debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
+        let article = recovered.unwrap_or_else(|| {
+            extract_article(&html, link_base.unwrap_or(final_url.as_str()), opts.raw)
+        });
         let endpoint = if opts.agent_search {
             agent_search::endpoint(&html, final_url.as_url())
         } else {
@@ -474,10 +451,12 @@ impl Fetcher {
         let page = to_fetch_result(
             &article,
             endpoint.as_deref(),
-            final_url.into_string(),
+            final_url.as_str().to_owned(),
             decode_uncertain,
             format == PageFormat::Html,
         );
+
+        debug!(url = %RedactedLogUrl(final_url.as_str()), bytes = html.len(), "page fetched");
         if opts.pages.is_some() && !page.needs_open_access_copy() {
             return Err(FetchError::NotPdf);
         }
@@ -485,7 +464,6 @@ impl Fetcher {
             page.attach(
                 evidence,
                 (format == PageFormat::Html).then_some(html.as_str()),
-                js_shell,
             ),
             identity,
         ))
@@ -498,14 +476,17 @@ pub(crate) struct PageIdentity {
     pub(crate) canonical: Option<url::Url>,
 }
 
+fn document_base(doc: &dom_query::Document, final_url: &url::Url) -> Option<url::Url> {
+    doc.select("head base[href]")
+        .attr("href")
+        .and_then(|href| final_url.join(&href).ok())
+}
+
 impl PageIdentity {
     fn new(final_url: &url::Url, html: Option<&str>) -> Self {
         let canonical = html.and_then(|html| {
             let doc = dom_query::Document::from(html);
-            let base = doc
-                .select("head base[href]")
-                .attr("href")
-                .and_then(|href| final_url.join(&href).ok());
+            let base = document_base(&doc, final_url);
             let base = base.as_ref().unwrap_or(final_url);
             let unanimous = |nodes: dom_query::Selection, attr: &str| {
                 let mut targets = nodes.nodes().iter().map(|node| {
@@ -600,7 +581,7 @@ mod classify_tests;
 #[cfg(test)]
 mod fetch_page_tests;
 #[cfg(all(test, feature = "js-rendering"))]
-mod js_fallback_tests;
+mod js_tests;
 
 #[cfg(test)]
 mod page_identity_tests {

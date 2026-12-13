@@ -5,13 +5,14 @@ use std::fmt::Write;
 use crate::markdown::{ReportFences, truncate_with_note};
 use crate::search::engine::MAX_PAGE_BYTES;
 
-pub(crate) fn neutralize_yaml_markers(body: &str) -> String {
+pub(crate) fn neutralize_yaml_markers(body: &str) -> Cow<'_, str> {
     let fences = OnceCell::new();
     rewrite_markers(body, |offset| {
         !fences
             .get_or_init(|| ReportFences::observe(body))
             .protects(offset)
     })
+    .map_or(Cow::Borrowed(body), Cow::Owned)
 }
 
 fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -23,8 +24,8 @@ fn marker_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> String {
-    let mut out = String::with_capacity(body.len());
+fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> Option<String> {
+    let mut out = None;
     let mut copied = 0;
     for (offset, line) in marker_lines(body) {
         let suffix = line
@@ -38,12 +39,14 @@ fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> String {
         if !rewrite(offset) {
             continue;
         }
+        let out = out.get_or_insert_with(|| String::with_capacity(body.len()));
         out.push_str(&body[copied..offset]);
         out.push_str("***");
         copied = offset + width;
     }
+    let mut out = out?;
     out.push_str(&body[copied..]);
-    out
+    Some(out)
 }
 
 #[derive(Clone, Copy)]
@@ -67,9 +70,9 @@ pub(crate) fn finish_report_body(body: &str, kind: ReportBody) -> Cow<'_, str> {
         ReportBody::Fetched => fences.normalize_closing_tabs(Cow::Borrowed(body)),
         ReportBody::Readme => Cow::Borrowed(body),
     };
-    let mut out = rewrite_markers(&body, fences.exposes(kind));
+    let mut out = rewrite_markers(&body, fences.exposes(kind)).map_or(body, Cow::Owned);
     fences.close_dangling(&mut out);
-    Cow::Owned(out)
+    out
 }
 
 pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Cow<'_, str> {
@@ -77,11 +80,14 @@ pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Co
         Cow::Borrowed(_) => s,
         Cow::Owned(truncated) => {
             let fences = OnceCell::new();
-            Cow::Owned(rewrite_markers(&truncated, |offset| {
-                fences
-                    .get_or_init(|| ReportFences::observe(&truncated))
-                    .exposes(ReportBody::Fetched)(offset)
-            }))
+            Cow::Owned(
+                rewrite_markers(&truncated, |offset| {
+                    fences
+                        .get_or_init(|| ReportFences::observe(&truncated))
+                        .exposes(ReportBody::Fetched)(offset)
+                })
+                .unwrap_or(truncated),
+            )
         }
     }
 }
@@ -156,7 +162,7 @@ mod tests {
             for (last, _) in lines {
                 for ending in ["\n", "\r", "\r\n"] {
                     let body = format!("{first}{ending}{last}");
-                    let out = rewrite_markers(&body, |offset| offset == 0);
+                    let out = rewrite_markers(&body, |offset| offset == 0).unwrap_or(body);
                     assert_eq!(out, format!("{replacement}{ending}{last}"));
                 }
             }

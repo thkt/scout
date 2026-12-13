@@ -27,15 +27,16 @@ use std::env;
 use std::io::{self, ErrorKind, IsTerminal, Write, stderr, stdout};
 use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::Duration;
 
-use envelope::CommandOutput;
+use envelope::{CommandOutput, Format};
 use signals::{InterruptSignal, wait_for_signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tools::{Scout, ScoutError};
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::{Directive, LevelFilter};
+use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
 
@@ -103,28 +104,50 @@ async fn drive(
 }
 
 pub async fn run() -> ExitCode {
-    init_tracing();
-
     let cli = match cli::parse() {
         Continue(cli) => cli,
         Break(exit) => return exit,
     };
     let json_mode = cli.json;
+    static WARNINGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let defer_warnings = json_mode && env::var_os("RUST_LOG").is_none();
+    if defer_warnings {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(LevelFilter::WARN)
+            .with_ansi(false)
+            .with_writer(|| WARNINGS.make_writer())
+            .try_init();
+    } else {
+        init_tracing();
+    }
 
+    let format = if json_mode {
+        Format::Json
+    } else {
+        Format::Markdown
+    };
     if matches!(cli.command, tools::Command::Doctor) {
         return emit_success(
-            tools::doctor::report().await,
+            tools::doctor::report(format).await,
             json_mode,
             &mut stdout().lock(),
         );
     }
-    let scout = match Scout::new() {
+    let scout = match Scout::new(format) {
         Ok(s) => s,
         Err(e) => return emit_error(&e, json_mode),
     };
     let cancel = scout.cancel_handle();
     match drive(scout.run(cli.command), wait_for_signal(), cancel).await {
-        Ok(output) => emit_success(output, json_mode, &mut stdout().lock()),
+        Ok(output) => {
+            let status = emit_success(output, json_mode, &mut stdout().lock());
+            if defer_warnings && (status == ExitCode::SUCCESS || status == ExitCode::from(1)) {
+                let _ = stderr()
+                    .lock()
+                    .write_all(&WARNINGS.lock().expect("warning log"));
+            }
+            status
+        }
         Err(e) => emit_error(&e, json_mode),
     }
 }
