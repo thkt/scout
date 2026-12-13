@@ -181,3 +181,32 @@ fn nested_table_rows_are_rendered_only_inside_their_own_cell() {
     assert_eq!(output.matches("INNER").count(), 1, "{output}");
     assert_eq!(output.matches("OUTER").count(), 1, "{output}");
 }
+
+#[test]
+fn source_fidelity_keeps_cell_spans_without_inventing_columns() {
+    for rows in [
+        r#"<tr><th>Service</th><th>Price</th></tr><tr><td rowspan="2">Mail</td><td>10 USD</td></tr><tr><td>15 USD</td></tr>"#,
+        r#"<tr><th colspan="2">料金</th><th>期限</th></tr><tr><td>A</td><td>B</td><td>30 日</td></tr>"#,
+        r#"<tr><td rowspan="0">A &amp; B</td><td>15</td></tr><tr><td>20</td></tr>"#,
+    ] {
+        let html = format!("<table><tbody>{rows}</tbody></table>");
+        assert_body(&html, &format!("```html\n{html}\n```"));
+    }
+}
+
+#[test]
+fn source_fidelity_fences_complex_tables_without_exposing_scripts_or_styles() {
+    let html = r#"<table><tr><td colspan="2">A ``` B<script>private()</script><style>rule{}</style></td></tr></table>"#;
+    assert_body(
+        html,
+        "````html\n<table><tbody><tr><td colspan=\"2\">A ``` B</td></tr></tbody></table>\n````",
+    );
+}
+
+#[test]
+fn source_fidelity_only_shows_table_content_and_structure_in_markdown() {
+    assert_body(
+        r#"<table data-key="private"><tr><td colspan="2" onclick="private()">A<!--private--><input type="hidden" value="private"><a href="/b">B</a></td></tr></table>"#,
+        "```html\n<table><tbody><tr><td colspan=\"2\">A<a href=\"/b\">B</a></td></tr></tbody></table>\n```",
+    );
+}

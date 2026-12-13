@@ -63,7 +63,7 @@ fn per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline() 
 }
 
 #[test]
-fn article_byline_survives_when_same_class_repeats_only_outside_the_extracted_body() {
+fn article_signature_excludes_authors_from_external_cards() {
     let result = extract_article(
         &article_with_related_cards_html(),
         "https://example.com",
@@ -72,7 +72,7 @@ fn article_byline_survives_when_same_class_repeats_only_outside_the_extracted_bo
 
     assert_eq!(result.byline.as_deref(), Some("By Jane Roe"));
     assert!(
-        !result.content_html().contains("Ann Lee"),
+        !result.content_html().contains("Ann Lee") && result.content_html().contains("By Jane Roe"),
         "{}",
         result.content_html()
     );

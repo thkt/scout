@@ -2,9 +2,7 @@ use dom_query::Document;
 use serde_json::Value;
 use url::Url;
 
-use super::{
-    DegradedReason, Evidence, Extraction, FetchResult, LanguageAlternate, Provenance, safe_url,
-};
+use super::{DegradedReason, Evidence, FetchResult, LanguageAlternate, Provenance, safe_url};
 use crate::fetch::{converter::structured, document_base, visibility};
 use crate::openalex::doi_of;
 
@@ -46,8 +44,7 @@ fn pdf_path(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
 }
 
-fn github_revision(data: &Value, p: &mut Provenance) -> Option<()> {
-    let route = data.pointer("/payload/codeViewBlobLayoutRoute")?;
+fn github_revision(route: &Value, p: &mut Provenance) -> Option<()> {
     let sha = route.pointer("/refInfo/currentOid")?.as_str()?;
     if sha.len() != 40 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -100,7 +97,11 @@ pub(super) fn partial_range(value: &str) -> bool {
 }
 
 impl Evidence {
-    pub(super) fn inspect(&mut self, page: &FetchResult, html: Option<&str>) {
+    pub(super) fn inspect(
+        &mut self,
+        page: &FetchResult,
+        html: Option<(Document, structured::Publication)>,
+    ) {
         let body = page.external_body();
         let partial = self.provenance.http_status == 206 || self.partial_range;
         if partial {
@@ -129,8 +130,7 @@ impl Evidence {
             );
         }
         let mut suspicious = instruction(body);
-        if let Some(source) = html {
-            let doc = Document::from(source);
+        if let Some((doc, publication)) = html {
             let hidden = visibility::hidden_nodes(&doc);
             self.quality.hidden_elements_removed = hidden.len();
             for node in hidden.into_iter().rev() {
@@ -139,7 +139,7 @@ impl Evidence {
                     suspicious = instruction(&node.text());
                 }
             }
-            let restricted = self.metadata(&doc);
+            let restricted = self.metadata(&doc, publication);
             if restricted && !partial {
                 let lower = body.to_lowercase();
                 if [
@@ -173,7 +173,7 @@ impl Evidence {
         }
     }
 
-    fn metadata(&mut self, doc: &Document) -> bool {
+    fn metadata(&mut self, doc: &Document, publication: structured::Publication) -> bool {
         let p = &mut self.provenance;
         let mut restricted = false;
         for node in doc.root().descendants_it() {
@@ -196,23 +196,18 @@ impl Evidence {
                     }
                     _ => {}
                 }
-            } else if p.extraction == Extraction::GithubBlob
-                && node.has_name("script")
-                && node.attr("data-target").as_deref() == Some("react-app.embeddedData")
-                && let Ok(data) = serde_json::from_str::<Value>(&node.text())
-            {
-                github_revision(&data, p);
             }
+        }
+        if let Some(route) = publication.github_route {
+            github_revision(&route, p);
         }
         let url = Url::parse(&p.final_url).ok();
         if let Some(url) = &url {
             p.language_alternates = language_alternates(doc, url);
         }
-        let article = url.and_then(|url| structured::page_article(doc, &url));
-        let publication = structured::publication(doc, article.as_ref());
         p.published_at = publication.date;
         p.published_at_source = publication.date_source;
-        if let Some(data) = article {
+        if let Some(data) = publication.article {
             if p.modified_at.is_none() {
                 p.modified_at = data["dateModified"]
                     .as_str()

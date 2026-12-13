@@ -136,9 +136,7 @@ async fn raw_and_extracted_articles_keep_fences_and_tables() {
             let page = result.expect("rich article fetch");
             let body = page.markdown();
             assert!(body.contains(&format!("\n{expected}\n")), "{body}");
-            if !raw {
-                assert!(!body.contains("Site navigation"), "{body}");
-            }
+            assert_eq!(body.contains("Site navigation"), raw, "{body}");
         }
     }
 }
@@ -204,7 +202,7 @@ fn x_login_detection_distinguishes_posts_from_the_login_screen() {
 }
 
 #[test]
-fn x_sidebar_is_excluded_when_the_requested_post_is_present() {
+fn x_login_prompt_requires_the_requested_post_and_keeps_the_whole_page() {
     let url = "https://x.com/awilkinson/status/2127434438682542350"
         .parse()
         .unwrap();
@@ -216,14 +214,12 @@ fn x_sidebar_is_excluded_when_the_requested_post_is_present() {
     let html = format!(
         "{login}<article>Unrelated reply</article><article><a href='/awilkinson/status/2127434438682542350'>Timestamp</a>Original article</article>"
     );
-    let post = x_page_content(&url, html).unwrap();
-    assert!(post.contains("Original article"));
-    assert!(!post.contains("Log in") && !post.contains("Unrelated reply"));
+    assert_eq!(x_page_content(&url, html.clone()).unwrap(), html);
 }
 
 #[tokio::test]
-async fn json_ld_recovers_an_article_but_raw_keeps_the_page() {
-    let loading = "Loading".repeat(15);
+async fn source_fidelity_json_ld_supplements_the_visible_notice() {
+    let loading = "訂正：30日以降は対象外です。";
     let body = "Article text & <em>literal</em>. ".repeat(8);
     let source = format!(
         r#"<title>Example</title><script type="application/ld+json">{{"@type":"Article","articleBody":"{body}"}}</script><p>{loading}</p>"#
@@ -243,7 +239,7 @@ async fn json_ld_recovers_an_article_but_raw_keeps_the_page() {
             return;
         };
         let page = result.unwrap();
-        assert_eq!(page.markdown().contains("Loading"), raw);
+        assert!(page.markdown().contains(loading));
         assert_eq!(page.markdown().contains("Article text"), !raw);
     }
 }

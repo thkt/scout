@@ -21,7 +21,6 @@ pub(super) fn article_signature(document: &Document) -> Option<String> {
     if name.is_empty() || name.len() > 512 {
         return None;
     }
-    signature.remove_from_parent();
     Some(name)
 }
 

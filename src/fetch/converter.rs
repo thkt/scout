@@ -9,7 +9,6 @@ use serde::Serialize;
 
 use super::extractor::{ExtractedArticle, Extraction};
 use crate::envelope::DegradedReason;
-use crate::markdown::shift_headings;
 use crate::yaml::{neutralize_yaml_markers, write_yaml_str, write_yaml_str_whole};
 
 #[derive(Debug, Serialize)]
@@ -17,6 +16,8 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<Box<evidence::Evidence>>,
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source: Option<String>,
     markdown: String,
     #[serde(skip_serializing)]
     extraction: Extraction,
@@ -34,15 +35,6 @@ pub(crate) struct FetchResult {
     pdf_garbled: bool,
     #[serde(skip_serializing)]
     pub(super) incomplete_range: bool,
-}
-
-impl Extraction {
-    fn shift(self, markdown: &str) -> Cow<'_, str> {
-        match self {
-            Self::PlainText | Self::PdfText => Cow::Borrowed(markdown),
-            _ => shift_headings(markdown, 2),
-        }
-    }
 }
 
 impl FetchResult {
@@ -63,6 +55,7 @@ impl FetchResult {
         markdown.push_str(&neutralize_yaml_markers(&text));
         Self {
             evidence: None,
+            source: None,
             url,
             markdown,
             extraction,
@@ -105,17 +98,6 @@ impl FetchResult {
 
     pub(crate) fn pdf(&self) -> bool {
         self.extraction == Extraction::PdfText
-    }
-
-    pub(crate) fn display_markdown(&self) -> Cow<'_, str> {
-        self.extraction.shift(self.markdown())
-    }
-
-    pub(crate) fn record_display_limit(&mut self, prefix: usize, limit: usize) {
-        if let Some(evidence) = &mut self.evidence {
-            evidence.quality.markdown_truncated =
-                prefix + self.extraction.shift(&self.markdown).len() > limit;
-        }
     }
 
     pub(crate) fn degradations(&self) -> impl Iterator<Item = &'static PageDegradation> {
@@ -278,12 +260,12 @@ const DECORATIVE_IMAGE_WORDS: [&str; 7] = [
     "logo", "favicon", "avatar", "emoji", "sprite", "icon", "badge",
 ];
 
-fn looks_like_text_in_images(document: &Document, raw: &str) -> bool {
+fn looks_like_text_in_images(content: NodeRef<'_>, raw: &str) -> bool {
     raw.chars()
         .filter(|ch| !ch.is_whitespace())
         .nth(TEXT_IN_IMAGES_MAX_CHARS - 1)
         .is_none()
-        && document.root().descendants_it().any(|node| {
+        && content.descendants_it().any(|node| {
             node.has_name("picture")
                 || node.has_name("canvas")
                 || (node.has_name("img") && content_image(node))
@@ -353,8 +335,8 @@ const PAGE_DEGRADATIONS: [PageDegradation; 8] = [
                 && !blank(page.external_body())
                 && !page.access_wall
         },
-        markdown: "> Note: The main content area is empty. The remaining text may be site navigation or a footer.\n\n",
-        fetch_note: "The main content area is empty. The remaining text may be site navigation or a footer.",
+        markdown: "> Note: The main content area has no readable text. The remaining text may be site navigation or a footer.\n\n",
+        fetch_note: "The main content area has no readable text. The remaining text may be site navigation or a footer.",
     },
     PageDegradation {
         reason: DegradedReason::EmptyContent,
@@ -521,7 +503,7 @@ pub(super) fn empty_main(document: &Document) -> bool {
             .iter()
             .all(|area| blank(&html::raw_text(*area)))
         && areas
-            .select("picture, canvas, svg, video, audio, object, iframe")
+            .select("picture, canvas, svg, object, iframe")
             .is_empty()
         && !areas
             .select("img")
@@ -557,7 +539,8 @@ pub(super) fn to_fetch_result(
         write_yaml_str_whole(&mut fields, "  method", "GET");
     }
 
-    let body = html::markdown(document);
+    let content = article.content();
+    let body = html::markdown(content);
     let redirect_notice = if html_source && blank(&body) {
         refresh_target(document, &url)
     } else {
@@ -566,7 +549,7 @@ pub(super) fn to_fetch_result(
     let page = FetchResult::new(url, article.extraction, &fields, &body, decode_uncertain);
 
     let raw = if html_source {
-        html::raw_text(document.root())
+        html::raw_text(content)
     } else {
         String::new()
     };
@@ -574,7 +557,7 @@ pub(super) fn to_fetch_result(
     FetchResult {
         access_wall,
         redirect_notice,
-        text_in_images: html_source && !access_wall && looks_like_text_in_images(document, &raw),
+        text_in_images: html_source && !access_wall && looks_like_text_in_images(content, &raw),
         ..page
     }
 }

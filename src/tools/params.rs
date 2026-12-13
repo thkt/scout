@@ -106,8 +106,10 @@ pub(crate) struct FetchParams {
         }
     )]
     pub(super) js: bool,
-    /// Preserve column spacing in PDFs. For HTML, keep navigation and skip structured data recovery. Hidden elements, scripts and styles are still omitted.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Preserve PDF column spacing. Include HTML outside the main content and skip article recovery and link resolution. With --json or --evidence, data.source includes decoded HTML or text, including hidden content and scripts."
+    )]
     pub(super) raw: bool,
     /// Save a PNG, JPEG, GIF or WebP response to this file, byte for byte, and print its path, URL, media type and size instead of a body. Required for an image URL; fails if the file exists or the response is not one of those types.
     #[arg(long, value_name = "PATH")]

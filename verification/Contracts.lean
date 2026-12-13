@@ -238,22 +238,8 @@ theorem closes_fence_iff (indent width : Nat) (marker : UInt8) (run : List UInt8
   · rintro ⟨hi, extra, rfl⟩
     exact ⟨⟨hi, by simp⟩, fun _ h => List.eq_of_mem_replicate h⟩
 
--- shift_headings appends markdown[copied..start] after the edits already
--- emitted. For each byte in this gap, locate that same byte in the final
--- output, even when earlier edits changed its offset. Rust copies original
--- Markdown using ordered heading offsets from report_parser_input: its CR/LF
--- and tab/space substitutions preserve byte widths and UTF-8 boundaries.
--- The first gap includes frontmatter. Code-block bytes are protected when
--- the parser places them outside every edited heading range.
-theorem heading_gap_preserved (source emitted later : List UInt8) (copied start i : Nat)
-    (lo : copied ≤ i) (hi : i < start) (bound : start ≤ source.length) :
-    (emitted ++ ((source.drop copied).take (start - copied) ++ later))[emitted.length + (i - copied)]? = source[i]? := by
-  rw [List.getElem?_append_right (by omega)]
-  simp only [Nat.add_sub_cancel_left]
-  rw [List.getElem?_append_left (by simp only [List.length_take, List.length_drop]; omega),
-      List.getElem?_take_of_lt (by omega), List.getElem?_drop]
-  congr 1
-  omega
+theorem uncut_markdown_after_notes (notes body : List UInt8) :
+    (notes ++ body).drop notes.length = body := by simp
 
 -- A fence of width max(2,longest)+1 exceeds every backtick run of the body.
 theorem fence_wider (longest run : Nat) (h : run ≤ longest) :

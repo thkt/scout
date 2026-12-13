@@ -321,7 +321,7 @@ impl FetchResult {
     pub(in crate::fetch) fn attach(
         mut self,
         evidence: Option<Evidence>,
-        html: Option<&str>,
+        html: Option<(dom_query::Document, super::structured::Publication)>,
     ) -> Self {
         let Some(mut e) = evidence else { return self };
         e.provenance.final_url = safe_url(&self.url);
