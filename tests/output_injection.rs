@@ -10,15 +10,10 @@ fn fetch_article(title: &str, injected: &str, exit: i32) -> Option<String> {
     let url = "http://example.com/";
     let output = common::with_http_response(&mut common::fetch(url), None, html.as_bytes())?;
     assert_eq!(output.status.code(), Some(exit));
-    let markdown = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        !markdown.contains("Readability extraction failed"),
-        "{title}: {markdown}"
-    );
-    Some(markdown)
+    Some(String::from_utf8(output.stdout).unwrap())
 }
 
-fn rendered_article(yaml_title: &str, heading: &str, injected: &str) -> String {
+fn rendered_article(yaml_title: &str, injected: &str) -> String {
     let intro = article::INTRO.replace('\n', " ");
     let outro = article::OUTRO.replace('\n', " ");
     format!(
@@ -27,7 +22,9 @@ title: "{yaml_title}"
 author: "By Jane Doe"
 ---
 
-{heading}{intro}
+### {TITLE}
+
+{intro}
 
 {injected}
 
@@ -38,18 +35,17 @@ author: "By Jane Doe"
 
 #[track_caller]
 fn assert_rendered_article(html: &str, expected: &str) {
-    for (title, yaml, heading) in [
-        (TITLE, TITLE, ""),
+    for (title, yaml) in [
+        (TITLE, TITLE),
         (
             r#"Report --- "Special" Edition"#,
             r#"Report --- \"Special\" Edition"#,
-            "#### Marker Injection Post\n\n",
         ),
     ] {
         let markdown = crate::loopback_or_return!(fetch_article(title, html, 0));
         assert_eq!(
             markdown,
-            rendered_article(yaml, heading, expected),
+            rendered_article(yaml, expected),
             "{title}: {html}"
         );
     }

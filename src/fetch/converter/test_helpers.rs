@@ -7,7 +7,7 @@ pub(super) fn article(html: &str) -> ExtractedArticle {
         byline: None,
         published_time: None,
         document: super::html::parse(html),
-        extraction: Extraction::Readability,
+        extraction: Extraction::Document,
     }
 }
 

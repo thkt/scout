@@ -1,4 +1,3 @@
-use super::SUPPRESSED_BYLINE;
 use crate::fetch::extractor::{Extraction, extract_article};
 
 const QUOTE: &str = "The world as we have created it is a process of our thinking, and it cannot be changed without changing our thinking about every part of it.";
@@ -52,7 +51,7 @@ fn per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline() 
     let authors = ["Albert Einstein", "J.K. Rowling", "Jane Austen"];
     let result = extract_article(&quote_list_html("", &authors), "https://example.com", false);
 
-    assert_eq!(result.extraction, Extraction::Readability);
+    assert_eq!(result.extraction, Extraction::Document);
     assert_eq!(result.byline, None);
     for author in authors {
         assert!(
@@ -61,19 +60,6 @@ fn per_item_authors_with_different_names_stay_in_the_body_and_leave_no_byline() 
             result.content_html()
         );
     }
-}
-
-#[test]
-fn injected_author_placeholder_appears_in_neither_byline_nor_body() {
-    let html = quote_list_html("", &["Albert Einstein", "J.K. Rowling", "Jane Austen"]);
-    let result = extract_article(&html, "https://example.com", false);
-
-    assert_eq!(result.byline, None);
-    assert!(
-        !result.content_html().contains(SUPPRESSED_BYLINE),
-        "{}",
-        result.content_html()
-    );
 }
 
 #[test]
@@ -204,7 +190,7 @@ fn navigation_labels_are_not_page_authors() {
             r#"<nav><a id="docs-authorization" href="/auth">{label}</a></nav><article><p>{POST}</p><p>{POST}</p></article>"#
         );
         let result = extract_article(&html, "https://example.com", false);
-        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.extraction, Extraction::Document);
         assert_eq!(result.byline, None);
     }
 }

@@ -5,7 +5,6 @@ mod classify;
 mod cli;
 mod envelope;
 mod fetch;
-mod github;
 mod lookup;
 mod markdown;
 mod openalex;
@@ -126,13 +125,6 @@ pub async fn run() -> ExitCode {
     } else {
         Format::Markdown
     };
-    if matches!(cli.command, tools::Command::Doctor) {
-        return emit_success(
-            tools::doctor::report(format).await,
-            json_mode,
-            &mut stdout().lock(),
-        );
-    }
     let scout = match Scout::new(format) {
         Ok(s) => s,
         Err(e) => return emit_error(&e, json_mode),

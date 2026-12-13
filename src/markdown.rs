@@ -1,28 +1,8 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::iter::repeat_n;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
-pub(crate) fn md_link(text: &str, url: &str) -> String {
-    let scheme_ok = url.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    });
-    let clean = !url
-        .bytes()
-        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
-    let label = escape_md_inline(text);
-    if scheme_ok && clean {
-        format!("[{label}]({})", escape_md_link(url, false))
-    } else {
-        format!("{label} ({})", escape_md_inline(url))
-    }
-}
-
-pub(crate) fn escape_md_inline(s: &str) -> String {
-    escape_md_link(s, true)
-}
 
 pub(crate) fn starts_character_reference(after_amp: &str) -> bool {
     let name = after_amp.strip_prefix('#').unwrap_or(after_amp);
@@ -30,14 +10,11 @@ pub(crate) fn starts_character_reference(after_amp: &str) -> bool {
     suffix.len() < name.len() && suffix.starts_with(';')
 }
 
-fn escape_md_link(s: &str, inline: bool) -> String {
+pub(crate) fn escape_md_inline(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (offset, c) in s.char_indices() {
         let reference = c == '&' && starts_character_reference(&s[offset + 1..]);
-        if reference
-            || matches!(c, '\\' | '[' | ']' | '(' | ')')
-            || (inline && matches!(c, '|' | '<'))
-        {
+        if reference || matches!(c, '\\' | '[' | ']' | '(' | ')') || matches!(c, '|' | '<') {
             out.push('\\');
         }
         out.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
@@ -93,8 +70,6 @@ pub(crate) fn fenced<'a>(content: &'a str, language: &'a str) -> impl fmt::Displ
     fmt::from_fn(move |f| write!(f, "{fence}{language}\n{content}\n{fence}"))
 }
 
-type LocatedFence = (usize, char, usize);
-
 pub(crate) fn events_with_depth(
     parser: Parser<'_>,
 ) -> impl Iterator<Item = (usize, Event<'_>, Range<usize>)> {
@@ -114,21 +89,10 @@ pub(crate) fn events_with_depth(
 #[derive(Default)]
 pub(crate) struct ReportFences {
     closed: Vec<Range<usize>>,
-    closing_tabs: Vec<Range<usize>>,
-    pub(crate) dangling: Option<LocatedFence>,
+    pub(crate) dangling: Option<usize>,
 }
 
 impl ReportFences {
-    pub(crate) fn close_dangling(&self, out: &mut Cow<'_, str>) {
-        if let Some((_, marker, width)) = self.dangling {
-            let out = out.to_mut();
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.extend(repeat_n(marker, width));
-        }
-    }
-
     pub(crate) fn observe(body: &str) -> Self {
         let parsed = report_parser_input(body);
         let mut fences = Self::default();
@@ -149,7 +113,7 @@ impl ReportFences {
                     .filter(|line| closes_fence(line, (marker, width)));
                 let Some(line) = closing_line else {
                     let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
-                    fences.dangling = Some((start, marker, width));
+                    fences.dangling = Some(start);
                     break;
                 };
                 let close = parsed
@@ -157,9 +121,6 @@ impl ReportFences {
                     .expect("closing line belongs to parser input");
                 let start = parsed[..range.start].rfind('\n').map_or(0, |p| p + 1);
                 fences.closed.push(start..close.end);
-                if let Some(first_tab) = body[close].find('\t') {
-                    fences.closing_tabs.push(close.start + first_tab..close.end);
-                }
             }
         }
         fences
@@ -168,17 +129,6 @@ impl ReportFences {
     pub(crate) fn protects(&self, offset: usize) -> bool {
         let after = self.closed.partition_point(|fence| fence.start <= offset);
         after > 0 && self.closed[after - 1].contains(&offset)
-    }
-
-    pub(crate) fn normalize_closing_tabs<'a>(&self, body: Cow<'a, str>) -> Cow<'a, str> {
-        if self.closing_tabs.is_empty() {
-            return body;
-        }
-        let mut bytes = body.into_owned().into_bytes();
-        for close in &self.closing_tabs {
-            bytes[close.clone()].fill(b' ');
-        }
-        Cow::Owned(String::from_utf8(bytes).expect("ASCII replacements preserve UTF-8"))
     }
 }
 
@@ -332,7 +282,6 @@ mod tests {
             );
         }
     }
-    use crate::yaml::{ReportBody, finish_report_body};
 
     #[test]
     fn lone_cr_edits_keep_source_offsets_and_only_copy_when_needed() {
@@ -341,74 +290,8 @@ mod tests {
     }
 
     #[test]
-    fn closing_fence_padding_is_the_only_range_filled() {
-        for newline in ["\n", "\r\n", "\r"] {
-            for indent in ["", " ", "   "] {
-                for marker in ["```", "~~~~"] {
-                    for mask in 0..32 {
-                        let pad: String = (0..5)
-                            .map(|bit| if mask & (1 << bit) == 0 { ' ' } else { '\t' })
-                            .collect();
-                        let before =
-                            format!("猫\t{newline}{marker}{newline}犬\t{newline}{indent}{marker}");
-                        let after = format!("{newline}終\t");
-                        let body = format!("{before}{pad}{after}");
-                        let actual = ReportFences::observe(&body)
-                            .normalize_closing_tabs(Cow::Borrowed(&body));
-                        assert_eq!(actual, format!("{before}     {after}"));
-                        assert_eq!(matches!(actual, Cow::Borrowed(_)), mask == 0);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn fetched_body_repairs_dangling_fences_and_normalizes_closing_tabs() {
-        for (body, expected) in [
-            ("plain", "plain"),
-            ("```", "```\n```"),
-            ("```\n", "```\n```"),
-            ("~~~", "~~~\n~~~"),
-            ("~~~\n", "~~~\n~~~"),
-            ("```rust\ncode", "```rust\ncode\n```"),
-            ("~~~rust\ncode\n", "~~~rust\ncode\n~~~"),
-            ("````\n```\ncode", "````\n```\ncode\n````"),
-            ("~~~\n```\ncode", "~~~\n```\ncode\n~~~"),
-            ("```\n```rust", "```\n```rust\n```"),
-            ("```\n    ```", "```\n    ```\n```"),
-            ("    ```\ncode", "    ```\ncode"),
-            ("\t~~~\ncode", "\t~~~\ncode"),
-            ("\u{a0}```\ncode", "\u{a0}```\ncode"),
-            ("```bad`info\ncode", "```bad`info\ncode"),
-            ("   ~~~~\ncode\n ~~~~~\t", "   ~~~~\ncode\n ~~~~~ "),
-            ("```\r\ncode\r\n```\r\n", "```\r\ncode\r\n```\r\n"),
-            ("```\rcode\r```", "```\rcode\r```"),
-            ("```\ncode\n```\t\nprose", "```\ncode\n``` \nprose"),
-        ] {
-            assert_eq!(
-                finish_report_body(body, ReportBody::Fetched),
-                expected,
-                "body: {body:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn escapes_link_delimiters_in_text_and_destinations() {
-        for (source, expected) in [
-            ("plain & ordinary ?x=1&y=2", "plain & ordinary ?x=1&y=2"),
-            ("a[b]c(d)e", r"a\[b\]c\(d\)e"),
-            ("a\n## h", "a ## h"),
-            ("line1\nline2", "line1 line2"),
-            ("a\r\nb", "a  b"),
-            ("[click](http://evil)", r"\[click\]\(http://evil\)"),
-        ] {
-            assert_eq!(escape_md_inline(source), expected);
-            assert_eq!(escape_md_link(source, false), expected);
-        }
+    fn escape_inline_pipe() {
         assert_eq!(escape_md_inline("col1 | col2"), r"col1 \| col2");
-        assert_eq!(md_link("x|y", "http://e/a|b"), r"[x\|y](http://e/a|b)");
     }
 
     #[test]
@@ -418,10 +301,7 @@ mod tests {
         let shifted = shift_headings(source, 2);
         let cut = &shifted[..shifted.rfind("```").unwrap()];
         let expected_start = source.find("```").unwrap() + 2;
-        assert_eq!(
-            ReportFences::observe(cut).dangling,
-            Some((expected_start, '`', 3))
-        );
+        assert_eq!(ReportFences::observe(cut).dangling, Some(expected_start));
         assert!(ReportFences::observe(&shifted).dangling.is_none());
     }
 
@@ -508,64 +388,6 @@ mod tests {
             assert_matches!(shifted, Cow::Borrowed(_));
             assert_eq!(shifted, input, "{input:?}");
         }
-    }
-
-    #[test]
-    fn links_render_http_destinations_and_neutralize_other_schemes() {
-        for (text, url, expected) in [
-            ("A", "https://a.com", "[A](https://a.com)"),
-            ("A", "http://a.com", "[A](http://a.com)"),
-            (
-                "click",
-                "javascript:alert(1)",
-                r"click (javascript:alert\(1\))",
-            ),
-            (
-                "x",
-                "data:text/html,<script>",
-                r"x (data:text/html,\<script>)",
-            ),
-            ("x", "JaVaScRiPt:alert(1)", r"x (JaVaScRiPt:alert\(1\))"),
-            ("x", " javascript:1", "x ( javascript:1)"),
-            ("a]b", "https://a.com", r"[a\]b](https://a.com)"),
-        ] {
-            assert_eq!(md_link(text, url), expected, "{url:?}");
-        }
-    }
-
-    #[test]
-    fn md_link_escapes_text() {
-        for suffix in [
-            "?symbol=&copy;",
-            "?literal=&#38;",
-            r"a\[b]",
-            r"a\]",
-            r"a\\]",
-            r"a\(b)",
-            r"猫\",
-        ] {
-            let url = format!("https://example.org/{suffix}");
-            let output = md_link(suffix, &url);
-            let mut targets = Vec::new();
-            let mut text = String::new();
-            for event in Parser::new(&output) {
-                match event {
-                    Event::Start(Tag::Link { dest_url, .. }) => targets.push(dest_url.to_string()),
-                    Event::Text(part) => text.push_str(&part),
-                    _ => {}
-                }
-            }
-            assert_eq!(targets, [url], "{output}");
-            assert_eq!(text, suffix, "{output}");
-        }
-    }
-
-    #[test]
-    fn md_link_newline_in_url_cannot_break_out() {
-        let out = md_link("x", "https://a.com\n## Injected");
-        assert!(!out.contains("](https://"), "must not stay a link: {out}");
-        assert!(!out.contains('\n'), "newline must be collapsed: {out}");
-        assert_eq!(out, "x (https://a.com ## Injected)");
     }
 
     #[test]

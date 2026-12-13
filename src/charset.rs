@@ -3,21 +3,14 @@ use std::mem;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 
-pub(crate) enum DetectionError {
-    Untrusted(&'static Encoding),
-    Invalid,
-}
-
-pub(crate) fn detect(bytes: &mut Vec<u8>) -> Result<(&'static Encoding, String), DetectionError> {
+pub(crate) fn detect(bytes: &mut Vec<u8>) -> Option<String> {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
     let encoding = detector.guess(None, Utf8Detection::Allow);
     if !is_reliable_detection(encoding) {
-        return Err(DetectionError::Untrusted(encoding));
+        return None;
     }
     decode_clean(encoding, bytes)
-        .map(|text| (encoding, text))
-        .ok_or(DetectionError::Invalid)
 }
 
 pub(crate) fn decode_clean(encoding: &'static Encoding, bytes: &mut Vec<u8>) -> Option<String> {

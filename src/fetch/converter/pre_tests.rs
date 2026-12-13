@@ -2,6 +2,10 @@ use super::test_helpers::{article, assert_bodies, assert_body, convert};
 
 #[test]
 fn code_lines_preserve_empty_rows_comments_and_indented_tokens() {
+    assert_body(
+        "<pre>\n<div>a</div>\n<div>  b</div>\n</pre>",
+        "```\na\n  b\n```",
+    );
     let source = r#"<pre><div><span class="token comment"># Options</span></div><div></div><div>cache:</div><div><span>  path:</span> data</div></pre>"#;
     assert_body(source, "```\n# Options\n\ncache:\n  path: data\n```");
     assert_body(
@@ -20,6 +24,26 @@ fn highlighted_code_keeps_indentation_and_blank_lines_between_tokens() {
     assert_body(
         "<pre><code><span>if ready:\n</span><span>    run()</span>\n\n\n<span>  end</span></code></pre>",
         "```\nif ready:\n    run()\n\n\n  end\n```",
+    );
+}
+
+#[test]
+fn syntax_markup_does_not_change_code_or_indentation() {
+    let source =
+        r##"type Pair {<br>	<a href="#Reader">Reader</a><br> <span>   <b>Writer</b></span><br>}"##;
+    for block in [source.to_owned(), format!("<code>{source}</code>")] {
+        assert_body(
+            &format!("<pre>{block}</pre>"),
+            "```\ntype Pair {\n\tReader\n    Writer\n}\n```",
+        );
+    }
+    assert_body(
+        "<pre><code>struct Map<div>where Key: Ord,</div>{}</code></pre>",
+        "```\nstruct Map\nwhere Key: Ord,\n{}\n```",
+    );
+    assert_body(
+        r##"<code><a href="#Reader">Reader</a> &amp; <b>Writer</b></code>"##,
+        "`Reader & Writer`",
     );
 }
 
@@ -83,7 +107,7 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
         ),
         (
             "<pre><span>line1\n</span><span><b>line2</b></span></pre>",
-            "```\nline1\n**line2**\n```",
+            "```\nline1\nline2\n```",
         ),
         (
             "<ul><li>intro<pre><code>line1\nline2</code></pre></li></ul>",
@@ -91,7 +115,7 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
         ),
         (
             "<pre><pre>abc<span>X</span>`def</pre></pre>",
-            "````\n```\nabcX`def\n```\n````",
+            "```\nabcX`def\n```",
         ),
         (
             "<pre><div>ALPHA</div><div>BETA</div></pre>",
@@ -113,5 +137,18 @@ fn an_html_language_class_with_a_backtick_is_dropped_so_the_fence_still_opens() 
             Parser::new(body).next(),
             Some(Event::Start(Tag::CodeBlock(_)))
         ));
+    }
+}
+
+#[test]
+fn preformatted_references_keep_destinations_outside_the_literal_text() {
+    for html in [
+        r##"<pre>See <a href="/spec">the spec</a> and <a href="#local">notes</a>.</pre>"##,
+        r#"<pre><code>See <a href="/spec">the spec</a> and notes.</code></pre>"#,
+    ] {
+        assert_body(
+            html,
+            "```\nSee the spec and notes.\n```\n\n[the spec](/spec)",
+        );
     }
 }

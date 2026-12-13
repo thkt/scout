@@ -21,15 +21,15 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
         ..ScoutBuilder::default()
     }
     .build();
-    scout.config.research_timeout = BUDGET;
+    scout.config.search_timeout = BUDGET;
     let err = timeout(
         HANG_GUARD,
-        scout.run_cli(["research", "rust", "--depth", "1", "--provider", "brave"]),
+        scout.run_cli(["search", "rust", "--provider", "brave"]),
     )
     .await
     .expect("command deadline must stop credential lookup")
     .unwrap_err();
-    assert_eq!(err.message(), "research timed out after 0s");
+    assert_eq!(err.message(), "search timed out after 0s");
     err.assert_kind(ErrorCode::Timeout);
     assert!(lookups.try_recv().unwrap().is_closed());
 }

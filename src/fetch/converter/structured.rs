@@ -53,6 +53,18 @@ pub(in crate::fetch) fn page_article(doc: &dom_query::Document, url: &Url) -> Op
     matching.next().is_none().then_some(article)
 }
 
+fn metadata_value(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 512).then_some(value)
+}
+
+pub(super) fn meta_field(node: dom_query::NodeRef<'_>) -> Option<(String, String)> {
+    let key = node.attr("name").or_else(|| node.attr("property"))?;
+    let content = node.attr("content")?;
+    let value = metadata_value(&content)?;
+    Some((key.to_ascii_lowercase(), value.to_owned()))
+}
+
 #[derive(Default)]
 pub(in crate::fetch) struct Publication {
     pub(in crate::fetch) author: Option<String>,
@@ -66,29 +78,24 @@ pub(in crate::fetch) fn publication(
 ) -> Publication {
     let mut names = Vec::new();
     let mut published = None;
-    for node in doc.select("head meta[content]").nodes() {
-        let Some(key) = node.attr("name").or_else(|| node.attr("property")) else {
-            continue;
-        };
-        let value = node.attr("content").unwrap_or_default();
-        let value = value.trim();
-        if value.is_empty() || value.len() > 512 {
-            continue;
-        }
-        let key = key.to_ascii_lowercase();
+    for (key, value) in doc
+        .select("head meta[content]")
+        .nodes()
+        .iter()
+        .copied()
+        .filter_map(meta_field)
+    {
         match key.as_str() {
             "author" | "article:author" | "parsely-author" | "dc.creator" | "dcterms.creator"
             | "citation_author"
-                if Url::parse(value).is_err() =>
+                if Url::parse(&value).is_err() && !names.contains(&value) =>
             {
-                if !names.iter().any(|name| name == value) {
-                    names.push(value.to_owned());
-                }
+                names.push(value);
             }
             "article:published_time"
             | "citation_publication_date"
             | "parsely-pub-date"
-            | "dcterms.issued" => published = Some((value.to_owned(), format!("meta:{key}"))),
+            | "dcterms.issued" => published = Some((value, format!("meta:{key}"))),
             _ => {}
         }
     }
@@ -103,16 +110,15 @@ pub(in crate::fetch) fn publication(
                 authors
                     .iter()
                     .filter_map(|a| a.as_str().or_else(|| a["name"].as_str()))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && s.len() <= 512 && Url::parse(s).is_err())
+                    .filter_map(metadata_value)
+                    .filter(|s| Url::parse(s).is_err())
                     .map(str::to_owned),
             );
         }
         published = published.or_else(|| {
             data["datePublished"]
                 .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 512)
+                .and_then(metadata_value)
                 .map(|date| (date.to_owned(), "json_ld:datePublished".to_owned()))
         });
     }
@@ -183,18 +189,21 @@ fn github_issue(doc: &dom_query::Document) -> Option<ExtractedArticle> {
     })
 }
 
-pub(in crate::fetch) fn recover(source: &str, url: &Url) -> Option<ExtractedArticle> {
+pub(in crate::fetch) fn recover(
+    doc: &dom_query::Document,
+    source: &str,
+    url: &Url,
+) -> Option<ExtractedArticle> {
     let route = (url.host_str(), url.path_segments()?.nth(2));
     let blob =
         route == (Some("github.com"), Some("blob")) && source.contains("react-app.embeddedData");
     if !blob && !source.contains("articleBody") {
         return None;
     }
-    let doc = html::parse(source);
     if route == (Some("github.com"), Some("issues")) {
-        return github_issue(&doc);
+        return github_issue(doc);
     }
-    let title = html::document_title(&doc);
+    let title = html::document_title(doc);
     let raw = html::raw_text(doc.root());
     if (!blob && substantial(&raw))
         || looks_like_access_wall(title.as_deref().unwrap_or_default(), &raw, title.as_deref())
@@ -210,11 +219,11 @@ pub(in crate::fetch) fn recover(source: &str, url: &Url) -> Option<ExtractedArti
             .find_map(|node| blob_code(&serde_json::from_str(&node.text()).ok()?))?;
         format!("<pre><code>{}</code></pre>", escape(&code))
     } else {
-        let article = page_article(&doc, url)?;
+        let article = page_article(doc, url)?;
         let text = article["articleBody"]
             .as_str()
             .filter(|body| substantial(body))?;
-        publication_fields = publication(&doc, Some(&article));
+        publication_fields = publication(doc, Some(&article));
         format!("<p>{}</p>", escape(text))
     };
     Some(ExtractedArticle {
@@ -234,6 +243,10 @@ pub(in crate::fetch) fn recover(source: &str, url: &Url) -> Option<ExtractedArti
 mod tests {
     use super::*;
     use crate::fetch::converter::test_helpers::convert;
+
+    fn recover(source: &str, url: &Url) -> Option<ExtractedArticle> {
+        super::recover(&html::parse(source), source, url)
+    }
 
     #[test]
     fn github_issue_keeps_the_opening_post_before_longer_replies() {

@@ -1,11 +1,8 @@
 use dom_query::Document;
-use dom_smoothie::{Config, Extracted, Readability, ReadabilityError};
-use tracing::warn;
+use serde::Serialize;
+use url::Url;
 
-use super::{
-    RedactedLogUrl,
-    converter::{html, structured},
-};
+use super::converter::{html, structured};
 
 mod byline;
 
@@ -17,140 +14,92 @@ pub(super) struct ExtractedArticle {
     pub(super) extraction: Extraction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Extraction {
-    Readability,
+    PlainText,
+    PdfText,
+    Document,
     JsonLd,
     GithubBlob,
     GithubIssue,
+    #[serde(rename = "raw")]
     EmptyMain,
+    #[serde(rename = "raw")]
     RawRequested,
-    RawFallback,
 }
 
-pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArticle {
-    let original = |extraction| ExtractedArticle {
-        title: None,
-        byline: None,
-        published_time: None,
-        document: html::parse(html),
-        extraction,
-    };
-    if raw {
-        return original(Extraction::RawRequested);
+pub(super) fn extract_document(document: Document, url: &Url, raw: bool) -> ExtractedArticle {
+    let title = html::document_title(&document);
+    let empty = super::converter::empty_main(&document);
+    if raw || empty {
+        return ExtractedArticle {
+            title,
+            byline: None,
+            published_time: None,
+            document,
+            extraction: if empty {
+                Extraction::EmptyMain
+            } else {
+                Extraction::RawRequested
+            },
+        };
     }
-    let document = Document::from(html);
-    super::converter::prepare_document(&document);
-    if super::converter::empty_main(&document) {
-        return original(Extraction::EmptyMain);
-    }
-    let article = url::Url::parse(url)
-        .ok()
-        .and_then(|url| structured::page_article(&document, &url));
-    let publication = structured::publication(&document, article.as_ref());
+    let data = structured::page_article(&document, url);
+    let publication = structured::publication(&document, data.as_ref());
     let byline = publication
         .author
         .or_else(|| byline::article_signature(&document));
-    match extract_body(document, url) {
-        Ok(article) => {
-            let root = article.document.root();
-            root.remove_children();
-            root.append_child(&article.root);
-            root.normalize();
-            ExtractedArticle {
-                title: (!article.metadata.title.is_empty()).then_some(article.metadata.title),
-                document: article.document,
-                byline,
-                published_time: publication.date,
-                extraction: Extraction::Readability,
-            }
-        }
-        Err(e) => {
-            warn!(url = %RedactedLogUrl(url), error = %e, "readability failed, using raw fallback");
-            original(Extraction::RawFallback)
-        }
-    }
-}
 
-fn extract_body(document: Document, url: &str) -> Result<Extracted, ReadabilityError> {
-    byline::suppress_guess(&document);
-    let main = document.select("main, article, [role=main i], [data-pagefind-body]");
-    let faq = main.select(
-        ":is(div, section, dl, details):is([id*=faq i], [class*=faq i]):has(dt, summary):not(
-             :is(nav, aside, [role=navigation i], [role=doc-toc i]) *
-         )",
-    );
-    faq.select("nav, [role=navigation i], [role=doc-toc i]")
-        .remove();
-    faq.add_class("content");
-    faq.select(":is(dt, dd, dt *, dd *, details *):is([id*=faq i], [class*=faq i])")
-        .add_class("content");
-    for links in main
+    document
         .select(
-            "aside:is([id*=faq i], [class*=faq i]):has(> a),
-             :is([id*=faq i], [class*=faq i]) > div.related:has(> a)",
+            "nav, [role=navigation i], [role=doc-toc i], [role=banner i], [role=contentinfo i],
+         footer:not(article footer, main footer), aside[aria-label=feedback i]",
         )
+        .remove();
+    for links in document
+        .select(":is(section.related, div.related, aside.related, aside[class^=related- i]):has(a)")
         .nodes()
     {
-        if links
-            .children_it(false)
-            .all(|node| node.has_name("a") || node.text().trim().is_empty())
-        {
+        if links.children_it(false).all(|child| {
+            child.has_name("a")
+                || child.has_name("h2")
+                || (child.has_name("div")
+                    && child.has_class("card")
+                    && child.children_it(false).any(|n| n.has_name("a")))
+                || child.text().trim().is_empty()
+        }) {
             links.remove_from_parent();
         }
     }
-    for child in document
-        .select(
-            "[data-pagefind-body] > div > :is(h1:first-child, p:only-child),
-             :is(main, [role=main i], article):has(> div > h1) > div:has(> section > p, > h2:first-child) > :first-child",
-        )
-        .nodes()
-    {
-        child.unwrap_node();
-    }
-    document.select("[data-pagefind-body] > nav").remove();
-    for line in document
-        .select("[data-pagefind-body] > div:last-child")
-        .nodes()
-    {
-        if line
-            .children_it(false)
-            .all(|node| node.is_text() || node.has_name("a"))
-        {
-            line.rename("p");
+    document.root().normalize();
+    let base = super::document_base(&document, url);
+    let base = base.as_ref().unwrap_or(url);
+    for (selector, attr) in [("a[href]", "href"), ("img[src]", "src")] {
+        for node in document.select(selector).nodes() {
+            if let Some(value) = node.attr(attr)
+                && !value.starts_with('#')
+                && !value.is_empty()
+                && Url::parse(&value).is_err()
+                && let Ok(target) = base.join(&value)
+                && matches!(target.scheme(), "http" | "https")
+            {
+                node.set_attr(attr, target.as_str());
+            }
         }
     }
-    for section in document
-        .select("div:not([class], [role]) > section:only-child:has(> :is(h1,h2,h3,h4,h5,h6))")
-        .nodes()
-    {
-        section.unwrap_node();
+    ExtractedArticle {
+        title,
+        byline,
+        published_time: publication.date,
+        document,
+        extraction: Extraction::Document,
     }
-    document
-        .select(
-            ":is(main, article, section, [role=main]) aside:not(
-                [role=navigation], [role=doc-toc], [aria-label=feedback i], [data-pagefind-ignore],
-                :is(nav, [role=navigation], [role=doc-toc]) aside,
-                :has(nav, [role=navigation], [role=doc-toc])
-            )",
-        )
-        .rename("section");
-    document
-        .select("summary :is(h1,h2,h3,h4,h5,h6)")
-        .remove_attr("class");
-    document
-        .select(
-            "details > div:has(> details), dd > div:has(> p),
-             :is(main, article, [role=main i], [data-pagefind-body]) > div:has(> :is(h1,h2,h3,h4,h5,h6):first-child),
-             div:has(> :is(h1,h2,h3,h4,h5,h6):first-child + a[href^='#']:last-child)",
-        )
-        .rename("section");
-    let config = Config {
-        keep_classes: true,
-        disable_json_ld: true,
-        ..Config::default()
-    };
-    Readability::with_document(document, Some(url), Some(config))?.extract()
+}
+
+#[cfg(test)]
+pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArticle {
+    extract_document(html::parse(html), &Url::parse(url).unwrap(), raw)
 }
 
 #[cfg(test)]
@@ -164,7 +113,7 @@ impl ExtractedArticle {
 mod tests {
     use super::*;
     use crate::fetch::to_fetch_result;
-    use crate::test_support::{log_event, readable_article};
+    use crate::test_support::readable_article;
 
     fn blog_html() -> String {
         readable_article(
@@ -176,6 +125,46 @@ mod tests {
     }
 
     #[test]
+    fn section_names_and_length_do_not_select_which_facts_survive() {
+        let references =
+            "<p>Smith, A. A longer description of another study and its findings.</p>".repeat(40);
+        let source = format!(
+            r#"<title>Archive guide</title><main>
+            <section id="abstract"><h2>Abstract</h2><p>Retries are possible.</p></section>
+            <section id="references"><h2>References</h2>{references}</section>
+            <section id="default-behaviors-of-extraction"><h2>Default behavior</h2>
+            <p>Extracting twice overwrites files without asking.</p></section></main>"#
+        );
+        let url = "https://example.org/guide";
+        let article = extract_article(&source, url, false);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        let (before, after) = page.external_body().split_once("References").unwrap();
+        assert!(before.contains("Retries are possible."));
+        assert_eq!(after.matches("Smith, A.").count(), 40);
+        assert!(after.contains("overwrites files without asking."));
+    }
+
+    #[test]
+    fn document_links_use_the_declared_base_without_rewriting_the_source_version() {
+        let source = r##"<base href="/v2/"><main><p>Read <a href="manual">the manual</a>
+            <a href="#step">here</a>.</p><aside><a href="../v1/guide">Older version</a></aside>
+            <aside class="sidebar related"><p>Important condition</p></aside><img src="chart.png"><a href="https://EXAMPLE.org/%7e">original</a></main>"##;
+        let url = "https://example.org/other/page";
+        let article = extract_article(source, url, false);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        for expected in [
+            "Important condition",
+            "[the manual](https://example.org/v2/manual)",
+            "[here](#step)",
+            "[Older version](https://example.org/v1/guide)",
+            "![](https://example.org/v2/chart.png)",
+            "[original](https://EXAMPLE.org/%7e)",
+        ] {
+            assert!(page.external_body().contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
     fn syntax_highlighting_does_not_hide_code_comments() {
         let intro = "The following configuration controls the cache and build process. ".repeat(15);
         let html = format!(
@@ -183,7 +172,7 @@ mod tests {
         );
         let result = extract_article(&html, "https://example.com", false);
         assert!(result.content_html().contains("# Next example"));
-        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.extraction, Extraction::Document);
         assert!(
             result.content_html().contains("# Cache files"),
             "{}",
@@ -199,7 +188,7 @@ mod tests {
             r#"<main><article><details open><summary><section><h4 class="code-header">Function signature</h4><h4 hidden>Hidden operation</h4></section></summary><p>{explanation}</p></details></article></main>"#
         );
         let result = extract_article(&html, "https://example.com", false);
-        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.extraction, Extraction::Document);
         assert!(result.content_html().contains("Function signature"));
         assert!(!result.content_html().contains("Hidden operation"));
     }
@@ -270,7 +259,7 @@ mod tests {
             ),
         );
         let article = extract_article(&html, "https://example.org/guide", false);
-        assert_eq!(article.extraction, Extraction::Readability);
+        assert_eq!(article.extraction, Extraction::Document);
         let content = article.content_html();
         let mut rest = content.as_str();
         for text in [
@@ -411,7 +400,7 @@ mod tests {
         );
         let result = extract_article(&html, "https://example.org/guide/", false);
         let body = &result.content_html();
-        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.extraction, Extraction::Document);
         let start = body.find("This manual").unwrap();
         let end = body.rfind("This manual").unwrap();
         assert!(
@@ -450,7 +439,7 @@ mod tests {
     fn extracts_article_content() {
         let result = extract_article(&blog_html(), "https://example.com", false);
 
-        assert_eq!(result.extraction, Extraction::Readability);
+        assert_eq!(result.extraction, Extraction::Document);
         assert_eq!(result.title.as_deref(), Some("Test Blog Post"));
         assert_eq!(result.byline.as_deref(), Some("By John Doe"));
         assert!(
@@ -468,11 +457,11 @@ mod tests {
     }
 
     #[test]
-    fn readability_extracts_minimal_documents_with_and_without_titles() {
+    fn minimal_documents_keep_their_body_with_and_without_titles() {
         for head in ["", "<head><title>Minimal Page</title></head>"] {
             let html = format!("<html>{head}<body><p>hi</p></body></html>");
             let result = extract_article(&html, "https://example.com", false);
-            assert_eq!(result.extraction, Extraction::Readability);
+            assert_eq!(result.extraction, Extraction::Document);
             assert!(result.content_html().contains("hi"));
             if !head.is_empty() {
                 assert_eq!(result.title.as_deref(), Some("Minimal Page"));
@@ -480,61 +469,25 @@ mod tests {
         }
     }
 
-    #[tracing_test::traced_test]
     #[test]
-    fn fallback_logs_warn_with_redacted_url() {
-        let html_readability_cannot_parse = "";
-        let result = extract_article(
-            html_readability_cannot_parse,
-            "https://user:s3cret@example.com/page",
-            false,
-        );
-
-        assert_eq!(result.extraction, Extraction::RawFallback);
-        logs_assert(log_event(["WARN", "using raw fallback", "example.com"]));
-        assert!(
-            !logs_contain("s3cret"),
-            "url credentials must be redacted before logging"
-        );
+    fn empty_and_script_only_pages_never_yield_a_body() {
+        for source in ["", "<script>SCRIPTMARKER</script>"] {
+            let url = "https://example.com";
+            let article = extract_article(source, url, false);
+            let page = to_fetch_result(&article, None, url.into(), false, true);
+            assert!(page.has_no_body());
+            assert_eq!(page.external_body(), "");
+        }
     }
 
     #[test]
-    fn raw_requests_and_readability_failures_use_the_full_document() {
-        let blog = blog_html();
-        for (html, url, raw, visible) in [
-            (blog.as_str(), "https://example.com", true, "Site footer"),
-            (
-                "<p hidden>Draft</p><p>Public</p>",
-                "https://example.com",
-                true,
-                "Public",
-            ),
-            (
-                "<script>SCRIPTMARKER</script>",
-                "https://example.com",
-                false,
-                "",
-            ),
-            ("<article><p>body</p></article>", "/relative", false, "body"),
-        ] {
-            let result = extract_article(html, url, raw);
-            let expected = if raw {
-                Extraction::RawRequested
-            } else {
-                Extraction::RawFallback
-            };
-            assert_eq!(result.extraction, expected, "{url}");
-            let page = to_fetch_result(&result, None, url.into(), false, true);
-            if html == blog {
-                assert!(page.external_body().starts_with("Site navigation"));
-                assert!(page.external_body().ends_with(visible));
-            } else {
-                assert_eq!(page.external_body(), visible);
-            }
-            assert_eq!(
-                (result.title, result.byline, result.published_time),
-                (None, None, None)
-            );
-        }
+    fn raw_requests_use_the_full_document() {
+        let url = "https://example.com";
+        let article = extract_article(&blog_html(), url, true);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        assert_eq!(article.extraction, Extraction::RawRequested);
+        assert!(page.external_body().starts_with("Site navigation"));
+        assert!(page.external_body().ends_with("Site footer"));
+        assert_eq!((article.byline, article.published_time), (None, None));
     }
 }

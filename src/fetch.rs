@@ -36,12 +36,10 @@ use converter::evidence::Evidence;
 use converter::{FetchResult, pdf_text_result, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
 use download::PageFormat;
-use extractor::extract_article;
 pub(crate) use image_format::ImageFormat;
 
 pub(crate) enum PageRequest<'a> {
     Direct(&'a str),
-    Compare(&'a str),
     Archive(&'a Snapshot, &'a str),
 }
 
@@ -50,11 +48,8 @@ pub(crate) struct PageOptions {
     pub(crate) deadline: Option<Instant>,
     pub(crate) inspect_doi_html: bool,
     pub(crate) pages: Option<PdfPages>,
-    pub(crate) pdf_limit: PdfInputLimit,
-    pub(crate) https_only: bool,
     pub(crate) js: bool,
     pub(crate) raw: bool,
-    pub(crate) agent_search: bool,
     pub(crate) evidence: bool,
 }
 
@@ -95,22 +90,6 @@ pub(crate) struct Fetcher {
 }
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) enum PdfInputLimit {
-    #[default]
-    Standard,
-    SingleFetch,
-}
-
-impl PdfInputLimit {
-    fn bytes(self) -> usize {
-        match self {
-            Self::Standard => MAX_RESPONSE_BYTES,
-            Self::SingleFetch => 64_000_000,
-        }
-    }
-}
 
 const FETCH_MAX_REDIRECTS: usize = 5;
 
@@ -335,11 +314,10 @@ impl Fetcher {
         &self,
         request: PageRequest<'_>,
         opts: PageOptions,
-    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
-        let (url, link_base, compare) = match request {
-            PageRequest::Direct(url) => (url, None, false),
-            PageRequest::Compare(url) => (url, None, true),
-            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base), false),
+    ) -> Result<FetchResult, FetchError> {
+        let (url, link_base) = match request {
+            PageRequest::Direct(url) => (url, None),
+            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base)),
         };
         #[cfg(not(feature = "js-rendering"))]
         if opts.js {
@@ -348,10 +326,10 @@ impl Fetcher {
             ));
         }
 
-        let response = self.download(url, opts.https_only).await?;
+        let response = self.download(url, false).await?;
         let status = response.response.status().as_u16();
         let original = self
-            .process_response(url, link_base, opts, compare, response)
+            .process_response(url, link_base, opts, response)
             .await
             .map_err(|error| {
                 if opts.evidence {
@@ -363,16 +341,16 @@ impl Fetcher {
         if link_base.is_some() {
             return Ok(original);
         }
-        let Some(target) = original.0.immediate_refresh() else {
+        let Some(target) = original.immediate_refresh() else {
             return Ok(original);
         };
         let follow = async {
             let response = self.download_once(target).await?;
             let next = self
-                .process_response(url, None, opts, compare, response)
+                .process_response(url, None, opts, response)
                 .await
                 .ok()?;
-            (!next.0.has_no_body() && !next.0.needs_open_access_copy()).then_some(next)
+            (!next.has_no_body() && !next.needs_open_access_copy()).then_some(next)
         };
         let replacement = match opts.deadline {
             Some(deadline) => timeout_at(deadline, follow).await.ok().flatten(),
@@ -386,14 +364,12 @@ impl Fetcher {
         url: &str,
         link_base: Option<&str>,
         opts: PageOptions,
-        compare: bool,
         response: download::FinalResponse,
-    ) -> Result<(FetchResult, Option<PageIdentity>), FetchError> {
+    ) -> Result<FetchResult, FetchError> {
         let mut evidence = opts
             .evidence
             .then(|| Evidence::start(url, &response.response));
         let (final_url, format, body) = response.page_with_options(opts).await?;
-        let identity = compare.then(|| body.identity(&final_url, format));
         let html = body.text;
         let decode_uncertain = body.uncertain;
         if format == PageFormat::Pdf {
@@ -410,25 +386,19 @@ impl Fetcher {
             }
             let mut result = pdf_text_result(&html, final_url.into_string());
             result.incomplete_range = incomplete;
-            return Ok((result.attach(evidence, None), identity));
+            return Ok(result.attach(evidence, None));
         }
         if format == PageFormat::SourceText && !opts.js {
-            return Ok((
+            return Ok(
                 plain_text_result(&html, final_url.into_string(), decode_uncertain)
                     .attach(evidence, None),
-                identity,
-            ));
+            );
         }
         let html = x_page_content(final_url.as_url(), html)?;
         #[cfg(feature = "js-rendering")]
         let (html, decode_uncertain) = if opts.js {
-            let rendered = fetch_with_cdp(
-                &final_url,
-                opts.https_only,
-                Arc::clone(&self.dns),
-                &self.cancel,
-            )
-            .await?;
+            let rendered =
+                fetch_with_cdp(&final_url, false, Arc::clone(&self.dns), &self.cancel).await?;
             if let Some(e) = &mut evidence {
                 e.provenance.render_attempted = true;
                 e.provenance.rendered = true;
@@ -438,19 +408,21 @@ impl Fetcher {
             (html, decode_uncertain)
         };
 
+        let document = converter::html::parse(&html);
         let recovered = if !opts.raw && format == PageFormat::Html {
-            converter::structured::recover(&html, final_url.as_url())
+            converter::structured::recover(&document, &html, final_url.as_url())
         } else {
             None
         };
         let article = recovered.unwrap_or_else(|| {
-            extract_article(&html, link_base.unwrap_or(final_url.as_str()), opts.raw)
+            let base = link_base.and_then(|base| url::Url::parse(base).ok());
+            extractor::extract_document(
+                document,
+                base.as_ref().unwrap_or(final_url.as_url()),
+                opts.raw,
+            )
         });
-        let endpoint = if opts.agent_search {
-            agent_search::endpoint(&html, final_url.as_url())
-        } else {
-            None
-        };
+        let endpoint = agent_search::endpoint(&html, final_url.as_url());
         let page = to_fetch_result(
             &article,
             endpoint.as_deref(),
@@ -463,12 +435,9 @@ impl Fetcher {
         if opts.pages.is_some() && !page.needs_open_access_copy() {
             return Err(FetchError::NotPdf);
         }
-        Ok((
-            page.attach(
-                evidence,
-                (format == PageFormat::Html).then_some(html.as_str()),
-            ),
-            identity,
+        Ok(page.attach(
+            evidence,
+            (format == PageFormat::Html).then_some(html.as_str()),
         ))
     }
 }

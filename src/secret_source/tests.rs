@@ -1,17 +1,14 @@
 use super::*;
-use Credential::{Brave, GitHub, Parallel};
+use Credential::{Brave, Parallel};
 use std::cell::{Cell, RefCell};
 use std::future::{Ready, pending, ready};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
 const PARALLEL_KEY: &str = "PARALLEL_API_KEY";
 const KEY: &str = "BRAVE_SEARCH_API_KEY";
 const DISABLE: &str = "SCOUT_NO_KEYCHAIN";
-
-const GITHUB: &str = "GITHUB_TOKEN";
-const GH: &str = "GH_TOKEN";
 
 fn env_from<'a>(
     vars: &'a [(&'a str, &'a str)],
@@ -60,36 +57,21 @@ async fn environment_priority_and_keychain_opt_out_skip_the_command() {
     for (provider, key, raw) in [
         (Brave, KEY, "from-env"),
         (Parallel, PARALLEL_KEY, "parallel-env"),
-        (GitHub, GITHUB, "test-token-from-env"),
     ] {
         for mac in [false, true] {
             check(provider, &[(key, raw)], mac, Some(raw.trim()), &[key]).await;
         }
-        if provider != GitHub {
-            for disabled in ["1", " 1 "] {
-                check(
-                    provider,
-                    &[(DISABLE, disabled)],
-                    true,
-                    None,
-                    &[key, DISABLE],
-                )
-                .await;
-            }
-            check(provider, &[], false, None, &[key]).await;
+        for disabled in ["1", " 1 "] {
+            check(
+                provider,
+                &[(DISABLE, disabled)],
+                true,
+                None,
+                &[key, DISABLE],
+            )
+            .await;
         }
-    }
-    for (primary, fallback, expected, reads) in [
-        (
-            "preferred-token",
-            "fallback-token",
-            "preferred-token",
-            &[GITHUB][..],
-        ),
-        ("   ", "real-token", "real-token", &[GITHUB, GH]),
-    ] {
-        let env = [(GITHUB, primary), (GH, fallback)];
-        check(GitHub, &env, true, Some(expected), reads).await;
+        check(provider, &[], false, None, &[key]).await;
     }
 }
 
@@ -99,37 +81,27 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
         (Parallel, &[][..], "from-parallel-keychain"),
         (Brave, &[], "from-keychain\n"),
         (Brave, &[(KEY, "   ")], "from-keychain\n"),
-        (GitHub, &[], "gho_abc123\n"),
-        (GitHub, &[(DISABLE, "1")], "  \n"),
     ] {
         let reads: &[&str] = match provider {
             Parallel => &[PARALLEL_KEY, DISABLE],
             Brave => &[KEY, DISABLE],
-            GitHub => &[GITHUB, GH],
         };
         let observed = RefCell::default();
         let called = Cell::new(false);
-        let answer = resolve(
-            provider,
-            env_from(env, &observed),
-            provider != GitHub,
-            |cmd| {
-                assert_eq!(*observed.borrow(), reads);
-                called.set(true);
-                let (program, args): (_, &[&str]) = if provider == GitHub {
-                    ("gh", &["auth", "token"])
-                } else {
-                    (
-                        "/usr/bin/security",
-                        &["find-generic-password", "-s", reads[0], "-w"],
-                    )
-                };
-                assert_eq!(cmd.as_std().get_program(), program);
-                assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), args);
-                assert!(cmd.get_kill_on_drop());
-                ready(output(0, stdout, ""))
-            },
-        )
+        let answer = resolve(provider, env_from(env, &observed), true, |cmd| {
+            assert_eq!(*observed.borrow(), reads);
+            called.set(true);
+            let (program, args): (_, &[&str]) = {
+                (
+                    "/usr/bin/security",
+                    &["find-generic-password", "-s", reads[0], "-w"],
+                )
+            };
+            assert_eq!(cmd.as_std().get_program(), program);
+            assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), args);
+            assert!(cmd.get_kill_on_drop());
+            ready(output(0, stdout, ""))
+        })
         .await;
         assert!(called.get());
         assert_eq!(observed.into_inner(), reads);
@@ -140,100 +112,16 @@ async fn fallback_command_uses_the_expected_program_arguments_and_stdout() {
 }
 
 #[tracing_test::traced_test]
-#[tokio::test]
-async fn failed_children_withhold_output_and_report_the_exit() {
-    for (provider, code, level, message) in [
-        (Brave, 44, "DEBUG", "no keychain item; stderr withheld"),
-        (Brave, 1, "WARN", "keychain lookup failed; stderr withheld"),
-        (GitHub, 1, "WARN", "gh auth token failed"),
-    ] {
-        let stderr = if provider == GitHub {
-            "error: token gho_leaked_secret is invalid"
-        } else {
-            "leaked_keychain_detail"
-        };
-        let answer = command_result(provider, output(code, "unused-secret", stderr)).await;
-        if provider == Brave && code == 44 {
-            assert!(answer.unwrap().is_none());
-        } else {
-            assert!(answer.is_err());
-        }
-        let expected_code = if provider == GitHub {
-            format!("(code {code})")
-        } else {
-            format!("code={code}")
-        };
-        logs_assert(|lines| {
-            let last = lines.last().copied().expect("credential diagnostic");
-            assert!(last.split_whitespace().any(|word| word == level), "{last}");
-            for field in [message, "stderr withheld", &expected_code] {
-                assert!(last.contains(field), "{last}");
-            }
-            Ok(())
-        });
-    }
-    for hidden in [
-        "leaked_keychain_detail",
-        "gho_leaked_secret",
-        "unused-secret",
-    ] {
-        assert!(!logs_contain(hidden));
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence() {
-    for provider in [Parallel, Brave, GitHub] {
+    for provider in [Parallel, Brave] {
         let answer = command_result(provider, Err(io::ErrorKind::NotFound.into())).await;
         assert!(answer.is_err());
         let start = Instant::now();
-        let answer = resolve(
-            provider,
-            |_| None,
-            true,
-            |_| async {
-                if provider == GitHub {
-                    sleep(Duration::from_secs(10)).await;
-                    output(0, "too-late", "")
-                } else {
-                    pending().await
-                }
-            },
-        )
-        .await;
+        let answer = resolve(provider, |_| None, true, |_| async { pending().await }).await;
         assert!(answer.is_err());
         assert_eq!(start.elapsed(), Duration::from_secs(5));
     }
-}
-
-#[tokio::test]
-async fn github_rejects_invalid_utf8_tokens_and_only_keychain_treats_exit_44_as_absence() {
-    for provider in [GitHub, Brave, Parallel] {
-        let result = command_result(provider, output(44, "", "")).await;
-        if provider == GitHub {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .ends_with("credential command exited with code 44")
-            );
-        } else {
-            assert!(result.unwrap().is_none());
-        }
-    }
-    let failure = command_result(GitHub, output(0, b" \xffx\n", ""))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        failure.ends_with("credential command printed invalid UTF-8"),
-        "{failure}"
-    );
-    let token = command_result(GitHub, output(0, b" gho_x\n", ""))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(token.expose(), "gho_x");
 }
 
 #[tokio::test]

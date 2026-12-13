@@ -9,23 +9,25 @@ use html5ever::{ParseOpts, QualName, parse_document};
 use std::fmt::Write;
 use std::iter::repeat_n;
 
+use crate::fetch::visibility;
 use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
 pub(in crate::fetch) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
     let doc = parse_document(Document::default(), ParseOpts::default()).one(&*source);
-    super::prepare_document(&doc);
+    visibility::prune(&doc);
+    super::prepare_mathml(&doc);
     doc
 }
 
 pub(super) fn markdown(document: &Document) -> String {
-    children(document.root(), false)
+    children(document.root())
         .trim_matches('\n')
         .trim_end_matches([' ', '\t', '\r'])
         .to_owned()
 }
 
-pub(super) fn document_title(document: &Document) -> Option<String> {
+pub(in crate::fetch) fn document_title(document: &Document) -> Option<String> {
     let title = document
         .root()
         .descendants_it()
@@ -44,18 +46,13 @@ fn suppressed(name: &QualName) -> bool {
         || (&*name.local == "desc" && &*name.ns == "http://www.w3.org/2000/svg")
 }
 
-fn children(node: NodeRef<'_>, preformatted: bool) -> String {
+fn children(node: NodeRef<'_>) -> String {
     let mut out = String::new();
     for child in node.children_it(false) {
         let addition = if child.is_text() {
-            let text = child.text();
-            if preformatted {
-                out.push_str(&text);
-                continue;
-            }
-            escape_text(&text)
+            escape_text(&child.text())
         } else {
-            render_element(child, preformatted)
+            render_element(child)
         };
         let leading = addition.len() - addition.trim_start_matches('\n').len();
         let end = out.trim_end_matches('\n').len() + 2usize.saturating_sub(leading);
@@ -69,17 +66,17 @@ fn children(node: NodeRef<'_>, preformatted: bool) -> String {
     out
 }
 
-fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
+fn render_element(node: NodeRef<'_>) -> String {
     let Some(name) = node.qual_name_ref().filter(|name| !suppressed(name)) else {
         return String::new();
     };
     let name = name.local.as_ref();
     match name {
         "pre" => render_pre(node),
-        "span" => render_span(node, preformatted),
+        "span" => render_span(node),
         "table" => table::render(node),
-        "code" => inline_code(&children(node, true).replace('\n', " "), true),
-        "a" => render_link(node, preformatted),
+        "code" => inline_code(&raw_text(node).replace('\n', " "), true),
+        "a" => render_link(node),
         "img" => {
             let Some(src) = node.attr("src") else {
                 return String::new();
@@ -89,45 +86,34 @@ fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
         }
         "ul" | "ol" => render_list(node),
         "blockquote" => {
-            let content = children(node, preformatted);
+            let content = children(node);
             block_parts(trim(&content).lines().map(|line| format!("> {line}")), "\n")
         }
-        "br" if node.ancestors_it(None).any(|parent| parent.has_name("pre")) => "\n".into(),
         "br" => "  \n".into(),
         "hr" => block("* * *"),
-        "strong" | "b" => emphasis(node, "**", preformatted),
-        "em" | "i" => emphasis(node, "*", preformatted),
+        "strong" | "b" => emphasis(node, "**"),
+        "em" | "i" => emphasis(node, "*"),
         "dt" if node
             .next_element_sibling()
             .is_some_and(|next| next.has_name("dd")) =>
         {
-            block(&format!("###### {}", trim(&children(node, preformatted))))
+            block(&format!("###### {}", trim(&children(node))))
         }
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level = usize::from(name.as_bytes()[1] - b'0');
-            block(&format!(
-                "{} {}",
-                "#".repeat(level),
-                trim(&children(node, preformatted))
-            ))
+            block(&format!("{} {}", "#".repeat(level), trim(&children(node))))
         }
         "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "aside"
         | "address" | "figure" | "figcaption" | "dl" | "dt" | "dd" | "details" | "summary" => {
-            block(trim(&children(node, preformatted)))
+            block(trim(&children(node)))
         }
-        _ => children(node, preformatted),
+        _ => children(node),
     }
 }
 
 const MARKDOWN_OPENERS_UNSAFE_IN_RAW_MATH: [char; 6] = ['\n', '\r', '[', ']', '<', '`'];
 
-fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
-    if node
-        .ancestors_it(None)
-        .any(|ancestor| ancestor.has_name("pre"))
-    {
-        return children(node, preformatted);
-    }
+fn render_span(node: NodeRef<'_>) -> String {
     if let Some(element) = node.element_ref()
         && let [class] = element.attrs.as_slice()
         && &*class.name.local == "class"
@@ -143,16 +129,11 @@ fn render_span(node: NodeRef<'_>, preformatted: bool) -> String {
             return format!("{delimiter}{text}{delimiter}");
         }
     }
-    let content = children(node, preformatted);
-    if preformatted {
-        content
-    } else {
-        content.trim_matches('\n').to_owned()
-    }
+    children(node).trim_matches('\n').to_owned()
 }
 
-fn emphasis(node: NodeRef<'_>, marker: &str, preformatted: bool) -> String {
-    let mut content = children(node, preformatted);
+fn emphasis(node: NodeRef<'_>, marker: &str) -> String {
+    let mut content = children(node);
     if let Some(range) = content
         .substr_range(trim(&content))
         .filter(|r| !r.is_empty())
@@ -177,15 +158,51 @@ pub(super) fn raw_text(node: NodeRef<'_>) -> String {
     out
 }
 
+fn code_text(node: NodeRef<'_>) -> String {
+    if !node.children_it(false).any(|child| child.has_name("div")) {
+        return raw_text(node);
+    }
+    let mut out = String::new();
+    for child in node.children_it(false) {
+        let text = raw_text(child);
+        if child.has_name("div") {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(text.trim_suffix('\n'));
+            out.push('\n');
+        } else if !text.trim().is_empty() || !text.contains('\n') {
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
 fn render_pre(node: NodeRef<'_>) -> String {
     if node
         .ancestors_it(None)
         .any(|ancestor| ancestor.has_name("td") || ancestor.has_name("th"))
     {
-        return inline_code(raw_text(node).trim_matches('\n'), false);
+        return inline_code(code_text(node).trim_matches('\n'), false);
     }
+    let mut out = pre_blocks(node);
+    let links = node.descendants_it().filter(|child| {
+        child.has_name("a")
+            && child
+                .attr("href")
+                .is_some_and(|href| !href.is_empty() && !href.starts_with('#'))
+            && !child
+                .ancestors_it(None)
+                .any(|n| n.qual_name_ref().as_deref().is_some_and(suppressed))
+            && !raw_text(*child).trim().is_empty()
+    });
+    out.push_str(block_parts(links.map(render_link), " ").trim_start_matches('\n'));
+    out
+}
+
+fn pre_blocks(node: NodeRef<'_>) -> String {
     if !node.children_it(false).any(|child| child.has_name("code")) {
-        let content = children(node, true);
+        let content = code_text(node);
         let code = fenced(content.trim_matches('\n'), "");
         return format!("\n\n{code}\n\n");
     }
@@ -198,7 +215,7 @@ fn render_pre(node: NodeRef<'_>) -> String {
                     .find_map(|class| class.strip_prefix("language-"))
                     .filter(|language| !language.contains('`'))
             });
-            let content = raw_text(child);
+            let content = code_text(child);
             fenced(content.trim_suffix('\n'), language.unwrap_or_default()).to_string()
         } else {
             escape_text(raw_text(child).trim_ascii())
@@ -234,8 +251,8 @@ fn inline_code(content: &str, ordinary_inline: bool) -> String {
     }
 }
 
-fn render_link(node: NodeRef<'_>, preformatted: bool) -> String {
-    let content = children(node, preformatted);
+fn render_link(node: NodeRef<'_>) -> String {
+    let content = children(node);
     let Some(href) = node.attr("href") else {
         return content;
     };
@@ -324,7 +341,7 @@ fn render_list(node: NodeRef<'_>) -> String {
             out.push_str("*   ");
         }
         let indent = out.len() - before;
-        let content = children(child, false);
+        let content = children(child);
         let loose = content.ends_with("\n\n");
         let content = trim(&content);
         for (line_index, line) in content.lines().enumerate() {

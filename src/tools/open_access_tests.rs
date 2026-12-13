@@ -573,10 +573,7 @@ async fn an_unresolved_redirect_keeps_the_original_notice_and_notes() {
         .await
         .unwrap()
         .emitted_formats(ExitCode::from(1));
-    assert_eq!(
-        original.1["degraded_reasons"],
-        json!(["READABILITY_FALLBACK", "REDIRECT_NOTICE"])
-    );
+    assert_eq!(original.1["degraded_reasons"], json!(["REDIRECT_NOTICE"]));
     library.reset().await;
     library.page_returns(DOI_TARGET, redirect_notice()).await;
     library

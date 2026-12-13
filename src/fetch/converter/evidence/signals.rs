@@ -2,7 +2,9 @@ use dom_query::Document;
 use serde_json::Value;
 use url::Url;
 
-use super::{DegradedReason, Evidence, FetchResult, LanguageAlternate, Provenance, safe_url};
+use super::{
+    DegradedReason, Evidence, Extraction, FetchResult, LanguageAlternate, Provenance, safe_url,
+};
 use crate::fetch::{converter::structured, document_base, visibility};
 use crate::openalex::doi_of;
 
@@ -111,7 +113,7 @@ impl Evidence {
                 },
             );
         }
-        if !page.pdf && (pdf_path(&self.provenance.retrieved_url) || pdf_path(page.url())) {
+        if !page.pdf() && (pdf_path(&self.provenance.retrieved_url) || pdf_path(page.url())) {
             self.warn(
                 DegradedReason::ContentMismatch,
                 "A URL ending in .pdf returned a non-PDF response",
@@ -176,26 +178,17 @@ impl Evidence {
         let mut restricted = false;
         for node in doc.root().descendants_it() {
             if node.has_name("meta") {
-                let Some(key) = node.attr("name").or_else(|| node.attr("property")) else {
+                let Some((key, value)) = structured::meta_field(node) else {
                     continue;
                 };
-                let Some(value) = node.attr("content") else {
-                    continue;
-                };
-                let value = value.trim();
-                if value.is_empty() || value.len() > 512 {
-                    continue;
-                }
-                match key.to_ascii_lowercase().as_str() {
-                    "article:modified_time" | "dcterms.modified" => {
-                        p.modified_at = Some(value.to_owned())
-                    }
+                match key.as_str() {
+                    "article:modified_time" | "dcterms.modified" => p.modified_at = Some(value),
                     "citation_doi" | "dc.identifier" if p.declared_doi.is_none() => {
-                        p.declared_doi = doi_of(value).or_else(|| {
+                        p.declared_doi = doi_of(&value).or_else(|| {
                             (value.starts_with("10.")
                                 && value.contains('/')
                                 && !value.contains(char::is_whitespace))
-                            .then(|| value.to_owned())
+                            .then_some(value)
                         });
                         if p.doi.is_none() {
                             p.doi = p.declared_doi.clone();
@@ -203,7 +196,7 @@ impl Evidence {
                     }
                     _ => {}
                 }
-            } else if p.extraction == "github_blob"
+            } else if p.extraction == Extraction::GithubBlob
                 && node.has_name("script")
                 && node.attr("data-target").as_deref() == Some("react-app.embeddedData")
                 && let Ok(data) = serde_json::from_str::<Value>(&node.text())

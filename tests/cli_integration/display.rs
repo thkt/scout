@@ -18,16 +18,12 @@ fn root_help_documents_the_public_contract() {
         "Environment:",
         "Keychain item",
         "BRAVE_SEARCH_API_KEY",
-        "GITHUB_TOKEN",
-        "GH_TOKEN",
         "SCOUT_NO_KEYCHAIN",
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "ALL_PROXY",
         "SCOUT_FETCH_TIMEOUT_SECS",
         "SCOUT_SEARCH_TIMEOUT_SECS",
-        "SCOUT_RESEARCH_TIMEOUT_SECS",
-        "SCOUT_GITHUB_TIMEOUT_SECS",
         "SCOUT_MAX_RETRIES",
     ] {
         assert!(help.contains(required), "missing {required:?} in --help");
@@ -163,5 +159,22 @@ fn help_and_version_report_other_stdout_failures() {
                 assert!(output.stderr.starts_with(b"error: "), "{flag}");
             }
         }
+    }
+}
+
+#[test]
+fn removed_commands_are_not_advertised_or_accepted() {
+    let help = help_text(&mut scout());
+    for command in [
+        "research",
+        "doctor",
+        "repo-overview",
+        "repo-tree",
+        "repo-read",
+    ] {
+        assert!(!help.to_ascii_lowercase().contains(command));
+        let output = run(scout().args([command, "--help"]), 64);
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
     }
 }

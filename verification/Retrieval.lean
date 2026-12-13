@@ -209,7 +209,4 @@ theorem content_range (first last size : Nat) (ordered : first ≤ last)
     (valid : last < size) (limit : size < 2^64) :
     last + 1 < 2^64 ∧ (first > 0 ∨ last + 1 < size ↔ last - first + 1 < size) := by omega
 
-theorem overlap_threshold (a b shared : Nat) (valid : shared ≤ a + b) :
-    (10 * shared ≥ 9 * (a + b - shared)) ↔ 19 * shared ≥ 9 * a + 9 * b := by omega
-
 end Scout.Retrieval

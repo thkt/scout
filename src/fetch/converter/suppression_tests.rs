@@ -98,19 +98,6 @@ fn self_closed_tag_rewrite_respects_name_boundaries_and_quoted_attributes() {
 }
 
 #[test]
-fn script_content_is_dropped_when_readability_falls_back_to_raw_html() {
-    let html = "<script>SCRIPTMARKER</script>";
-    let article = extract_article(html, "https://example.com", false);
-    assert_eq!(
-        article.extraction,
-        Extraction::RawFallback,
-        "fixture must take the fallback for this test to cover that path"
-    );
-
-    assert_eq!(convert(&article).markdown(), "---\n---\n\n");
-}
-
-#[test]
 fn hidden_subtrees_are_absent_from_markdown_and_page_diagnostics() {
     for attr in [
         "hidden",
@@ -152,14 +139,28 @@ fn main_content_is_checked_after_removing_hidden_elements() {
         ("<main hidden></main><article>Article</article>", false),
         ("<main></main><div role='main'>猫</div>", false),
         ("<main><img src='diagram.png'></main>", false),
-        ("<main><video src='clip.mp4'></video></main>", false),
     ] {
         let html = format!("{content}<footer>Site information</footer>");
         for raw in [false, true] {
-            let page = convert(&extract_article(&html, "https://example.org", raw));
+            let article = extract_article(&html, "https://example.org", raw);
+            assert_eq!(
+                article.extraction == Extraction::EmptyMain,
+                empty,
+                "{html} raw={raw}"
+            );
+            let page = convert(&article);
             assert_eq!(page.has_no_body(), empty, "{html} raw={raw}");
         }
     }
+}
+
+#[test]
+fn video_is_present_but_provides_no_text_after_removing_the_footer() {
+    let html = "<main><video src='clip.mp4'></video></main><footer>Site information</footer>";
+    let article = extract_article(html, "https://example.org", false);
+    assert_eq!(article.extraction, Extraction::Document);
+    assert!(convert(&article).has_no_body());
+    assert!(!convert(&extract_article(html, "https://example.org", true)).has_no_body());
 }
 
 #[test]
@@ -175,7 +176,7 @@ fn extracted_body_keeps_code_and_links_without_page_chrome() {
         <p hidden>Not published</p></article><footer>Contact us</footer></body>"#
     );
     let article = extract_article(&html, "https://example.org/docs/start", false);
-    assert_eq!(article.extraction, Extraction::Readability);
+    assert_eq!(article.extraction, Extraction::Document);
     let page = convert(&article);
     let text = page.markdown();
     assert!(text.contains("if a < b:\n    print(\"&\")"), "{text}");
@@ -194,7 +195,7 @@ fn hidden_boundaries_do_not_turn_literal_text_into_markdown() {
         r#"<article>{prose}<p>1<span hidden>x</span>. item</p><p>&amp;<span hidden>!</span>lt;</p></article>"#
     );
     let article = extract_article(&html, "https://example.org/", false);
-    assert_eq!(article.extraction, Extraction::Readability);
+    assert_eq!(article.extraction, Extraction::Document);
     let page = convert(&article);
     assert!(
         page.markdown().ends_with("1\\. item\n\n\\&lt;"),
@@ -204,19 +205,13 @@ fn hidden_boundaries_do_not_turn_literal_text_into_markdown() {
 }
 
 #[test]
-fn raw_and_failed_extraction_convert_the_whole_visible_page() {
+fn raw_conversion_keeps_navigation_while_omitting_hidden_text() {
     let html = r#"<title>Guide</title><nav>Index</nav><p hidden>Draft</p><article><p>Body</p></article><footer>Credits</footer>"#;
-    for (raw, url, expected) in [
-        (true, "https://example.org/", Extraction::RawRequested),
-        (false, "/relative", Extraction::RawFallback),
-    ] {
-        let article = extract_article(html, url, raw);
-        assert_eq!(article.extraction, expected);
-        assert_eq!(
-            convert(&article).markdown(),
-            "---\ntitle: \"Guide\"\n---\n\nIndex\n\nBody\n\nCredits"
-        );
-    }
+    let article = extract_article(html, "https://example.org/", true);
+    assert_eq!(
+        convert(&article).markdown(),
+        "---\ntitle: \"Guide\"\n---\n\nIndex\n\nBody\n\nCredits"
+    );
 }
 
 #[test]

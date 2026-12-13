@@ -10,12 +10,11 @@ use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::PageRequest::{Archive, Direct};
 use crate::fetch::converter::FetchResult;
 use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
-use crate::fetch::{FetchError, PageOptions, PdfInputLimit, RedactedLogUrl};
+use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelClient, ParallelError, SearchRequest};
 use crate::redacted::Redacted;
-use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
-use crate::search::{Provider, normalize_sources};
+use crate::search::{Provider, SearchResults, distinct_sources, normalize_sources};
 use crate::secret_source::Credential;
 use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
@@ -66,8 +65,6 @@ impl Scout {
     pub(super) async fn search(
         &self,
         mut params: SearchParams,
-        depth: Option<u8>,
-        evidence: bool,
         selected: &mut Option<Provider>,
         deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
@@ -79,7 +76,7 @@ impl Scout {
             }
             params.query
         } else {
-            let [query] = input::resolve([(params.query.pop(), "query", QUERY)]).await?;
+            let query = input::resolve((params.query.pop(), "query", QUERY)).await?;
             vec![query]
         };
         if queries.iter().any(|query| query.trim().is_empty()) {
@@ -102,11 +99,7 @@ impl Scout {
             lang: params.lang,
         };
 
-        if let Some(depth) = depth {
-            info!(?queries, ?objective, depth, "research");
-        } else {
-            info!(?queries, ?objective, "search");
-        }
+        info!(?queries, ?objective, "search");
         let (provider, key) = self.search_key(params.provider).await?;
         *selected = Some(provider);
         let http = self.search_http.clone();
@@ -131,44 +124,12 @@ impl Scout {
                     .map_err(ScoutError::from)
             }
         };
-        let mut results = SearchResults {
+        let results = SearchResults {
             query,
             queries: &queries,
             objective,
-            sources: Vec::new(),
+            sources: distinct_sources(normalize_sources(lookup?), &self.fetcher, deadline).await,
         };
-        let mut report = match lookup {
-            Ok(sources) => {
-                results.sources = normalize_sources(sources);
-                results
-                    .fetch_pages(
-                        &self.fetcher,
-                        depth.unwrap_or(0),
-                        evidence,
-                        FETCH_TIMEOUT,
-                        deadline,
-                    )
-                    .await
-            }
-            Err(e) if depth.is_some() && e.error_kind().is_retryable() => {
-                warn!(%provider, error = %e, "search failed; returning degraded report");
-                ResearchReport::search_failed(results, e.message().to_owned())
-            }
-            Err(e) => return Err(e),
-        };
-        if depth.is_some() {
-            info!(
-                pages = report.fetched_pages.len(),
-                failed = report.failed_urls.len(),
-                sources = report.search.sources.len(),
-                "research complete"
-            );
-
-            let (markdown, degradation) = report.render(provider, self.format);
-            let data = self.format.data(&report, "research report")?;
-            return Ok(CommandOutput::with_degradation(markdown, data, degradation));
-        }
-        let results = report.search;
         info!(sources = results.sources.len(), "search complete");
 
         let markdown = self.format.markdown(|| {
@@ -185,7 +146,7 @@ impl Scout {
     }
 
     pub(super) async fn fetch(&self, params: FetchParams) -> Result<CommandOutput, ScoutError> {
-        let [url] = input::resolve([(params.url, "url", URL)]).await?;
+        let url = input::resolve((params.url, "url", URL)).await?;
 
         info!(url = %RedactedLogUrl(&url), js = params.js, raw = params.raw, "fetch");
 
@@ -197,12 +158,9 @@ impl Scout {
             deadline: Some(deadline),
             inspect_doi_html: false,
             pages: params.pages,
-            pdf_limit: PdfInputLimit::SingleFetch,
             js: params.js,
             raw: params.raw,
-            agent_search: true,
             evidence: params.evidence,
-            https_only: false,
         };
         let doi = params.oa.then(|| openalex::doi_of(&url)).flatten();
         let original = PageOptions {

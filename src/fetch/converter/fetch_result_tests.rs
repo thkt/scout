@@ -1,7 +1,7 @@
 use super::test_helpers::{article, convert};
 use super::*;
 use crate::fetch::agent_search;
-use crate::search::engine::MAX_PAGE_BYTES;
+use crate::tools::MAX_FETCH_OUTPUT_BYTES;
 use crate::yaml::truncate_and_reneutralize;
 
 #[test]
@@ -32,7 +32,8 @@ fn frontmatter_includes_present_metadata_in_order() {
 #[test]
 fn frontmatter_body_cannot_inject_document_marker() {
     let body = "intro\n---\ninjected: pwned\nreal";
-    let out = format_body("title: \"T\"\n", body);
+    let result = plain_text_result(body, "https://example.org".into(), false);
+    let out = result.markdown();
 
     let after_fm = out.split("---\n\n").nth(1).expect("body after frontmatter");
     assert!(
@@ -43,12 +44,8 @@ fn frontmatter_body_cannot_inject_document_marker() {
 }
 
 #[test]
-fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
-    for extraction in [
-        Extraction::Readability,
-        Extraction::RawFallback,
-        Extraction::RawRequested,
-    ] {
+fn decoding_and_heading_offsets_apply_to_both_html_modes() {
+    for extraction in [Extraction::Document, Extraction::RawRequested] {
         for decode_uncertain in [false, true] {
             let article = ExtractedArticle {
                 extraction,
@@ -61,12 +58,8 @@ fn raw_fallback_and_decode_uncertain_flags_are_reported_independently() {
                 decode_uncertain,
                 true,
             );
-            assert_eq!(
-                result.used_raw_fallback(),
-                extraction == Extraction::RawFallback
-            );
             assert_eq!(result.decode_uncertain, decode_uncertain);
-            assert!(result.with_heading_offset(2).ends_with("### x"));
+            assert!(result.display_markdown().ends_with("### x"));
         }
     }
 }
@@ -79,7 +72,7 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     };
 
     let result = convert(&article);
-    let cut = truncate_and_reneutralize(result.markdown().into(), MAX_PAGE_BYTES);
+    let cut = truncate_and_reneutralize(result.markdown().into(), MAX_FETCH_OUTPUT_BYTES);
     let delimiters = cut.lines().filter(|l| *l == "---").count();
 
     assert_eq!(
@@ -174,7 +167,7 @@ fn plain_text_has_no_html_extraction_or_heading_shift() {
     for uncertain in [false, true] {
         let result = plain_text_result("# Heading", "https://example.com".into(), uncertain);
         assert!(
-            matches!(result.with_heading_offset(2), Cow::Borrowed(text) if text == result.markdown())
+            matches!(result.display_markdown(), Cow::Borrowed(text) if text == result.markdown())
         );
         let reasons: Vec<_> = result.degradations().map(|item| item.reason).collect();
         assert_eq!(
@@ -210,11 +203,7 @@ fn html_pages_whose_head_carries_a_wall_phrase_are_flagged_access_wall() {
         ("<p>Making sure you are not a bot!</p>", false),
         ("<p>An ordinary article about gardening.</p>", false),
     ] {
-        for extraction in [
-            Extraction::Readability,
-            Extraction::RawRequested,
-            Extraction::RawFallback,
-        ] {
+        for extraction in [Extraction::Document, Extraction::RawRequested] {
             let result = convert(&ExtractedArticle {
                 extraction,
                 ..article(html)
@@ -245,11 +234,7 @@ fn a_wall_phrase_split_by_a_link_or_markup_whitespace_flags_access_wall() {
         "<p>Protected by\n    <a href=\"https://example.com\">Anubis</a></p>",
         r#"<p><a href="https://example.com/?cf-chl=1">continue</a></p>"#,
     ] {
-        for extraction in [
-            Extraction::Readability,
-            Extraction::RawRequested,
-            Extraction::RawFallback,
-        ] {
+        for extraction in [Extraction::Document, Extraction::RawRequested] {
             let result = convert(&ExtractedArticle {
                 extraction,
                 ..article(html)
@@ -440,11 +425,7 @@ fn text_in_images_counts_non_whitespace_body_chars_below_1000() {
 #[test]
 fn text_in_images_applies_to_every_html_extraction_and_only_to_html_sources() {
     let html = r#"<p>Short notice.</p><img src="/notice.png" width="800">"#;
-    for extraction in [
-        Extraction::Readability,
-        Extraction::RawRequested,
-        Extraction::RawFallback,
-    ] {
+    for extraction in [Extraction::Document, Extraction::RawRequested] {
         for (html_source, expected) in [(true, true), (false, false)] {
             let result = to_fetch_result(
                 &ExtractedArticle {
@@ -552,5 +533,29 @@ fn interstitials_keep_the_message_without_recommending_images() {
         assert!(page.markdown().contains(title));
         assert_eq!(page.access_wall, blocked, "{title}");
         assert_eq!(page.text_in_images, !blocked, "{title}");
+    }
+}
+
+#[test]
+fn body_boundaries_survive_metadata_multibyte_text_and_literal_markers() {
+    let page = convert(&ExtractedArticle {
+        title: Some("資料".into()),
+        ..article("<h1>題</h1><pre>猫\n---\n\n犬</pre>")
+    });
+    let body = "# 題\n\n```\n猫\n---\n\n犬\n```";
+    assert_eq!(page.external_body(), body);
+    assert_eq!(
+        page.display_markdown(),
+        format!("---\ntitle: \"資料\"\n---\n\n##{body}")
+    );
+    for text in ["", "# 題\r\n猫"] {
+        for page in [
+            plain_text_result(text, "https://example.org".into(), false),
+            pdf_text_result(text, "https://example.org".into()),
+        ] {
+            assert_eq!(page.external_body(), text.replace("\r\n", "\n"));
+            assert_eq!(page.display_markdown(), page.markdown());
+            assert_eq!(page.has_no_body(), text.is_empty());
+        }
     }
 }

@@ -4,16 +4,11 @@ use std::fmt;
 use std::time::Duration;
 
 use serde::Serialize;
-use tracing::warn;
 
-#[cfg(test)]
-use crate::brave::client::BraveError;
 use crate::classify::{Classification, Classify};
-use crate::envelope::{Degradation, DegradedReason, ErrorCode, to_json_line};
-#[cfg(test)]
-use crate::fetch::FetchError;
+use crate::envelope::{ErrorCode, to_json_line};
+
 use crate::fetch::converter::evidence::Attempt;
-use crate::github::GitHubError;
 use crate::search::Provider;
 use crate::signals::InterruptSignal;
 
@@ -24,8 +19,6 @@ pub(crate) struct ScoutError {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_step: Option<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    candidates: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attempts: Vec<Attempt>,
 }
 
@@ -34,13 +27,6 @@ impl fmt::Display for ScoutError {
         write!(f, "{}", self.message)?;
         if let Some(hint) = &self.next_step {
             write!(f, " — {hint}")?;
-        }
-        if let Some((first, rest)) = self.candidates.split_first() {
-            write!(f, " (similar paths: {first:?}")?;
-            for candidate in rest {
-                write!(f, ", {candidate:?}")?;
-            }
-            write!(f, ")")?;
         }
         if self.code.is_retryable() {
             write!(f, " (temporary failure; retry may succeed)")?;
@@ -58,7 +44,6 @@ impl ScoutError {
             message: msg.into(),
             code: class.kind,
             next_step: class.next_step,
-            candidates: Vec::new(),
             attempts: Vec::new(),
         }
     }
@@ -94,11 +79,6 @@ impl ScoutError {
         Self::new(ErrorCode::Timeout, message)
     }
 
-    pub(super) fn with_candidates(mut self, candidates: Vec<String>) -> Self {
-        self.candidates = candidates;
-        self
-    }
-
     pub(crate) fn error_kind(&self) -> ErrorCode {
         self.code
     }
@@ -123,6 +103,7 @@ impl ScoutError {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn message(&self) -> &str {
         &self.message
     }
@@ -143,21 +124,6 @@ impl From<InterruptSignal> for ScoutError {
 impl<E: Classify> From<E> for ScoutError {
     fn from(error: E) -> Self {
         Self::new(error.classify(), error.to_string())
-    }
-}
-
-impl Degradation {
-    pub(super) fn overview_list<T>(
-        &mut self,
-        result: Result<Vec<T>, GitHubError>,
-        label: &str,
-        reason: DegradedReason,
-    ) -> Vec<T> {
-        result.unwrap_or_else(|e| {
-            warn!(%e, "failed to fetch {label}");
-            self.push(format!("Could not fetch {label}"), reason);
-            Vec::new()
-        })
     }
 }
 
@@ -201,10 +167,7 @@ impl ScoutError {
             expected.push_str(" — ");
             expected.push_str(hint);
         }
-        if !self.candidates.is_empty() {
-            let quoted: Vec<_> = self.candidates.iter().map(|c| format!("{c:?}")).collect();
-            expected.push_str(&format!(" (similar paths: {})", quoted.join(", ")));
-        }
+
         if retryable {
             expected.push_str(" (temporary failure; retry may succeed)");
         }

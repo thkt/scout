@@ -12,7 +12,7 @@ use url::Url;
 use super::{Extraction, FetchResult};
 use crate::classify::Classify;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
-use crate::fetch::{FetchError, PageIdentity};
+use crate::fetch::FetchError;
 use crate::lookup::LookupError;
 use crate::openalex::doi_of;
 use crate::wayback::Snapshot;
@@ -51,7 +51,7 @@ pub(crate) struct Provenance {
     declared_doi: Option<String>,
     pub(crate) openalex_version: Option<String>,
     pub(crate) archive_timestamp: Option<String>,
-    pub(crate) extraction: &'static str,
+    extraction: Extraction,
     pub(in crate::fetch) rendered: bool,
     pub(in crate::fetch) render_attempted: bool,
     fetched_at: String,
@@ -134,7 +134,7 @@ pub(crate) enum AttemptOutcome {
 impl AttemptSource {
     fn outcome(self, page: &FetchResult) -> AttemptOutcome {
         match self {
-            Self::OpenalexPdf if !page.pdf => AttemptOutcome::ContentMismatch,
+            Self::OpenalexPdf if !page.pdf() => AttemptOutcome::ContentMismatch,
             _ if page.access_wall => AttemptOutcome::AccessWall,
             _ if page.redirect_notice.is_some() => AttemptOutcome::RedirectNotice,
             Self::OpenalexPdf | Self::OpenalexLanding if page.has_no_body() => {
@@ -196,10 +196,10 @@ impl Attempt {
         attempts: &mut Vec<Self>,
         enabled: bool,
         source: AttemptSource,
-        fetch: impl Future<Output = Result<(FetchResult, Option<PageIdentity>), FetchError>>,
+        fetch: impl Future<Output = Result<FetchResult, FetchError>>,
     ) -> Result<(FetchResult, AttemptOutcome), FetchError> {
         let attempt = enabled.then(|| Self::start(attempts, source));
-        let result = fetch.await.map(|(page, _)| {
+        let result = fetch.await.map(|page| {
             let outcome = source.outcome(&page);
             (page, outcome)
         });
@@ -256,7 +256,7 @@ impl Evidence {
                 declared_doi: None,
                 openalex_version: None,
                 archive_timestamp: None,
-                extraction: "plain_text",
+                extraction: Extraction::PlainText,
                 rendered: false,
                 render_attempted: false,
                 fetched_at: fetched_at(),
@@ -318,12 +318,6 @@ impl Evidence {
 }
 
 impl FetchResult {
-    pub(crate) fn external_body(&self) -> &str {
-        self.markdown
-            .split_once("\n---\n\n")
-            .map_or(&self.markdown, |(_, body)| body)
-    }
-
     pub(in crate::fetch) fn attach(
         mut self,
         evidence: Option<Evidence>,
@@ -331,17 +325,8 @@ impl FetchResult {
     ) -> Self {
         let Some(mut e) = evidence else { return self };
         e.provenance.final_url = safe_url(&self.url);
-        e.provenance.extraction = match self.html_extraction {
-            Some(Extraction::Readability) => "readability",
-            Some(Extraction::JsonLd) => "json_ld",
-            Some(Extraction::GithubBlob) => "github_blob",
-            Some(Extraction::GithubIssue) => "github_issue",
-            Some(Extraction::RawRequested | Extraction::EmptyMain) => "raw",
-            Some(Extraction::RawFallback) => "raw_fallback",
-            None if self.pdf => "pdf_text",
-            None => "plain_text",
-        };
-        if self.pdf {
+        e.provenance.extraction = self.extraction;
+        if self.pdf() {
             e.quality.garbled_pages = self
                 .external_body()
                 .split_terminator('\u{c}')
@@ -353,36 +338,15 @@ impl FetchResult {
             self.pdf_garbled |= !e.quality.garbled_pages.is_empty();
         }
         let body = self.external_body();
-        e.body_start_byte = self.markdown.len() - body.len();
+        e.body_start_byte = self.body_start_byte;
         e.body_sha256 = sha256(body.as_bytes());
         e.quality
             .warnings
             .extend(self.degradations().map(|rule| rule.reason));
         e.inspect(&self, html);
         e.check_doi();
-        let github = self.html_extraction == Some(Extraction::GithubBlob);
-        let (text, start) = if self.html_extraction == Some(Extraction::EmptyMain) {
-            ("", e.body_start_byte)
-        } else if github
-            && let Some((fence, rest)) = body.split_once('\n')
-            && let Some((code, closing)) = rest.rsplit_once('\n')
-            && fence == closing
-        {
-            (code, e.body_start_byte + fence.len() + 1)
-        } else {
-            (body, e.body_start_byte)
-        };
-        (e.citations, e.citations_truncated) = citations::locations(
-            text,
-            start,
-            self.pdf,
-            self.html_extraction.is_some() && !github,
-        );
-        if self.pdf {
-            for citation in &mut e.citations {
-                citation.number += e.first_page - 1;
-            }
-        }
+        (e.citations, e.citations_truncated) =
+            citations::locations(body, self.body_start_byte, self.extraction, e.first_page);
         self.evidence = Some(Box::new(e));
         self
     }

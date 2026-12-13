@@ -19,7 +19,9 @@ pub(crate) struct FetchResult {
     url: String,
     markdown: String,
     #[serde(skip_serializing)]
-    html_extraction: Option<Extraction>,
+    extraction: Extraction,
+    #[serde(skip_serializing)]
+    body_start_byte: usize,
     #[serde(skip_serializing)]
     decode_uncertain: bool,
     #[serde(skip_serializing)]
@@ -29,25 +31,46 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing)]
     text_in_images: bool,
     #[serde(skip_serializing)]
-    pdf: bool,
-    #[serde(skip_serializing)]
     pdf_garbled: bool,
     #[serde(skip_serializing)]
     pub(super) incomplete_range: bool,
 }
 
+impl Extraction {
+    fn shift(self, markdown: &str) -> Cow<'_, str> {
+        match self {
+            Self::PlainText | Self::PdfText => Cow::Borrowed(markdown),
+            _ => shift_headings(markdown, 2),
+        }
+    }
+}
+
 impl FetchResult {
-    fn new(url: String, markdown: String, decode_uncertain: bool) -> Self {
+    fn new(
+        url: String,
+        extraction: Extraction,
+        fields: &str,
+        text: &str,
+        decode_uncertain: bool,
+    ) -> Self {
+        let mut markdown = format!("---\n{fields}---\n\n");
+        let body_start_byte = markdown.len();
+        let text = if text.contains('\r') {
+            Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+        } else {
+            Cow::Borrowed(text)
+        };
+        markdown.push_str(&neutralize_yaml_markers(&text));
         Self {
             evidence: None,
             url,
             markdown,
-            html_extraction: None,
+            extraction,
+            body_start_byte,
             decode_uncertain,
             access_wall: false,
             redirect_notice: None,
             text_in_images: false,
-            pdf: false,
             pdf_garbled: false,
             incomplete_range: false,
         }
@@ -61,8 +84,12 @@ impl FetchResult {
         &self.markdown
     }
 
+    pub(crate) fn external_body(&self) -> &str {
+        &self.markdown[self.body_start_byte..]
+    }
+
     pub(crate) fn has_no_body(&self) -> bool {
-        self.html_extraction == Some(Extraction::EmptyMain) || blank(self.external_body())
+        self.extraction == Extraction::EmptyMain || blank(self.external_body())
     }
 
     pub(crate) fn needs_open_access_copy(&self) -> bool {
@@ -77,26 +104,18 @@ impl FetchResult {
     }
 
     pub(crate) fn pdf(&self) -> bool {
-        self.pdf
+        self.extraction == Extraction::PdfText
     }
 
-    pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
-        let levels = self.html_extraction.map_or(0, |_| offset);
-        shift_headings(self.markdown(), levels)
+    pub(crate) fn display_markdown(&self) -> Cow<'_, str> {
+        self.extraction.shift(self.markdown())
     }
 
-    pub(crate) fn record_display_limit(&mut self, levels: usize, prefix: usize, limit: usize) {
+    pub(crate) fn record_display_limit(&mut self, prefix: usize, limit: usize) {
         if let Some(evidence) = &mut self.evidence {
-            let offset = self.html_extraction.map_or(0, |_| levels);
             evidence.quality.markdown_truncated =
-                prefix + shift_headings(&self.markdown, offset).len() > limit;
+                prefix + self.extraction.shift(&self.markdown).len() > limit;
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn used_raw_fallback(&self) -> bool {
-        self.degradations()
-            .any(|record| record.reason == DegradedReason::ReadabilityFallback)
     }
 
     pub(crate) fn degradations(&self) -> impl Iterator<Item = &'static PageDegradation> {
@@ -107,16 +126,18 @@ impl FetchResult {
     pub(crate) fn for_test(
         url: &str,
         markdown: impl Into<String>,
-        used_raw_fallback: bool,
+        empty_main: bool,
         decode_uncertain: bool,
     ) -> Self {
         Self {
-            html_extraction: Some(if used_raw_fallback {
-                Extraction::RawFallback
+            markdown: markdown.into(),
+            body_start_byte: 0,
+            extraction: if empty_main {
+                Extraction::EmptyMain
             } else {
-                Extraction::Readability
-            }),
-            ..Self::new(url.into(), markdown.into(), decode_uncertain)
+                Extraction::Document
+            },
+            ..plain_text_result("", url.into(), decode_uncertain)
         }
     }
 }
@@ -126,8 +147,6 @@ pub(crate) struct PageDegradation {
     pub(crate) applies_to: fn(&FetchResult) -> bool,
     pub(crate) markdown: &'static str,
     pub(crate) fetch_note: &'static str,
-    pub(crate) research_url_prefix: &'static str,
-    pub(crate) research_url_suffix: &'static str,
 }
 
 const ACCESS_WALL_PHRASES: &[&str] = &[
@@ -217,7 +236,6 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
         .collect();
     // why-not: matching the body alone would flag troubleshooting articles quoting the error.
     let known_error = match title.map(str::trim) {
-        // why-not: requiring the repeated heading would miss pages where Readability removed it.
         Some(MISSING_PAGE) => text.starts_with(MISSING_PAGE)
             || text.starts_with(
                 "The URL may be misspelled or the page you're looking for is no longer available.",
@@ -327,18 +345,16 @@ fn names_decoration(value: &str) -> bool {
     })
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 9] = [
+const PAGE_DEGRADATIONS: [PageDegradation; 8] = [
     PageDegradation {
         reason: DegradedReason::EmptyMain,
         applies_to: |page| {
-            page.html_extraction == Some(Extraction::EmptyMain)
+            page.extraction == Extraction::EmptyMain
                 && !blank(page.external_body())
                 && !page.access_wall
         },
         markdown: "> Note: The main content area is empty. The remaining text may be site navigation or a footer.\n\n",
         fetch_note: "The main content area is empty. The remaining text may be site navigation or a footer.",
-        research_url_prefix: "Empty main content area for: ",
-        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::EmptyContent,
@@ -347,64 +363,42 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 9] = [
         },
         markdown: "> Note: No body text was extracted.\n\n",
         fetch_note: "No body text was extracted",
-        research_url_prefix: "No body text was extracted for: ",
-        research_url_suffix: "",
-    },
-    PageDegradation {
-        reason: DegradedReason::ReadabilityFallback,
-        applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
-        markdown: "> Note: Readability extraction failed. Showing raw page conversion.\n\n",
-        fetch_note: "Readability extraction failed; raw page conversion was used instead.",
-        research_url_prefix: "Readability extraction failed for: ",
-        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::RedirectNotice,
         applies_to: |page| page.redirect_notice.is_some(),
         markdown: "> Note: The page contains only a redirect notice.\n\n",
         fetch_note: "The page contains only a redirect notice",
-        research_url_prefix: "Only a redirect notice was found for: ",
-        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::DecodeUncertain,
         applies_to: |page| page.decode_uncertain,
         markdown: "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n",
         fetch_note: "Character encoding could not be determined; the body is a best-effort decode and may be garbled. Do not trust it as a faithful primary source.",
-        research_url_prefix: "Character encoding could not be determined for: ",
-        research_url_suffix: ". The body is a best-effort decode and may be garbled.",
     },
     PageDegradation {
         reason: DegradedReason::AccessWall,
         applies_to: |page| page.access_wall,
         markdown: "> Note: This page looks like a login, access-denied, bot-check or not-found page, not the requested content.\n\n",
         fetch_note: "This page looks like a login, access-denied, bot-check or not-found page, not the requested content. Do not trust it as the requested source.",
-        research_url_prefix: "Looks like a login, access-denied, bot-check or not-found page, not the requested content: ",
-        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::TextInImages,
         applies_to: |page| page.text_in_images,
         markdown: "> Note: The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.\n\n",
         fetch_note: "The extracted body is short and the page contains images; the content may be inside the images. Save an image with scout fetch <image URL> --output <path> to read it.",
-        research_url_prefix: "The extracted body is short and the page contains images; the content may be inside the images: ",
-        research_url_suffix: ". Save an image with scout fetch <image URL> --output <path> to read it.",
     },
     PageDegradation {
         reason: DegradedReason::PdfRangeIncomplete,
         applies_to: |page| page.incomplete_range,
         markdown: "> Note: The PDF ended before the requested last page. Only available pages are included.\n\n",
         fetch_note: "The PDF ended before the requested last page. Only available pages are included.",
-        research_url_prefix: "Incomplete PDF page range for: ",
-        research_url_suffix: "",
     },
     PageDegradation {
         reason: DegradedReason::PdfTextGarbled,
         applies_to: |page| page.pdf_garbled,
         markdown: "> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n",
         fetch_note: "The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.",
-        research_url_prefix: "The text extracted from this PDF looks garbled for: ",
-        research_url_suffix: ". Do not trust it as a faithful primary source.",
     },
 ];
 
@@ -519,29 +513,6 @@ fn prepare_mathml(document: &Document) {
     }
 }
 
-pub(super) fn prepare_document(document: &Document) {
-    super::visibility::prune(document);
-    prepare_mathml(document);
-    'blocks: for pre in document.select("pre > div").parent().nodes() {
-        let mut text = String::new();
-        for child in pre.children_it(false) {
-            if child.has_name("div") {
-                let line = html::raw_text(child);
-                text.push_str(line.trim_suffix('\n'));
-                text.push('\n');
-            } else if child.is_element() || (child.is_text() && !child.text().trim().is_empty()) {
-                continue 'blocks;
-            }
-        }
-        if !text.is_empty() {
-            let code = document.tree.new_element("code");
-            code.set_text(text);
-            pre.remove_children();
-            pre.append_child(&code.id);
-        }
-    }
-}
-
 pub(super) fn empty_main(document: &Document) -> bool {
     let areas = document.select("main, [role='main' i]");
     !areas.is_empty()
@@ -568,16 +539,7 @@ pub(super) fn to_fetch_result(
     html_source: bool,
 ) -> FetchResult {
     let document = &article.document;
-    let raw_title = match article.extraction {
-        Extraction::RawRequested | Extraction::RawFallback | Extraction::EmptyMain => {
-            html::document_title(document)
-        }
-        Extraction::Readability
-        | Extraction::JsonLd
-        | Extraction::GithubBlob
-        | Extraction::GithubIssue => None,
-    };
-    let title = article.title.as_deref().or(raw_title.as_deref());
+    let title = article.title.as_deref();
     let mut fields = String::new();
 
     for (key, value) in [
@@ -601,51 +563,31 @@ pub(super) fn to_fetch_result(
     } else {
         None
     };
-    let markdown = format_body(&fields, &body);
+    let page = FetchResult::new(url, article.extraction, &fields, &body, decode_uncertain);
 
     let raw = if html_source {
         html::raw_text(document.root())
     } else {
         String::new()
     };
-    let access_wall = html_source && looks_like_access_wall(&markdown, &raw, title);
+    let access_wall = html_source && looks_like_access_wall(page.markdown(), &raw, title);
     FetchResult {
         access_wall,
         redirect_notice,
         text_in_images: html_source && !access_wall && looks_like_text_in_images(document, &raw),
-        html_extraction: Some(
-            if html_source && article.extraction == Extraction::RawRequested && empty_main(document)
-            {
-                Extraction::EmptyMain
-            } else {
-                article.extraction
-            },
-        ),
-        ..FetchResult::new(url, markdown, decode_uncertain)
+        ..page
     }
 }
 
 pub(crate) fn plain_text_result(text: &str, url: String, decode_uncertain: bool) -> FetchResult {
-    FetchResult::new(url, format_body("", text), decode_uncertain)
+    FetchResult::new(url, Extraction::PlainText, "", text, decode_uncertain)
 }
 
 pub(crate) fn pdf_text_result(text: &str, url: String) -> FetchResult {
     FetchResult {
-        pdf: true,
         pdf_garbled: garble::looks_garbled(text),
-        ..plain_text_result(text, url, false)
+        ..FetchResult::new(url, Extraction::PdfText, "", text, false)
     }
-}
-
-fn format_body(fields: &str, markdown: &str) -> String {
-    let markdown = if markdown.contains('\r') {
-        Cow::Owned(markdown.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(markdown)
-    };
-    let body = neutralize_yaml_markers(&markdown);
-
-    format!("---\n{fields}---\n\n{body}")
 }
 
 #[cfg(test)]

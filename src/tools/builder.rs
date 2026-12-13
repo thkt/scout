@@ -77,14 +77,11 @@ fn build_scout(
     Ok(Scout {
         format,
         wayback: WaybackClient::new(api.clone()),
-        openalex: OpenAlexClient::new(api.clone()),
-        http: api,
+        openalex: OpenAlexClient::new(api),
         search_http: search,
         fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
         config,
         secrets: Secrets::default(),
-        #[cfg(test)]
-        github_endpoint: None,
         #[cfg(test)]
         brave_endpoint: None,
         #[cfg(test)]
