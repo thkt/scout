@@ -15,15 +15,19 @@ macro_rules! command_help {
   macOS also reads the Keychain item named after each key."
     };
     (results) => {
-        "Results:
+        "For joint announcements, search the title or topic and year without a site: filter.
+Check another signatory's site or a press release issued by the same organization.
+
+Results:
   Parallel returns up to 10 sources from one search, and removing duplicates
   can leave fewer. Same-site results that share a title, differ only in the
   query string, or end in the same path segment are fetched to compare their
   canonical links and final URLs. A page without a canonical link uses its
   og:url when that URL has the final URL's origin and path; only the query
   string may differ.
-  A pair merges only when that evidence matches, and the higher-ranked result
-  stays. Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
+  A shared canonical alone can merge query variants of the same path. Different
+  paths require a shared final URL. The higher-ranked result stays.
+  Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
   msclkid, sc_channel, trk). On anthropic.com they also drop spm, and on
   aws.amazon.com nc1, nc2, hp and sc_*."
     };
@@ -59,7 +63,10 @@ pub(crate) enum Command {
   echo \"Rust async patterns\" | scout search
   scout search -
   scout search \"Rust async patterns\" --provider brave
-  scout search \"tokio cancel safety\" \"select macro cancel\" --objective \"Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials\"", results))]
+  scout search \"METR 2025 developer study\" \"METR 2026 follow-up\" --objective \"Find both original METR reports, excluding commentary.\"
+
+If you only find summaries or follow-ups, look in their references for the
+original title and authors. Try the title with pdf, then verify the paper itself.", results))]
     Search(SearchParams),
     #[command(about = "Read one URL. --json puts the full extracted text in data.markdown")]
     Fetch(FetchParams),
@@ -100,11 +107,13 @@ impl Command {
 
 #[derive(Args)]
 pub(crate) struct SearchParams {
-    /// Search query. Pass up to 5 short keyword queries (3-6 words each) to search from several angles; Brave searches only the first
-    #[arg(value_name = QUERY, num_args = 0..=5)]
+    #[arg(value_name = QUERY, num_args = 0..=5, help = "Parallel accepts up to 5 short queries. For comparisons, use one query per source and include its version or year. Brave searches only the first query")]
     pub(super) query: Vec<String>,
-    /// State what you want in one sentence, including what to avoid (Parallel only; at most 4000 characters)
-    #[arg(long, value_name = "TEXT")]
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Parallel only, up to 4000 characters"
+    )]
     pub(super) objective: Option<String>,
     /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
     #[arg(long, value_enum)]
@@ -148,7 +157,7 @@ pub(crate) struct FetchParams {
         }
     )]
     pub(super) js: bool,
-    /// Skip Readability and structured data recovery and convert the whole page. Hidden elements, scripts and styles are still omitted.
+    /// Preserve column spacing in PDFs. For HTML, skip Readability and structured data recovery. Hidden elements, scripts and styles are still omitted.
     #[arg(long)]
     pub(super) raw: bool,
     /// Save a PNG, JPEG, GIF or WebP response to this file, byte for byte, and print its path, URL, media type and size instead of a body. Required for an image URL; fails if the file exists or the response is not one of those types.
@@ -172,8 +181,9 @@ pub(crate) struct FetchParams {
   scout research \"state management\" --provider brave --json
   scout research \"React state management\" \"Zustand Redux comparison\" --objective \"Trade-offs between client state libraries for a mid-size React app\"
 
-Even at exit 0, excerpts can omit key details. Read the saved JSON if available.
-Use scout fetch for a specific source. If a source is missing, search for it separately.", results))]
+Even at exit 0, excerpts can omit details. Check data.fetched_pages[].markdown
+in saved JSON first. If a page failed or lacks evidence, look in data.sources
+for another URL to read with scout fetch. Search again if none fits.", results))]
 pub(crate) struct ResearchParams {
     /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
     #[arg(long)]

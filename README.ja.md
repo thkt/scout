@@ -43,6 +43,8 @@ macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/r
 
 `scout doctor` は外部に接続せず、JS 描画機能の有無、pdftotext と Lightpanda のバージョン、検索と GitHub の認証用環境変数が設定されているかを表示します。値の表示、認証の検証、Keychain や gh への問い合わせは行いません。任意ツールが使えない場合も診断は成功します。タイムアウトや再試行回数の設定に誤りがある場合、`data.invalid_settings` に設定名と許容範囲を列挙します。設定値は表示しません。ほかのコマンドは従来どおり終了 64 で停止します。
 
+PDF は通常、読み順に沿ってテキストを抽出します。表の項目と値が別々の行に分かれたら、`scout fetch URL --raw --pages 1` で 1 ページ目の列配置を保ったテキストを取得し、等幅フォントで確認します。配置は近似なので、結合セルは元の PDF と照合してください。
+
 `scout fetch URL --pages 120-135 --evidence` は PDF の 120〜135 ページを抽出します。1 ページだけなら `--pages 120` と指定します。PDF 全体をダウンロードするため、通信量と入力上限は変わりません。引用には元のページ番号を使います。指定した末尾より前に PDF が終わった場合は、抽出できた本文と `PDF_RANGE_INCOMPLETE` を返し、終了 1 になります。Poppler が開始ページの範囲外を報告した場合は終了 65 です。`--oa --pages` は DOI の確認画面や転送案内を経由しても、PDF だけを採用します。
 
 `fetch` と `research` は通常、JavaScript を実行せずに取得したページを読みます。警告が出なくても、見出しやリンクしか取れていない場合があります。必要な本文が見当たらなければ、初回の結果を残し、`scout fetch --js URL` で再取得した結果と比較してください。描画に失敗するとエラーを返します。
@@ -78,11 +80,21 @@ jq -r '.data.markdown' sorting.json | grep -in -C 2 'stable'
 scout search "Rust async runtime" --provider brave
 ```
 
-Parallel から欲しいページを得るには、`--objective` に目的を1文で書き、短い検索語を最大5つ渡します。入門記事や Getting Started のように要らないページも、目的の文に書きます。`--lang` を付けると、言語の希望が目的の文の末尾に加わります。Brave には目的を渡す項目がないため、scout は最初の検索語だけで検索し、警告を表示します。
+Parallel には短い検索語句を最大5つ渡せます。資料の種類が重要なら `--objective` で指定します。仕様なら公式文書を、実際に困った点を知りたいなら `--objective "自分で使った人が具体的な経験や困った点を語る投稿を探す。公式文書や宣伝は除く。"` のように指定します。`--lang` を付けると、言語の希望が目的の文の末尾に加わります。Brave には目的を渡す項目がないため、scout は最初の検索語だけで検索し、警告を表示します。
+
+共同発表は `site:` で 1 社に絞らず、表題やテーマと発表年で探します。ある会社の PDF を読めない場合は、連名の他社のサイトや発表元名義の配信記事を確認します。同じ発表の掲載先が複数あっても、根拠は 1 件です。
+
+初報と続報には、発表時期や資料名を入れた検索語句を1つずつ使います。たとえば障害の初報（`outage update`）と事後報告（`post-incident review`）です。同じ報告の HTML と PDF は1件と数え、各時点の本文で原因や条件の違いを確かめます。
 
 ```sh
-scout search "tokio cancel safety" "select macro cancel" --objective "Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials"
+scout search --provider parallel "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
 ```
+
+解説や追試しか見つからないときは、参考文献から原論文の題名と著者を拾い、題名に `pdf` を加えて再検索します。図から数値を読み取れないときは、論文名に `appendix` や `table` を加えて検索し、著者・版・集計期間を照合してから、数値を確認できた版を引用します。
+
+特定の版を調べるときは、検索語に版を入れ、結果の URL も確認してください。版や言語が違っても同じ正規 URL を宣言するページがあります。Scout はパスが異なる候補を、最終 URL が一致しない限り別々に残します。そのため、同じ記事への別のリンクも残ることがあります。
+
+URL が `current` や `latest` で本文に版番号がなければ、`scout fetch --raw <URL>` でページのタイトルや版の案内も確認できます。版を特定できない場合は、確認できた URL と取得日を記録してください。
 
 Parallel で `search` を実行すると、scout は fast モードで1回だけ検索し、最大10件を返します。重複を除いて10件に満たなくなっても、検索し直さずにその件数で返します。
 
@@ -98,9 +110,14 @@ GitHub の認証には `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth token` の順で�
 
 クエリや URL は標準入力からも渡せます。上限は 1 MiB です。`--json` を付けると、どのコマンドも結果を標準出力に1行の JSON で書き出します。終了コード 0 は処理の成功を示します。質問の答えが本文にあるかは別途確認してください。部分結果なら 1 です。部分結果には `degraded: true` と理由を示す `degraded_reasons` が付きます。コマンドがエラーになると、標準エラー出力には既定で診断の JSON だけを書き出します。`RUST_LOG` を設定するとログも混ざることがあります。
 
+URL だけでは候補を見分けにくいときは、検索結果を保存してタイトルと URL を並べます。タイトルが空か曖昧なら、保存した JSON でその候補の `description` を確認します。回答の根拠は原典の本文で確かめてください。
+
 ```sh
-scout search 'Rust async runtime' --json | jq -r '.data.sources[].url'
+scout search 'Rust async runtime' --json > search.json
+jq -r '.data.sources[] | [.title, .url] | @tsv' search.json
 ```
+
+取得に失敗したり、必要な根拠が見つからなかったりしたら、再検索の前に保存済みの `data.sources` で残りの候補を確認します。たとえば、提供元が別の公式サイトにも手順を掲載している場合があります。選んだ URL を `scout fetch` で開きます。
 
 `fetch` の Markdown 表示は注記を含めて 100,000 バイトを超えると、途中で切った位置を末尾に示し、終了コード 1 を返します。`--json` と `--evidence` は抽出した全文を返すため、表示上の省略だけでは終了コードは変わりません。標準出力のパイプが閉じていれば 0、その他の書き込みエラーでは 74 を返します。`research` では `data.failed_urls` で失敗したページを確認できます。検索先の一時エラーが再試行後も続いた場合は、空のレポートに `degraded: true` と理由が付きます。検索が成功して結果が0件だった場合と区別するには `degraded_reasons` を確認してください。
 
@@ -121,6 +138,8 @@ scout repo-read thkt/scout Cargo.toml --lines 1-20 --evidence
 ```sh
 jq -c '.data.fetched_pages[].evidence | {url: .provenance.final_url, warnings: .quality.warnings}' research.json
 ```
+
+公開日を取得できた場合、`provenance.published_at_source` に `published_at` の取得元（`meta:article:published_time` や `json_ld:datePublished` など）が入ります。記事に表示された日付と異なることがあるため、本文と照合してください。
 
 HTML の head に言語別のページが指定されている場合、`provenance.language_alternates` に `hreflang` と解決済みの HTTP(S) URL が並びます。Scout はリンク先の自動取得や原典の判定を行いません。必要な版を選んで `fetch` で確認します。
 
@@ -152,7 +171,7 @@ PY
 - `fetch` の `attempts` は実際に試した取得元の種類、HTTP ステータス（不明なら null）、結果を順に示します。取得失敗時は標準エラーの `error.attempts` に残ります。OpenAlex の版が分かる場合は投稿稿・受理稿・出版版を注記します。
 - 空の公開版は `empty_content` として次の候補に進みます。利用できる候補がなかった場合は `openalex_lookup` または `wayback_lookup` の結果で、`no_candidates`、HTTP エラー、通信障害、応答形式の異常、時間切れを区別します。
 - DOI 指定時の `provenance.doi` は元の DOI です。ページに DOI の宣言があれば `declared_doi` に保持し、大文字小文字を除いて異なる場合は `DOI_MISMATCH` で知らせます。引用前に論文を照合してください。
-- 本文処理が失敗しても受信済みの HTTP ステータスを残します。429・503 の有効な `Retry-After` は `attempts[]` または `failed_urls[]` の `retry_after_secs` に秒数で示します。自動再試行は追加しません。
+- 本文処理が失敗しても受信済みの HTTP ステータスを残します。429・503 で有効な `Retry-After` を受け取ると、`fetch` は `--evidence` がなくてもエラーの `next_step` に待ち時間を秒数で示します。`--evidence` では `attempts[]` または `failed_urls[]` の `retry_after_secs` に秒数で示します。自動再試行は追加しません。
 - `research` の `data.failed_urls[]` は `url` と `reason` に加え、`code`、`retryable`、判明した場合は `http_status` を返します。
 - `quality.garbled_pages` は文字化けが疑われる PDF ページの番号です（最大 4,096 件）。1 ページでも検出すると `PDF_TEXT_GARBLED` と終了コード 1 を返します。
 - `provenance` に指定 URL、採用した版の取得先、HTTP 転送後の最終 URL、抽出方法、JS 描画の結果を記録します。HTTP ステータス、メディア型、ETag、Last-Modified は描画前の応答に基づきます。公開日時と更新日時はページ側の申告です。OpenAlex が示す版や保存版の時刻も取得できれば記録します。不明な値は null です。

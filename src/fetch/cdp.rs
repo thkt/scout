@@ -80,7 +80,7 @@ mod diagnostic_tests {
                 debug: "TimedOut",
                 forced: "fetch timed out: browser rendering did not finish".into(),
                 code: ErrorCode::Timeout,
-                hint: Some("Retry after a short delay"),
+                hint: Some("Retry after a longer delay"),
             },
             Case {
                 inner: BrowserError::Cancelled,
@@ -88,7 +88,7 @@ mod diagnostic_tests {
                 debug: "Cancelled",
                 forced: "fetch timed out: browser cancelled by signal".into(),
                 code: ErrorCode::Timeout,
-                hint: Some("Retry after a short delay"),
+                hint: Some("Retry after a longer delay"),
             },
         ] {
             assert_eq!(case.inner.to_string(), case.warning);

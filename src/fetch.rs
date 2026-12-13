@@ -267,11 +267,14 @@ impl Classify for FetchError {
                 data_error("URL has too many redirects; check for a redirect loop")
             }
             Self::Response(_, error) => error.classify(),
+            Self::Status(429 | 503, _, Some(seconds)) => {
+                ErrorCode::TempFailure.with_hint(format!("Retry after {seconds} seconds"))
+            }
             Self::Status(code, _, _) => {
                 let class = Classification::from_http_status(*code);
                 let hint = match class.kind {
                     ErrorCode::UsageError if *code == 403 => {
-                        "Access denied; check the site's access policy or try a public copy"
+                        "Access denied. Check the site's access policy or search the title for a public copy from the publisher or another signatory"
                     }
                     ErrorCode::UsageError => {
                         "URL requires authentication that scout does not support"

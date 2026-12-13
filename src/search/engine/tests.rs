@@ -1,6 +1,6 @@
 use super::*;
 use crate::fetch::converter::{pdf_text_result, plain_text_result};
-use crate::fetch::{EgressMode, StaticDnsResolver};
+use crate::fetch::{EgressMode, PageIdentity, StaticDnsResolver};
 use crate::test_support::{
     https_fixture_client, long_fenced_blocks, markdown_headings, markdown_prose_and_blocks,
     mock_server_or_skip, mount_get, ok_after_secs, search_result,
@@ -25,6 +25,34 @@ fn slug_candidates_require_a_nonempty_case_sensitive_segment_on_the_same_origin(
     assert_eq!(memberships[0], memberships[1]);
     assert_eq!(memberships[0].len(), 1);
     assert!(memberships[2..].iter().all(Vec::is_empty));
+}
+
+#[test]
+fn shared_canonical_keeps_distinct_versions_but_merges_query_variants() {
+    let sources = [
+        ("https://docs.example/dev/library/path.html", "Upcoming"),
+        ("https://docs.example/3/library/path.html", "Reference"),
+        ("https://docs.example/3.13/library/path.html", "Reference"),
+        ("https://docs.example/3/library/path.html?full", "Full"),
+    ]
+    .map(|(url, title)| search_result(url, title));
+    let (memberships, mut groups) = comparison_groups(&sources);
+    let retained: Vec<_> = sources
+        .iter()
+        .zip(&memberships)
+        .filter_map(|(source, membership)| {
+            let url = Url::parse(&source.url).unwrap();
+            let identity = PageIdentity {
+                final_url: url.clone(),
+                canonical: Some(Url::parse(&sources[1].url).unwrap()),
+            };
+            (!is_duplicate(&mut groups, membership, &url, &identity)).then_some(&source.url)
+        })
+        .collect();
+    assert_eq!(
+        retained,
+        [&sources[0].url, &sources[1].url, &sources[2].url]
+    );
 }
 
 fn page(url: &str, body: impl Into<String>) -> FetchResult {
@@ -61,13 +89,13 @@ impl ResearchReport<'_> {
 }
 
 #[test]
-fn report_lists_failed_urls_before_sources() {
+fn report_points_readers_to_alternatives_after_access_denials() {
     let mut report = report("test query", vec![]);
-    report.add_failure("https://fail.com", "timeout");
+    report.add_failure("https://fail.com", "fetch failed: status 403");
     report.add_source("https://a.com", "A");
     assert_eq!(
         report.brave_markdown(),
-        "> Search provider: Brave\n\n# Research: test query\n\n## Failed URLs\n\nFetched 0 of 1 pages. Retry the URLs below with `scout fetch`.\n\n- https://fail.com (timeout)\n\n## Sources\n\n- [A](https://a.com)\n"
+        "> Search provider: Brave\n\n# Research: test query\n\n## Failed URLs\n\nFetched 0 of 1 pages. Check Sources for another URL to read with `scout fetch`. If access is denied, search the title for a public copy from the publisher or another signatory.\n\n- https://fail.com (fetch failed: status 403)\n\n## Sources\n\n- [A](https://a.com)\n"
     );
 }
 
@@ -338,7 +366,8 @@ fn truncated_fences_keep_research_sections_independent() {
         let output = report.brave_markdown();
         assert!(output.contains("(truncated: showing"));
         assert!(!output.lines().any(|line| matches!(line, "---" | "...")));
-        assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\nFetched 2 of 3 pages. Retry the URLs below with `scout fetch`.\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)")), "sections must follow a standalone closing fence: {opening:?}");
+        assert!(output.contains(&format!(")\n{closing}\n\n### https://second.example\n\nSecond body\n\n## Failed URLs\n\nFetched 2 of 3 pages.")));
+        assert!(output.contains("\n\n- https://failed.example (failed)\n\n## Sources\n\n- [Source](https://source.example)"), "sections must follow a standalone closing fence: {opening:?}");
     }
 }
 

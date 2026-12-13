@@ -304,6 +304,7 @@ async fn pdf_text(bytes: &[u8], opts: PageOptions) -> Result<DecodedBody, FetchE
     }
     let mut child = cmd
         .args(["-enc", "UTF-8"])
+        .args(opts.raw.then_some("-layout"))
         .args((!opts.evidence && opts.pages.is_none()).then_some("-nopgbrk"))
         .args(["-", "-"])
         .stdin(Stdio::piped())

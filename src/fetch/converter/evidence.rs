@@ -60,6 +60,8 @@ pub(crate) struct Provenance {
     etag: Option<String>,
     last_modified: Option<String>,
     published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    published_at_source: Option<String>,
     modified_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     language_alternates: Vec<LanguageAlternate>,
@@ -263,6 +265,7 @@ impl Evidence {
                 etag: header("etag"),
                 last_modified: header("last-modified"),
                 published_at: None,
+                published_at_source: None,
                 modified_at: None,
                 language_alternates: Vec::new(),
             },

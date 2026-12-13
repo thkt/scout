@@ -74,6 +74,15 @@ fn search_and_research_help_document_provider_keys_and_manual_retry() {
 }
 
 #[test]
+fn joint_announcements_can_be_found_across_publishers() {
+    for command in ["search", "research"] {
+        let help = common::help_text(scout_with_clean_env().arg(command));
+        assert!(help.contains("without a site: filter"), "{help}");
+        assert!(help.contains("another signatory"), "{help}");
+    }
+}
+
+#[test]
 fn blank_queries_fail_before_credential_lookup() {
     for command in ["search", "research"] {
         for queries in [&[""][..], &["　 "], &["valid", "  "], &["", "valid"]] {
