@@ -4,9 +4,9 @@
 
 Web ページを検索し、原文を読むための CLI です。検索結果は URL の一覧で、ページ本文は Markdown で返します。
 
-## v5 からの移行
+## v5.1.0 の破壊的変更
 
-Scout 6 では `search` と `fetch` を使います。`research` の代わりに `search` で候補を選び、`fetch --json` で読みます。GitHub の `repo-overview`、`repo-tree`、`repo-read` に相当する操作には `gh repo view` や `gh api` を使えます。`doctor` は廃止しました。手元のバイナリが対応するコマンドは `scout --help` で確認できます。
+Scout 5.1.0 では、5.0.0 で使えたコマンドの一部を廃止しました。`research` の代わりに `search` で候補を選び、`fetch --json` で読みます。GitHub の `repo-overview`、`repo-tree`、`repo-read` に相当する操作には `gh repo view` や `gh api` を使えます。`doctor` は廃止しました。手元のバイナリが対応するコマンドは `scout --help` で確認できます。
 
 `fetch` は本文を抽出し、見出しの階層を保ちます。目次や本文外の日付、注意書きは `fetch --raw` で確認できます。文字コード変換後の原文は `fetch --raw --json` の `data.source` に入ります。
 

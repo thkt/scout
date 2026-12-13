@@ -4,9 +4,9 @@
 
 Search the web for source URLs and read the pages you choose as Markdown.
 
-## Upgrading from v5
+## Breaking changes in v5.1.0
 
-Scout 6 keeps `search` and `fetch`. To replace `research`, select URLs with `search` and read them with `fetch --json`. For GitHub tasks previously handled by `repo-overview`, `repo-tree` and `repo-read`, use `gh repo view` or `gh api`. Scout no longer includes `doctor`. Check `scout --help` to see which commands your installed binary supports.
+Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, select URLs with `search` and read them with `fetch --json`. For GitHub tasks previously handled by `repo-overview`, `repo-tree` and `repo-read`, use `gh repo view` or `gh api`. Scout no longer includes `doctor`. Check `scout --help` to see which commands your installed binary supports.
 
 `fetch` now focuses on the main text and preserves heading levels. For navigation, dates or notices outside the main text, use `fetch --raw`. To read the decoded source, use `fetch --raw --json` and inspect `data.source`.
 
