@@ -22,7 +22,9 @@ title: "{yaml_title}"
 author: "By Jane Doe"
 ---
 
-### {TITLE}
+# {TITLE}
+
+By Jane Doe
 
 {intro}
 

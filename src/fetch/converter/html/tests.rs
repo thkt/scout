@@ -1,7 +1,7 @@
 use super::{document_title, markdown, parse};
 
 fn convert(html: &str) -> String {
-    markdown(&parse(html))
+    markdown(parse(html).root())
 }
 
 #[track_caller]
@@ -327,7 +327,7 @@ fn head_noscript_keeps_its_image_out_of_the_rendered_body() {
     let html = "<head><noscript><img src=x></noscript></head><body>visible</body>";
     assert_eq!(convert(html), "visible");
     let other = dom_query::Document::from(html);
-    assert_eq!(markdown(&other), "![](x)visible");
+    assert_eq!(markdown(other.root()), "![](x)visible");
 }
 
 #[test]
@@ -440,7 +440,10 @@ fn endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles(
         (format!("<script/>{meta}"), None, 2),
     ] {
         let html = format!("<html><head>{head}</head><body>article</body></html>");
-        assert_eq!(endpoint(&html, &page).as_deref(), advertised);
+        assert_eq!(
+            endpoint(&dom_query::Document::from(html.as_str()), &page).as_deref(),
+            advertised
+        );
         assert_eq!(parse(&html).select("meta").length(), converter_metas);
     }
 }

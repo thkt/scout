@@ -138,9 +138,9 @@ theorem cached_doi (normalize : String → String) (current prior : Option Strin
       ((current.map normalize).isSome && current.map normalize == prior) := by
   cases current <;> rfl
 
-theorem truncation_flag (shift : α → List UInt8) (page : α) (budget : Nat) :
-    let content := shift page
-    (budget < content.length) ↔ (content.take budget).length < (shift page).length := by
+theorem truncation_flag (notes body : List UInt8) (budget : Nat) :
+    (budget < notes.length + body.length) ↔
+      ((notes ++ body).take budget).length < (notes ++ body).length := by
   simp; omega
 
 theorem first_version_kept (seen : List Candidate) (first : Candidate)

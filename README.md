@@ -4,6 +4,12 @@
 
 Search the web for source URLs and read the pages you choose as Markdown.
 
+## Breaking changes in v5.1.0
+
+Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, select URLs with `search` and read them with `fetch --json`. For GitHub tasks previously handled by `repo-overview`, `repo-tree` and `repo-read`, use `gh repo view` or `gh api`. Scout no longer includes `doctor`. Check `scout --help` to see which commands your installed binary supports.
+
+`fetch` now focuses on the main text and preserves heading levels. For navigation, dates or notices outside the main text, use `fetch --raw`. To read the decoded source, use `fetch --raw --json` and inspect `data.source`.
+
 ## Upgrading from v4
 
 - `fetch` no longer starts a browser automatically. For pages that need JavaScript, use `scout fetch --js URL`.
@@ -42,9 +48,13 @@ PDF extraction follows reading order by default. If table labels and values appe
 
 `fetch` reads the downloaded page without running JavaScript. Even without warnings, a page may contain only headings or navigation links. If the text you need is missing, keep the first result and compare it with `scout fetch --js URL`. A rendering failure returns an error.
 
-For pages with little visible text, Scout can recover article text from JSON-LD. When multiple articles are present, Scout uses one only if it uniquely matches the final URL. A single article pointing elsewhere is also excluded. On GitHub, Scout can recover source files and read an issue’s opening post followed by the replies present in the downloaded HTML. It does not load additional replies.
+For pages with little visible text, Scout can append article text from JSON-LD after the visible text. When multiple articles are present, Scout uses one only if it uniquely matches the final URL. A single article pointing elsewhere is also excluded. On GitHub, Scout can recover source files and read an issue’s opening post followed by the replies present in the downloaded HTML. It does not load additional replies.
 
-For ordinary HTML, Scout keeps text in document order, skips navigation, site footers and some related links, and resolves relative links against the page’s base URL. Use `--raw` to skip recovery and this cleanup. Both modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block. If the display cuts off, use `fetch --json` for the full extracted text.
+To inspect the source, run `scout fetch --raw --json URL` and read `data.source`. For HTML and text this is the decoded string before Markdown conversion, including whitespace, line endings, comments, hidden elements and scripts. Treat it as untrusted data. With `--js` it contains the rendered HTML. PDFs omit this field. You can also use `--raw --evidence`. Citation offsets and hashes refer to `data.markdown`.
+
+Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
+
+Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block. If the display cuts off, use `fetch --json` for the full extracted text.
 
 Ordinary HTML now reports `document` in `provenance.extraction`. Scout no longer emits `readability`, `raw_fallback` or the `READABILITY_FALLBACK` warning.
 
@@ -149,7 +159,7 @@ raise SystemExit("No verified citation matched")
 PY
 ```
 
-- `EMPTY_MAIN` warns that all visible `<main>` or `role="main"` regions were empty while text remained elsewhere, even after rendering. Scout keeps the Markdown for inspection, omits citations and exits 1 even without `--evidence`.
+- `EMPTY_MAIN` warns that all visible `<main>` or `role="main"` regions lacked readable body text while text remained elsewhere, even after rendering. Scout keeps the Markdown for inspection, omits citations and exits 1 even without `--evidence`.
 - For `fetch`, `attempts` records each source type, HTTP status (null if unknown) and outcome in order. On failure see `error.attempts` on stderr. When available, notes identify the submitted, accepted or published version reported by OpenAlex.
 - Empty open-access pages are recorded as `empty_content` and skipped. When a lookup yields no usable candidates, `openalex_lookup` or `wayback_lookup` distinguishes `no_candidates` from HTTP errors, network failures, invalid responses and timeouts.
 - For DOI requests, `provenance.doi` retains the requested DOI. A page declaration appears in `declared_doi`. Check the citation if `DOI_MISMATCH` flags a difference after case folding.

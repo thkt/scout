@@ -1,14 +1,42 @@
-use dom_query::NodeRef;
+use dom_query::{NodeRef, Selection};
 use std::iter::repeat;
 
 use super::{block, children, trim};
+use crate::markdown::fenced;
 
 fn cells(row: NodeRef<'_>) -> impl Iterator<Item = NodeRef<'_>> {
     row.children_it(false)
         .filter(|cell| cell.has_name("th") || cell.has_name("td"))
 }
 
+const WITH_SPANS: &str = "table:has(:is(td, th):is([rowspan], [colspan]))";
+
+pub(super) fn prepare(content: NodeRef<'_>) {
+    for table in Selection::from(content).select(WITH_SPANS).nodes() {
+        let nodes = table.descendants_it().collect::<Vec<_>>();
+        table.remove_all_attrs();
+        for node in nodes {
+            if node.is_comment()
+                || node.has_name("input")
+                || node
+                    .qual_name_ref()
+                    .as_deref()
+                    .is_some_and(super::suppressed)
+            {
+                node.remove_from_parent();
+            } else if node.is_element() {
+                node.retain_attrs(&[
+                    "rowspan", "colspan", "scope", "headers", "id", "href", "src", "alt", "title",
+                ]);
+            }
+        }
+    }
+}
+
 pub(super) fn render(table: NodeRef<'_>) -> String {
+    if table.is(WITH_SPANS) {
+        return block(&fenced(&table.html(), "html").to_string());
+    }
     let mut output = String::new();
     let mut rows = Vec::new();
     let mut width = 0;

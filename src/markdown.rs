@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 
 pub(crate) fn starts_character_reference(after_amp: &str) -> bool {
     let name = after_amp.strip_prefix('#').unwrap_or(after_amp);
@@ -173,77 +173,6 @@ fn closes_fence(line: &str, (marker, width): (char, usize)) -> bool {
     line.len() - trimmed.len() <= 3 && run.len() >= width && run.chars().all(|c| c == marker)
 }
 
-pub(crate) fn shift_headings(markdown: &str, levels: usize) -> Cow<'_, str> {
-    if levels == 0 {
-        return Cow::Borrowed(markdown);
-    }
-    let parsed = report_parser_input(markdown);
-    let mut lines = parsed.split_inclusive('\n');
-    let marker = |line: &str| line.trim_end_matches(['\r', '\n']) == "---";
-    let body_start = if lines.next().is_some_and(marker)
-        && let Some(close) = lines.find(|line| marker(line))
-    {
-        parsed
-            .substr_range(close)
-            .expect("line belongs to parser input")
-            .end
-    } else {
-        0
-    };
-    let mut edited = None;
-    let mut copied = 0;
-    let mut hard_break = false;
-    let mut code_spans = Vec::new();
-    let parser = Parser::new_ext(&parsed[body_start..], Options::ENABLE_TABLES);
-    for (depth, event, range) in events_with_depth(parser) {
-        let range = body_start + range.start..body_start + range.end;
-        match event {
-            Event::Start(_) if depth == 0 => {
-                hard_break = false;
-                code_spans.clear();
-            }
-            Event::Code(_) if parsed[range.clone()].contains('\n') => code_spans.push(range),
-            Event::HardBreak => hard_break = true,
-            Event::End(TagEnd::Heading(level)) if depth == 0 && !hard_break => {
-                let start = range.start;
-                let heading = parsed[range].trim_end_matches(['\r', '\n']);
-                let rank = level as usize;
-                let hashes = &"######"[..rank.saturating_add(levels).min(6)];
-                let out = edited.get_or_insert_with(|| String::with_capacity(markdown.len()));
-                out.push_str(&markdown[copied..start]);
-                out.push_str(hashes);
-                if let Some(line_end) = heading.rfind('\n') {
-                    let mut title = Cow::Borrowed(&heading[..=line_end]);
-                    for span in code_spans.drain(..) {
-                        let within_title = span.start - start..span.end - start;
-                        title.to_mut().replace_range(
-                            within_title,
-                            &markdown[span].replace(['\r', '\n'], " "),
-                        );
-                    }
-                    for line in title.lines() {
-                        out.push(' ');
-                        out.push_str(line.trim_matches([' ', '\t']));
-                    }
-                    let content = out.trim_end_matches('#');
-                    if content.len() < out.len() && content.ends_with([' ', '\t']) {
-                        out.insert(content.len(), '\\');
-                    }
-                    copied = start + heading.len();
-                } else {
-                    copied = start + rank;
-                }
-            }
-            _ => {}
-        }
-    }
-    let Some(mut out) = edited else {
-        return Cow::Borrowed(markdown);
-    };
-    out.push_str(&markdown[copied..]);
-    Cow::Owned(out)
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -295,99 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn report_fence_offsets_follow_heading_edits_and_the_final_cut() {
+    fn report_fence_offsets_follow_the_final_cut() {
         let source = "# 猫\n\n```\n---\n```\nend";
         assert!(ReportFences::observe(source).dangling.is_none());
-        let shifted = shift_headings(source, 2);
-        let cut = &shifted[..shifted.rfind("```").unwrap()];
-        let expected_start = source.find("```").unwrap() + 2;
-        assert_eq!(ReportFences::observe(cut).dangling, Some(expected_start));
-        assert!(ReportFences::observe(&shifted).dangling.is_none());
-    }
-
-    #[test]
-    fn shift_headings_preserves_markdown_structure() {
-        for (input, levels, expected) in [
-            (
-                "# H1\n## H2\nParagraph\n### H3",
-                3,
-                "#### H1\n##### H2\nParagraph\n###### H3",
-            ),
-            (
-                "# Real heading\n```\n# comment in code\n```\n## Another heading",
-                2,
-                "### Real heading\n```\n# comment in code\n```\n#### Another heading",
-            ),
-            (
-                "#include <stdio.h>\n# Real heading\n#123 issue ref\n## Also real",
-                2,
-                "#include <stdio.h>\n### Real heading\n#123 issue ref\n#### Also real",
-            ),
-            (
-                "Title\n=====\n\nBody\n\nSection\n-------\n\nmore",
-                2,
-                "### Title\n\nBody\n\n#### Section\n\nmore",
-            ),
-            (
-                "```\nTitle\n=====\n```\n# Real",
-                2,
-                "```\nTitle\n=====\n```\n### Real",
-            ),
-            (
-                "~~~\r\n    ~~~\r\n# literal\r\n~~~\r\n# H\r\n",
-                2,
-                "~~~\r\n    ~~~\r\n# literal\r\n~~~\r\n### H\r\n",
-            ),
-            ("    # code\n\n# H", 2, "    # code\n\n### H"),
-            ("a\nb ##\n---", 2, "#### a b \\##"),
-            ("Deep\n----", 5, "###### Deep"),
-            (
-                "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n# Heading",
-                2,
-                "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n### Heading",
-            ),
-            ("---\n\n# Heading", 2, "---\n\n### Heading"),
-            ("---\r\n# 猫\r\n---", 2, "---\r\n# 猫\r\n---"),
-            ("---\r# 猫\r---\r# H", 1, "---\r# 猫\r---\r## H"),
-            (
-                "> # inner\n\na  \nb\n---\n\n# root",
-                1,
-                "> # inner\n\na  \nb\n---\n\n## root",
-            ),
-            (
-                "##### H5\n###### H6\n# H1",
-                2,
-                "###### H5\n###### H6\n### H1",
-            ),
-            (
-                "````\n```\ncontent\n````\n## After",
-                2,
-                "````\n```\ncontent\n````\n#### After",
-            ),
-            (
-                "    ```\n# not a heading\n    ```\n# heading\n",
-                1,
-                "    ```\n## not a heading\n    ```\n## heading\n",
-            ),
-            ("# Already ATX\n---", 2, "### Already ATX\n---"),
-        ] {
-            assert_eq!(shift_headings(input, levels), expected, "{input:?}");
-        }
-
-        for (input, levels) in [
-            ("# Title\nBody", 0),
-            ("a  \nb\n---", 2),
-            ("No headings here\nJust text", 3),
-            ("Para\n\n---\n\nNext", 2),
-            ("````\n```\n## Not a heading\n````", 2),
-            ("- item\n---", 2),
-            ("> quote\n---", 2),
-            ("| a | b |\n|---|---|", 2),
-        ] {
-            let shifted = shift_headings(input, levels);
-            assert_matches!(shifted, Cow::Borrowed(_));
-            assert_eq!(shifted, input, "{input:?}");
-        }
+        let cut = &source[..source.rfind("```").unwrap()];
+        assert_eq!(ReportFences::observe(cut).dangling, source.find("```"));
     }
 
     #[test]

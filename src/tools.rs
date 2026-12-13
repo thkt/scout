@@ -14,6 +14,7 @@ use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
 use reqwest::Client;
+use std::borrow::Cow;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
@@ -99,19 +100,22 @@ fn fetch_output(
         degradation.push(rule.fetch_note, rule.reason);
     }
     result.evidence_notes(&mut degradation);
-    let notes_len = notes.len();
+    let truncated = notes.len() + result.markdown().len() > MAX_FETCH_OUTPUT_BYTES;
+    if let Some(evidence) = &mut result.evidence {
+        evidence.quality.markdown_truncated = truncated;
+    }
+    if format == Format::Markdown && truncated {
+        degradation.push("Markdown display truncated", DegradedReason::PartialContent);
+    }
     let markdown = format.markdown(|| {
-        let mut body = result.display_markdown();
-        if !notes.is_empty() {
-            notes.push_str(&body);
-            body = notes.into();
-        }
-        if format == Format::Markdown && body.len() > MAX_FETCH_OUTPUT_BYTES {
-            degradation.push("Markdown display truncated", DegradedReason::PartialContent);
-        }
+        let body = if notes.is_empty() {
+            Cow::Borrowed(result.markdown())
+        } else {
+            notes.push_str(result.markdown());
+            Cow::Owned(notes)
+        };
         truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
     });
-    result.record_display_limit(notes_len, MAX_FETCH_OUTPUT_BYTES);
     let data = format.data(&result, "fetch result")?;
     Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }

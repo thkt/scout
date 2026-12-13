@@ -11,12 +11,11 @@ fn may_contain_endpoint_name(markup: &str) -> bool {
         || find_ascii_ci(markup.as_bytes(), b"agent:endpoint").is_some()
 }
 
-pub(super) fn endpoint(html: &str, page_url: &Url) -> Option<String> {
-    let first_meta = find_ascii_ci(html.as_bytes(), b"<meta")?;
-    if !may_contain_endpoint_name(&html[first_meta..]) {
-        return None;
-    }
-    let document = Document::from(html);
+pub(super) fn may_announce(html: &str) -> bool {
+    find_ascii_ci(html.as_bytes(), b"<meta").is_some_and(|i| may_contain_endpoint_name(&html[i..]))
+}
+
+pub(super) fn endpoint(document: &Document, page_url: &Url) -> Option<String> {
     let method = document
         .select("meta[name='agent:method' i]")
         .attr("content")?;
@@ -67,7 +66,7 @@ mod tests {
 
     fn announced(head: &str) -> Option<String> {
         let page = Url::parse("https://developers.example.com/docs/page").unwrap();
-        endpoint(&format!("<html><head>{head}</head></html>"), &page)
+        endpoint(&Document::from(head), &page)
     }
 
     #[test]

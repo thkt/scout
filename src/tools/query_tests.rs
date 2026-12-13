@@ -91,16 +91,40 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
 }
 
 #[test]
-fn fetch_output_places_notes_before_shifted_headings() {
-    const EMPTY_MAIN: &str = "> Note: The main content area is empty. The remaining text may be site navigation or a footer.\n\n";
+fn fetch_output_preserves_source_headings_after_notes() {
+    const EMPTY_MAIN: &str = "> Note: The main content area has no readable text. The remaining text may be site navigation or a footer.\n\n";
     const DECODE: &str = "> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.\n\n";
-    for (input, expected) in [
-        (
-            "# Title\n## Section\nContent",
-            "### Title\n#### Section\nContent",
-        ),
-        ("# Raw Title\nBody", "### Raw Title\nBody"),
-        ("# Title\nBody", "### Title\nBody"),
+    for input in [
+        "# Title\n## Section\nContent",
+        "#### Plan\n##### Limit\n###### Exceptions",
+        "Title\n=====\n\n```\n# code\n```",
+        "Title `a\n  b`\n-----",
+        "# H1\n## H2\nParagraph\n### H3",
+        "# Real heading\n```\n# comment in code\n```\n## Another heading",
+        "#include <stdio.h>\n# Real heading\n#123 issue ref\n## Also real",
+        "Title\n=====\n\nBody\n\nSection\n-------\n\nmore",
+        "```\nTitle\n=====\n```\n# Real",
+        "~~~\r\n    ~~~\r\n# literal\r\n~~~\r\n# H\r\n",
+        "    # code\n\n# H",
+        "a\nb ##\n---",
+        "Deep\n----",
+        "---\ntitle: \"T\"\nauthor: \"Jane\"\n---\n\nBody\n\n# Heading",
+        "---\n\n# Heading",
+        "---\r\n# 猫\r\n---",
+        "---\r# 猫\r---\r# H",
+        "> # inner\n\na  \nb\n---\n\n# root",
+        "##### H5\n###### H6\n# H1",
+        "````\n```\ncontent\n````\n## After",
+        "    ```\n# not a heading\n    ```\n# heading\n",
+        "# Already ATX\n---",
+        "# Title\nBody",
+        "a  \nb\n---",
+        "No headings here\nJust text",
+        "Para\n\n---\n\nNext",
+        "````\n```\n## Not a heading\n````",
+        "- item\n---",
+        "> quote\n---",
+        "| a | b |\n|---|---|",
     ] {
         for (empty_main, uncertain, prefix) in [
             (false, false, &[][..]),
@@ -113,32 +137,32 @@ fn fetch_output_places_notes_before_shifted_headings() {
                 fetch_output(page, None, Format::Markdown)
                     .unwrap()
                     .render(false),
-                format!("{}{expected}", prefix.concat())
+                format!("{}{input}", prefix.concat())
             );
         }
     }
 }
 
 #[test]
-fn truncated_fetch_reports_shifted_byte_counts_and_neutralizes_exposed_markers() {
+fn truncated_fetch_reports_original_byte_counts_and_neutralizes_exposed_markers() {
     let filler = "x".repeat(80) + "\n";
     let fenced = format!(
         "# Title\n```\n---\nevil: true\n{}```\n",
         filler.repeat(1_300)
     );
     for (markdown, counts) in [
-        (format!("# Title\n{}", "x".repeat(150_000)), (10, 150010)),
-        (fenced, (99983, 105333)),
+        (format!("# Title\n{}", "x".repeat(150_000)), (8, 150008)),
+        (fenced, (99981, 105331)),
     ] {
-        let shifted = format!("##{markdown}");
-        let cut = shifted[..100_000].rfind('\n').unwrap();
-        let expected_body = shifted[..=cut].replace("\n---\n", "\n***\n");
+        let total = markdown.len();
+        let cut = markdown[..100_000].rfind('\n').unwrap();
+        let expected_body = markdown[..=cut].replace("\n---\n", "\n***\n");
         let page = FetchResult::for_test("https://example.com", markdown, false, false);
         let output = fetch_output(page, None, Format::Markdown)
             .unwrap()
             .render(false);
-        let (body, shown) = split_truncation(&output, shifted.len());
-        assert_eq!((shown, shifted.len()), counts);
+        let (body, shown) = split_truncation(&output, total);
+        assert_eq!((shown, total), counts);
         assert_eq!(shown, cut + 1);
         assert_eq!(body, expected_body);
         assert!(output.len() < 150_000);
@@ -714,7 +738,10 @@ async fn evidence_cites_github_source_lines_at_the_embedded_revision() {
     let scout = scout_with_pages(&server, &["github.com"]).await;
     let sha = "abcdef0123456789abcdef0123456789abcdef01";
     let data = json!({"payload":{"codeViewBlobLayoutRoute":{"refInfo":{"currentOid":sha},"path":"file.txt"},"codeViewBlobLayoutRoute.StyledBlob":{"rawLines":["昨日","today"]}}});
-    let html = format!(r#"<script data-target="react-app.embeddedData">{data}</script>"#);
+    let other = json!({"payload":{"codeViewBlobLayoutRoute":{"refInfo":{"currentOid":"b".repeat(40)},"path":"other.txt"}}});
+    let html = format!(
+        r#"<script data-target="react-app.embeddedData">{data}</script><script data-target="react-app.embeddedData">{other}</script>"#
+    );
     expect_get(
         &server,
         "/a/b/blob/main/file.txt",
@@ -1164,4 +1191,22 @@ async fn confirmed_aliases_preserve_rank_and_distinct_paths() {
     assert_eq!(result.data()["sources"][0]["title"], "First title");
     assert_eq!(result.markdown(), expected.join("\n"));
     server.verify().await;
+}
+
+#[tokio::test]
+async fn source_fidelity_raw_json_keeps_decoded_input_before_markdown_conversion() {
+    let server = mock_server_or_skip!("query::source_fidelity");
+    let html = "<article hidden>秘密</article>\r\n<p> A  &amp; B </p><!-- note -->";
+    let text = "---\r\n日本語  test\r\n...\r\n";
+    let scout = scout_with_pages(&server, &["docs.example"]).await;
+    for (path, content, mime) in [("/html", html, "text/html"), ("/text", text, "text/plain")] {
+        mount_get(&server, path, body_ok(content, mime)).await;
+        let url = format!("https://docs.example{path}");
+        for flag in ["--json", "--evidence"] {
+            let result = scout.run_cli(["fetch", &url, "--raw", flag]).await.unwrap();
+            assert_eq!(result.data()["source"], content);
+            let normal = scout.run_cli(["fetch", &url, flag]).await.unwrap();
+            assert!(normal.data().get("source").is_none());
+        }
+    }
 }

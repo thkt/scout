@@ -44,7 +44,7 @@ fn frontmatter_body_cannot_inject_document_marker() {
 }
 
 #[test]
-fn decoding_and_heading_offsets_apply_to_both_html_modes() {
+fn both_html_modes_keep_decoding_status_and_heading_levels() {
     for extraction in [Extraction::Document, Extraction::RawRequested] {
         for decode_uncertain in [false, true] {
             let article = ExtractedArticle {
@@ -59,7 +59,7 @@ fn decoding_and_heading_offsets_apply_to_both_html_modes() {
                 true,
             );
             assert_eq!(result.decode_uncertain, decode_uncertain);
-            assert!(result.display_markdown().ends_with("### x"));
+            assert_eq!(result.external_body(), "# x");
         }
     }
 }
@@ -133,8 +133,11 @@ fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {
     let html = "<html><head><meta name=\"agent:endpoint\" \
         content='https://example.com/search?q={query}&x=a\"b&#10;injected: true&#10;---'>\
         <meta name=\"agent:method\" content=\"GET\"></head><body><p>Body text</p></body></html>";
-    let endpoint = agent_search::endpoint(html, &url::Url::parse("https://example.com/").unwrap())
-        .expect("the template passes every condition");
+    let endpoint = agent_search::endpoint(
+        &dom_query::Document::from(html),
+        &url::Url::parse("https://example.com/").unwrap(),
+    )
+    .expect("the template passes every condition");
     assert!(
         endpoint.contains('"') && endpoint.contains('\n'),
         "{endpoint:?}"
@@ -166,9 +169,7 @@ fn quote_and_newline_in_the_template_cannot_break_the_frontmatter() {
 fn plain_text_has_no_html_extraction_or_heading_shift() {
     for uncertain in [false, true] {
         let result = plain_text_result("# Heading", "https://example.com".into(), uncertain);
-        assert!(
-            matches!(result.display_markdown(), Cow::Borrowed(text) if text == result.markdown())
-        );
+        assert_eq!(result.external_body(), "# Heading");
         let reasons: Vec<_> = result.degradations().map(|item| item.reason).collect();
         assert_eq!(
             reasons,
@@ -545,8 +546,8 @@ fn body_boundaries_survive_metadata_multibyte_text_and_literal_markers() {
     let body = "# 題\n\n```\n猫\n---\n\n犬\n```";
     assert_eq!(page.external_body(), body);
     assert_eq!(
-        page.display_markdown(),
-        format!("---\ntitle: \"資料\"\n---\n\n##{body}")
+        page.markdown(),
+        format!("---\ntitle: \"資料\"\n---\n\n{body}")
     );
     for text in ["", "# 題\r\n猫"] {
         for page in [
@@ -554,7 +555,6 @@ fn body_boundaries_survive_metadata_multibyte_text_and_literal_markers() {
             pdf_text_result(text, "https://example.org".into()),
         ] {
             assert_eq!(page.external_body(), text.replace("\r\n", "\n"));
-            assert_eq!(page.display_markdown(), page.markdown());
             assert_eq!(page.has_no_body(), text.is_empty());
         }
     }

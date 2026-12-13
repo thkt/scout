@@ -389,10 +389,9 @@ impl Fetcher {
             return Ok(result.attach(evidence, None));
         }
         if format == PageFormat::SourceText && !opts.js {
-            return Ok(
-                plain_text_result(&html, final_url.into_string(), decode_uncertain)
-                    .attach(evidence, None),
-            );
+            let mut page = plain_text_result(&html, final_url.into_string(), decode_uncertain);
+            page.source = opts.raw.then_some(html);
+            return Ok(page.attach(evidence, None));
         }
         let html = x_page_content(final_url.as_url(), html)?;
         #[cfg(feature = "js-rendering")]
@@ -409,20 +408,31 @@ impl Fetcher {
         };
 
         let document = converter::html::parse(&html);
-        let recovered = if !opts.raw && format == PageFormat::Html {
-            converter::structured::recover(&document, &html, final_url.as_url())
+        let mut publication = if opts.raw && !opts.evidence {
+            Default::default()
         } else {
-            None
+            converter::structured::publication(&document, final_url.as_url())
         };
-        let article = recovered.unwrap_or_else(|| {
-            let base = link_base.and_then(|base| url::Url::parse(base).ok());
-            extractor::extract_document(
-                document,
-                base.as_ref().unwrap_or(final_url.as_url()),
-                opts.raw,
-            )
-        });
-        let endpoint = agent_search::endpoint(&html, final_url.as_url());
+        let base = link_base.and_then(|base| url::Url::parse(base).ok());
+        let mut article = extractor::extract_document(
+            document,
+            base.as_ref().unwrap_or(final_url.as_url()),
+            opts.raw,
+            &publication,
+        );
+        if !opts.raw
+            && format == PageFormat::Html
+            && let Some(kind) =
+                converter::structured::recover(&mut article, &mut publication, final_url.as_url())
+        {
+            article.extraction = kind;
+        }
+        let metadata = ((opts.evidence && format == PageFormat::Html)
+            || agent_search::may_announce(&html))
+        .then(|| dom_query::Document::from(html.as_str()));
+        let endpoint = metadata
+            .as_ref()
+            .and_then(|doc| agent_search::endpoint(doc, final_url.as_url()));
         let page = to_fetch_result(
             &article,
             endpoint.as_deref(),
@@ -435,10 +445,14 @@ impl Fetcher {
         if opts.pages.is_some() && !page.needs_open_access_copy() {
             return Err(FetchError::NotPdf);
         }
-        Ok(page.attach(
+        let mut page = page.attach(
             evidence,
-            (format == PageFormat::Html).then_some(html.as_str()),
-        ))
+            metadata
+                .filter(|_| format == PageFormat::Html)
+                .map(|doc| (doc, publication)),
+        );
+        page.source = opts.raw.then_some(html);
+        Ok(page)
     }
 }
 
@@ -530,7 +544,7 @@ fn x_page_content(url: &url::Url, html: String) -> Result<String, FetchError> {
                 link.attr("href")
                     .is_some_and(|href| href.as_ref() == url.path())
             }) {
-                return Ok(article.html().to_string());
+                return Ok(html);
             }
         }
         return Err(FetchError::LoginRequired);

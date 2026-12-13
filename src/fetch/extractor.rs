@@ -1,4 +1,4 @@
-use dom_query::Document;
+use dom_query::{Document, NodeRef};
 use serde::Serialize;
 use url::Url;
 
@@ -29,7 +29,12 @@ pub(super) enum Extraction {
     RawRequested,
 }
 
-pub(super) fn extract_document(document: Document, url: &Url, raw: bool) -> ExtractedArticle {
+pub(super) fn extract_document(
+    document: Document,
+    url: &Url,
+    raw: bool,
+    publication: &structured::Publication,
+) -> ExtractedArticle {
     let title = html::document_title(&document);
     let empty = super::converter::empty_main(&document);
     if raw || empty {
@@ -45,33 +50,12 @@ pub(super) fn extract_document(document: Document, url: &Url, raw: bool) -> Extr
             },
         };
     }
-    let data = structured::page_article(&document, url);
-    let publication = structured::publication(&document, data.as_ref());
     let byline = publication
         .author
+        .clone()
         .or_else(|| byline::article_signature(&document));
 
-    document
-        .select(
-            "nav, [role=navigation i], [role=doc-toc i], [role=banner i], [role=contentinfo i],
-         footer:not(article footer, main footer), aside[aria-label=feedback i]",
-        )
-        .remove();
-    for links in document
-        .select(":is(section.related, div.related, aside.related, aside[class^=related- i]):has(a)")
-        .nodes()
-    {
-        if links.children_it(false).all(|child| {
-            child.has_name("a")
-                || child.has_name("h2")
-                || (child.has_name("div")
-                    && child.has_class("card")
-                    && child.children_it(false).any(|n| n.has_name("a")))
-                || child.text().trim().is_empty()
-        }) {
-            links.remove_from_parent();
-        }
-    }
+    document.select("nav").remove();
     document.root().normalize();
     let base = super::document_base(&document, url);
     let base = base.as_ref().unwrap_or(url);
@@ -91,7 +75,7 @@ pub(super) fn extract_document(document: Document, url: &Url, raw: bool) -> Extr
     ExtractedArticle {
         title,
         byline,
-        published_time: publication.date,
+        published_time: publication.date.clone(),
         document,
         extraction: Extraction::Document,
     }
@@ -99,13 +83,38 @@ pub(super) fn extract_document(document: Document, url: &Url, raw: bool) -> Extr
 
 #[cfg(test)]
 pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArticle {
-    extract_document(html::parse(html), &Url::parse(url).unwrap(), raw)
+    let doc = html::parse(html);
+    let url = Url::parse(url).unwrap();
+    let publication = structured::publication(&doc, &url);
+    extract_document(doc, &url, raw, &publication)
 }
 
-#[cfg(test)]
 impl ExtractedArticle {
+    pub(super) fn content(&self) -> NodeRef<'_> {
+        if matches!(
+            self.extraction,
+            Extraction::RawRequested | Extraction::EmptyMain
+        ) {
+            self.document.root()
+        } else {
+            self.reading_area()
+        }
+    }
+
+    pub(super) fn reading_area(&self) -> NodeRef<'_> {
+        for selector in ["main, [role=main i]", "article"] {
+            match self.document.select(selector).nodes() {
+                [node] => return *node,
+                [] => continue,
+                _ => break,
+            }
+        }
+        self.document.root()
+    }
+
+    #[cfg(test)]
     fn content_html(&self) -> String {
-        self.document.root().html().to_string()
+        self.content().html().to_string()
     }
 }
 
@@ -276,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_asides_inside_the_article_stay_out_of_the_body() {
+    fn visible_asides_stay_in_the_body() {
         let html = readable_article(
             "Guide",
             "Syntax",
@@ -291,15 +300,61 @@ mod tests {
         );
         let article = extract_article(&html, "https://example.org/guide", false);
         assert!(article.content_html().contains("Visible rule."));
-        for text in [
-            "Table of contents",
-            "Jump to rule",
-            "Other guides",
-            "Page index",
-            "Send feedback",
-            "Hidden hint",
-        ] {
-            assert!(!article.content_html().contains(text), "{text}");
+        assert!(!article.content_html().contains("Hidden hint"));
+        assert!(!article.content_html().contains("Table of contents"));
+        assert!(!article.content_html().contains("Jump to rule"));
+        for text in ["Other guides", "Page index", "Send feedback"] {
+            assert!(article.content_html().contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn main_takes_priority_over_article_and_keeps_inline_notes() {
+        let url = "https://example.com";
+        let source = "<header>Menu</header><main><h1>Guide</h1><nav>Contents</nav><article><p>Terms</p></article><aside>Exception</aside></main><footer>Footer</footer>";
+        let article = extract_article(source, url, false);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        assert_eq!(page.external_body(), "# Guide\n\nTerms\n\nException");
+    }
+
+    #[test]
+    fn ambiguous_sections_keep_all_entries_in_document_order() {
+        for tag in ["main", "article"] {
+            let source = format!("<p>Index</p><{tag}>One</{tag}><{tag}>Two</{tag}>");
+            let url = "https://example.com";
+            let article = extract_article(&source, url, false);
+            let page = to_fetch_result(&article, None, url.into(), false, true);
+            assert_eq!(page.external_body(), "Index\n\nOne\n\nTwo");
+        }
+    }
+
+    #[test]
+    fn source_fidelity_keeps_visible_terms_in_document_order() {
+        let url = "https://example.org/terms";
+        let html = r#"<nav>対象は国内のみ。</nav><main><p>Refunds available.</p>
+            <section class="related"><h2>Exceptions</h2><a href="/terms">No refunds after 30 days.</a></section>
+            <div class="related"><div class="card"><p>送料は除く。</p><a href="/more">Details</a></div></div>
+            </main><footer>Updated 2026-12-13</footer>"#;
+        for raw in [false, true] {
+            let article = extract_article(html, url, raw);
+            let page = to_fetch_result(&article, None, url.into(), false, true);
+            let mut rest = page.external_body();
+            assert_eq!(rest.starts_with("対象は国内のみ。"), raw);
+            assert_eq!(rest.ends_with("Updated 2026-12-13"), raw);
+            for text in [
+                "Refunds available.",
+                "Exceptions",
+                "No refunds after 30 days.",
+                "送料は除く。",
+                "Details",
+            ] {
+                assert_eq!(
+                    page.external_body().matches(text).count(),
+                    1,
+                    "{text}: {rest}"
+                );
+                rest = rest.split_once(text).unwrap().1;
+            }
         }
     }
 
@@ -316,11 +371,11 @@ mod tests {
         let text = article.document.root().text();
         assert!(text.contains("What about refunds?"));
         assert!(text.contains("Annual plans qualify."));
-        assert!(!text.contains("Latest news"));
+        assert!(text.contains("Latest news"));
     }
 
     #[test]
-    fn inline_faq_keeps_questions_and_exceptions_without_related_navigation() {
+    fn inline_faq_keeps_answers_and_related_links_but_omits_the_index() {
         let html = readable_article(
             "Service update",
             "Closing dates",
@@ -357,8 +412,9 @@ mod tests {
             assert_eq!(body.matches(text).count(), 1, "{text}: {body}");
             rest = rest.split_once(text).unwrap().1;
         }
-        for text in ["Question index", "Related stories", "More FAQs"] {
-            assert!(!body.contains(text), "{body}");
+        assert!(!body.contains("Question index"));
+        for text in ["Related stories", "More FAQs"] {
+            assert!(body.contains(text), "{body}");
         }
     }
 
@@ -412,8 +468,8 @@ mod tests {
         assert!(body[end..].contains("Updated June 8"));
         assert!(body[end..].contains("https://example.org/history"));
         assert_eq!(body.matches("This manual").count(), 40);
-        for excluded in ["Outside navigation", "Breadcrumbs", "Site footer"] {
-            assert!(!body.contains(excluded));
+        for text in ["Outside navigation", "Breadcrumbs", "Site footer"] {
+            assert!(!body.contains(text));
         }
     }
 

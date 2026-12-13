@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use super::Extraction;
 use super::html::xhtml::close_self_closed_raw_text_tags;
 use super::test_helpers::{assert_bodies, convert};
+use crate::envelope::DegradedReason;
 use crate::fetch::extractor::extract_article;
 
 #[test]
@@ -155,16 +156,21 @@ fn main_content_is_checked_after_removing_hidden_elements() {
 }
 
 #[test]
-fn video_is_present_but_provides_no_text_after_removing_the_footer() {
+fn source_fidelity_video_keeps_footer_but_warns_about_missing_text() {
     let html = "<main><video src='clip.mp4'></video></main><footer>Site information</footer>";
-    let article = extract_article(html, "https://example.org", false);
-    assert_eq!(article.extraction, Extraction::Document);
-    assert!(convert(&article).has_no_body());
-    assert!(!convert(&extract_article(html, "https://example.org", true)).has_no_body());
+    for raw in [false, true] {
+        let page = convert(&extract_article(html, "https://example.org", raw));
+        assert!(page.has_no_body());
+        assert!(page.markdown().contains("Site information"));
+        assert!(
+            page.degradations()
+                .any(|rule| rule.reason == DegradedReason::EmptyMain)
+        );
+    }
 }
 
 #[test]
-fn extracted_body_keeps_code_and_links_without_page_chrome() {
+fn extracted_body_keeps_code_links_and_visible_page_text() {
     let prose =
         "<p>A guide to using this command with the sample configuration and expected output.</p>"
             .repeat(12);
@@ -181,9 +187,9 @@ fn extracted_body_keeps_code_and_links_without_page_chrome() {
     let text = page.markdown();
     assert!(text.contains("if a < b:\n    print(\"&\")"), "{text}");
     assert!(text.contains("[reference manual](https://example.org/docs/manual)"));
-    for excluded in ["Other pages", "Not published", "Contact us"] {
-        assert!(!text.contains(excluded));
-    }
+    assert!(!text.contains("Other pages"));
+    assert!(!text.contains("Contact us"));
+    assert!(!text.contains("Not published"));
 }
 
 #[test]

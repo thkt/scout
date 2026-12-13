@@ -26,7 +26,7 @@ fn collect_articles(mut value: Value, articles: &mut Vec<Value>) {
     }
 }
 
-pub(in crate::fetch) fn page_article(doc: &dom_query::Document, url: &Url) -> Option<Value> {
+fn page_article(doc: &dom_query::Document, url: &Url) -> Option<Value> {
     let mut articles = Vec::new();
     for node in doc.root().descendants_it() {
         if node.has_name("script")
@@ -67,15 +67,15 @@ pub(super) fn meta_field(node: dom_query::NodeRef<'_>) -> Option<(String, String
 
 #[derive(Default)]
 pub(in crate::fetch) struct Publication {
+    pub(super) article: Option<Value>,
+    pub(super) github_route: Option<Value>,
     pub(in crate::fetch) author: Option<String>,
     pub(in crate::fetch) date: Option<String>,
     pub(in crate::fetch) date_source: Option<String>,
 }
 
-pub(in crate::fetch) fn publication(
-    doc: &dom_query::Document,
-    article: Option<&Value>,
-) -> Publication {
+pub(in crate::fetch) fn publication(doc: &dom_query::Document, url: &Url) -> Publication {
+    let article = page_article(doc, url);
     let mut names = Vec::new();
     let mut published = None;
     for (key, value) in doc
@@ -99,7 +99,7 @@ pub(in crate::fetch) fn publication(
             _ => {}
         }
     }
-    if let Some(data) = article {
+    if let Some(data) = &article {
         if names.is_empty() {
             let author = &data["author"];
             let authors = author
@@ -124,6 +124,8 @@ pub(in crate::fetch) fn publication(
     }
     let (date, date_source) = published.unzip();
     Publication {
+        article,
+        github_route: None,
         author: (!names.is_empty()).then(|| names.join(", ")),
         date,
         date_source,
@@ -165,91 +167,89 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-fn github_issue(doc: &dom_query::Document) -> Option<ExtractedArticle> {
-    let opening = doc.select("#issue-body-viewer [data-testid=markdown-body]");
-    let mut content_html = opening.nodes().first()?.html().to_string();
-    let scripts = doc.select("script[type='application/ld+json' i]");
+fn github_issue(page: &mut ExtractedArticle) -> Option<Extraction> {
+    page.document
+        .select("#issue-body-viewer [data-testid=markdown-body]")
+        .nodes()
+        .first()?;
+    let scripts = page.document.select("script[type='application/ld+json' i]");
     let data = scripts.nodes().iter().find_map(|node| {
         let data: Value = serde_json::from_str(&node.text()).ok()?;
         (data["@type"] == "DiscussionForumPosting").then_some(data)
     })?;
-    for reply in &doc.select("#issue-timeline > li") {
-        let body = reply.select("[data-testid=markdown-body]");
-        if !body.is_empty() {
-            content_html.push_str(&reply.select("[data-testid=comment-header] h3").html());
-            content_html.push_str(&body.html());
-        }
-    }
-    Some(ExtractedArticle {
-        title: data["headline"].as_str().map(str::to_owned),
-        byline: data["author"]["name"].as_str().map(str::to_owned),
-        published_time: data["datePublished"].as_str().map(str::to_owned),
-        document: html::parse(&content_html),
-        extraction: Extraction::GithubIssue,
-    })
+    page.title = data["headline"]
+        .as_str()
+        .map(str::to_owned)
+        .or(page.title.take());
+    page.byline = data["author"]["name"].as_str().map(str::to_owned);
+    page.published_time = data["datePublished"].as_str().map(str::to_owned);
+    Some(Extraction::GithubIssue)
 }
 
 pub(in crate::fetch) fn recover(
-    doc: &dom_query::Document,
-    source: &str,
+    page: &mut ExtractedArticle,
+    publication: &mut Publication,
     url: &Url,
-) -> Option<ExtractedArticle> {
+) -> Option<Extraction> {
     let route = (url.host_str(), url.path_segments()?.nth(2));
-    let blob =
-        route == (Some("github.com"), Some("blob")) && source.contains("react-app.embeddedData");
-    if !blob && !source.contains("articleBody") {
+    if route == (Some("github.com"), Some("issues")) {
+        return github_issue(page);
+    }
+    let blob = route == (Some("github.com"), Some("blob"));
+    let text = publication
+        .article
+        .as_ref()
+        .and_then(|a| a["articleBody"].as_str())
+        .filter(|s| substantial(s));
+    if !blob && text.is_none() {
         return None;
     }
-    if route == (Some("github.com"), Some("issues")) {
-        return github_issue(doc);
-    }
-    let title = html::document_title(doc);
-    let raw = html::raw_text(doc.root());
+    let area = page.reading_area();
+    let raw = html::raw_text(area);
+    let title = page.title.as_deref();
     if (!blob && substantial(&raw))
-        || looks_like_access_wall(title.as_deref().unwrap_or_default(), &raw, title.as_deref())
+        || looks_like_access_wall(title.unwrap_or_default(), &raw, title)
     {
         return None;
     }
-    let mut publication_fields = Publication::default();
-    let content_html = if blob {
-        let scripts = doc.select("script[data-target='react-app.embeddedData']");
-        let code = scripts
+    if blob {
+        let (code, mut data) = page
+            .document
+            .select("script[data-target='react-app.embeddedData']")
             .nodes()
             .iter()
-            .find_map(|node| blob_code(&serde_json::from_str(&node.text()).ok()?))?;
-        format!("<pre><code>{}</code></pre>", escape(&code))
-    } else {
-        let article = page_article(doc, url)?;
-        let text = article["articleBody"]
-            .as_str()
-            .filter(|body| substantial(body))?;
-        publication_fields = publication(doc, Some(&article));
-        format!("<p>{}</p>", escape(text))
-    };
-    Some(ExtractedArticle {
-        title,
-        byline: publication_fields.author,
-        published_time: publication_fields.date,
-        document: html::parse(&content_html),
-        extraction: if blob {
-            Extraction::GithubBlob
-        } else {
-            Extraction::JsonLd
-        },
-    })
+            .find_map(|node| {
+                let data = serde_json::from_str(&node.text()).ok()?;
+                Some((blob_code(&data)?, data))
+            })?;
+        publication.github_route = data
+            .pointer_mut("/payload/codeViewBlobLayoutRoute")
+            .map(Value::take);
+        page.document = html::parse(&format!("<pre><code>{}</code></pre>", escape(&code)));
+        return Some(Extraction::GithubBlob);
+    }
+    area.append_html(format!("<p>{}</p>", escape(text?)));
+    page.byline.clone_from(&publication.author);
+    page.published_time.clone_from(&publication.date);
+    Some(Extraction::JsonLd)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fetch::converter::test_helpers::convert;
+    use crate::fetch::extractor::extract_document;
 
     fn recover(source: &str, url: &Url) -> Option<ExtractedArticle> {
-        super::recover(&html::parse(source), source, url)
+        let doc = html::parse(source);
+        let mut metadata = publication(&doc, url);
+        let mut page = extract_document(doc, url, false, &metadata);
+        page.extraction = super::recover(&mut page, &mut metadata, url)?;
+        Some(page)
     }
 
     #[test]
-    fn github_issue_keeps_the_opening_post_before_longer_replies() {
+    fn source_fidelity_github_issue_keeps_the_entire_visible_thread() {
         let url = Url::parse("https://github.com/team/project/issues/42").unwrap();
         let page = r#"<title>Question</title>
             <script type="application/ld+json">{"@type":"DiscussionForumPosting","headline":"Question","author":{"name":"Alex"},"datePublished":"2026-01-02","articleBody":"Original request"}</script>
@@ -266,8 +266,8 @@ mod tests {
         let result = convert(&article);
         let text = result.markdown();
         assert!(text.contains("Alex") && text.contains("2026-01-02"));
-        assert!(!text.contains("Unrelated navigation") && !text.contains("Reactions"));
-        assert!(text.contains("Andy commented") && !text.contains("Hidden comment"));
+        assert!(!text.contains("Unrelated navigation") && text.contains("Reactions"));
+        assert!(text.contains("Andy commented") && text.contains("Hidden comment"));
         let (_, replies) = text.split_once("Original request").unwrap();
         assert!(
             replies
@@ -319,8 +319,24 @@ mod tests {
     }
 
     #[test]
+    fn recovered_text_is_rendered_in_the_selected_main_even_when_it_started_empty() {
+        let url = Url::parse("https://example.org/post").unwrap();
+        let text = "原文。".repeat(50);
+        let data = serde_json::json!({"@type":"Article", "articleBody":text});
+        for notice in ["", "Loading"] {
+            let source = format!(
+                r#"<script type="application/ld+json">{data}</script><main>{notice}</main><footer>{}</footer>"#,
+                "Other pages".repeat(20)
+            );
+            let article = recover(&source, &url).unwrap();
+            let result = convert(&article);
+            assert_eq!(result.external_body(), format!("{notice}\n\n{text}").trim());
+        }
+    }
+
+    #[test]
     fn github_code_is_literal_and_scoped_to_blob_pages() {
-        let source = r#"<script data-target="react-app.embeddedData">{"payload":{"blob":{"rawLines":["<b>&amp;</b>","second"]}}}</script>"#;
+        let source = r#"<main>Loading</main><script data-target="react-app.embeddedData">{"payload":{"blob":{"rawLines":["<b>&amp;</b>","second"]}}}</script>"#;
         for host in ["github.com", "example.org"] {
             let url = Url::parse(&format!("https://{host}/org/repo/blob/main/file")).unwrap();
             let result = recover(source, &url);

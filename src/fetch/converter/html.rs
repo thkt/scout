@@ -20,8 +20,9 @@ pub(in crate::fetch) fn parse(source: &str) -> Document {
     doc
 }
 
-pub(super) fn markdown(document: &Document) -> String {
-    children(document.root())
+pub(super) fn markdown(content: NodeRef<'_>) -> String {
+    table::prepare(content);
+    children(content)
         .trim_matches('\n')
         .trim_end_matches([' ', '\t', '\r'])
         .to_owned()
@@ -103,7 +104,7 @@ fn render_element(node: NodeRef<'_>) -> String {
             let level = usize::from(name.as_bytes()[1] - b'0');
             block(&format!("{} {}", "#".repeat(level), trim(&children(node))))
         }
-        "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "aside"
+        "p" | "div" | "section" | "article" | "main" | "header" | "nav" | "footer" | "aside"
         | "address" | "figure" | "figcaption" | "dl" | "dt" | "dd" | "details" | "summary" => {
             block(trim(&children(node)))
         }
