@@ -4,7 +4,13 @@
 
 A CLI for reading web pages and exploring GitHub repositories. Search returns source URLs. Pages and research reports are available as Markdown.
 
-This guide covers the development build. The [v4.0.2 release](https://github.com/thkt/scout/blob/v4.0.2/README.md) lacks `doctor`, `--evidence`, `--pages`, `--oa` and `--wayback`. Check your installed commands and flags with `scout --help` and `scout fetch --help`.
+## Upgrading from v4
+
+- `fetch` and `research` no longer start a browser automatically. For pages that need JavaScript, run `scout doctor` to check Lightpanda, then use `scout fetch --js URL`.
+- A shortened Markdown response from `fetch` now exits 1. Keep stdout on exit 1 and inspect the warnings. Use `--json` for the full extracted text or `--evidence` to include sources and citation offsets.
+- Even with `--json`, an empty body, a login page, image-based content or garbled PDF text can produce exit 1. Scripts should read `degraded_reasons` before using the result.
+- Building from source requires Rust 1.100.1 or later.
+- If you need the earlier behavior, see the [v4.0.2 guide](https://github.com/thkt/scout/blob/v4.0.2/README.md).
 
 ## Install
 

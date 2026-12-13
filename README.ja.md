@@ -4,7 +4,13 @@
 
 Web ページの本文を読み、GitHub リポジトリを調べるための CLI です。検索結果は URL の一覧で、ページ本文や調査レポートは Markdown で返します。
 
-この文書は開発版向けです。配布版 [v4.0.2](https://github.com/thkt/scout/blob/v4.0.2/README.ja.md) では `doctor`、`--evidence`、`--pages`、`--oa`、`--wayback` を使えません。手元の機能は `scout --help` と `scout fetch --help` で確認できます。
+## v4 からの移行
+
+- `fetch` と `research` はブラウザーを自動で起動しなくなりました。JavaScript が必要なページでは、`scout doctor` で Lightpanda を確認してから `scout fetch --js URL` を実行してください。
+- `fetch` の Markdown 表示が途中で切れると終了コード 1 を返します。終了コード 1 でも標準出力を残し、警告を確認してください。抽出した全文は `--json` で、出典と引用位置も必要なときは `--evidence` で取得できます。
+- `--json` でも、本文が空の場合や、ログイン画面、画像中心のページ、PDF の文字化けを検出した場合は終了コード 1 になることがあります。スクリプトでは結果を使う前に `degraded_reasons` を確認してください。
+- ソースからビルドするには Rust 1.100.1 以降が必要です。
+- 以前の動作は [v4.0.2 のガイド](https://github.com/thkt/scout/blob/v4.0.2/README.ja.md) に記載しています。
 
 ## インストール
 
