@@ -53,10 +53,17 @@ pub(in crate::fetch) fn page_article(doc: &dom_query::Document, url: &Url) -> Op
     matching.next().is_none().then_some(article)
 }
 
+#[derive(Default)]
+pub(in crate::fetch) struct Publication {
+    pub(in crate::fetch) author: Option<String>,
+    pub(in crate::fetch) date: Option<String>,
+    pub(in crate::fetch) date_source: Option<String>,
+}
+
 pub(in crate::fetch) fn publication(
     doc: &dom_query::Document,
     article: Option<&Value>,
-) -> (Option<String>, Option<String>) {
+) -> Publication {
     let mut names = Vec::new();
     let mut published = None;
     for node in doc.select("head meta[content]").nodes() {
@@ -68,7 +75,8 @@ pub(in crate::fetch) fn publication(
         if value.is_empty() || value.len() > 512 {
             continue;
         }
-        match key.to_ascii_lowercase().as_str() {
+        let key = key.to_ascii_lowercase();
+        match key.as_str() {
             "author" | "article:author" | "parsely-author" | "dc.creator" | "dcterms.creator"
             | "citation_author"
                 if Url::parse(value).is_err() =>
@@ -80,7 +88,7 @@ pub(in crate::fetch) fn publication(
             "article:published_time"
             | "citation_publication_date"
             | "parsely-pub-date"
-            | "dcterms.issued" => published = Some(value.to_owned()),
+            | "dcterms.issued" => published = Some((value.to_owned(), format!("meta:{key}"))),
             _ => {}
         }
     }
@@ -105,10 +113,15 @@ pub(in crate::fetch) fn publication(
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.len() <= 512)
-                .map(str::to_owned)
+                .map(|date| (date.to_owned(), "json_ld:datePublished".to_owned()))
         });
     }
-    ((!names.is_empty()).then(|| names.join(", ")), published)
+    let (date, date_source) = published.unzip();
+    Publication {
+        author: (!names.is_empty()).then(|| names.join(", ")),
+        date,
+        date_source,
+    }
 }
 
 fn is_article(value: &Value) -> bool {
@@ -188,7 +201,7 @@ pub(in crate::fetch) fn recover(source: &str, url: &Url) -> Option<ExtractedArti
     {
         return None;
     }
-    let mut publication_fields = (None, None);
+    let mut publication_fields = Publication::default();
     let content_html = if blob {
         let scripts = doc.select("script[data-target='react-app.embeddedData']");
         let code = scripts
@@ -206,8 +219,8 @@ pub(in crate::fetch) fn recover(source: &str, url: &Url) -> Option<ExtractedArti
     };
     Some(ExtractedArticle {
         title,
-        byline: publication_fields.0,
-        published_time: publication_fields.1,
+        byline: publication_fields.author,
+        published_time: publication_fields.date,
         document: html::parse(&content_html),
         extraction: if blob {
             Extraction::GithubBlob

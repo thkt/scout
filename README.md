@@ -43,6 +43,8 @@ To read text from PDFs with `fetch` or `research`, install Poppler (`brew instal
 
 `scout doctor` checks JS rendering support, pdftotext and Lightpanda versions, and whether search and GitHub credential variables are set. It runs offline, hides values, and leaves credentials, Keychain and gh unchecked. Missing optional tools do not cause a failure. Invalid timeouts and retry counts appear in `data.invalid_settings` with their allowed ranges. Values stay private. Other commands still exit 64 for invalid settings.
 
+PDF extraction follows reading order by default. If table labels and values appear on separate lines, use `scout fetch URL --raw --pages 1` to approximate the column spacing on page 1. View the text in a fixed-width font. Check merged cells against the PDF.
+
 `scout fetch URL --pages 120-135 --evidence` extracts PDF pages 120 through 135 inclusive. Use `--pages 120` for one page. Scout still downloads the entire PDF with the same input limit. Citations retain the original page numbers. If the PDF ends early, Scout returns the available text with `PDF_RANGE_INCOMPLETE` and exit 1. A start page that Poppler reports as out of range yields exit 65. With `--oa --pages`, Scout can follow a DOI access wall or redirect notice to a public copy and accepts only a PDF.
 
 `fetch` and `research` read the downloaded page without running JavaScript. Even without warnings, a page may contain only headings or navigation links. If the text you need is missing, keep the first result and compare it with `scout fetch --js URL`. A rendering failure returns an error.
@@ -78,11 +80,21 @@ Set `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search` and `research`. Bo
 scout search "Rust async runtime" --provider brave
 ```
 
-To steer Parallel toward the pages you need, state the goal in `--objective` and pass up to five short keyword queries. Name what to avoid in the objective too, such as tutorials or getting-started pages. `--lang` appends its language preference to the objective. Brave has no objective field, so scout searches only the first query and prints a warning.
+Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective. Brave has no objective field, so scout searches only the first query and prints a warning.
+
+For joint announcements, search by title or topic and year without a `site:` filter. If one publisher’s PDF is unavailable, check another signatory’s website or a press release distributed under the issuer’s name. Count copies of the same announcement once.
+
+Give each stage its own query with a date or report name. For an incident, try `outage update` and `post-incident review`. Count HTML and PDF copies of the same report once. Read both stages to see which details changed or appeared only in one account.
 
 ```sh
-scout search "tokio cancel safety" "select macro cancel" --objective "Official docs or maintainer posts on which tokio futures are cancel-safe, not beginner tutorials"
+scout search --provider parallel "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
 ```
+
+If you find only summaries or replications, get the original title and authors from their references. Search for the title with `pdf` and verify the paper itself. If a figure’s values are missing from the extracted text, search for the paper title with `appendix` or `table`. Check the authors, version, and date range, then cite the version that shows the values.
+
+For a specific version, include it in the query and check the returned URL. Different versions or translations can declare the same canonical URL. Scout keeps different paths separate unless they resolve to the same final URL. This can also leave multiple links to the same article.
+
+If a `current` or `latest` URL leaves the version unclear, try `scout fetch --raw <URL>` to check the page title and version links. If the version is still unclear, record the URL and retrieval date.
 
 Parallel `search` makes one fast search and returns up to ten sources. When duplicates are removed, scout returns fewer sources and does not search again.
 
@@ -98,9 +110,14 @@ For GitHub authentication, scout tries `GITHUB_TOKEN`, `GH_TOKEN`, then `gh auth
 
 Queries and URLs can also come from stdin (up to 1 MiB). With `--json`, every command writes its result to stdout as one line of JSON. Exit 0 means the command succeeded. Check the source to see whether it answers the question. Exit 1 means the result is partial and `degraded_reasons` explains why. Command errors write only a JSON diagnostic to stderr by default. Setting `RUST_LOG` can add log lines.
 
+When URLs are hard to tell apart, save the search once and list titles alongside URLs. If a title is missing or unclear, check the corresponding `description` in the saved JSON. Verify claims in the source itself.
+
 ```sh
-scout search 'Rust async runtime' --json | jq -r '.data.sources[].url'
+scout search 'Rust async runtime' --json > search.json
+jq -r '.data.sources[] | [.title, .url] | @tsv' search.json
 ```
+
+If a page fails or lacks evidence, check the remaining URLs in `data.sources` before searching again. For example, another official site may publish the same instructions. Read the selected page with `scout fetch`.
 
 When the Markdown body and notes exceed 100,000 bytes, `fetch` marks the cut at the end and exits 1. With `--json` or `--evidence`, the full extracted text is returned and the display limit alone does not change the exit code. A closed stdout pipe yields 0. Other stdout write errors yield 74. For `research`, check `data.failed_urls` for individual pages that failed. A transient provider error that persists after retries yields an empty report with `degraded: true`. Check `degraded_reasons` to distinguish this from a successful search with no results.
 
@@ -121,6 +138,8 @@ Each page lists its provenance and warnings before its citations. To check just 
 ```sh
 jq -c '.data.fetched_pages[].evidence | {url: .provenance.final_url, warnings: .quality.warnings}' research.json
 ```
+
+When Scout finds a publication date, `provenance.published_at_source` identifies the field used for `published_at`, such as `meta:article:published_time` or `json_ld:datePublished`. Compare it with the date shown in the article. They can differ.
 
 When the HTML head declares alternate language versions, `provenance.language_alternates` lists their `hreflang` values and resolved HTTP(S) URLs. Scout does not fetch them or identify an original. Use `fetch` to check the version you need.
 
@@ -152,7 +171,7 @@ PY
 - For `fetch`, `attempts` records each source type, HTTP status (null if unknown) and outcome in order. On failure see `error.attempts` on stderr. When available, notes identify the submitted, accepted or published version reported by OpenAlex.
 - Empty open-access pages are recorded as `empty_content` and skipped. When a lookup yields no usable candidates, `openalex_lookup` or `wayback_lookup` distinguishes `no_candidates` from HTTP errors, network failures, invalid responses and timeouts.
 - For DOI requests, `provenance.doi` retains the requested DOI. A page declaration appears in `declared_doi`. Check the citation if `DOI_MISMATCH` flags a difference after case folding.
-- Body processing errors retain the received HTTP status. On 429 and 503, a valid `Retry-After` appears as `retry_after_secs` in `attempts[]` or `failed_urls[]`. This adds no automatic retries.
+- Body processing errors retain the received HTTP status. On 429 and 503, `fetch` reports a valid `Retry-After` delay in seconds in the error’s `next_step`, even without `--evidence`. With `--evidence`, the delay also appears as `retry_after_secs` in `attempts[]` or `failed_urls[]`. This adds no automatic retries.
 - In `research`, `data.failed_urls[]` adds `code`, `retryable` and, when known, `http_status` alongside `url` and `reason`.
 - `quality.garbled_pages` lists up to 4,096 suspect PDF page numbers. Even one such page triggers `PDF_TEXT_GARBLED` and exit 1.
 - `provenance` records the requested URL, the URL used to retrieve the selected copy, its final HTTP URL, extraction method and rendering outcome. HTTP status, content type, ETag and Last-Modified describe the HTTP response before browser rendering. Publication and modification dates are page claims. OpenAlex versions and archive timestamps are included when known. Unknown values are null.

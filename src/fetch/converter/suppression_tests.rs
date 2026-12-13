@@ -218,3 +218,55 @@ fn raw_and_failed_extraction_convert_the_whole_visible_page() {
         );
     }
 }
+
+#[test]
+fn mathml_does_not_append_alternative_notation_to_a_visible_expression() {
+    assert_bodies(&[
+        (
+            "Across <math><semantics><mn>12</mn><annotation encoding='application/x-tex'>12</annotation></semantics></math> repositories.",
+            "Across 12 repositories.",
+        ),
+        (
+            "<math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation>other</annotation><annotation-xml><mn>99</mn></annotation-xml></semantics></math>",
+            "x+1",
+        ),
+        (
+            "<math><semantics><annotation>only</annotation><annotation-xml><mn>42</mn></annotation-xml></semantics></math>",
+            "only42",
+        ),
+        (
+            "<math><semantics><mrow></mrow><mn hidden>12</mn><annotation>fallback</annotation></semantics></math>",
+            "fallback",
+        ),
+        (
+            "<semantics><span>plain</span><annotation>-text</annotation></semantics>",
+            "plain-text",
+        ),
+    ]);
+}
+
+#[test]
+fn mathml_keeps_explicit_tex_for_structured_expressions() {
+    assert_bodies(&[
+        (
+            r"Divide by <math><semantics><msqrt><msub><mi>d</mi><mi>k</mi></msub></msqrt><annotation encoding='application/x-tex'>\sqrt{d_{k}}</annotation></semantics></math>.",
+            r"Divide by `\sqrt{d_{k}}`.",
+        ),
+        (
+            r"<math><semantics><mrow><mover><mi>δ</mi><mo>^</mo></mover></mrow><annotation encoding='text/plain'>other</annotation><annotation encoding='application/x-tex'>\hat{\delta}</annotation></semantics></math>",
+            r"`\hat{\delta}`",
+        ),
+        (
+            "<math><semantics><mfrac><mn>1</mn><mn>2</mn></mfrac><annotation encoding='application/x-tex'>1/\n2</annotation></semantics></math>",
+            "`1/ 2`",
+        ),
+        (
+            "<math><semantics><msup><mi>x</mi><mn>2</mn></msup><annotation encoding='text/plain'>other</annotation><annotation encoding='application/x-tex'> </annotation></semantics></math>",
+            "x2",
+        ),
+        (
+            "<math><semantics><mn>12</mn><annotation-xml><msup><mi>x</mi><mn>2</mn></msup></annotation-xml><annotation encoding='application/x-tex'>twelve</annotation></semantics></math>",
+            "12",
+        ),
+    ]);
+}

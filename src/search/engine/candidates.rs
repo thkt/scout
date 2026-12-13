@@ -16,7 +16,7 @@ fn slug(url: &Url) -> &str {
 #[derive(Default)]
 pub(super) struct ComparisonGroup {
     slug_only: bool,
-    canonicals: HashSet<Url>,
+    path_canonicals: Option<HashSet<Url>>,
     direct_hit_by_destination: HashMap<Url, bool>,
 }
 
@@ -59,6 +59,7 @@ pub(super) fn comparison_groups(
         }
         groups.push(ComparisonGroup {
             slug_only: matches!(key, Key::Slug(_)),
+            path_canonicals: matches!(key, Key::Path(_)).then(HashSet::new),
             ..Default::default()
         });
     }
@@ -72,11 +73,6 @@ pub(super) fn is_duplicate(
     identity: &PageIdentity,
 ) -> bool {
     let served_at_original = original == &identity.final_url;
-    let canonical = identity.canonical.as_ref();
-    let same_slug = canonical
-        .is_some_and(|url| url.origin() == original.origin() && slug(url) == slug(original));
-    let canonical_for =
-        |group: &ComparisonGroup| canonical.filter(|_| !group.slug_only || same_slug);
     for &index in memberships {
         let group = &groups[index];
         let same_destination = group
@@ -85,7 +81,11 @@ pub(super) fn is_duplicate(
             .is_some_and(|prior_at_destination| {
                 !group.slug_only || served_at_original || *prior_at_destination
             });
-        let same_canonical = canonical_for(group).is_some_and(|url| group.canonicals.contains(url));
+        let same_canonical = group
+            .path_canonicals
+            .as_ref()
+            .zip(identity.canonical.as_ref())
+            .is_some_and(|(seen, url)| seen.contains(url));
         if same_destination || same_canonical {
             return true;
         }
@@ -96,8 +96,8 @@ pub(super) fn is_duplicate(
             .direct_hit_by_destination
             .entry(identity.final_url.clone())
             .or_insert(served_at_original);
-        if let Some(url) = canonical_for(group) {
-            group.canonicals.insert(url.clone());
+        if let (Some(seen), Some(url)) = (&mut group.path_canonicals, &identity.canonical) {
+            seen.insert(url.clone());
         }
     }
     false

@@ -449,6 +449,29 @@ fn garbled_pdf_text_keeps_its_body_with_a_note_and_exit_1() {
 }
 
 #[test]
+fn raw_pdf_keeps_fares_on_their_ticket_rows() {
+    let url = "http://example.com/fares.pdf";
+    for raw in [false, true] {
+        let mut cmd = common::fetch(url);
+        cmd.arg("--json").args(raw.then_some("--raw"));
+        let output = crate::loopback_or_return!(common::with_http_response(
+            &mut cmd,
+            Some(b"application/pdf"),
+            include_bytes!("fixtures/fares.pdf"),
+        ));
+        let (markdown, _) = common::fetch_markdown(output, true, url, None);
+        let rows: Vec<_> = markdown
+            .lines()
+            .filter(|line| line.contains("yen"))
+            .collect();
+        assert_eq!(rows.len(), 2, "{markdown}");
+        assert_eq!(rows[0].starts_with("Letter"), raw, "{markdown}");
+        assert_eq!(rows[1].starts_with("Postcard"), raw, "{markdown}");
+        assert!(rows[0].ends_with("110 yen") && rows[1].ends_with("85 yen"));
+    }
+}
+
+#[test]
 fn ordinary_pdf_text_from_poppler_exits_0_without_degraded_reasons() {
     let url = "http://example.com/report.pdf";
     for json in [false, true] {
@@ -773,27 +796,40 @@ fn range_errors_and_broken_pdf_preserve_http_status() {
 }
 
 #[test]
-fn retry_after_is_opt_in_and_supports_http_dates() {
+fn fetch_reports_server_retry_delays_with_or_without_evidence() {
     for (status, header, expected) in [
-        (429, "120", Some(120)),
+        (429, "60", Some(60)),
+        (503, "120", Some(120)),
         (503, "Sun, 06 Nov 1994 08:49:37 GMT", Some(0)),
         (429, "invalid", None),
+        (502, "60", None),
     ] {
         let raw =
             format!("HTTP/1.1 {status} Busy\r\nRetry-After: {header}\r\nContent-Length: 0\r\n\r\n");
-        let out = crate::loopback_or_return!(common::with_raw_response(
-            fetch_command().arg("--evidence"),
-            raw.as_bytes()
-        ));
-        let err = assert_cli_failure(&out, 75, "TEMP_FAILURE", "retry");
-        let attempt = &err["attempts"][0];
-        assert_eq!(attempt["outcome"], "http_error");
-        assert_eq!(
-            attempt
-                .get("retry_after_secs")
-                .and_then(serde_json::Value::as_u64),
-            expected
-        );
+        let hint = match expected {
+            Some(seconds) => format!("Retry after {seconds} seconds"),
+            None => "Retry after a short delay".to_owned(),
+        };
+        for evidence in [false, true] {
+            let out = crate::loopback_or_return!(common::with_raw_response(
+                fetch_command().args(evidence.then_some("--evidence")),
+                raw.as_bytes()
+            ));
+            let err = assert_cli_failure(&out, 75, "TEMP_FAILURE", "retry");
+            assert_eq!(err["next_step"], hint);
+            if evidence {
+                let attempt = &err["attempts"][0];
+                assert_eq!(attempt["outcome"], "http_error");
+                assert_eq!(
+                    attempt
+                        .get("retry_after_secs")
+                        .and_then(serde_json::Value::as_u64),
+                    expected
+                );
+            } else {
+                assert!(err.get("attempts").is_none());
+            }
+        }
     }
 }
 

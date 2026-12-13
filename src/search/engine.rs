@@ -289,7 +289,7 @@ impl<'q> ResearchReport<'q> {
             let attempted = fetched + self.failed_urls.len();
             let _ = writeln!(
                 out,
-                "## Failed URLs\n\nFetched {fetched} of {attempted} pages. Retry the URLs below with `scout fetch`.\n"
+                "## Failed URLs\n\nFetched {fetched} of {attempted} pages. Check Sources for another URL to read with `scout fetch`. If access is denied, search the title for a public copy from the publisher or another signatory.\n"
             );
             for f in &self.failed_urls {
                 let _ = writeln!(

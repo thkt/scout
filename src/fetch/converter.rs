@@ -466,8 +466,62 @@ fn blank(text: &str) -> bool {
     })
 }
 
+fn prepare_mathml(document: &Document) {
+    const STRUCTURED: &[&str] = &[
+        "msup",
+        "msub",
+        "msubsup",
+        "mover",
+        "munder",
+        "munderover",
+        "mfrac",
+        "msqrt",
+        "mroot",
+    ];
+    for semantics in document.select("semantics").nodes() {
+        if !semantics
+            .qual_name_ref()
+            .is_some_and(|name| name.ns == html5ever::ns!(mathml))
+        {
+            continue;
+        }
+        let children = semantics.element_children();
+        let alternative =
+            |node: &NodeRef<'_>| node.has_name("annotation") || node.has_name("annotation-xml");
+        if !children
+            .iter()
+            .any(|node| !alternative(node) && !blank(&html::raw_text(*node)))
+        {
+            continue;
+        }
+        let tex = children
+            .iter()
+            .filter(|node| {
+                node.has_name("annotation")
+                    && node
+                        .attr("encoding")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("application/x-tex"))
+            })
+            .map(|node| html::raw_text(*node))
+            .find(|text| !blank(text));
+        for node in children.into_iter().filter(alternative) {
+            node.remove_from_parent();
+        }
+        if let Some(tex) = tex
+            && semantics.descendants_it().any(|node| {
+                node.qual_name_ref()
+                    .is_some_and(|name| STRUCTURED.contains(&name.local.as_ref()))
+            })
+        {
+            semantics.rename("code");
+            semantics.set_text(tex);
+        }
+    }
+}
+
 pub(super) fn prepare_document(document: &Document) {
     super::visibility::prune(document);
+    prepare_mathml(document);
     'blocks: for pre in document.select("pre > div").parent().nodes() {
         let mut text = String::new();
         for child in pre.children_it(false) {

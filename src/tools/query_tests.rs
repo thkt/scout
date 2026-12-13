@@ -505,13 +505,13 @@ async fn confirmed_aliases_preserve_rank_and_refill_research_depth() {
     let rows = [
         ("/article", "First title", true),
         ("/article?read=full", "Full text", false),
-        ("/engineering/old", "First title", false),
+        ("/engineering/old", "First title", true),
         ("/other", "First title", true),
         ("/unavailable", "First title", true),
         ("/old-link", "Redirect", true),
         ("/target", "Redirect", false),
         ("/engineering/guide", "Guide", true),
-        ("/research/guide/", "", false),
+        ("/research/guide/", "", true),
         ("/current/setup", "New setup", true),
         ("/old/setup", "Old setup", false),
         ("/old/install", "Installer", true),
@@ -788,6 +788,44 @@ fn assert_evidence_order(output: &CommandOutput, pages: usize) {
         let (summary, _) = section.split_once(r#""citations":["#).unwrap();
         assert!(summary.contains(r#""provenance":{"#));
         assert!(summary.contains(r#""warnings":["#));
+    }
+}
+
+#[tokio::test]
+async fn evidence_identifies_the_selected_publication_date_without_rewriting_the_body() {
+    let server = mock_server_or_skip!("evidence::publication");
+    let scout = scout_with_pages(&server, &["source.example"]).await;
+    let json_ld = r#"<script type="application/ld+json">{"@type":"Article","datePublished":"Jun 03, 2026"}</script>"#;
+    for (head, date, source) in [
+        (String::new(), None, None),
+        (
+            json_ld.to_owned(),
+            Some("Jun 03, 2026"),
+            Some("json_ld:datePublished"),
+        ),
+        (
+            format!(r#"{json_ld}<meta property="article:published_time" content="2024-01-01">"#),
+            Some("2024-01-01"),
+            Some("meta:article:published_time"),
+        ),
+    ] {
+        server.reset().await;
+        let html = format!(
+            "<head>{head}</head><article><p>March 6, 2023</p><p>This article describes how historical messages are stored and retrieved after a migration to a new database cluster.</p></article>"
+        );
+        expect_get(&server, "/article", 1, body_ok(html, "text/html")).await;
+        let result = scout
+            .run_cli(["fetch", "https://source.example/article", "--evidence"])
+            .await
+            .unwrap();
+        let data = result.data();
+        let p = &data["evidence"]["provenance"];
+        assert_eq!(p["published_at"], json!(date));
+        assert_eq!(
+            p.get("published_at_source"),
+            source.map(serde_json::Value::from).as_ref()
+        );
+        assert!(data["markdown"].as_str().unwrap().contains("March 6, 2023"));
     }
 }
 

@@ -96,8 +96,9 @@ async fn research_preserves_rank_and_depth_through_real_clients() {
     assert!(
         result
             .markdown()
-            .contains("Fetched 2 of 4 pages. Retry the URLs below with `scout fetch`.")
+            .contains("Fetched 2 of 4 pages. Check Sources")
     );
+    assert!(!result.markdown().contains("Retry the URLs below"));
     let (_, envelope) = result.emitted_formats(ExitCode::from(1));
     assert_eq!(
         envelope["degraded_reasons"],

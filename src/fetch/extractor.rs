@@ -47,8 +47,10 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
     let article = url::Url::parse(url)
         .ok()
         .and_then(|url| structured::page_article(&document, &url));
-    let (author, published_time) = structured::publication(&document, article.as_ref());
-    let byline = author.or_else(|| byline::article_signature(&document));
+    let publication = structured::publication(&document, article.as_ref());
+    let byline = publication
+        .author
+        .or_else(|| byline::article_signature(&document));
     match extract_body(document, url) {
         Ok(article) => {
             let root = article.document.root();
@@ -59,7 +61,7 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
                 title: (!article.metadata.title.is_empty()).then_some(article.metadata.title),
                 document: article.document,
                 byline,
-                published_time,
+                published_time: publication.date,
                 extraction: Extraction::Readability,
             }
         }
@@ -72,6 +74,31 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
 
 fn extract_body(document: Document, url: &str) -> Result<Extracted, ReadabilityError> {
     byline::suppress_guess(&document);
+    let main = document.select("main, article, [role=main i], [data-pagefind-body]");
+    let faq = main.select(
+        ":is(div, section, dl, details):is([id*=faq i], [class*=faq i]):has(dt, summary):not(
+             :is(nav, aside, [role=navigation i], [role=doc-toc i]) *
+         )",
+    );
+    faq.select("nav, [role=navigation i], [role=doc-toc i]")
+        .remove();
+    faq.add_class("content");
+    faq.select(":is(dt, dd, dt *, dd *, details *):is([id*=faq i], [class*=faq i])")
+        .add_class("content");
+    for links in main
+        .select(
+            "aside:is([id*=faq i], [class*=faq i]):has(> a),
+             :is([id*=faq i], [class*=faq i]) > div.related:has(> a)",
+        )
+        .nodes()
+    {
+        if links
+            .children_it(false)
+            .all(|node| node.has_name("a") || node.text().trim().is_empty())
+        {
+            links.remove_from_parent();
+        }
+    }
     for child in document
         .select(
             "[data-pagefind-body] > div > :is(h1:first-child, p:only-child),
@@ -284,6 +311,65 @@ mod tests {
             "Hidden hint",
         ] {
             assert!(!article.content_html().contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn inline_faq_preserves_disclosures_in_a_long_article() {
+        let body =
+            "<p>The service closes in March. Existing subscriptions will expire.</p>".repeat(12);
+        let html = format!(
+            r#"<main>{body}<section class="related FAQ"><details><summary>What about refunds?</summary>
+            <p>Annual plans qualify.</p></details></section>
+            <section class="related"><h2>Related articles</h2><a href="/news">Latest news</a></section></main>"#
+        );
+        let article = extract_article(&html, "https://example.org/news", false);
+        let text = article.document.root().text();
+        assert!(text.contains("What about refunds?"));
+        assert!(text.contains("Annual plans qualify."));
+        assert!(!text.contains("Latest news"));
+    }
+
+    #[test]
+    fn inline_faq_keeps_questions_and_exceptions_without_related_navigation() {
+        let html = readable_article(
+            "Service update",
+            "Closing dates",
+            "Editor",
+            r##"<p>Before the questions.</p>
+            <div id="related-faq">
+              <h2>Exceptions</h2>
+              <dl class="related-faq__list">
+                <dt id="related-faq_01"><span class="related-faq__q">What stays available?</span></dt>
+                <dt class="related-faq__a">The <a href="/archive">archive</a> remains open.</dt>
+                <dt class="related-faq__q">Until when?</dt>
+                <dd class="related-faq__a">Until December.</dd>
+              </dl>
+              <nav class="related-faq"><a href="#related-faq_01">Question index</a></nav>
+              <div class="related"><a href="/other">Related stories</a></div>
+            </div>
+            <p>After the questions.</p>
+            <aside class="related-faq"><a href="/more">More FAQs</a></aside>"##,
+        );
+        let url = "https://example.org/news";
+        let article = extract_article(&html, url, false);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        let body = page.external_body();
+        let mut rest = body;
+        for text in [
+            "Before the questions.",
+            "Exceptions",
+            "What stays available?",
+            "[archive](https://example.org/archive) remains open.",
+            "Until when?",
+            "Until December.",
+            "After the questions.",
+        ] {
+            assert_eq!(body.matches(text).count(), 1, "{text}: {body}");
+            rest = rest.split_once(text).unwrap().1;
+        }
+        for text in ["Question index", "Related stories", "More FAQs"] {
+            assert!(!body.contains(text), "{body}");
         }
     }
 

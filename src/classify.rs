@@ -6,7 +6,6 @@ use std::iter::successors;
 
 use crate::envelope::ErrorCode;
 
-const HINT_RETRY_DELAY: &str = "Retry after a short delay";
 const HINT_CHECK_NETWORK: &str = "Check your network connection";
 
 pub(crate) trait Classify: Display {
@@ -47,11 +46,11 @@ impl Classification {
     }
 
     pub(crate) fn transient_retry() -> Self {
-        ErrorCode::TempFailure.with_hint(HINT_RETRY_DELAY)
+        ErrorCode::TempFailure.with_hint("Retry after a short delay")
     }
 
     pub(crate) fn timeout_retry() -> Self {
-        ErrorCode::Timeout.with_hint(HINT_RETRY_DELAY)
+        ErrorCode::Timeout.with_hint("Retry after a longer delay")
     }
 
     pub(crate) fn from_http_status(status: u16) -> Self {

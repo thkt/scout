@@ -216,7 +216,9 @@ impl Evidence {
             p.language_alternates = language_alternates(doc, url);
         }
         let article = url.and_then(|url| structured::page_article(doc, &url));
-        p.published_at = structured::publication(doc, article.as_ref()).1;
+        let publication = structured::publication(doc, article.as_ref());
+        p.published_at = publication.date;
+        p.published_at_source = publication.date_source;
         if let Some(data) = article {
             if p.modified_at.is_none() {
                 p.modified_at = data["dateModified"]

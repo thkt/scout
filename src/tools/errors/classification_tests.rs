@@ -2,6 +2,14 @@ use super::*;
 use crate::github::GitHubError;
 
 #[test]
+fn fetch_timeout_advises_longer_backoff_than_a_temporary_failure() {
+    let timeout = ScoutError::from(FetchError::Timeout("timed out".into()));
+    assert_eq!(timeout.next_step(), Some("Retry after a longer delay"));
+    let unavailable = ScoutError::from(FetchError::Status(503, "https://example.com".into(), None));
+    assert_eq!(unavailable.next_step(), Some("Retry after a short delay"));
+}
+
+#[test]
 fn service_errors_render_actionable_hints() {
     for (error, hint) in [
         (
@@ -11,6 +19,10 @@ fn service_errors_render_actionable_hints() {
         (
             BraveError::Unauthorized.into(),
             "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
+        ),
+        (
+            FetchError::Status(403, "https://example.com/".into(), None).into(),
+            "Access denied. Check the site's access policy or search the title for a public copy from the publisher or another signatory",
         ),
         (
             FetchError::Status(404, "https://example.com/".into(), None).into(),
