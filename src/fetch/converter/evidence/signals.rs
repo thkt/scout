@@ -2,9 +2,30 @@ use dom_query::Document;
 use serde_json::Value;
 use url::Url;
 
-use super::{DegradedReason, Evidence, FetchResult, Provenance};
-use crate::fetch::visibility;
+use super::{DegradedReason, Evidence, FetchResult, LanguageAlternate, Provenance, safe_url};
+use crate::fetch::{converter::structured, document_base, visibility};
 use crate::openalex::doi_of;
+
+fn language_alternates(doc: &Document, url: &Url) -> Vec<LanguageAlternate> {
+    let base = document_base(doc, url);
+    let base = base.as_ref().unwrap_or(url);
+    doc.select("head link[rel~=alternate i][hreflang][href]")
+        .nodes()
+        .iter()
+        .filter_map(|link| {
+            let language = link.attr("hreflang")?;
+            let href = link.attr("href")?;
+            if language.trim().is_empty() || href.trim().is_empty() {
+                return None;
+            }
+            let target = base.join(href.trim()).ok()?;
+            matches!(target.scheme(), "http" | "https").then(|| LanguageAlternate {
+                hreflang: language.trim().to_owned(),
+                url: safe_url(target.as_str()),
+            })
+        })
+        .collect()
+}
 
 fn instruction(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -21,13 +42,6 @@ fn instruction(text: &str) -> bool {
 
 fn pdf_path(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
-}
-
-fn article(value: &Value) -> Option<&Value> {
-    if let Some(items) = value.as_array().or_else(|| value.get("@graph")?.as_array()) {
-        return items.iter().find_map(article);
-    }
-    super::super::structured::is_article(value).then_some(value)
 }
 
 fn github_revision(data: &Value, p: &mut Provenance) -> Option<()> {
@@ -84,16 +98,8 @@ pub(super) fn partial_range(value: &str) -> bool {
 }
 
 impl Evidence {
-    pub(super) fn inspect(&mut self, page: &FetchResult, html: Option<&str>, js_shell: bool) {
+    pub(super) fn inspect(&mut self, page: &FetchResult, html: Option<&str>) {
         let body = page.external_body();
-        if page.redirect_notice {
-            self.warn(
-                DegradedReason::RedirectNotice,
-                "The page contains only a redirect notice",
-            );
-        } else if body.trim().is_empty() && !page.text_in_images {
-            self.warn(DegradedReason::EmptyContent, "No body text was extracted");
-        }
         let partial = self.provenance.http_status == 206 || self.partial_range;
         if partial {
             self.warn(
@@ -146,15 +152,14 @@ impl Evidence {
                     self.warn(DegradedReason::PartialContent,"The article declares restricted access and asks for a subscription to continue");
                 }
             }
-            if js_shell
-                && !self.provenance.rendered
-                && (body.trim().is_empty()
-                    || body.to_lowercase().contains("enable javascript")
-                    || body.trim().to_ascii_lowercase().starts_with("loading"))
-            {
+            if !self.provenance.rendered && super::javascript::required(&doc, body) {
                 self.warn(
                     DegradedReason::JsRequired,
-                    "A script shell remained without successful rendering",
+                    if cfg!(feature = "js-rendering") {
+                        "The page may need JavaScript. With Lightpanda installed, retry with scout fetch --js"
+                    } else {
+                        "The page may need JavaScript. This build cannot render it. Rendering requires Lightpanda and a build with --features js-rendering"
+                    },
                 );
             }
         }
@@ -182,9 +187,6 @@ impl Evidence {
                     continue;
                 }
                 match key.to_ascii_lowercase().as_str() {
-                    "article:published_time" | "citation_publication_date" => {
-                        p.published_at = Some(value.to_owned())
-                    }
                     "article:modified_time" | "dcterms.modified" => {
                         p.modified_at = Some(value.to_owned())
                     }
@@ -204,36 +206,27 @@ impl Evidence {
             } else if p.extraction == "github_blob"
                 && node.has_name("script")
                 && node.attr("data-target").as_deref() == Some("react-app.embeddedData")
+                && let Ok(data) = serde_json::from_str::<Value>(&node.text())
             {
-                if let Ok(data) = serde_json::from_str::<Value>(&node.text()) {
-                    github_revision(&data, p);
-                }
-            } else if node.has_name("script")
-                && node
-                    .attr("type")
-                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/ld+json"))
-            {
-                let Ok(json) = serde_json::from_str::<Value>(&node.text()) else {
-                    continue;
-                };
-                if let Some(data) = article(&json) {
-                    let field = |key: &str| {
-                        data.get(key)?
-                            .as_str()
-                            .filter(|s| s.len() <= 512)
-                            .map(str::to_owned)
-                    };
-                    if p.published_at.is_none() {
-                        p.published_at = field("datePublished");
-                    }
-                    if p.modified_at.is_none() {
-                        p.modified_at = field("dateModified");
-                    }
-                    restricted |= data.get("isAccessibleForFree").is_some_and(|v| {
-                        v == false || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
-                    });
-                }
+                github_revision(&data, p);
             }
+        }
+        let url = Url::parse(&p.final_url).ok();
+        if let Some(url) = &url {
+            p.language_alternates = language_alternates(doc, url);
+        }
+        let article = url.and_then(|url| structured::page_article(doc, &url));
+        p.published_at = structured::publication(doc, article.as_ref()).1;
+        if let Some(data) = article {
+            if p.modified_at.is_none() {
+                p.modified_at = data["dateModified"]
+                    .as_str()
+                    .filter(|s| s.len() <= 512)
+                    .map(str::to_owned);
+            }
+            restricted = data.get("isAccessibleForFree").is_some_and(|v| {
+                v == false || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
+            });
         }
         if restricted {
             self.warn(

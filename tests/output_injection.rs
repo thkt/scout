@@ -5,11 +5,12 @@ const TITLE: &str = "Marker Injection Post";
 #[path = "../src/test_support/article.rs"]
 mod article;
 
-fn fetch_article(title: &str, injected: &str) -> Option<String> {
+fn fetch_article(title: &str, injected: &str, exit: i32) -> Option<String> {
     let html = article::readable_article(title, TITLE, "By Jane Doe", injected);
     let url = "http://example.com/";
     let output = common::with_http_response(&mut common::fetch(url), None, html.as_bytes())?;
-    let (markdown, _) = common::fetch_markdown(output, false, url, None);
+    assert_eq!(output.status.code(), Some(exit));
+    let markdown = String::from_utf8(output.stdout).unwrap();
     assert!(
         !markdown.contains("Readability extraction failed"),
         "{title}: {markdown}"
@@ -45,7 +46,7 @@ fn assert_rendered_article(html: &str, expected: &str) {
             "#### Marker Injection Post\n\n",
         ),
     ] {
-        let markdown = crate::loopback_or_return!(fetch_article(title, html));
+        let markdown = crate::loopback_or_return!(fetch_article(title, html, 0));
         assert_eq!(
             markdown,
             rendered_article(yaml, heading, expected),
@@ -153,8 +154,11 @@ fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output
 fn fetch_output_truncated_at_the_cap_leaves_no_live_yaml_document_marker() {
     let filler = "x".repeat(80) + "\n";
     let pre_content = format!("---\nevil: true\n{}", filler.repeat(1_500));
-    let markdown =
-        crate::loopback_or_return!(fetch_article(TITLE, &format!("<pre>{pre_content}</pre>")));
+    let markdown = crate::loopback_or_return!(fetch_article(
+        TITLE,
+        &format!("<pre>{pre_content}</pre>"),
+        1
+    ));
     let (_, body) = markdown
         .strip_prefix("---\n")
         .unwrap()

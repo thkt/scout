@@ -5,6 +5,7 @@ async fn eof_without_a_browser_url_and_a_failed_stderr_read_are_distinct_errors(
     let eof = "browser exited before announcing DevTools URL";
     let cases: &[(&[u8], &str)] = &[
         (b"lightpanda crashed before opening port\n", eof),
+        (b"unknown argument: --block-urls\n", eof),
         (
             b"DevTools listening on ws://127.0.0.1:9999/devtools/page/something\n",
             eof,
@@ -13,7 +14,12 @@ async fn eof_without_a_browser_url_and_a_failed_stderr_read_are_distinct_errors(
     ];
     for &(stderr, message) in cases {
         let error = parse_ws_url_from_lines(stderr).await.unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains(message), "{error}");
+        for hint in ["scout doctor", "SCOUT_LIGHTPANDA", "1.0.6"] {
+            assert_eq!(diagnostic.contains(hint), message == eof, "{error}");
+        }
+        assert!(!diagnostic.contains("--block-urls"));
     }
 }
 

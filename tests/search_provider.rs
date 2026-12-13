@@ -72,3 +72,24 @@ fn search_and_research_help_document_provider_keys_and_manual_retry() {
         }
     }
 }
+
+#[test]
+fn blank_queries_fail_before_credential_lookup() {
+    for command in ["search", "research"] {
+        for queries in [&[""][..], &["　 "], &["valid", "  "], &["", "valid"]] {
+            let output = scout_with_clean_env()
+                .args(["--json", command])
+                .args(queries)
+                .output()
+                .unwrap();
+            let error = assert_cli_failure(&output, 64, "USAGE_ERROR", command);
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no query provided"),
+                "{error}"
+            );
+        }
+    }
+}

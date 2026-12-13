@@ -176,7 +176,7 @@ where
         }
     }
     Err(BrowserError::ProcessFailed(
-        "browser exited before announcing DevTools URL".into(),
+        "browser exited before announcing DevTools URL. Check the Lightpanda version with scout doctor. To select Lightpanda 1.0.6, set SCOUT_LIGHTPANDA to its executable path".into(),
     ))
 }
 

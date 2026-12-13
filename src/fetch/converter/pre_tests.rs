@@ -1,6 +1,37 @@
 use super::test_helpers::{article, assert_bodies, assert_body, convert};
 
 #[test]
+fn code_lines_preserve_empty_rows_comments_and_indented_tokens() {
+    let source = r#"<pre><div><span class="token comment"># Options</span></div><div></div><div>cache:</div><div><span>  path:</span> data</div></pre>"#;
+    assert_body(source, "```\n# Options\n\ncache:\n  path: data\n```");
+    assert_body(
+        "<pre><div>first</div><div><span>\n</span></div><div>last</div></pre>",
+        "```\nfirst\n\nlast\n```",
+    );
+}
+
+#[test]
+fn line_breaks_in_prose_keep_the_markdown_hard_break() {
+    assert_body("<p>line1<br>line2</p>", "line1  \nline2");
+}
+
+#[test]
+fn highlighted_code_keeps_indentation_and_blank_lines_between_tokens() {
+    assert_body(
+        "<pre><code><span>if ready:\n</span><span>    run()</span>\n\n\n<span>  end</span></code></pre>",
+        "```\nif ready:\n    run()\n\n\n  end\n```",
+    );
+}
+
+#[test]
+fn code_references_keep_the_label_without_markdown_syntax() {
+    assert_body(
+        r##"<pre><code class="language-rust">fn <a href="#method">write</a>(<strong>value</strong>: &amp;str)</code></pre>"##,
+        "```rust\nfn write(value: &str)\n```",
+    );
+}
+
+#[test]
 fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
     for (inner, text) in [
         ("plain text", "plain text"),
@@ -21,7 +52,7 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
             "<span data-line=\"1\">line1\n</span><span data-line=\"2\">line2\n</span><span data-line=\"3\">line3</span>",
             "line1\nline2\nline3",
         ),
-        ("line1<br>line2", "line1  \nline2"),
+        ("line1<br>line2", "line1\nline2"),
         ("<mark>a_b*c</mark>", "a_b*c"),
         ("<span>line1\n</span>line2", "line1\nline2"),
     ] {
@@ -64,7 +95,7 @@ fn pre_and_inline_code_preserve_their_contents_and_delimiters() {
         ),
         (
             "<pre><div>ALPHA</div><div>BETA</div></pre>",
-            "```\nALPHA\n\nBETA\n```",
+            "```\nALPHA\nBETA\n```",
         ),
     ]);
 }

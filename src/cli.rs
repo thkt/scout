@@ -17,7 +17,7 @@ use crate::{emit_error, stdout_exit};
     about = "Web search, page fetching, and GitHub repository exploration",
     after_help = "\
 Exit codes:
-  0    Success
+  0    Success. Check the source before drawing conclusions.
   1    Partial result (degraded). Read stdout for usable content. With --json, inspect degraded_reasons and, for research, data.failed_urls.
   64   Usage error (argument parsing, stdin over 1 MiB or invalid UTF-8 in stdin, missing API key, HTTP 401 or permission-denied 403, browser not found)
   65   Data error (invalid repository name, ref or path, unrecognized file encoding or repository file that cannot be decoded, other 4xx)

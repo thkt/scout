@@ -2,20 +2,21 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
 
-use futures_util::{FutureExt, TryFutureExt};
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
-use crate::brave::client::BraveError;
+use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::PageRequest::{Archive, Direct};
 use crate::fetch::converter::FetchResult;
 use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, PdfInputLimit, RedactedLogUrl};
 use crate::openalex;
-use crate::parallel::{ParallelError, SearchRequest};
+use crate::parallel::{ParallelClient, ParallelError, SearchRequest};
+use crate::redacted::Redacted;
 use crate::search::engine::{FETCH_TIMEOUT, ResearchReport, SearchResults};
 use crate::search::{Provider, normalize_sources};
+use crate::secret_source::Credential;
 use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
 
@@ -41,6 +42,27 @@ fn version_note(version: Option<&str>) -> &'static str {
 }
 
 impl Scout {
+    async fn search_key(
+        &self,
+        requested: Option<Provider>,
+    ) -> Result<(Provider, Redacted), ScoutError> {
+        if requested != Some(Provider::Brave)
+            && let Some(key) = self.secrets.fetch(Credential::Parallel).await?
+        {
+            return Ok((Provider::Parallel, key));
+        }
+        if requested != Some(Provider::Parallel)
+            && let Some(key) = self.secrets.fetch(Credential::Brave).await?
+        {
+            return Ok((Provider::Brave, key));
+        }
+        Err(match requested {
+            Some(Provider::Parallel) => ParallelError::ApiKeyNotSet.into(),
+            Some(Provider::Brave) => BraveError::ApiKeyNotSet.into(),
+            None => ScoutError::missing_search_keys(),
+        })
+    }
+
     pub(super) async fn search(
         &self,
         mut params: SearchParams,
@@ -60,6 +82,9 @@ impl Scout {
             let [query] = input::resolve([(params.query.pop(), "query", QUERY)]).await?;
             vec![query]
         };
+        if queries.iter().any(|query| query.trim().is_empty()) {
+            return Err(ScoutError::user_error("no query provided"));
+        }
         let objective = params.objective.as_deref().map(str::trim);
         match objective {
             Some("") => return Err(ScoutError::user_error("--objective is empty")),
@@ -82,43 +107,37 @@ impl Scout {
         } else {
             info!(?queries, ?objective, "search");
         }
-        let parallel = match params.provider {
-            Some(Provider::Brave) => None,
-            requested => match self.parallel().await {
-                Ok(client) => Some(client),
-                Err(ParallelError::ApiKeyNotSet) if requested.is_none() => None,
-                Err(error) => return Err(error.into()),
-            },
-        };
-        let (provider, lookup) = if let Some(client) = parallel {
-            let request = client.search(&request);
-            (
-                Provider::Parallel,
-                request.err_into::<ScoutError>().left_future(),
-            )
-        } else {
-            let brave = match self.brave().await {
-                Err(BraveError::ApiKeyNotSet) if params.provider.is_none() => {
-                    return Err(ScoutError::missing_search_keys());
-                }
-                result => result?,
-            };
-            if objective.is_some() || queries.len() > 1 {
-                warn!("Brave ignores --objective and searches only the first query");
-            }
-            (
-                Provider::Brave,
-                brave.search(query, params.lang).err_into().right_future(),
-            )
-        };
+        let (provider, key) = self.search_key(params.provider).await?;
         *selected = Some(provider);
+        let http = self.search_http.clone();
+        let retry = self.config.retry;
+        let lookup = match provider {
+            Provider::Parallel => {
+                let client = ParallelClient::new(http, key, retry);
+                #[cfg(test)]
+                let client = client.with_test_endpoint(self.parallel_endpoint.as_deref());
+                client.search(&request).await.map_err(ScoutError::from)
+            }
+            Provider::Brave => {
+                if objective.is_some() || queries.len() > 1 {
+                    warn!("Brave ignores --objective and searches only the first query");
+                }
+                let client = BraveClient::new(http, key, retry);
+                #[cfg(test)]
+                let client = client.with_test_endpoint(self.brave_endpoint.as_deref());
+                client
+                    .search(query, params.lang)
+                    .await
+                    .map_err(ScoutError::from)
+            }
+        };
         let mut results = SearchResults {
             query,
             queries: &queries,
             objective,
             sources: Vec::new(),
         };
-        let mut report = match lookup.await {
+        let mut report = match lookup {
             Ok(sources) => {
                 results.sources = normalize_sources(sources);
                 results
@@ -145,21 +164,23 @@ impl Scout {
                 "research complete"
             );
 
-            let (markdown, degradation) = report.render(provider);
-            let data = to_data_value(&report, "research report")?;
+            let (markdown, degradation) = report.render(provider, self.format);
+            let data = self.format.data(&report, "research report")?;
             return Ok(CommandOutput::with_degradation(markdown, data, degradation));
         }
         let results = report.search;
         info!(sources = results.sources.len(), "search complete");
 
-        let markdown = results
-            .sources
-            .iter()
-            .map(|s| s.url.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let markdown = self.format.markdown(|| {
+            results
+                .sources
+                .iter()
+                .map(|s| s.url.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
 
-        let data = to_data_value(&results, "search results")?;
+        let data = self.format.data(&results, "search results")?;
         Ok(CommandOutput::ok(markdown, data))
     }
 
@@ -171,7 +192,9 @@ impl Scout {
         if let Some(path) = params.output {
             return self.fetch_image_to(&url, params.js, Path::new(&path)).await;
         }
+        let deadline = Instant::now() + self.config.fetch_timeout;
         let opts = PageOptions {
+            deadline: Some(deadline),
             inspect_doi_html: false,
             pages: params.pages,
             pdf_limit: PdfInputLimit::SingleFetch,
@@ -181,7 +204,6 @@ impl Scout {
             evidence: params.evidence,
             https_only: false,
         };
-        let deadline = Instant::now() + self.config.fetch_timeout;
         let doi = params.oa.then(|| openalex::doi_of(&url)).flatten();
         let original = PageOptions {
             inspect_doi_html: doi.is_some() && opts.pages.is_some(),
@@ -235,7 +257,7 @@ impl Scout {
                 e.copy_from(&url, *reason);
             }
         }
-        fetch_output(&result, copy_note)
+        fetch_output(result, copy_note, self.format)
     }
 
     async fn archived_copy(
@@ -339,19 +361,25 @@ impl Scout {
         info!(url = %RedactedLogUrl(url), bytes = image.bytes.len(), "fetch complete (image saved)");
 
         let bytes = image.bytes.len();
-        let mut markdown = String::from("---\n");
-        let mut data = serde_json::Map::new();
-        for (key, value) in [
+        let fields = [
             ("path", path.display().to_string()),
             ("url", image.url),
             ("content_type", image.format.mime().to_owned()),
-        ] {
-            write_yaml_str_whole(&mut markdown, key, &value);
-            data.insert(key.into(), value.into());
-        }
-        let _ = writeln!(markdown, "bytes: {bytes}\n---");
-        data.insert("bytes".into(), bytes.into());
-        Ok(CommandOutput::ok(markdown, data.into()))
+        ];
+        let markdown = self.format.markdown(|| {
+            let mut out = String::from("---\n");
+            for (key, value) in &fields {
+                write_yaml_str_whole(&mut out, key, value);
+            }
+            let _ = writeln!(out, "bytes: {bytes}\n---");
+            out
+        });
+        let data = self.format.json(|| {
+            let mut data = serde_json::Value::from_iter(fields);
+            data["bytes"] = bytes.into();
+            data
+        });
+        Ok(CommandOutput::ok(markdown, data))
     }
 
     async fn within_fetch_timeout<T>(
@@ -369,14 +397,6 @@ impl Scout {
             Err(FetchError::no_response_within(fetch_timeout))
         })
     }
-}
-
-pub(super) fn to_data_value<T: serde::Serialize>(
-    value: &T,
-    what: &str,
-) -> Result<serde_json::Value, ScoutError> {
-    serde_json::to_value(value)
-        .map_err(|e| ScoutError::internal_bug(format!("failed to serialize {what}: {e}")))
 }
 
 #[cfg(test)]

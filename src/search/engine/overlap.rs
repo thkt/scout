@@ -59,7 +59,7 @@ pub(super) fn find(pages: &[FetchResult]) -> Vec<Overlap> {
     let mut previous = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         let Some(e) = &page.evidence else { continue };
-        if page.needs_open_access_copy() || page.external_body().trim().is_empty() {
+        if page.needs_open_access_copy() || page.has_no_body() {
             continue;
         }
         let sketch = shingles(page.external_body());

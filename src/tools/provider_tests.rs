@@ -483,7 +483,7 @@ async fn failed_search_credential_lookup_is_reported_before_any_provider_is_cont
                     .run_query(command_name, selected, None)
                     .await
                     .unwrap_err();
-                assert_ne!(error.error_kind(), ErrorCode::UsageError, "{error}");
+                assert_eq!(error.error_kind(), ErrorCode::IoError, "{error}");
                 assert!(error.message().contains(key), "{error}");
                 assert!(error.message().contains("test lookup denied"), "{error}");
                 servers.requests(name, 0).await;

@@ -40,97 +40,40 @@ structure Trace where
   page : Option Page -- none means an explicit rendering error
   deriving DecidableEq
 
--- extracted records that the downloaded document already has an article. A
--- missing article defers extraction until after the browser attempt. A
--- successful render replaces the document and discards that article.
-def dispatch (browser : Browser) (forced plain shell raw thin agent uncertain : Bool) : Trace :=
-  if forced && browser == .disabled then ⟨0, none⟩
-  else if plain && !forced then ⟨0, some ⟨.downloaded, false, uncertain⟩⟩
-  else
-    let extracted := !(forced || shell)
-    let called := (!extracted || (!raw && thin)) && browser != .disabled
-    let success := called && browser == .succeeds
-    ⟨called.toNat, if called && !success && forced then none
-      else some ⟨if success then .rendered else .downloaded, agent, uncertain && !success⟩⟩
-
-theorem at_most_one_render (browser forced plain shell raw thin agent uncertain) :
-    (dispatch browser forced plain shell raw thin agent uncertain).browserCalls ≤ 1 := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
-
-theorem call_iff (browser forced plain shell raw thin agent uncertain) :
-    (dispatch browser forced plain shell raw thin agent uncertain).browserCalls = 1 ↔
-      browser ≠ .disabled ∧
-        (forced = true ∨ (plain = false ∧ (shell = true ∨ (raw = false ∧ thin = true)))) := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
-
-theorem explicit_failure_iff (browser forced plain shell raw thin agent uncertain) :
-    (dispatch browser forced plain shell raw thin agent uncertain).page = none ↔
-      forced = true ∧ browser ≠ .succeeds := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
-
--- The rendered document supplies the page exactly when the one browser call
--- succeeds. It then serves extraction and endpoint lookup alike.
-theorem rendered_iff (browser forced plain shell raw thin agent uncertain) :
-    let trace := dispatch browser forced plain shell raw thin agent uncertain
-    trace.page.map Page.source = some .rendered ↔
-      trace.browserCalls = 1 ∧ browser = .succeeds := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases agent <;> cases uncertain <;> decide
-
-theorem render_clears_uncertainty (browser forced plain shell raw thin agent uncertain)
-    (page : Page)
-    (returned : (dispatch browser forced plain shell raw thin agent uncertain).page = some page) :
-    page.decodeUncertain = (uncertain && page.source == .downloaded) := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> cases uncertain <;> simp_all [dispatch] <;>
-    subst returned <;> rfl
-
-def dispatchWithRecovery (browser : Browser)
-    (forced plain shell raw thin agent uncertain recovered : Bool) : Trace :=
-  if recovered && !forced && !plain && !raw then
-    ⟨0, some ⟨.downloaded, agent, uncertain⟩⟩
-  else dispatch browser forced plain shell raw thin agent uncertain
-
-inductive RenderPlan where
-  | ready | forced | shell | thin
-  deriving DecidableEq
-
-def plan (forced shell raw thin recovered : Bool) : RenderPlan :=
-  if forced then .forced
-  else if !raw && recovered then .ready
-  else if shell then .shell
-  else if !raw && thin then .thin
-  else .ready
-
-def resolve (browser : Browser) (p : RenderPlan) (agent uncertain : Bool) : Trace :=
-  let original := some (Page.mk .downloaded agent uncertain)
-  if p == .ready then ⟨0, original⟩
-  else match browser with
-    | .disabled => ⟨0, if p == .forced then none else original⟩
-    | .fails => ⟨1, if p == .forced then none else original⟩
+def dispatch (browser : Browser) (js plain agent uncertain : Bool) : Trace :=
+  if js then
+    match browser with
+    | .disabled => ⟨0, none⟩
+    | .fails => ⟨1, none⟩
     | .succeeds => ⟨1, some ⟨.rendered, agent, false⟩⟩
+  else ⟨0, some ⟨.downloaded, agent && !plain, uncertain⟩⟩
 
-theorem plan_preserves_dispatch (browser forced plain shell raw thin agent uncertain recovered) :
-    (if plain && !forced then Trace.mk 0 (some ⟨.downloaded, false, uncertain⟩)
-     else resolve browser (plan forced shell raw thin recovered) agent uncertain) =
-    dispatchWithRecovery browser forced plain shell raw thin agent uncertain recovered := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;> cases raw <;>
-    cases thin <;> cases recovered <;> cases uncertain <;> rfl
+theorem default_preserves_download (browser plain agent uncertain) :
+    dispatch browser false plain agent uncertain =
+      ⟨0, some ⟨.downloaded, agent && !plain, uncertain⟩⟩ := rfl
 
-theorem recovery_call_iff (browser forced plain shell raw thin agent uncertain recovered) :
-    (dispatchWithRecovery browser forced plain shell raw thin agent uncertain recovered).browserCalls = 1 ↔
-      browser ≠ .disabled ∧ (forced = true ∨ (plain = false ∧ (raw = true ∨ recovered = false) ∧
-        (shell = true ∨ (raw = false ∧ thin = true)))) := by
-  unfold dispatchWithRecovery
-  split <;> simp only [call_iff] <;> grind
+theorem at_most_one_render (browser js plain agent uncertain) :
+    (dispatch browser js plain agent uncertain).browserCalls ≤ 1 := by
+  cases browser <;> cases js <;> simp [dispatch]
 
-theorem recovered_shell_skips_browser :
-    (dispatch .succeeds false false true false false true false).browserCalls = 1 ∧
-    (dispatchWithRecovery .succeeds false false true false false true false true).browserCalls = 0 :=
-  by decide
+theorem call_iff (browser js plain agent uncertain) :
+    (dispatch browser js plain agent uncertain).browserCalls = 1 ↔
+      js = true ∧ browser ≠ .disabled := by
+  cases browser <;> cases js <;> simp [dispatch]
+
+theorem explicit_failure_iff (browser js plain agent uncertain) :
+    (dispatch browser js plain agent uncertain).page = none ↔
+      js = true ∧ browser ≠ .succeeds := by
+  cases browser <;> cases js <;> simp [dispatch]
+
+theorem rendered_iff (browser js plain agent uncertain) :
+    (dispatch browser js plain agent uncertain).page.map Page.source = some .rendered ↔
+      js = true ∧ browser = .succeeds := by
+  cases browser <;> cases js <;> simp [dispatch]
+
+theorem render_clears_uncertainty (agent uncertain) :
+    dispatch .succeeds true false agent uncertain =
+      ⟨1, some ⟨.rendered, agent, false⟩⟩ := rfl
 
 -- The list renderer counts direct list items; other DOM children do not enter this sequence.
 def incrementMarker (limit start : Nat) : Nat → Nat
@@ -142,20 +85,6 @@ theorem list_marker_at (limit start n : Nat) (bounded : start ≤ limit) :
   induction n with
   | zero => simp [incrementMarker, Nat.min_eq_right bounded]
   | succ n ih => simp only [incrementMarker, ih]; omega
-
--- The scanner supplies one Boolean per visible character (true for whitespace).
--- Tags and skipped script/style text produce no events. A whitespace run counts
--- once, when the next visible character arrives. Leading whitespace is free.
-def pendingThin (limit count : Nat) (pending : Bool) : List Bool → Bool
-  | [] => true
-  | true :: rest => pendingThin limit count (count != 0) rest
-  | false :: rest =>
-    let next := count + 1 + pending.toNat
-    next < limit && pendingThin limit next false rest
-
--- At 99 visible letters, trailing whitespace alone cannot trigger the threshold.
-example : pendingThin 100 99 false [true] = true := rfl
-example : pendingThin 100 99 false [true, false] = false := rfl
 
 end Scout.Render
 
@@ -189,30 +118,19 @@ end Scout.RawPreformatted
 
 namespace Scout.Render
 
--- Article extraction calls after decoding, excluding conversion of the
--- selected article to Markdown. An early attempt has no cached article.
-def extractionInputs (browser : Browser) (forced plain shell raw thin : Bool) : List Source :=
-  if (forced && browser == .disabled) || (plain && !forced) then []
-  else if forced || shell then
-    match browser with
-    | .succeeds => [.rendered]
-    | .fails => if forced then [] else [.downloaded]
-    | .disabled => [.downloaded]
-  else if !raw && thin && browser == .succeeds then [.downloaded, .rendered]
-  else [.downloaded]
+def extractionInputs (browser : Browser) (js plain : Bool) : List Source :=
+  if js then (if browser == .succeeds then [.rendered] else [])
+  else if plain then [] else [.downloaded]
 
-theorem never_extract_same_source_twice (browser forced plain shell raw thin) :
-    (extractionInputs browser forced plain shell raw thin).Nodup ∧
-    (extractionInputs browser forced plain shell raw thin).length ≤ 2 := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> decide
+theorem at_most_one_extraction (browser js plain) :
+    (extractionInputs browser js plain).length ≤ 1 := by
+  cases browser <;> cases js <;> cases plain <;> decide
 
-theorem last_extraction_supplies_html (browser forced plain shell raw thin agent uncertain)
-    (html : plain && !forced = false) :
-    (extractionInputs browser forced plain shell raw thin).getLast? =
-      ((dispatch browser forced plain shell raw thin agent uncertain).page.map Page.source) := by
-  cases browser <;> cases forced <;> cases plain <;> cases shell <;>
-    cases raw <;> cases thin <;> simp_all [dispatch, extractionInputs]
+theorem extraction_supplies_html (browser js plain agent uncertain)
+    (html : plain && !js = false) :
+    (extractionInputs browser js plain).head? =
+      (dispatch browser js plain agent uncertain).page.map Page.source := by
+  cases browser <;> cases js <;> cases plain <;> simp_all [dispatch, extractionInputs]
 
 end Scout.Render
 

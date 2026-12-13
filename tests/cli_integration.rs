@@ -4,6 +4,16 @@ mod display;
 
 use common::{assert_cli_failure, assert_diagnostic, assert_failure_status, scout};
 
+#[test]
+fn json_errors_are_readable_without_filtering_logs() {
+    for flag in ["--json", "--evidence"] {
+        let output = common::run(common::scout_without_env().args(["fetch", flag, "bad"]), 65);
+        assert!(output.stdout.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["error"]["code"], "DATA_ERROR");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn commands_do_not_consult_unneeded_github_credentials() {
@@ -278,26 +288,29 @@ fn missing_positional_error_names_the_argument_as_help_does() {
 }
 
 #[test]
-fn wayback_with_output_is_a_usage_error_before_any_request() {
+fn copy_flags_conflict_with_image_output_before_any_request() {
     let help = common::help_text(scout().arg("fetch"));
-    assert!(help.contains("--wayback"), "{help}");
-    for json in [false, true] {
-        let mut cmd = common::scout_with_clean_env();
-        cmd.args([
-            "fetch",
-            "http://127.0.0.1:9/gone.png",
-            "--wayback",
-            "--output",
-            "gone.png",
-        ])
-        .args(json.then_some("--json"));
-        let output = cmd.output().unwrap();
-        assert_failure_status(&output, 64);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("--wayback"), "{stderr}");
-        assert!(stderr.contains("--output"), "{stderr}");
-        if json {
-            assert_cli_failure(&output, 64, "USAGE_ERROR", "--wayback --output");
+    for (flag, url) in [
+        ("--wayback", "http://127.0.0.1:9/gone.png"),
+        ("--oa", "https://doi.org/10.1234/paper.png"),
+    ] {
+        assert!(help.contains(flag), "{help}");
+        for json in [false, true] {
+            let output = common::run(
+                common::scout_with_clean_env()
+                    .args(["fetch", url, flag, "--output", "image.png"])
+                    .args(json.then_some("--json")),
+                64,
+            );
+            assert_failure_status(&output, 64);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(flag) && stderr.contains("--output"),
+                "{stderr}"
+            );
+            if json {
+                assert_cli_failure(&output, 64, "USAGE_ERROR", flag);
+            }
         }
     }
 }
@@ -314,29 +327,4 @@ fn oa_help_and_readmes_cover_redirect_notices() {
     );
     assert!(include_str!("../README.md").contains("only a redirect notice"));
     assert!(include_str!("../README.ja.md").contains("転送案内だけ"));
-}
-
-#[test]
-fn oa_with_output_is_a_usage_error_before_any_request() {
-    let help = common::help_text(scout().arg("fetch"));
-    assert!(help.contains("--oa"), "{help}");
-    for json in [false, true] {
-        let mut cmd = common::scout_with_clean_env();
-        cmd.args([
-            "fetch",
-            "https://doi.org/10.1234/paper.png",
-            "--oa",
-            "--output",
-            "paper.png",
-        ])
-        .args(json.then_some("--json"));
-        let output = cmd.output().unwrap();
-        assert_failure_status(&output, 64);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("--oa"), "{stderr}");
-        assert!(stderr.contains("--output"), "{stderr}");
-        if json {
-            assert_cli_failure(&output, 64, "USAGE_ERROR", "--oa --output");
-        }
-    }
 }

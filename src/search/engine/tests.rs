@@ -56,7 +56,7 @@ impl ResearchReport<'_> {
     }
 
     fn brave_markdown(&mut self) -> String {
-        self.render(Provider::Brave).0
+        self.render(Provider::Brave, Format::Both).0
     }
 }
 
@@ -110,7 +110,7 @@ fn page_degradations_keep_each_note_paired_with_its_reason() {
         page("https://clean.example", "Readable content."),
         FetchResult::for_test("https://garbled.example", "Best-effort body.", true, true),
     ];
-    let (text, degradation) = report("test", pages).render(Provider::Brave);
+    let (text, degradation) = report("test", pages).render(Provider::Brave, Format::Both);
     assert!(text.starts_with("> Search provider: Brave\n\n"));
     let inline_notes = "> Note: Readability extraction failed. Showing raw page conversion.\n\n> Note: Character encoding could not be determined; the body is a best-effort decode and may be garbled.";
     assert_eq!(text.matches("> Note:").count(), 2);
@@ -142,7 +142,7 @@ fn garbled_pdf_pages_carry_the_garbled_note_inline_and_in_the_research_notes() {
         page("https://clean.example", "Readable content."),
         pdf_text_result(&garbled, "https://second.example/b.pdf".into()),
     ];
-    let (text, degradation) = report("test", pages).render(Provider::Parallel);
+    let (text, degradation) = report("test", pages).render(Provider::Parallel, Format::Both);
     assert!(text.starts_with("> Search provider: Parallel\n\n"));
     let inline = "> Note: The text extracted from this PDF looks garbled. Do not trust it as a faithful primary source.\n\n";
     assert_eq!(text.matches(inline).count(), 2);
@@ -155,6 +155,37 @@ fn garbled_pdf_pages_carry_the_garbled_note_inline_and_in_the_research_notes() {
             "The text extracted from this PDF looks garbled for: https://first.example/a.pdf, https://second.example/b.pdf. Do not trust it as a faithful primary source. (Search provider: Parallel)"
         ]
     );
+}
+
+#[test]
+fn report_uses_later_queries_to_find_passages_in_the_retrieved_pages() {
+    let queries = ["storage".to_owned(), "offline migration".to_owned()];
+    let body = format!(
+        "Storage\n\n{}\n\nOffline migration instructions.",
+        "x".repeat(4600)
+    );
+    let mut result = report(&queries[0], vec![page("https://example.org", body)]);
+    result.search.queries = &queries;
+    let text = result.render(Provider::Parallel, Format::Both).0;
+    assert!(text.contains("Offline migration instructions."));
+}
+
+#[test]
+fn two_questions_can_select_different_sections_without_changing_their_order() {
+    let queries = [
+        "migration rollback".to_owned(),
+        "storage persistence".to_owned(),
+    ];
+    let body = format!(
+        "Intro\n\n{}\n\n## Storage\n\nPersistence rules.\n\n## Migration\n\nRollback instructions.",
+        "x".repeat(4600)
+    );
+    let mut result = report(&queries[0], vec![page("https://example.org", body)]);
+    result.search.queries = &queries;
+    let text = result.render(Provider::Parallel, Format::Both).0;
+    assert!(text.contains("Persistence rules."));
+    assert!(text.contains("Rollback instructions."));
+    assert!(!result.brave_markdown().contains("Persistence rules."));
 }
 
 #[test]
@@ -372,7 +403,7 @@ fn plain_text_page_keeps_its_heading_syntax_and_blank_lines_literal() {
 fn page_notes_group_by_reason_and_preserve_repeated_urls_in_rank_order() {
     let pages = [("a", false, true), ("b", true, false), ("a", true, true)]
         .map(|(url, raw, uncertain)| FetchResult::for_test(url, "body", raw, uncertain));
-    let (_, degradation) = report("test", pages.into()).render(Provider::Parallel);
+    let (_, degradation) = report("test", pages.into()).render(Provider::Parallel, Format::Both);
     assert_eq!(
         degradation.notes(),
         [
@@ -404,7 +435,7 @@ fn report_prefix_and_reasons_agree_for_overlapping_failures() {
             (Provider::Brave, DegradedReason::BraveSearchFailed),
             (Provider::Parallel, DegradedReason::ParallelSearchFailed),
         ] {
-            let (markdown, degradation) = report.render(provider);
+            let (markdown, degradation) = report.render(provider, Format::Both);
             let prefix = if mask & 1 != 0 {
                 format!(
                     "> Warning: {provider} search failed; this is a degraded report, not a successful search with no results.\n\n"

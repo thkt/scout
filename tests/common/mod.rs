@@ -38,15 +38,8 @@ pub(crate) fn help_text(command: &mut Command) -> String {
 }
 
 pub(crate) fn parse_envelope(stderr: &[u8], context: &str) -> serde_json::Value {
-    let mut lines = stderr
-        .split(|&byte| byte == b'\n')
-        .filter(|line| line.starts_with(b"{"));
-    let (Some(line), None) = (lines.next(), lines.next()) else {
-        let log = String::from_utf8_lossy(stderr);
-        panic!("{context}: expected exactly one JSON envelope: {log}");
-    };
-    serde_json::from_slice(line).unwrap_or_else(|e| {
-        let diagnostic = String::from_utf8_lossy(line);
+    serde_json::from_slice(stderr).unwrap_or_else(|e| {
+        let diagnostic = String::from_utf8_lossy(stderr);
         panic!("{context} envelope must be valid JSON ({e}): {diagnostic}")
     })
 }

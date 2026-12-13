@@ -11,6 +11,14 @@ fn render_table(html: &str) -> String {
 }
 
 #[test]
+fn empty_code_does_not_add_backticks_to_a_blank_cell() {
+    assert_body(
+        "<table><tr><td><code></code></td><td><code><nil></code></td><td><code>&lt;nil&gt;</code></td></tr></table>",
+        "|  |  |  |\n| --- | --- | --- |\n|  |  | `<nil>` |",
+    );
+}
+
+#[test]
 fn table_rows_headers_and_captions() {
     for (kind, column, left, right) in [
         ("th", "Age", "Alice", "30"),

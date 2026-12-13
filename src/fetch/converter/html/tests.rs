@@ -10,6 +10,14 @@ fn assert_markdown(html: &str, expected: &str) {
 }
 
 #[test]
+fn definition_terms_label_their_descriptions() {
+    assert_markdown(
+        "<dl><dt><code>sync</code> [path]</dt> <dd><p>Copy files.</p><p>On error, stop.</p></dd><dt>reset</dt><dd>Clear state.</dd></dl>",
+        "###### `sync` \\[path\\]\n\nCopy files.\n\nOn error, stop.\n\n###### reset\n\nClear state.",
+    );
+}
+
+#[test]
 fn nested_raw_text_emits_each_visible_leaf_once() {
     fn old(node: dom_query::NodeRef<'_>, returned_bytes: &mut usize) -> String {
         let text = if node

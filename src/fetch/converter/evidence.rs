@@ -1,4 +1,5 @@
 mod citations;
+mod javascript;
 mod signals;
 
 use std::time::SystemTime;
@@ -23,10 +24,10 @@ pub(crate) struct Evidence {
     pub(in crate::fetch) first_page: usize,
     #[serde(skip)]
     partial_range: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) attempts: Vec<Attempt>,
     pub(crate) provenance: Provenance,
     pub(crate) quality: Quality,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attempts: Vec<Attempt>,
     pub(crate) body_sha256: String,
     body_start_byte: usize,
     citations: Vec<Citation>,
@@ -60,6 +61,14 @@ pub(crate) struct Provenance {
     last_modified: Option<String>,
     published_at: Option<String>,
     modified_at: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    language_alternates: Vec<LanguageAlternate>,
+}
+
+#[derive(Debug, Serialize)]
+struct LanguageAlternate {
+    hreflang: String,
+    url: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -125,8 +134,8 @@ impl AttemptSource {
         match self {
             Self::OpenalexPdf if !page.pdf => AttemptOutcome::ContentMismatch,
             _ if page.access_wall => AttemptOutcome::AccessWall,
-            _ if page.redirect_notice => AttemptOutcome::RedirectNotice,
-            Self::OpenalexPdf | Self::OpenalexLanding if page.external_body().trim().is_empty() => {
+            _ if page.redirect_notice.is_some() => AttemptOutcome::RedirectNotice,
+            Self::OpenalexPdf | Self::OpenalexLanding if page.has_no_body() => {
                 AttemptOutcome::EmptyContent
             }
             _ => AttemptOutcome::Selected,
@@ -255,6 +264,7 @@ impl Evidence {
                 last_modified: header("last-modified"),
                 published_at: None,
                 modified_at: None,
+                language_alternates: Vec::new(),
             },
             quality: Quality::default(),
             body_sha256: String::new(),
@@ -315,7 +325,6 @@ impl FetchResult {
         mut self,
         evidence: Option<Evidence>,
         html: Option<&str>,
-        js_shell: bool,
     ) -> Self {
         let Some(mut e) = evidence else { return self };
         e.provenance.final_url = safe_url(&self.url);
@@ -323,7 +332,8 @@ impl FetchResult {
             Some(Extraction::Readability) => "readability",
             Some(Extraction::JsonLd) => "json_ld",
             Some(Extraction::GithubBlob) => "github_blob",
-            Some(Extraction::RawRequested) => "raw",
+            Some(Extraction::GithubIssue) => "github_issue",
+            Some(Extraction::RawRequested | Extraction::EmptyMain) => "raw",
             Some(Extraction::RawFallback) => "raw_fallback",
             None if self.pdf => "pdf_text",
             None => "plain_text",
@@ -345,10 +355,12 @@ impl FetchResult {
         e.quality
             .warnings
             .extend(self.degradations().map(|rule| rule.reason));
-        e.inspect(&self, html, js_shell);
+        e.inspect(&self, html);
         e.check_doi();
         let github = self.html_extraction == Some(Extraction::GithubBlob);
-        let (text, start) = if github
+        let (text, start) = if self.html_extraction == Some(Extraction::EmptyMain) {
+            ("", e.body_start_byte)
+        } else if github
             && let Some((fence, rest)) = body.split_once('\n')
             && let Some((code, closing)) = rest.rsplit_once('\n')
             && fence == closing

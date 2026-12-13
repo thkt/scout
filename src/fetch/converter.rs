@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 pub(crate) mod evidence;
 mod garble;
-mod html;
+pub(super) mod html;
 pub(super) mod structured;
 use dom_query::{Document, NodeRef};
 use serde::Serialize;
@@ -25,7 +25,7 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing)]
     access_wall: bool,
     #[serde(skip_serializing)]
-    redirect_notice: bool,
+    redirect_notice: Option<Refresh>,
     #[serde(skip_serializing)]
     text_in_images: bool,
     #[serde(skip_serializing)]
@@ -45,7 +45,7 @@ impl FetchResult {
             html_extraction: None,
             decode_uncertain,
             access_wall: false,
-            redirect_notice: false,
+            redirect_notice: None,
             text_in_images: false,
             pdf: false,
             pdf_garbled: false,
@@ -61,8 +61,19 @@ impl FetchResult {
         &self.markdown
     }
 
+    pub(crate) fn has_no_body(&self) -> bool {
+        self.html_extraction == Some(Extraction::EmptyMain) || blank(self.external_body())
+    }
+
     pub(crate) fn needs_open_access_copy(&self) -> bool {
-        self.access_wall || self.redirect_notice
+        self.access_wall || self.redirect_notice.is_some()
+    }
+
+    pub(super) fn immediate_refresh(&self) -> Option<&str> {
+        match &self.redirect_notice {
+            Some(Refresh::Immediate(target)) => Some(target),
+            _ => None,
+        }
     }
 
     pub(crate) fn pdf(&self) -> bool {
@@ -72,6 +83,14 @@ impl FetchResult {
     pub(crate) fn with_heading_offset(&self, offset: usize) -> Cow<'_, str> {
         let levels = self.html_extraction.map_or(0, |_| offset);
         shift_headings(self.markdown(), levels)
+    }
+
+    pub(crate) fn record_display_limit(&mut self, levels: usize, prefix: usize, limit: usize) {
+        if let Some(evidence) = &mut self.evidence {
+            let offset = self.html_extraction.map_or(0, |_| levels);
+            evidence.quality.markdown_truncated =
+                prefix + shift_headings(&self.markdown, offset).len() > limit;
+        }
     }
 
     #[cfg(test)]
@@ -122,7 +141,6 @@ const ACCESS_WALL_PHRASES: &[&str] = &[
     "you do not currently have access",
     "sign in to continue",
     "log in to continue",
-    "enable javascript",
     "are you a robot",
     "captcha",
     "you're not a bot",
@@ -183,14 +201,13 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
     if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
         return false;
     }
-    if title.is_some_and(|t| {
-        matches!(
-            t.trim(),
-            "Preparing to download ..." | "Preparing to download…"
+    match (title.map(str::trim), raw.trim()) {
+        (
+            Some("Preparing to download ..." | "Preparing to download…"),
+            "" | "HHS Vulnerability Disclosure",
         )
-    }) && matches!(raw.trim(), "" | "HHS Vulnerability Disclosure")
-    {
-        return true;
+        | (Some("pubmed.ncbi.nlm.nih.gov"), "HHS Vulnerability Disclosure") => return true,
+        _ => {}
     }
     // why-not: counting indentation shifts a linked phrase past the 4,000-character boundary; trim both ends and count internal Unicode whitespace runs as one space
     let text: String = raw
@@ -220,7 +237,17 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
             .take(ACCESS_WALL_SCAN_CHARS)
             .collect::<String>()
             .to_lowercase();
-        ACCESS_WALL_PHRASES
+        head.split(['.', '!', '?', '\n']).any(|sentence| {
+            let request = sentence.trim();
+            let request = request
+                .strip_prefix("please ")
+                .or_else(|| request.strip_prefix("you need to "))
+                .unwrap_or(request);
+            request == "enable javascript"
+                || request.starts_with("enable javascript to ")
+                || request.starts_with("enable javascript in your browser")
+                || request.starts_with("enable javascript and cookies")
+        }) || ACCESS_WALL_PHRASES
             .iter()
             .any(|phrase| head.contains(phrase))
     })
@@ -300,13 +327,43 @@ fn names_decoration(value: &str) -> bool {
     })
 }
 
-pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 6] = [
+pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 9] = [
+    PageDegradation {
+        reason: DegradedReason::EmptyMain,
+        applies_to: |page| {
+            page.html_extraction == Some(Extraction::EmptyMain)
+                && !blank(page.external_body())
+                && !page.access_wall
+        },
+        markdown: "> Note: The main content area is empty. The remaining text may be site navigation or a footer.\n\n",
+        fetch_note: "The main content area is empty. The remaining text may be site navigation or a footer.",
+        research_url_prefix: "Empty main content area for: ",
+        research_url_suffix: "",
+    },
+    PageDegradation {
+        reason: DegradedReason::EmptyContent,
+        applies_to: |page| {
+            page.redirect_notice.is_none() && !page.text_in_images && blank(page.external_body())
+        },
+        markdown: "> Note: No body text was extracted.\n\n",
+        fetch_note: "No body text was extracted",
+        research_url_prefix: "No body text was extracted for: ",
+        research_url_suffix: "",
+    },
     PageDegradation {
         reason: DegradedReason::ReadabilityFallback,
         applies_to: |page| page.html_extraction == Some(Extraction::RawFallback),
         markdown: "> Note: Readability extraction failed. Showing raw page conversion.\n\n",
         fetch_note: "Readability extraction failed; raw page conversion was used instead.",
         research_url_prefix: "Readability extraction failed for: ",
+        research_url_suffix: "",
+    },
+    PageDegradation {
+        reason: DegradedReason::RedirectNotice,
+        applies_to: |page| page.redirect_notice.is_some(),
+        markdown: "> Note: The page contains only a redirect notice.\n\n",
+        fetch_note: "The page contains only a redirect notice",
+        research_url_prefix: "Only a redirect notice was found for: ",
         research_url_suffix: "",
     },
     PageDegradation {
@@ -351,23 +408,102 @@ pub(crate) const PAGE_DEGRADATIONS: [PageDegradation; 6] = [
     },
 ];
 
-fn has_refresh_target(document: &Document) -> bool {
-    document
-        .select("meta[http-equiv][content]")
-        .nodes()
-        .iter()
-        .any(|meta| {
-            meta.attr("http-equiv")
-                .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
-                && meta.attr("content").is_some_and(|content| {
-                    content
-                        .split_once(';')
-                        .and_then(|(_, target)| target.split_once('='))
-                        .is_some_and(|(key, url)| {
-                            key.trim().eq_ignore_ascii_case("url") && !url.trim().is_empty()
-                        })
-                })
-        })
+#[derive(Debug)]
+enum Refresh {
+    Notice,
+    Immediate(String),
+}
+
+fn refresh_target(document: &Document, url: &str) -> Option<Refresh> {
+    let metas = document.select("meta[http-equiv][content]");
+    let mut refreshes = metas.nodes().iter().filter(|meta| {
+        meta.attr("http-equiv")
+            .is_some_and(|value| value.eq_ignore_ascii_case("refresh"))
+    });
+    let first = refreshes.next()?;
+    let content = first.attr("content")?;
+    let (delay, target) = content.split_once(';')?;
+    let (key, value) = target.split_once('=')?;
+    let value = value.trim();
+    if !key.trim().eq_ignore_ascii_case("url") || value.is_empty() {
+        return None;
+    }
+    if delay.trim() != "0" || refreshes.next().is_some() {
+        return Some(Refresh::Notice);
+    }
+    let target = match value.chars().next()? {
+        quote @ ('\'' | '"') => value[1..].strip_suffix(quote).unwrap_or_default(),
+        _ => value,
+    };
+    Some(match refresh_url(document, url, target) {
+        Some(next) => Refresh::Immediate(next.into()),
+        None => Refresh::Notice,
+    })
+}
+
+fn refresh_url(document: &Document, url: &str, target: &str) -> Option<url::Url> {
+    if target.trim().is_empty() {
+        return None;
+    }
+    let mut current = url::Url::parse(url).ok()?;
+    current.set_fragment(None);
+    let base = document.select("head base[href]").attr("href");
+    let mut next = match base {
+        Some(href) => current.join(&href).ok()?.join(target).ok()?,
+        None => current.join(target).ok()?,
+    };
+    next.set_fragment(None);
+    (next != current
+        && next.origin() == current.origin()
+        && next.username().is_empty()
+        && next.password().is_none())
+    .then_some(next)
+}
+
+fn blank(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+    })
+}
+
+pub(super) fn prepare_document(document: &Document) {
+    super::visibility::prune(document);
+    'blocks: for pre in document.select("pre > div").parent().nodes() {
+        let mut text = String::new();
+        for child in pre.children_it(false) {
+            if child.has_name("div") {
+                let line = html::raw_text(child);
+                text.push_str(line.trim_suffix('\n'));
+                text.push('\n');
+            } else if child.is_element() || (child.is_text() && !child.text().trim().is_empty()) {
+                continue 'blocks;
+            }
+        }
+        if !text.is_empty() {
+            let code = document.tree.new_element("code");
+            code.set_text(text);
+            pre.remove_children();
+            pre.append_child(&code.id);
+        }
+    }
+}
+
+pub(super) fn empty_main(document: &Document) -> bool {
+    let areas = document.select("main, [role='main' i]");
+    !areas.is_empty()
+        && areas
+            .nodes()
+            .iter()
+            .all(|area| blank(&html::raw_text(*area)))
+        && areas
+            .select("picture, canvas, svg, video, audio, object, iframe")
+            .is_empty()
+        && !areas
+            .select("img")
+            .nodes()
+            .iter()
+            .copied()
+            .any(content_image)
 }
 
 pub(super) fn to_fetch_result(
@@ -377,10 +513,15 @@ pub(super) fn to_fetch_result(
     decode_uncertain: bool,
     html_source: bool,
 ) -> FetchResult {
-    let document = html::parse(&article.content_html);
+    let document = &article.document;
     let raw_title = match article.extraction {
-        Extraction::RawRequested | Extraction::RawFallback => html::document_title(&document),
-        Extraction::Readability | Extraction::JsonLd | Extraction::GithubBlob => None,
+        Extraction::RawRequested | Extraction::RawFallback | Extraction::EmptyMain => {
+            html::document_title(document)
+        }
+        Extraction::Readability
+        | Extraction::JsonLd
+        | Extraction::GithubBlob
+        | Extraction::GithubIssue => None,
     };
     let title = article.title.as_deref().or(raw_title.as_deref());
     let mut fields = String::new();
@@ -400,8 +541,12 @@ pub(super) fn to_fetch_result(
         write_yaml_str_whole(&mut fields, "  method", "GET");
     }
 
-    let body = html::markdown(&document);
-    let redirect_notice = html_source && body.trim().is_empty() && has_refresh_target(&document);
+    let body = html::markdown(document);
+    let redirect_notice = if html_source && blank(&body) {
+        refresh_target(document, &url)
+    } else {
+        None
+    };
     let markdown = format_body(&fields, &body);
 
     let raw = if html_source {
@@ -413,8 +558,15 @@ pub(super) fn to_fetch_result(
     FetchResult {
         access_wall,
         redirect_notice,
-        text_in_images: html_source && !access_wall && looks_like_text_in_images(&document, &raw),
-        html_extraction: Some(article.extraction),
+        text_in_images: html_source && !access_wall && looks_like_text_in_images(document, &raw),
+        html_extraction: Some(
+            if html_source && article.extraction == Extraction::RawRequested && empty_main(document)
+            {
+                Extraction::EmptyMain
+            } else {
+                article.extraction
+            },
+        ),
         ..FetchResult::new(url, markdown, decode_uncertain)
     }
 }

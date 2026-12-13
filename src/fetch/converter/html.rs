@@ -9,13 +9,12 @@ use html5ever::{ParseOpts, QualName, parse_document};
 use std::fmt::Write;
 use std::iter::repeat_n;
 
-use crate::fetch::visibility;
 use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
-pub(super) fn parse(source: &str) -> Document {
+pub(in crate::fetch) fn parse(source: &str) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
     let doc = parse_document(Document::default(), ParseOpts::default()).one(&*source);
-    visibility::prune(&doc);
+    super::prepare_document(&doc);
     doc
 }
 
@@ -93,10 +92,17 @@ fn render_element(node: NodeRef<'_>, preformatted: bool) -> String {
             let content = children(node, preformatted);
             block_parts(trim(&content).lines().map(|line| format!("> {line}")), "\n")
         }
+        "br" if node.ancestors_it(None).any(|parent| parent.has_name("pre")) => "\n".into(),
         "br" => "  \n".into(),
         "hr" => block("* * *"),
         "strong" | "b" => emphasis(node, "**", preformatted),
         "em" | "i" => emphasis(node, "*", preformatted),
+        "dt" if node
+            .next_element_sibling()
+            .is_some_and(|next| next.has_name("dd")) =>
+        {
+            block(&format!("###### {}", trim(&children(node, preformatted))))
+        }
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level = usize::from(name.as_bytes()[1] - b'0');
             block(&format!(
@@ -192,7 +198,7 @@ fn render_pre(node: NodeRef<'_>) -> String {
                     .find_map(|class| class.strip_prefix("language-"))
                     .filter(|language| !language.contains('`'))
             });
-            let content = children(child, true);
+            let content = raw_text(child);
             fenced(content.trim_suffix('\n'), language.unwrap_or_default()).to_string()
         } else {
             escape_text(raw_text(child).trim_ascii())
@@ -202,6 +208,9 @@ fn render_pre(node: NodeRef<'_>) -> String {
 }
 
 fn inline_code(content: &str, ordinary_inline: bool) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
     let runs = backtick_runs(content);
     let edge_backtick = content.starts_with('`') || content.ends_with('`');
     let length = if ordinary_inline && !edge_backtick {

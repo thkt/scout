@@ -131,3 +131,90 @@ fn hidden_subtrees_are_absent_from_markdown_and_page_diagnostics() {
         }
     }
 }
+
+#[test]
+fn main_content_is_checked_after_removing_hidden_elements() {
+    for (content, empty) in [
+        (
+            "<main><!-- placeholder --><script>load()</script></main>",
+            true,
+        ),
+        (
+            "<div role='MAIN'><div aria-hidden='true'>hidden</div></div>",
+            true,
+        ),
+        (
+            "<main><img width='1' height='1' src='pixel.gif'></main>",
+            true,
+        ),
+        ("<main>\u{200d}</main>", true),
+        ("<p>No landmark</p>", false),
+        ("<main hidden></main><article>Article</article>", false),
+        ("<main></main><div role='main'>猫</div>", false),
+        ("<main><img src='diagram.png'></main>", false),
+        ("<main><video src='clip.mp4'></video></main>", false),
+    ] {
+        let html = format!("{content}<footer>Site information</footer>");
+        for raw in [false, true] {
+            let page = convert(&extract_article(&html, "https://example.org", raw));
+            assert_eq!(page.has_no_body(), empty, "{html} raw={raw}");
+        }
+    }
+}
+
+#[test]
+fn extracted_body_keeps_code_and_links_without_page_chrome() {
+    let prose =
+        "<p>A guide to using this command with the sample configuration and expected output.</p>"
+            .repeat(12);
+    let html = format!(
+        r#"<head><title>Usage guide</title></head><body><nav>Other pages</nav>
+        <article><h1>Usage guide</h1>{prose}
+        <pre><code>if a &lt; b:<br>    print(&quot;&amp;&quot;)</code></pre>
+        <p>See the <a href="./manual">reference manual</a> for the complete list.</p>
+        <p hidden>Not published</p></article><footer>Contact us</footer></body>"#
+    );
+    let article = extract_article(&html, "https://example.org/docs/start", false);
+    assert_eq!(article.extraction, Extraction::Readability);
+    let page = convert(&article);
+    let text = page.markdown();
+    assert!(text.contains("if a < b:\n    print(\"&\")"), "{text}");
+    assert!(text.contains("[reference manual](https://example.org/docs/manual)"));
+    for excluded in ["Other pages", "Not published", "Contact us"] {
+        assert!(!text.contains(excluded));
+    }
+}
+
+#[test]
+fn hidden_boundaries_do_not_turn_literal_text_into_markdown() {
+    let prose =
+        "<p>A guide to working with complex information and other interesting concepts.</p>"
+            .repeat(15);
+    let html = format!(
+        r#"<article>{prose}<p>1<span hidden>x</span>. item</p><p>&amp;<span hidden>!</span>lt;</p></article>"#
+    );
+    let article = extract_article(&html, "https://example.org/", false);
+    assert_eq!(article.extraction, Extraction::Readability);
+    let page = convert(&article);
+    assert!(
+        page.markdown().ends_with("1\\. item\n\n\\&lt;"),
+        "{}",
+        page.markdown()
+    );
+}
+
+#[test]
+fn raw_and_failed_extraction_convert_the_whole_visible_page() {
+    let html = r#"<title>Guide</title><nav>Index</nav><p hidden>Draft</p><article><p>Body</p></article><footer>Credits</footer>"#;
+    for (raw, url, expected) in [
+        (true, "https://example.org/", Extraction::RawRequested),
+        (false, "/relative", Extraction::RawFallback),
+    ] {
+        let article = extract_article(html, url, raw);
+        assert_eq!(article.extraction, expected);
+        assert_eq!(
+            convert(&article).markdown(),
+            "---\ntitle: \"Guide\"\n---\n\nIndex\n\nBody\n\nCredits"
+        );
+    }
+}

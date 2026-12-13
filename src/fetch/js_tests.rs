@@ -6,8 +6,8 @@ use std::assert_matches;
 const SCRIPT_SHELL: &str = "<html><head></head><body><div id=\"root\">Loading shell</div>\
     <script src=\"/bundle.js\"></script></body></html>";
 
-const THIN_ARTICLE: &str =
-    "<html><head><title>T</title></head><body><article><p>Brief note.</p></article></body></html>";
+const THIN_ARTICLE: &str = "<html><head><title>T</title><script src=\"/bundle.js\"></script></head><body>\
+    <nav hidden>Navigation links and other boilerplate that is long enough to keep this page from being detected as an empty shell.</nav><article><p>Brief note.</p></article></body></html>";
 
 const AGENT_METADATA: &str = r#"<meta name="agent:endpoint" content="http://example.com/search?q={query}"><meta name="agent:method" content="GET">"#;
 
@@ -20,6 +20,7 @@ async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint()
     ] {
         let html = body.replace("</head>", &format!("{AGENT_METADATA}</head>"));
         let opts = PageOptions {
+            js: true,
             agent_search: true,
             evidence: true,
             ..Default::default()
@@ -45,46 +46,47 @@ async fn a_successful_render_supplies_both_the_content_and_the_search_endpoint()
 }
 
 #[tokio::test]
-#[ignore = "requires Lightpanda"]
-#[tracing_test::traced_test]
-async fn failed_render_uses_the_original_only_for_automatic_rendering() {
-    for (body, js, fallback) in [
-        (PROXIED_ARTICLE, true, None),
-        (
-            SCRIPT_SHELL,
-            false,
-            Some(("Loading shell", "JS rendering failed, using original HTML")),
-        ),
-        (
-            THIN_ARTICLE,
-            false,
-            Some((
-                "Brief note.",
-                "JS rendering fallback failed, using original extraction",
-            )),
-        ),
+async fn script_shell_and_short_article_keep_the_download_and_endpoint_by_default() {
+    for (body, text) in [
+        (SCRIPT_SHELL, "Loading shell"),
+        (THIN_ARTICLE, "Brief note."),
     ] {
-        if let Some((_, warning)) = fallback {
-            assert!(!logs_contain(warning));
-        }
-        let opts = PageOptions {
-            js,
-            ..Default::default()
-        };
-        let resolver = Arc::new(StaticDnsResolver::single("10.0.0.1"));
-        let Some(result) = fetch_via_proxy(body, "http://example.com/", resolver, opts).await
-        else {
-            continue;
-        };
-        match fallback {
-            Some((kept, warning)) => {
-                let page = result.expect("automatic rendering must recover");
-                assert!(page.markdown().contains(kept), "{}", page.markdown());
-                assert!(logs_contain(warning));
-            }
-            None => assert_matches!(result, Err(FetchError::BrowserFailed(_))),
+        let html = body.replace("</head>", &format!("{AGENT_METADATA}</head>"));
+        for raw in [false, true] {
+            let opts = PageOptions {
+                raw,
+                agent_search: true,
+                evidence: true,
+                ..Default::default()
+            };
+            let resolver = Arc::new(StaticDnsResolver::single("10.0.0.1"));
+            let page = crate::loopback_or_return!(
+                fetch_via_proxy(&html, "http://example.com/", resolver, opts).await
+            )
+            .unwrap();
+            let provenance = &page.evidence.as_ref().unwrap().provenance;
+            assert!(!provenance.render_attempted && !provenance.rendered);
+            assert!(page.markdown().contains(text));
+            assert!(
+                page.markdown()
+                    .contains("http://example.com/search?q={query}")
+            );
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Lightpanda"]
+async fn explicit_render_failure_is_returned() {
+    let opts = PageOptions {
+        js: true,
+        ..Default::default()
+    };
+    let resolver = Arc::new(StaticDnsResolver::single("10.0.0.1"));
+    let result = crate::loopback_or_return!(
+        fetch_via_proxy(PROXIED_ARTICLE, "http://example.com/", resolver, opts).await
+    );
+    assert_matches!(result, Err(FetchError::BrowserFailed(_)));
 }
 
 #[tokio::test]
@@ -95,7 +97,10 @@ async fn thin_page_returns_the_rendered_page_even_when_it_is_still_thin() {
             THIN_ARTICLE,
             "http://captive.apple.com/",
             real_resolver(),
-            PageOptions::default(),
+            PageOptions {
+                js: true,
+                ..Default::default()
+            },
         )
         .await
     );
