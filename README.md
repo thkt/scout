@@ -27,13 +27,26 @@ brew install thkt/tap/scout
 scout fetch https://doc.rust-lang.org/book/
 ```
 
-Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Lightpanda. Prebuilt binaries include this feature.
+Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --locked --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Lightpanda. Prebuilt binaries include this feature.
 
 Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
 
 To read text from PDFs with `fetch`, install Poppler (`brew install poppler` on macOS or `apt install poppler-utils` on Debian/Ubuntu). Image-only PDFs require OCR.
 
 `fetch` accepts PDFs up to 64,000,000 bytes and extracts up to 10,000,000 bytes of UTF-8 text per PDF. Large PDFs take more time and memory to process. Use a chapter PDF when available.
+
+### Build from source on Ubuntu 24.04
+
+Install Rust 1.100.1 or later with Cargo. On x86_64 or ARM64, run these commands from the repository root to build with the same features as the release binaries.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config
+cargo build --locked --release --features js-rendering
+./target/release/scout --version
+```
+
+To install the CLI, run `cargo install --locked --path . --features js-rendering`. Omit `--features js-rendering` if you do not need JavaScript rendering. Lightpanda and Poppler are only needed at runtime for JavaScript and PDF extraction, respectively.
 
 ## Commands
 

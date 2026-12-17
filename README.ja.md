@@ -27,13 +27,26 @@ brew install thkt/tap/scout
 scout fetch https://doc.rust-lang.org/book/
 ```
 
-macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --path .` を実行します。JavaScript を描画するには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
+macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --locked --path .` を実行します。JavaScript を描画するには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
 
 [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) を別途インストールし、実行ファイルを `lightpanda` という名前で `PATH` の通ったディレクトリに置いてください。これで `scout fetch --js URL` を実行できます。別の場所に置く場合は、環境変数 `SCOUT_LIGHTPANDA` に実行ファイルのパスを指定してください。
 
 `fetch` で PDF のテキストを読むには Poppler が必要です。macOS では `brew install poppler`、Debian や Ubuntu では `apt install poppler-utils` でインストールできます。画像だけの PDF は、先に OCR でテキストに変換してください。
 
 `fetch` は PDF 入力を 64,000,000 バイト、抽出した UTF-8 テキストを 10,000,000 バイトまで受け付けます。大型 PDF は処理時間とメモリ消費が増えるため、必要な章の分割版があればそちらを利用してください。
+
+### Ubuntu 24.04 でソースからビルドする
+
+Rust 1.100.1 以降と Cargo を用意してください。x86_64 と ARM64 のどちらでも、リポジトリ直下で次のコマンドを実行すると、配布バイナリと同じ機能を有効にしてビルドできます。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config
+cargo build --locked --release --features js-rendering
+./target/release/scout --version
+```
+
+インストールするには `cargo install --locked --path . --features js-rendering` を実行します。JavaScript の描画が不要なら `--features js-rendering` を省略できます。Lightpanda は JavaScript の描画時、Poppler は PDF のテキスト抽出時にのみ必要です。
 
 ## コマンド
 
