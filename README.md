@@ -96,6 +96,8 @@ Set `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search`. Scout defaults to
 scout search "Rust async runtime" --provider brave
 ```
 
+If a specific official document or issue is missing from the first few Parallel results, run the same query with Brave. Several queries can bring up more original papers in Parallel, but publisher pages often block `fetch`. If you cannot read them, try a single query.
+
 Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective. Brave has no objective field, so scout searches only the first query and prints a warning.
 
 For joint announcements, search by title or topic and year without a `site:` filter. If one publisher’s PDF is unavailable, check another signatory’s website or a press release distributed under the issuer’s name. Count copies of the same announcement once.
