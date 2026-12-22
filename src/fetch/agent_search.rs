@@ -5,10 +5,50 @@ use super::find_ascii_ci;
 
 const MAX_AGENT_ENDPOINT_BYTES: usize = 2_048;
 
+const ENDPOINT_NAME: &[u8] = b"agent:endpoint";
+
 fn may_contain_endpoint_name(markup: &str) -> bool {
-    markup.contains("&#")
-        || markup.contains("&colon;")
-        || find_ascii_ci(markup.as_bytes(), b"agent:endpoint").is_some()
+    let bytes = markup.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(i, b)| matches!(b, b'a' | b'A' | b'&') && starts_with_endpoint_name(&bytes[i..]))
+}
+
+fn starts_with_endpoint_name(mut markup: &[u8]) -> bool {
+    ENDPOINT_NAME.iter().all(|&expected| {
+        decode_character_as_html_tokenizer(markup).is_some_and(|(code, rest)| {
+            markup = rest;
+            u8::try_from(code).is_ok_and(|byte| byte.eq_ignore_ascii_case(&expected))
+        })
+    })
+}
+
+fn decode_character_as_html_tokenizer(markup: &[u8]) -> Option<(u32, &[u8])> {
+    if let Some(rest) = markup.strip_prefix(b"&colon;") {
+        return Some((u32::from(b':'), rest));
+    }
+    let Some(reference) = markup.strip_prefix(b"&#") else {
+        return markup
+            .split_first()
+            .map(|(&byte, rest)| (u32::from(byte), rest));
+    };
+    let (radix, mut rest) = match reference {
+        [b'x' | b'X', digits @ ..] => (16, digits),
+        digits => (10, digits),
+    };
+    let mut code = None;
+    while let Some((&byte, after)) = rest.split_first()
+        && let Some(digit) = char::from(byte).to_digit(radix)
+    {
+        code = Some(
+            code.unwrap_or(0_u32)
+                .saturating_mul(radix)
+                .saturating_add(digit),
+        );
+        rest = after;
+    }
+    Some((code?, rest.strip_prefix(b";").unwrap_or(rest)))
 }
 
 pub(super) fn may_announce(html: &str) -> bool {
@@ -104,6 +144,53 @@ mod tests {
                 let encoded = "agent:endpoint".replacen(&decoded, &format!("&{name}"), 1);
                 assert!(may_contain_endpoint_name(&encoded), "{encoded}");
             }
+        }
+    }
+
+    #[test]
+    fn endpoint_prefilter_agrees_with_the_parser_on_encoded_names() {
+        let encoders: [fn(char) -> String; 7] = [
+            |c| c.to_string(),
+            |c| c.to_ascii_uppercase().to_string(),
+            |c| format!("&#{};", u32::from(c)),
+            |c| format!("&#{}", u32::from(c)),
+            |c| format!("&#x{:x};", u32::from(c)),
+            |c| format!("&#X{:06X};", u32::from(c)),
+            |c| format!("&#x{:x}", u32::from(c)),
+        ];
+        let name = "agent:endpoint";
+        let mut spellings = vec![
+            "agent&colon;endpoint".to_owned(),
+            "agent&colonendpoint".to_owned(),
+            "agent&#;endpoint".to_owned(),
+            "agent&#x;endpoint".to_owned(),
+            "agent&#4294967354;endpoint".to_owned(),
+            "agent&#59;endpoint".to_owned(),
+            "agent&amp;#58;endpoint".to_owned(),
+        ];
+        for whole in encoders {
+            spellings.push(name.chars().map(whole).collect());
+            for (at, _) in name.char_indices() {
+                let encoded = name
+                    .char_indices()
+                    .map(|(i, c)| if i == at { whole(c) } else { c.to_string() });
+                spellings.push(encoded.collect());
+            }
+        }
+        for spelling in spellings {
+            let html = format!("<p>&#8217;</p><meta name=\"{spelling}\">");
+            let parsed = Document::from(html.as_str())
+                .select("meta[name='agent:endpoint' i]")
+                .exists();
+            assert_eq!(may_announce(&html), parsed, "{spelling}");
+        }
+    }
+
+    #[test]
+    fn ordinary_character_references_do_not_request_a_second_parse() {
+        for body in ["&#8217;", "&#x3a;", "user agent&#58; endpoint", "&#97;gent"] {
+            let html = format!("<meta charset=utf-8><p>{body}</p>");
+            assert!(!may_announce(&html), "{body}");
         }
     }
 
