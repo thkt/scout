@@ -14,7 +14,6 @@ use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
 use reqwest::Client;
-use std::borrow::Cow;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
@@ -25,18 +24,13 @@ use crate::openalex::OpenAlexClient;
 
 use crate::secret_source::Secrets;
 use crate::wayback::WaybackClient;
-use crate::yaml::truncate_and_reneutralize;
 
 use crate::envelope::DegradedReason;
-
-pub(crate) const MAX_FETCH_OUTPUT_BYTES: usize = 100_000;
 
 pub(crate) struct Scout {
     format: Format,
     search_http: Client,
     fetcher: Fetcher,
-    #[cfg(test)]
-    brave_endpoint: Option<String>,
     #[cfg(test)]
     parallel_endpoint: Option<String>,
     wayback: WaybackClient,
@@ -55,11 +49,10 @@ impl Scout {
         let mut output = match cmd {
             Command::Search(params) => {
                 let budget = self.config.search_timeout;
-                let mut selected = None;
                 let deadline = Instant::now() + budget;
-                timeout_at(deadline, self.search(params, &mut selected, deadline))
+                timeout_at(deadline, self.search(params, deadline))
                     .await
-                    .unwrap_or_else(|_| Err(ScoutError::timeout("search", budget, selected)))
+                    .unwrap_or_else(|_| Err(ScoutError::search_timeout(budget)))
             }
             Command::Fetch(params) => self.fetch(params).await,
         }?;
@@ -85,7 +78,7 @@ impl Format {
 }
 
 fn fetch_output(
-    mut result: FetchResult,
+    result: FetchResult,
     copy_note: Option<(String, DegradedReason)>,
     format: Format,
 ) -> Result<CommandOutput, ScoutError> {
@@ -100,23 +93,15 @@ fn fetch_output(
         degradation.push(rule.fetch_note, rule.reason);
     }
     result.evidence_notes(&mut degradation);
-    let truncated = notes.len() + result.markdown().len() > MAX_FETCH_OUTPUT_BYTES;
-    if let Some(evidence) = &mut result.evidence {
-        evidence.quality.markdown_truncated = truncated;
-    }
-    if format == Format::Markdown && truncated {
-        degradation.push("Markdown display truncated", DegradedReason::PartialContent);
-    }
+    let data = format.data(&result, "fetch result")?;
     let markdown = format.markdown(|| {
-        let body = if notes.is_empty() {
-            Cow::Borrowed(result.markdown())
+        if notes.is_empty() {
+            result.into_markdown()
         } else {
             notes.push_str(result.markdown());
-            Cow::Owned(notes)
-        };
-        truncate_and_reneutralize(body, MAX_FETCH_OUTPUT_BYTES).into_owned()
+            notes
+        }
     });
-    let data = format.data(&result, "fetch result")?;
     Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }
 

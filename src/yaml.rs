@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt::Write;
 
-use crate::markdown::{ReportFences, truncate_with_note};
+use crate::markdown::ReportFences;
 
 pub(crate) fn neutralize_yaml_markers(body: &str) -> Cow<'_, str> {
     let fences = OnceCell::new();
@@ -46,24 +46,6 @@ fn rewrite_markers(body: &str, rewrite: impl Fn(usize) -> bool) -> Option<String
     let mut out = out?;
     out.push_str(&body[copied..]);
     Some(out)
-}
-
-pub(crate) fn truncate_and_reneutralize(s: Cow<'_, str>, max_bytes: usize) -> Cow<'_, str> {
-    match truncate_with_note(&s, max_bytes) {
-        Cow::Borrowed(_) => s,
-        Cow::Owned(truncated) => {
-            let fences = OnceCell::new();
-            Cow::Owned(
-                rewrite_markers(&truncated, |offset| {
-                    fences
-                        .get_or_init(|| ReportFences::observe(&truncated))
-                        .dangling
-                        .is_some_and(|start| offset >= start)
-                })
-                .unwrap_or(truncated),
-            )
-        }
-    }
 }
 
 const MAX_FIELD_BYTES: usize = 450;
@@ -113,7 +95,6 @@ fn write_yaml_field(out: &mut String, key: &str, value: &str, limit: usize, esca
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
 
     use super::*;
 
@@ -138,47 +119,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn truncation_borrows_uncut_neutralized_body() {
-        let body = "---\n---\n\n```yaml\n***\nbody\n\n";
-        let output = truncate_and_reneutralize(body.into(), body.len());
-        assert_matches!(output, Cow::Borrowed(_));
-        assert_eq!(output, body);
-        let owned = body.to_owned();
-        let pointer = owned.as_ptr();
-        let output = truncate_and_reneutralize(Cow::Owned(owned), body.len());
-        assert_matches!(output, Cow::Owned(_));
-        assert_eq!(output.as_ptr(), pointer);
-        assert_eq!(output, body);
-    }
-
-    #[test]
-    fn truncation_bytes_are_independent_of_input_ownership() {
-        for body in ["", "猫\r\nA", "~~~\n---\n猫\n~~~\nend", "text\r... value\n"] {
-            for cap in 0..=body.len() + 1 {
-                let borrowed = truncate_and_reneutralize(Cow::Borrowed(body), cap);
-                let owned = truncate_and_reneutralize(Cow::Owned(body.to_owned()), cap);
-                assert_eq!(borrowed, owned, "{cap} bytes from {body:?}");
-                assert_eq!(matches!(borrowed, Cow::Borrowed(_)), body.len() <= cap);
-            }
-        }
-    }
-
-    #[test]
-    fn truncation_rewrites_markers_inside_a_fence_the_cut_leaves_open() {
-        let kept = "猫\n~~~\n---\n~~~\n````\n```\n... \t\n";
-        let body = format!("{kept}discard");
-        let expected = format!(
-            "猫\n~~~\n---\n~~~\n````\n```\n***\n\n\n(truncated: showing {} / {} bytes)",
-            kept.len(),
-            body.len()
-        );
-        assert_eq!(
-            truncate_and_reneutralize(body.as_str().into(), kept.len()),
-            expected
-        );
     }
 
     #[test]

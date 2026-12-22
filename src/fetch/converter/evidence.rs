@@ -4,7 +4,6 @@ mod signals;
 
 use std::time::SystemTime;
 
-use aws_lc_rs::digest::{SHA256, digest};
 use reqwest::Response;
 use serde::Serialize;
 use url::Url;
@@ -28,7 +27,6 @@ pub(crate) struct Evidence {
     pub(crate) quality: Quality,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) attempts: Vec<Attempt>,
-    pub(crate) body_sha256: String,
     body_start_byte: usize,
     citations: Vec<Citation>,
     citations_truncated: bool,
@@ -78,17 +76,7 @@ pub(crate) struct Quality {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     garbled_pages: Vec<usize>,
     pub(crate) warnings: Vec<DegradedReason>,
-    pub(crate) markdown_truncated: bool,
     hidden_elements_removed: usize,
-}
-
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut hex = String::with_capacity(64);
-    for byte in digest(&SHA256, bytes).as_ref() {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
 }
 
 pub(crate) fn fetched_at() -> String {
@@ -270,7 +258,6 @@ impl Evidence {
                 language_alternates: Vec::new(),
             },
             quality: Quality::default(),
-            body_sha256: String::new(),
             body_start_byte: 0,
             citations: Vec::new(),
             citations_truncated: false,
@@ -339,7 +326,6 @@ impl FetchResult {
         }
         let body = self.external_body();
         e.body_start_byte = self.body_start_byte;
-        e.body_sha256 = sha256(body.as_bytes());
         e.quality
             .warnings
             .extend(self.degradations().map(|rule| rule.reason));

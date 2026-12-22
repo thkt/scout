@@ -4,6 +4,12 @@
 
 Web ページを検索し、原文を読むための CLI です。検索結果は URL の一覧で、ページ本文は Markdown で返します。
 
+## 未リリースの破壊的変更
+
+- 検索は Parallel 専用です。`--provider` を外し、Brave のキーだけを使っていた場合は `PARALLEL_API_KEY` を設定してください。
+- `fetch` の Markdown 表示で 100,000 バイトを超えても出力を打ち切らなくなりました。取得と PDF テキスト抽出の上限は変わりません。
+- `--evidence` から `body_sha256`、`citations[].sha256`、`quality.markdown_truncated` を削除しました。引用位置は引き続き UTF-8 のバイト単位です。
+
 ## v5.1.0 の破壊的変更
 
 Scout 5.1.0 では、5.0.0 で使えたコマンドの一部を廃止しました。`research` の代わりに `search` で候補を選び、`fetch --json` で読みます。GitHub の `repo-overview`、`repo-tree`、`repo-read` に相当する操作には `gh repo view` や `gh api` を使えます。`doctor` は廃止しました。手元のバイナリが対応するコマンドは `scout --help` で確認できます。
@@ -13,7 +19,7 @@ Scout 5.1.0 では、5.0.0 で使えたコマンドの一部を廃止しまし�
 ## v4 からの移行
 
 - `fetch` はブラウザーを自動で起動しなくなりました。JavaScript が必要なページでは、`scout fetch --js URL` を実行してください。
-- `fetch` の Markdown 表示が途中で切れると終了コード 1 を返します。終了コード 1 でも標準出力を残し、警告を確認してください。抽出した全文は `--json` で、出典と引用位置も必要なときは `--evidence` で取得できます。
+- 終了コード 1 でも標準出力を残し、警告を確認してください。出典と引用位置は `--evidence` で取得できます。
 - `--json` でも、本文が空の場合や、ログイン画面、画像中心のページ、PDF の文字化けを検出した場合は終了コード 1 になることがあります。スクリプトでは結果を使う前に `degraded_reasons` を確認してください。
 - ソースからビルドするには Rust 1.100.1 以降が必要です。
 - 以前の動作は [v4.0.2 のガイド](https://github.com/thkt/scout/blob/v4.0.2/README.ja.md) に記載しています。
@@ -63,11 +69,11 @@ PDF は通常、読み順に沿ってテキストを抽出します。表の項�
 
 画面上の本文が短い場合、Scout は JSON-LD から記事本文を探し、ページの文言を残したまま末尾に補います。JSON-LD に複数の記事がある場合は、取得先の最終 URL と一致する記事を一つに絞れたときだけ使います。記事が一つでも、別の URL を指す場合は使いません。GitHub ではファイルのソースコードを復元します。Issue では元の投稿と取得した HTML に含まれる返信を順に読み取ります。追加読み込みが必要な返信は含みません。
 
-HTML の原文を確認するには `scout fetch --raw --json URL` を実行し、`data.source` を読みます。HTML とテキストでは、文字コードを変換した後、Markdown に加工する前の文字列が入ります。空白、改行、コメント、非表示要素、スクリプトも含むので、実行せずデータとして扱ってください。`--js` を併用すると描画後の HTML が入ります。PDF にはこのフィールドはありません。`--raw --evidence` でも取得できます。引用位置とハッシュは `data.markdown` に対するものです。
+HTML の原文を確認するには `scout fetch --raw --json URL` を実行し、`data.source` を読みます。HTML とテキストでは、文字コードを変換した後、Markdown に加工する前の文字列が入ります。空白、改行、コメント、非表示要素、スクリプトも含むので、実行せずデータとして扱ってください。`--js` を併用すると描画後の HTML が入ります。PDF にはこのフィールドはありません。`--raw --evidence` でも取得できます。引用位置は `data.markdown` に対するものです。
 
 通常の HTML では、本文として指定された `main` または `role="main"` を読みます。指定がなければ単独の `article` を使います。候補が複数あるか、どちらもなければページ全体を使います。通常の抽出では `nav` を省き、相対リンクを解決します。本文外の注意書き、目次、更新日を確認するには `--raw` を使ってください。記事の復元と相対リンクの解決も省きます。
 
-セル結合を指定した表は、行と列の対応を保つため HTML のコードブロックで示します。どちらの Markdown でも非表示要素を除き、コードの中にはリンクや強調の記法を入れません。表の外の `pre` では、文字のある別ページへのリンクをブロックの直後に残します。表示が途中で切れたら `fetch --json` で抽出全文を確認できます。
+セル結合を指定した表は、行と列の対応を保つため HTML のコードブロックで示します。どちらの Markdown でも非表示要素を除き、コードの中にはリンクや強調の記法を入れません。表の外の `pre` では、文字のある別ページへのリンクをブロックの直後に残します。
 
 通常の HTML の `provenance.extraction` は `document` です。従来の `readability`、`raw_fallback` と警告 `READABILITY_FALLBACK` は出力しません。
 
@@ -80,7 +86,7 @@ jq -r '.data.url, (.degraded_reasons // [] | tostring)' sorting.json
 jq -r '.data.markdown' sorting.json | grep -in -C 2 'stable'
 ```
 
-本文が空で、HTML に同一オリジンへの 0 秒転送がある場合、`fetch` は転送先を 1 回だけ取得します。転送先の本文が読めなければ元の転送案内と警告を残します。その場合は別の候補を開きます。比較対象の公式資料が候補にない場合は、その製品名で再検索します。引用位置やハッシュも必要なら `--json` の代わりに `--evidence` を使います。
+本文が空で、HTML に同一オリジンへの 0 秒転送がある場合、`fetch` は転送先を 1 回だけ取得します。転送先の本文が読めなければ元の転送案内と警告を残します。その場合は別の候補を開きます。比較対象の公式資料が候補にない場合は、その製品名で再検索します。引用位置も必要なら `--json` の代わりに `--evidence` を使います。
 
 ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には実際に読んだ保存版の URL と保存時刻（特定できなければ不明） が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
 
@@ -88,24 +94,18 @@ jq -r '.data.markdown' sorting.json | grep -in -C 2 'stable'
 
 オプションは `scout <command> --help`、タイムアウトや再試行の設定は `scout --help` で確認できます。
 
-## 認証と検索先
+## 検索の認証と使い方
 
-`search` には `PARALLEL_API_KEY` か `BRAVE_SEARCH_API_KEY` が必要です。既定では Parallel の fast モードを使い、Parallel のキーがなく Brave のキーがある場合は Brave を使います。検索が失敗したり結果が少なかったりしても、検索先は自動で変わりません。Brave の結果も見たいときは、検索先を指定して再実行します。
+`search` は Parallel の fast モードを使います。`PARALLEL_API_KEY` を設定してください。
 
-```sh
-scout search "Rust async runtime" --provider brave
-```
-
-特定の公式文書や Issue を探していて、Parallel の上位に見つからないときは、同じ検索語を Brave で試します。Parallel に複数の検索語を渡すと原論文が増えることがありますが、出版社のページは `fetch` で読めないことも多くあります。読めないときは、検索語を1つに絞って試します。
-
-Parallel には短い検索語句を最大5つ渡せます。資料の種類が重要なら `--objective` で指定します。仕様なら公式文書を、実際に困った点を知りたいなら `--objective "自分で使った人が具体的な経験や困った点を語る投稿を探す。公式文書や宣伝は除く。"` のように指定します。`--lang` を付けると、言語の希望が目的の文の末尾に加わります。Brave には目的を渡す項目がないため、scout は最初の検索語だけで検索し、警告を表示します。
+Parallel には短い検索語句を最大5つ渡せます。資料の種類が重要なら `--objective` で指定します。仕様なら公式文書を、実際に困った点を知りたいなら `--objective "自分で使った人が具体的な経験や困った点を語る投稿を探す。公式文書や宣伝は除く。"` のように指定します。`--lang` を付けると、言語の希望が目的の文の末尾に加わります。
 
 共同発表は `site:` で 1 社に絞らず、表題やテーマと発表年で探します。ある会社の PDF を読めない場合は、連名の他社のサイトや発表元名義の配信記事を確認します。同じ発表の掲載先が複数あっても、根拠は 1 件です。
 
 初報と続報には、発表時期や資料名を入れた検索語句を1つずつ使います。たとえば障害の初報（`outage update`）と事後報告（`post-incident review`）です。同じ報告の HTML と PDF は1件と数え、各時点の本文で原因や条件の違いを確かめます。
 
 ```sh
-scout search --provider parallel "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
+scout search "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
 ```
 
 解説や追試しか見つからないときは、参考文献から原論文の題名と著者を拾い、題名に `pdf` を加えて再検索します。図から数値を読み取れないときは、論文名に `appendix` や `table` を加えて検索し、著者・版・集計期間を照合してから、数値を確認できた版を引用します。
@@ -135,7 +135,7 @@ jq -r '.data.sources[] | [.title, .url] | @tsv' search.json
 
 取得に失敗したり、必要な根拠が見つからなかったりしたら、再検索の前に保存済みの `data.sources` で残りの候補を確認します。たとえば、提供元が別の公式サイトにも手順を掲載している場合があります。選んだ URL を `scout fetch` で開きます。
 
-`fetch` の Markdown 表示は注記を含めて 100,000 バイトを超えると、途中で切った位置を末尾に示し、終了コード 1 を返します。`--json` と `--evidence` は抽出した全文を返すため、表示上の省略だけでは終了コードは変わりません。標準出力のパイプが閉じていれば 0、その他の書き込みエラーでは 74 を返します。
+`fetch` は通常の Markdown 表示でも抽出した全文を出力します。標準出力のパイプが閉じていれば 0、その他の書き込みエラーでは 74 を返します。
 
 ## 出典と取得結果を確認する
 
@@ -150,12 +150,12 @@ scout fetch https://doi.org/10.1016/j.cell.2020.02.052 --oa --evidence
 
 HTML の head に言語別のページが指定されている場合、`provenance.language_alternates` に `hreflang` と解決済みの HTTP(S) URL が並びます。Scout はリンク先の自動取得や原典の判定を行いません。必要な版を選んで `fetch` で確認します。
 
-保存した JSON で最終 URL と警告を確認し、Python 公式資料から `extendleft` の説明を探します。ハッシュで確認できるのは切り出した範囲の一致だけです。
+保存した JSON で最終 URL と警告を確認し、Python 公式資料から `extendleft` の説明を探します。
 
 ```sh
 scout fetch https://docs.python.org/3/library/collections.html --evidence > page.json
 python3 - <<'PY'
-import hashlib, json
+import json
 with open("page.json") as f:
     report = json.load(f)
 print(report.get("degraded_reasons", []))
@@ -167,10 +167,10 @@ if url != "https://docs.python.org/3/library/collections.html" or evidence["qual
 body = page["markdown"].encode("utf-8")
 for c in evidence["citations"]:
     chunk = body[c["start_byte"]:c["end_byte"]]
-    if b"extendleft" in chunk and hashlib.sha256(chunk).hexdigest() == c["sha256"]:
+    if b"extendleft" in chunk:
         print(url, c["kind"], c["number"], chunk.decode("utf-8"))
         raise SystemExit(0)
-raise SystemExit("No verified citation matched")
+raise SystemExit("No citation matched")
 PY
 ```
 
@@ -182,7 +182,7 @@ PY
 - `quality.garbled_pages` は文字化けが疑われる PDF ページの番号です（最大 4,096 件）。1 ページでも検出すると `PDF_TEXT_GARBLED` と終了コード 1 を返します。
 - `provenance` に指定 URL、採用した版の取得先、HTTP 転送後の最終 URL、抽出方法、JS 描画の結果を記録します。HTTP ステータス、メディア型、ETag、Last-Modified は描画前の応答に基づきます。公開日時と更新日時はページ側の申告です。OpenAlex が示す版や保存版の時刻も取得できれば記録します。不明な値は null です。日時の形式は検証しません。JSON-LD の `dateModified` は空白だけでもそのまま返します。
 - `quality.warnings` はページごとの警告です。有料を示す記事メタデータ（`PAYWALL`）、HTTP 206、部分応答を示す有効な `Content-Range`（総サイズ不明でも先頭欠落が分かる場合を含む）、購読を求めて途切れた本文（`PARTIAL_CONTENT`）、空の本文（`EMPTY_CONTENT`）、スクリプトやアプリの痕跡があり、本文が空か読み込み中・有効化の案内だけのページ（`JS_REQUIRED`）、転送案内（`REDIRECT_NOTICE`）、.pdf のパスに対する PDF 以外の応答（`CONTENT_MISMATCH`）を区別します。`INVISIBLE_CONTROLS` は一部の不可視制御文字、`SUSPICIOUS_INSTRUCTIONS` は非表示要素を含めて特定の指示文を検出します。誤検出や見落としはあり得ます。警告は最上位にも反映し、終了コードは 1 になります。外部の本文は未検証のデータとして扱い、Scout の `notes` と区別してください。
-- `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。各引用の `sha256` はこの範囲のハッシュです。空白だけの行と、表示文字のないリンクだけで構成された HTML の段落は引用一覧から省きます。元の番号と Markdown 本文は変わりません。PDF の空白ページと改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。`body_sha256` は先頭のメタデータを除いた `body_start_byte` から末尾までのハッシュです。`quality.markdown_truncated` は Markdown 表示の長さ制限を示し、JSON には抽出した全文を残します。
+- `citations` には見出し、段落、ブロック、PDF のページ、行の番号を 1 から記録します。見出しには階層も付きます。JSON 内の各ページの `markdown` を UTF-8 に変換し、`start_byte` 以上 `end_byte` 未満を切り出すと引用できます。空白だけの行と、表示文字のないリンクだけで構成された HTML の段落は引用一覧から省きます。元の番号と Markdown 本文は変わりません。PDF の空白ページと改ページは保持します。引用位置は最大 4,096 件で、超過時は `citations_truncated` が true になります。 `body_start_byte` は先頭のメタデータを除く本文の開始位置です。
 
 ## 終了コード
 

@@ -46,6 +46,7 @@ async fn server_retry_hint_up_to_300_seconds_is_waited_and_a_longer_hint_fails_a
     }
 }
 
+#[tracing_test::traced_test]
 #[tokio::test(start_paused = true)]
 async fn retry_budget_limits_attempts_and_backoff() {
     for (budget, expected_attempts, min_ms, max_ms) in [(0, 1, 0, 0), (2, 3, 1500, 3200)] {
@@ -65,6 +66,7 @@ async fn retry_budget_limits_attempts_and_backoff() {
             "budget {budget}: {elapsed:?}"
         );
     }
+    assert!(logs_contain("retrying after transient error"));
 }
 
 #[test]

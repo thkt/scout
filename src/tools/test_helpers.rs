@@ -7,9 +7,7 @@ use wiremock::MockServer;
 
 use super::*;
 use crate::fetch::StaticDnsResolver;
-use crate::redacted::Redacted;
-use crate::secret_source::SecretLookupError;
-use crate::secret_source::{Credential, SecretSource};
+use crate::secret_source::fixed_key;
 
 impl CommandOutput {
     #[track_caller]
@@ -49,15 +47,16 @@ impl Scout {
     }
 }
 
-pub(super) fn scout_with_brave(endpoint: &str) -> Scout {
-    ScoutBuilder::with_brave_endpoint(endpoint.into()).build()
+pub(super) fn scout_with_parallel(endpoint: &str) -> Scout {
+    ScoutBuilder::with_parallel_endpoint(endpoint.into()).build()
 }
 
 impl ScoutBuilder {
-    pub(super) fn with_brave_endpoint(endpoint: String) -> Self {
+    pub(super) fn with_parallel_endpoint(endpoint: String) -> Self {
         Self {
-            brave_endpoint: Some(endpoint),
-            ..Self::with_secrets(&[("BRAVE_SEARCH_API_KEY", "test-key")])
+            parallel_endpoint: Some(endpoint),
+            source: Some(fixed_key(Some("test-key"))),
+            ..Self::default()
         }
     }
 
@@ -78,18 +77,4 @@ pub(super) fn scout_reaching(server: &MockServer, path: &str) -> (Scout, String)
         .expect("test client builds");
     let scout = ScoutBuilder::default().with_page_client(fetch_http).build();
     (scout, format!("http://{host}:{}{path}", addr.port()))
-}
-
-pub(super) fn failed_lookup(failed: Credential) -> SecretSource {
-    Box::new(move |credential| {
-        Box::pin(async move {
-            if credential == failed {
-                Err(SecretLookupError::new(credential, "test lookup denied"))
-            } else if credential == Credential::Brave {
-                Ok(Redacted::new("brave-mock-key"))
-            } else {
-                Ok(None)
-            }
-        })
-    })
 }

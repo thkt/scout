@@ -1,7 +1,6 @@
 use crate::test_support::{
-    WINDOWS_1252_HTML, any_path, body_ok, expect_get, expect_route, get_route,
-    https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs, redirect,
-    split_truncation,
+    WINDOWS_1252_HTML, any_path, body_ok, expect_get, expect_route, https_fixture_client, json_ok,
+    mock_server_or_skip, mount_get, ok_after_secs, redirect,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use crate::envelope::ErrorCode;
 use crate::fetch::StaticDnsResolver;
 use crate::fetch::converter::plain_text_result;
 use serde_json::json;
-use wiremock::matchers::{query_param, query_param_is_missing};
+use wiremock::matchers::body_partial_json;
 use wiremock::{MockServer, ResponseTemplate};
 
 async fn expect_auto_search(
@@ -24,18 +23,20 @@ async fn expect_auto_search(
     response: ResponseTemplate,
     attempts: u64,
 ) {
-    let route = get_route("/")
-        .and(query_param("q", query))
-        .and(query_param_is_missing("search_lang"));
+    let route = any_path("POST").and(body_partial_json(json!({"search_queries":[query]})));
     expect_route(server, route, attempts, response).await;
 }
 
 async fn expect_search_results(server: &MockServer, query: &str, rows: impl serde::Serialize) {
-    expect_auto_search(server, query, json_ok(json!({"web": {"results": rows}})), 1).await;
+    let mut rows = json!(rows);
+    for row in rows.as_array_mut().unwrap() {
+        row["excerpts"] = json!([row["description"].as_str().unwrap_or_default()]);
+    }
+    expect_auto_search(server, query, json_ok(json!({"results":rows})), 1).await;
 }
 
 async fn scout_with_pages(server: &MockServer, hosts: &[&str]) -> Scout {
-    ScoutBuilder::with_brave_endpoint(server.uri())
+    ScoutBuilder::with_parallel_endpoint(server.uri())
         .with_page_client(https_fixture_client(server, hosts).await)
         .build()
 }
@@ -52,7 +53,7 @@ async fn search_keeps_complete_source_rows_and_emits_one_url_per_line() {
     let rust = json!({"url":"https://rust-lang.org","title":"Rust","description":"snippet"});
     let docs = json!({"url":"https://doc.rust-lang.org","title":"Docs","description":"more"});
     let simple = json!({"url":"https://a.com","title":"A","description":"d"});
-    let scout = scout_with_brave(&server.uri());
+    let scout = scout_with_parallel(&server.uri());
     for (query, received, kept) in [
         ("What is Rust?", json!([rust, docs]), vec![&rust, &docs]),
         ("foo", json!([simple]), vec![&simple]),
@@ -140,32 +141,6 @@ fn fetch_output_preserves_source_headings_after_notes() {
                 format!("{}{input}", prefix.concat())
             );
         }
-    }
-}
-
-#[test]
-fn truncated_fetch_reports_original_byte_counts_and_neutralizes_exposed_markers() {
-    let filler = "x".repeat(80) + "\n";
-    let fenced = format!(
-        "# Title\n```\n---\nevil: true\n{}```\n",
-        filler.repeat(1_300)
-    );
-    for (markdown, counts) in [
-        (format!("# Title\n{}", "x".repeat(150_000)), (8, 150008)),
-        (fenced, (99981, 105331)),
-    ] {
-        let total = markdown.len();
-        let cut = markdown[..100_000].rfind('\n').unwrap();
-        let expected_body = markdown[..=cut].replace("\n---\n", "\n***\n");
-        let page = FetchResult::for_test("https://example.com", markdown, false, false);
-        let output = fetch_output(page, None, Format::Markdown)
-            .unwrap()
-            .render(false);
-        let (body, shown) = split_truncation(&output, total);
-        assert_eq!((shown, total), counts);
-        assert_eq!(shown, cut + 1);
-        assert_eq!(body, expected_body);
-        assert!(output.len() < 150_000);
     }
 }
 
@@ -266,52 +241,19 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
 }
 
 #[tokio::test]
-async fn search_exits_124_when_brave_does_not_answer_within_the_search_timeout() {
+async fn search_exits_124_when_parallel_does_not_answer_within_the_search_timeout() {
     let server = mock_server_or_skip!("tools::search_timeout");
-    expect_route(&server, any_path("GET"), .., ok_after_secs(30)).await;
+    expect_route(&server, any_path("POST"), .., ok_after_secs(30)).await;
 
-    let mut s = ScoutBuilder::with_brave_endpoint(server.uri()).build();
+    let mut s = ScoutBuilder::with_parallel_endpoint(server.uri()).build();
     s.config.search_timeout = Duration::from_millis(200);
     let err = s
         .run_cli(["search", "rust"])
         .await
-        .expect_err("a slow Brave must trip the outer search_timeout");
+        .expect_err("a slow Parallel must trip the outer search_timeout");
 
-    assert_eq!(err.message(), "Brave search timed out after 0s");
+    assert_eq!(err.message(), "search timed out after 0s");
     assert_eq!(err.error_kind().exit_code(), 124);
-}
-
-#[test]
-fn fetch_byte_budget_includes_notes_and_chooses_the_last_complete_line() {
-    for (empty_main, uncertain) in [(true, false), (false, true), (true, true)] {
-        let render = |markdown: String| {
-            let page =
-                FetchResult::for_test("https://example.com", markdown, empty_main, uncertain);
-            fetch_output(page, None, Format::Markdown)
-                .unwrap()
-                .render(false)
-        };
-        let sample = render("x".into());
-        let notes = sample.strip_suffix('x').unwrap();
-        let room = MAX_FETCH_OUTPUT_BYTES - notes.len();
-        let fill = "x".repeat(room - 1);
-        for (body, kept) in [
-            (format!("{fill}x"), format!("{fill}x")),
-            (format!("{fill}xy"), String::new()),
-            (format!("{fill}猫"), String::new()),
-            (format!("{fill}\r\nend"), String::new()),
-            (format!("{fill}\rend"), format!("{fill}\r")),
-            (format!("ok\r\n{fill}"), "ok\r\n".into()),
-        ] {
-            let total = notes.len() + body.len();
-            let mut expected = format!("{notes}{kept}");
-            if total > MAX_FETCH_OUTPUT_BYTES {
-                let shown = expected.len();
-                expected.push_str(&format!("\n\n(truncated: showing {shown} / {total} bytes)"));
-            }
-            assert_eq!(render(body), expected);
-        }
-    }
 }
 
 #[tokio::test]
@@ -334,7 +276,7 @@ async fn auto_search_keeps_distinct_query_values_without_a_language_filter() {
         ]),
     )
     .await;
-    let result = scout_with_brave(&server.uri())
+    let result = scout_with_parallel(&server.uri())
         .run_cli(["search", query])
         .await
         .unwrap();
@@ -379,7 +321,7 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
         expect_search_results(&server, "evals", &sources).await;
         let result = ScoutBuilder {
             dns: Some(Arc::new(StaticDnsResolver(Vec::new()))),
-            ..ScoutBuilder::with_brave_endpoint(server.uri())
+            ..ScoutBuilder::with_parallel_endpoint(server.uri())
         }
         .build()
         .run_cli(["search", "evals"])
@@ -445,36 +387,9 @@ async fn optional_canonical_check_at_command_deadline_keeps_search_results() {
 }
 
 #[tokio::test]
-async fn brave_searches_only_the_first_query_and_reports_every_query_and_the_objective() {
-    let server = mock_server_or_skip!("tools::brave_first_query");
-    let row = json!({"url":"https://a.example/","title":"A","description":"d"});
-    expect_search_results(&server, "first words", json!([row])).await;
-    let result = scout_with_brave(&server.uri())
-        .run_cli([
-            "search",
-            "first words",
-            "second words",
-            "--objective",
-            "  Official pages.  ",
-        ])
-        .await
-        .unwrap();
-    assert_eq!(
-        *result.data(),
-        json!({
-            "query": "first words",
-            "queries": ["first words", "second words"],
-            "objective": "Official pages.",
-            "sources": [row],
-        })
-    );
-    server.verify().await;
-}
-
-#[tokio::test]
 async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_request() {
     let server = mock_server_or_skip!("tools::search_input_errors");
-    let scout = scout_with_brave(&server.uri());
+    let scout = scout_with_parallel(&server.uri());
     let long = "a".repeat(4_001);
     let fitting = "猫".repeat(4_000);
     for (args, message) in [
@@ -494,13 +409,7 @@ async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_re
     ] {
         server.reset().await;
         let expected = u64::from(message.is_none());
-        expect_auto_search(
-            &server,
-            "words",
-            json_ok(json!({"web":{"results":[]}})),
-            expected,
-        )
-        .await;
+        expect_auto_search(&server, "words", json_ok(json!({"results":[]})), expected).await;
         let result = scout.run_cli(args.clone()).await;
         match message {
             Some(message) => {
@@ -725,11 +634,8 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
     let start = usize::try_from(paragraph["start_byte"].as_u64().unwrap()).unwrap();
     let end = usize::try_from(paragraph["end_byte"].as_u64().unwrap()).unwrap();
     assert!(markdown[start..end].starts_with("本"));
-    use crate::fetch::converter::evidence::sha256;
-    assert_eq!(
-        paragraph["sha256"],
-        sha256(&markdown.as_bytes()[start..end])
-    );
+    assert!(paragraph.get("sha256").is_none());
+    assert!(e.get("body_sha256").is_none());
 }
 
 #[tokio::test]
@@ -765,8 +671,6 @@ async fn evidence_cites_github_source_lines_at_the_embedded_revision() {
     );
     assert_eq!(e["citations"][1]["kind"], "line");
     assert_eq!(e["citations"][1]["number"], 2);
-    use crate::fetch::converter::evidence::sha256;
-    assert_eq!(e["citations"][1]["sha256"], sha256(b"today"));
 }
 
 #[tokio::test]

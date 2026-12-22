@@ -9,7 +9,6 @@ use crate::classify::{Classification, Classify};
 use crate::envelope::{ErrorCode, to_json_line};
 
 use crate::fetch::converter::evidence::Attempt;
-use crate::search::Provider;
 use crate::signals::InterruptSignal;
 
 #[derive(Debug, Serialize)]
@@ -52,15 +51,6 @@ impl ScoutError {
         Self::new(ErrorCode::UsageError, msg)
     }
 
-    pub(super) fn missing_search_keys() -> Self {
-        Self::new(
-            ErrorCode::UsageError.with_hint(
-                "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
-            ),
-            "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
-        )
-    }
-
     pub(crate) fn io_error(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::IoError, msg)
     }
@@ -69,14 +59,11 @@ impl ScoutError {
         Self::new(ErrorCode::Internal, msg)
     }
 
-    pub(super) fn timeout(label: &str, budget: Duration, selected: Option<Provider>) -> Self {
-        let seconds = budget.as_secs();
-        let timeout = format_args!("{label} timed out after {seconds}s");
-        let message = match selected {
-            Some(provider) => format!("{provider} {timeout}"),
-            None => timeout.to_string(),
-        };
-        Self::new(ErrorCode::Timeout, message)
+    pub(super) fn search_timeout(budget: Duration) -> Self {
+        Self::new(
+            ErrorCode::Timeout,
+            format!("search timed out after {}s", budget.as_secs()),
+        )
     }
 
     pub(crate) fn error_kind(&self) -> ErrorCode {

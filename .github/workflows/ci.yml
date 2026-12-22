@@ -54,17 +54,16 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: Test without optional features
-        run: cargo nextest run --locked --no-default-features --run-ignored all --profile ci
-
-      # An unreachable proxy fails any unit test whose client reads the proxy
-      # variables. --lib leaves out tests/, whose binary reads them by design.
-      - name: Test (unreachable proxy in env)
-        run: cargo nextest run --lib --locked --profile ci
+      # Only library tests must ignore inherited proxies. CLI tests configure their own.
+      - name: Unit tests without optional features (unreachable proxy)
+        run: cargo nextest run --locked --no-default-features --lib --run-ignored all --profile ci
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
+
+      - name: Remaining tests without optional features
+        run: cargo nextest run --locked --no-default-features -E 'not kind(lib)' --run-ignored all --profile ci
 
       - name: Install Lightpanda for rendering tests
         run: bash .github/scripts/install-test-lightpanda.sh
@@ -134,16 +133,16 @@ jobs:
       - name: Install PDF text extractor
         run: sudo apt-get install -y poppler-utils
 
-      - name: Install cargo-llvm-cov
+      - name: Install cargo-llvm-cov and nextest
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-nextest
 
       - name: Install Lightpanda for rendering tests
         run: bash .github/scripts/install-test-lightpanda.sh
 
       - name: Generate coverage
-        run: cargo llvm-cov --locked --features js-rendering --lcov --output-path lcov.info -- --include-ignored
+        run: cargo llvm-cov nextest --locked --features js-rendering --lcov --output-path lcov.info --run-ignored all --profile ci
 
       - name: Diff coverage gate
         run: |

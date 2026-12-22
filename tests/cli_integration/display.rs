@@ -17,7 +17,7 @@ fn root_help_documents_the_public_contract() {
         "Exit codes:",
         "Environment:",
         "Keychain item",
-        "BRAVE_SEARCH_API_KEY",
+        "PARALLEL_API_KEY",
         "SCOUT_NO_KEYCHAIN",
         "HTTPS_PROXY",
         "HTTP_PROXY",

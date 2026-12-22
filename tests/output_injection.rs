@@ -149,20 +149,11 @@ fn empty_anchor_suppression_and_link_title_deletion_converge_in_one_fetch_output
 }
 
 #[test]
-fn fetch_output_truncated_at_the_cap_leaves_no_live_yaml_document_marker() {
+fn large_code_block_keeps_yaml_markers_inside_its_closed_fence() {
     let filler = "x".repeat(80) + "\n";
     let pre_content = format!("---\nevil: true\n{}", filler.repeat(1_500));
-    let markdown = crate::loopback_or_return!(fetch_article(
-        TITLE,
+    assert_rendered_article(
         &format!("<pre>{pre_content}</pre>"),
-        1
-    ));
-    let (_, body) = markdown
-        .strip_prefix("---\n")
-        .unwrap()
-        .split_once("---\n\n")
-        .unwrap();
-    assert!(body.len() < pre_content.len());
-    assert!(body.contains("(truncated: showing"));
-    assert!(!body.lines().any(|line| line == "---"));
+        &format!("```\n{pre_content}```"),
+    );
 }

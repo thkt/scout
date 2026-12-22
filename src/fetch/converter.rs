@@ -73,6 +73,10 @@ impl FetchResult {
         &self.url
     }
 
+    pub(crate) fn into_markdown(self) -> String {
+        self.markdown
+    }
+
     pub(crate) fn markdown(&self) -> &str {
         &self.markdown
     }

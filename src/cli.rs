@@ -31,9 +31,8 @@ Exit codes:
   143  Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default)
 
 Environment:
-  PARALLEL_API_KEY              Preferred for search (Parallel fast)
-  BRAVE_SEARCH_API_KEY          Used when only Brave is configured or explicitly selected
-                                macOS also reads same-named Keychain items for both keys
+  PARALLEL_API_KEY              Required for search (Parallel fast)
+                                macOS also reads the same-named Keychain item
   SCOUT_NO_KEYCHAIN             Set to 1 to skip the Keychain lookup
   HTTPS_PROXY, HTTP_PROXY,      Route fetch through this proxy (lowercase names also
   ALL_PROXY                     read). The proxy then resolves hostnames; scout

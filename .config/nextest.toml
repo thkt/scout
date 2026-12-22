@@ -6,3 +6,15 @@ fail-fast = false
 # Allow headroom for js-rendering tests that can take around 30s.
 slow-timeout = { period = "120s", terminate-after = 2 }
 final-status-level = "flaky"
+
+# Start the two 7s shutdown checks early so other tests can run during the drain.
+[[profile.ci.overrides]]
+filter = 'test(/browser_cleanup::sig(int|term)_drain_cutoff/)'
+priority = 1
+
+# The 2s fetch deadline includes spawning the fake browser. Avoid contention
+# with the CLI and PDF subprocesses while this test starts.
+[[profile.ci.overrides]]
+filter = 'test(browser_cleanup::outer_fetch_timeout)'
+threads-required = 'num-cpus'
+priority = 2

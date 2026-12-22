@@ -1,5 +1,4 @@
 use super::*;
-use crate::brave::client::BraveError;
 use crate::fetch::FetchError;
 
 #[test]
@@ -14,15 +13,7 @@ fn fetch_timeout_advises_longer_backoff_than_a_temporary_failure() {
 fn service_errors_render_actionable_hints() {
     for (error, hint) in [
         (
-            ScoutError::from(BraveError::ApiKeyNotSet),
-            "Set the BRAVE_SEARCH_API_KEY environment variable, or on macOS add it to the Keychain: security add-generic-password -s BRAVE_SEARCH_API_KEY -a \"$USER\" -U -w",
-        ),
-        (
-            BraveError::Unauthorized.into(),
-            "Verify BRAVE_SEARCH_API_KEY (env var, or the macOS Keychain item of that service name) at https://api-dashboard.search.brave.com/",
-        ),
-        (
-            FetchError::Status(403, "https://example.com/".into(), None).into(),
+            ScoutError::from(FetchError::Status(403, "https://example.com/".into(), None)),
             "Access denied. Check the site's access policy or search the title for a public copy from the publisher or another signatory",
         ),
         (
@@ -40,17 +31,13 @@ fn service_errors_render_actionable_hints() {
 fn rate_limits_preserve_the_delay_and_the_service_specific_hint() {
     use crate::parallel::ParallelError;
     for delay in [None, Some(0), Some(42), Some(u64::MAX)] {
-        for class in [
-            BraveError::RateLimited { retry_after: delay }.classify(),
-            ParallelError::RateLimited { retry_after: delay }.classify(),
-        ] {
-            assert_eq!(class.kind, ErrorCode::TempFailure);
-            assert_eq!(class.retry_after, delay);
-            assert_eq!(
-                class.next_step.as_deref(),
-                Some("Retry after a short delay")
-            );
-        }
+        let class = ParallelError::RateLimited { retry_after: delay }.classify();
+        assert_eq!(class.kind, ErrorCode::TempFailure);
+        assert_eq!(class.retry_after, delay);
+        assert_eq!(
+            class.next_step.as_deref(),
+            Some("Retry after a short delay")
+        );
     }
 }
 
@@ -58,10 +45,7 @@ fn rate_limits_preserve_the_delay_and_the_service_specific_hint() {
 fn http_status_table_is_answered_identically_across_backends() {
     use crate::parallel::ParallelError;
 
-    let statuses = (u16::MIN..=u16::MAX).map(|status| (status, "fixture"));
-    for (status, message) in
-        statuses.chain([(502, "bad gateway"), (400, "bad"), (304, "not modified")])
-    {
+    for status in u16::MIN..=u16::MAX {
         let kind = match status {
             401 | 403 => ErrorCode::UsageError,
             404 => ErrorCode::NotFound,
@@ -74,15 +58,8 @@ fn http_status_table_is_answered_identically_across_backends() {
             kind,
             "{status}"
         );
-        let brave = BraveError::Api {
-            code: status,
-            message: message.into(),
-        };
-        assert_eq!(brave.classify().kind, kind);
         for error in [
-            ScoutError::from(brave),
-            BraveError::Server(status).into(),
-            ParallelError::Http(status).into(),
+            ScoutError::from(ParallelError::Http(status)),
             FetchError::Status(status, "https://example.com/".into(), None).into(),
         ] {
             error.assert_kind(kind);

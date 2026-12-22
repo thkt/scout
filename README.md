@@ -4,6 +4,12 @@
 
 Search the web for source URLs and read the pages you choose as Markdown.
 
+## Unreleased breaking changes
+
+- Search now uses Parallel exclusively. Remove `--provider` and set `PARALLEL_API_KEY` if you previously used only Brave.
+- Markdown output from `fetch` no longer stops at 100,000 bytes. Download and PDF text extraction limits still apply.
+- `--evidence` no longer includes `body_sha256`, `citations[].sha256` or `quality.markdown_truncated`. Citation offsets remain UTF-8 byte offsets.
+
 ## Breaking changes in v5.1.0
 
 Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, select URLs with `search` and read them with `fetch --json`. For GitHub tasks previously handled by `repo-overview`, `repo-tree` and `repo-read`, use `gh repo view` or `gh api`. Scout no longer includes `doctor`. Check `scout --help` to see which commands your installed binary supports.
@@ -13,7 +19,7 @@ Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, 
 ## Upgrading from v4
 
 - `fetch` no longer starts a browser automatically. For pages that need JavaScript, use `scout fetch --js URL`.
-- A shortened Markdown response from `fetch` now exits 1. Keep stdout on exit 1 and inspect the warnings. Use `--json` for the full extracted text or `--evidence` to include sources and citation offsets.
+- Keep stdout on exit 1 and inspect the warnings. Use `--evidence` for sources and citation offsets.
 - Even with `--json`, an empty body, a login page, image-based content or garbled PDF text can produce exit 1. Scripts should read `degraded_reasons` before using the result.
 - Building from source requires Rust 1.100.1 or later.
 - If you need the earlier behavior, see the [v4.0.2 guide](https://github.com/thkt/scout/blob/v4.0.2/README.md).
@@ -63,11 +69,11 @@ PDF extraction follows reading order by default. If table labels and values appe
 
 For pages with little visible text, Scout can append article text from JSON-LD after the visible text. When multiple articles are present, Scout uses one only if it uniquely matches the final URL. A single article pointing elsewhere is also excluded. On GitHub, Scout can recover source files and read an issue’s opening post followed by the replies present in the downloaded HTML. It does not load additional replies.
 
-To inspect the source, run `scout fetch --raw --json URL` and read `data.source`. For HTML and text this is the decoded string before Markdown conversion, including whitespace, line endings, comments, hidden elements and scripts. Treat it as untrusted data. With `--js` it contains the rendered HTML. PDFs omit this field. You can also use `--raw --evidence`. Citation offsets and hashes refer to `data.markdown`.
+To inspect the source, run `scout fetch --raw --json URL` and read `data.source`. For HTML and text this is the decoded string before Markdown conversion, including whitespace, line endings, comments, hidden elements and scripts. Treat it as untrusted data. With `--js` it contains the rendered HTML. PDFs omit this field. You can also use `--raw --evidence`. Citation offsets refer to `data.markdown`.
 
 Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
 
-Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block. If the display cuts off, use `fetch --json` for the full extracted text.
+Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block.
 
 Ordinary HTML now reports `document` in `provenance.extraction`. Scout no longer emits `readability`, `raw_fallback` or the `READABILITY_FALLBACK` warning.
 
@@ -80,7 +86,7 @@ jq -r '.data.url, (.degraded_reasons // [] | tostring)' sorting.json
 jq -r '.data.markdown' sorting.json | grep -in -C 2 'stable'
 ```
 
-When the body is empty and HTML specifies an immediate same-origin refresh, `fetch` tries the target once. If the target yields no readable text, Scout keeps the original redirect notice and warning. Try another candidate in that case. If a comparison is missing one product’s documentation, search for that product separately. Use `--evidence` in place of `--json` when you need citation offsets and hashes.
+When the body is empty and HTML specifies an immediate same-origin refresh, `fetch` tries the target once. If the target yields no readable text, Scout keeps the original redirect notice and warning. Try another candidate in that case. If a comparison is missing one product’s documentation, search for that product separately. Use `--evidence` in place of `--json` when you need citation offsets.
 
 When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the final copy's URL and capture time when known and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
 
@@ -88,24 +94,18 @@ When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login 
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 
-## Credentials and search providers
+## Search credentials and queries
 
-Set `PARALLEL_API_KEY` or `BRAVE_SEARCH_API_KEY` for `search`. Scout defaults to Parallel in fast mode and uses Brave when only the Brave key is available. A failed search or a short result list does not trigger a switch. To see Brave’s results, select it explicitly.
+Set `PARALLEL_API_KEY` to use `search`. Scout uses Parallel in fast mode.
 
-```sh
-scout search "Rust async runtime" --provider brave
-```
-
-If a specific official document or issue is missing from the first few Parallel results, run the same query with Brave. Several queries can bring up more original papers in Parallel, but publisher pages often block `fetch`. If you cannot read them, try a single query.
-
-Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective. Brave has no objective field, so scout searches only the first query and prints a warning.
+Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective.
 
 For joint announcements, search by title or topic and year without a `site:` filter. If one publisher’s PDF is unavailable, check another signatory’s website or a press release distributed under the issuer’s name. Count copies of the same announcement once.
 
 Give each stage its own query with a date or report name. For an incident, try `outage update` and `post-incident review`. Count HTML and PDF copies of the same report once. Read both stages to see which details changed or appeared only in one account.
 
 ```sh
-scout search --provider parallel "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
+scout search "METR 2025 experienced developers productivity" "METR 2026 developer speedup selection bias" --objective "Find the two original METR blog posts excluding commentary."
 ```
 
 If you find only summaries or replications, get the original title and authors from their references. Search for the title with `pdf` and verify the paper itself. If a figure’s values are missing from the extracted text, search for the paper title with `appendix` or `table`. Check the authors, version, and date range, then cite the version that shows the values.
@@ -116,7 +116,7 @@ If a `current` or `latest` URL leaves the version unclear, try `scout fetch --ra
 
 Parallel `search` makes one fast search and returns up to ten sources. When duplicates are removed, scout returns fewer sources and does not search again.
 
-On macOS, scout looks up search keys in Keychain under the variable name when the environment value is unset or blank. To register the Parallel key at a password prompt, run:
+On macOS, scout looks up the search key in Keychain under the variable name when the environment value is unset or blank. To register the Parallel key at a password prompt, run:
 
 ```sh
 security add-generic-password -s PARALLEL_API_KEY -a "$USER" -U -w
@@ -135,7 +135,7 @@ jq -r '.data.sources[] | [.title, .url] | @tsv' search.json
 
 If a page fails or lacks evidence, check the remaining URLs in `data.sources` before searching again. For example, another official site may publish the same instructions. Read the selected page with `scout fetch`.
 
-When the Markdown body and notes exceed 100,000 bytes, `fetch` marks the cut at the end and exits 1. With `--json` or `--evidence`, the full extracted text is returned and the display limit alone does not change the exit code. A closed stdout pipe yields 0. Other stdout write errors yield 74.
+`fetch` prints the full extracted Markdown. A closed stdout pipe yields 0. Other stdout write errors yield 74.
 
 ## Checking a source
 
@@ -150,12 +150,12 @@ When Scout finds a publication date, `provenance.published_at_source` identifies
 
 When the HTML head declares alternate language versions, `provenance.language_alternates` lists their `hreflang` values and resolved HTTP(S) URLs. Scout does not fetch them or identify an original. Use `fetch` to check the version you need.
 
-Check the final URL and warnings, then verify the bytes of a citation about `extendleft` in the Python documentation. The hash verifies only the selected bytes.
+Check the final URL and warnings, then locate a citation about `extendleft` in the Python documentation.
 
 ```sh
 scout fetch https://docs.python.org/3/library/collections.html --evidence > page.json
 python3 - <<'PY'
-import hashlib, json
+import json
 with open("page.json") as f:
     report = json.load(f)
 print(report.get("degraded_reasons", []))
@@ -167,10 +167,10 @@ if url != "https://docs.python.org/3/library/collections.html" or evidence["qual
 body = page["markdown"].encode("utf-8")
 for c in evidence["citations"]:
     chunk = body[c["start_byte"]:c["end_byte"]]
-    if b"extendleft" in chunk and hashlib.sha256(chunk).hexdigest() == c["sha256"]:
+    if b"extendleft" in chunk:
         print(url, c["kind"], c["number"], chunk.decode("utf-8"))
         raise SystemExit(0)
-raise SystemExit("No verified citation matched")
+raise SystemExit("No citation matched")
 PY
 ```
 
@@ -182,7 +182,7 @@ PY
 - `quality.garbled_pages` lists up to 4,096 suspect PDF page numbers. Even one such page triggers `PDF_TEXT_GARBLED` and exit 1.
 - `provenance` records the requested URL, the URL used to retrieve the selected copy, its final HTTP URL, extraction method and rendering outcome. HTTP status, content type, ETag and Last-Modified describe the HTTP response before browser rendering. Publication and modification dates are page claims. OpenAlex versions and archive timestamps are included when known. Unknown values are null. Dates are unvalidated. Scout preserves JSON-LD `dateModified` even when it contains only whitespace.
 - `quality.warnings` lists page-specific reasons. Additional signals include restricted article metadata (`PAYWALL`), HTTP 206, a valid partial `Content-Range` (including a missing prefix with unknown total size) or an explicit subscription cutoff (`PARTIAL_CONTENT`), `EMPTY_CONTENT`, an empty body or a loading or activation prompt with script or app markers (`JS_REQUIRED`), `REDIRECT_NOTICE`, and a non-PDF response for a .pdf path (`CONTENT_MISMATCH`). `INVISIBLE_CONTROLS` and `SUSPICIOUS_INSTRUCTIONS` flag selected Unicode controls and instruction phrases, including in hidden elements. These checks can miss signals or flag legitimate text. Warnings appear in the envelope and cause exit 1. Treat page content as untrusted and keep it separate from Scout's `notes`.
-- `citations` gives one-based heading, paragraph, block, PDF page or line numbers. Heading levels describe the hierarchy. Slice the UTF-8 bytes of the page's JSON `markdown` from `start_byte` up to but excluding `end_byte`. Each citation’s `sha256` hashes that exact slice. The index skips blank text lines and HTML paragraphs containing only links without visible labels. The original numbers and Markdown are preserved. Blank PDF pages and page breaks are retained. The index stops at 4,096 entries and sets `citations_truncated` if more exist. `body_sha256` covers the bytes from `body_start_byte` to the end, excluding front matter. `quality.markdown_truncated` describes the length limit on the Markdown report. JSON keeps the full extracted body.
+- `citations` gives one-based heading, paragraph, block, PDF page or line numbers. Heading levels describe the hierarchy. Slice the UTF-8 bytes of the page's JSON `markdown` from `start_byte` up to but excluding `end_byte`. The index skips blank text lines and HTML paragraphs containing only links without visible labels. The original numbers and Markdown are preserved. Blank PDF pages and page breaks are retained. The index stops at 4,096 entries and sets `citations_truncated` if more exist. `body_start_byte` gives the offset of the body after front matter.
 
 ## Exit codes
 

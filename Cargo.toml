@@ -3,13 +3,11 @@ name = "scout"
 version = "5.1.1"
 edition = "2024"
 rust-version = "1.100.1"
-description = "CLI tool for web search (Parallel and Brave Search) and page fetching"
+description = "CLI tool for web search (Parallel Search) and page fetching"
 license = "MIT"
 repository = "https://github.com/thkt/scout"
 
 [dependencies]
-# Already linked by rustls; default features would add unused signature and io shims.
-aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 bytes = "1"
 chardetng = "1"
 clap = { version = "4", features = ["derive"] }
