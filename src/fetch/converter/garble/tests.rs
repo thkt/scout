@@ -174,6 +174,25 @@ fn text_over_200000_chars_is_judged_on_four_50000_char_samples() {
 }
 
 #[test]
+fn sampling_preserves_unicode_character_offsets_and_ignores_the_remainder() {
+    let pattern = "a日🦀bλ".chars().cycle();
+    for len in [0, 1, 200_000, 200_001, 400_007] {
+        let text: String = pattern.clone().take(len).collect();
+        let chars: Vec<_> = text.chars().collect();
+        let expected = if len <= 200_000 {
+            chars
+        } else {
+            chars
+                .chunks_exact(len / 4)
+                .flat_map(|part| &part[..50_000])
+                .copied()
+                .collect()
+        };
+        assert!(super::sample(&text).eq(expected), "{len}");
+    }
+}
+
+#[test]
 fn combined_signals_require_controls_script_changes_and_two_major_scripts() {
     let sample = |controls: usize, changes: usize, second: usize| {
         let mut text = format!(

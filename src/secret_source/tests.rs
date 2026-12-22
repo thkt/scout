@@ -98,6 +98,7 @@ async fn fallback_command_start_and_timeout_failures_are_distinct_from_absence()
     assert_eq!(start.elapsed(), Duration::from_secs(5));
 }
 
+#[tracing_test::traced_test]
 #[tokio::test]
 async fn search_keychain_rejects_failed_commands_and_unusable_keys() {
     for (exit, bytes) in [(1, &b""[..]), (0, b" \n"), (0, &[0xff])] {
@@ -108,4 +109,6 @@ async fn search_keychain_rejects_failed_commands_and_unusable_keys() {
         assert!(failure.contains(KEY), "{failure}");
         assert!(!failure.contains("private-keychain-error"), "{failure}");
     }
+    assert!(logs_contain("keychain lookup failed"));
+    assert!(!logs_contain("private-keychain-error"));
 }

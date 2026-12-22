@@ -124,7 +124,8 @@ async fn parallel_merges_query_variants_only_when_page_identity_matches() {
 #[tokio::test]
 async fn failed_searches_retry_only_temporary_errors() {
     let server = mock_server_or_skip!("parallel_errors");
-    let scout = ScoutBuilder::with_parallel_endpoint(server.uri()).build();
+    let mut scout = ScoutBuilder::with_parallel_endpoint(server.uri()).build();
+    scout.config.retry.skip_backoff = true;
     for (status, attempts, kind) in [
         (401, 1, ErrorCode::UsageError),
         (503, 3, ErrorCode::TempFailure),

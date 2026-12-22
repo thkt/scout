@@ -25,6 +25,7 @@ fn first_nonempty_charset_parameter_is_lowercased() {
     }
 }
 
+#[tracing_test::traced_test]
 #[test]
 fn clean_labeled_or_recovered_body() {
     let mislabeled =
@@ -50,8 +51,13 @@ fn clean_labeled_or_recovered_body() {
         assert_eq!(decoded.text, expected, "{label:?}");
         assert!(!decoded.uncertain, "{label:?}");
     }
+    assert!(logs_contain(
+        "labeled decode produced replacement characters"
+    ));
+    assert!(logs_contain("unknown charset label"));
 }
 
+#[tracing_test::traced_test]
 #[test]
 fn failed_detection_returns_lossy_utf8_and_marks_uncertainty() {
     let cases: &[&[u8]] = &[
@@ -63,6 +69,7 @@ fn failed_detection_returns_lossy_utf8_and_marks_uncertainty() {
         assert!(decoded.uncertain);
         assert_eq!(decoded.text, String::from_utf8_lossy(bytes));
     }
+    assert!(logs_contain("DECODE_UNCERTAIN"));
 }
 
 #[test]

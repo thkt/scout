@@ -76,8 +76,11 @@ fn outer_fetch_timeout_reaps_browser_descendant_and_profile() {
 }
 
 #[test]
-fn signal_drain_cutoff_reaps_browser_descendant_and_profile() {
-    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
-        run_cleanup(Some(signal), code);
-    }
+fn sigint_drain_cutoff_reaps_browser_descendant_and_profile() {
+    run_cleanup(Some(Signal::INT), 130);
+}
+
+#[test]
+fn sigterm_drain_cutoff_reaps_browser_descendant_and_profile() {
+    run_cleanup(Some(Signal::TERM), 143);
 }

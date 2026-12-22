@@ -14,6 +14,8 @@ pub(crate) struct RetryPolicy {
     pub(crate) max_retries: u32,
     #[cfg(test)]
     fixed_time: Option<u64>,
+    #[cfg(test)]
+    pub(crate) skip_backoff: bool,
 }
 
 pub(crate) fn retry_hint(response: &reqwest::Response) -> Option<u64> {
@@ -32,6 +34,8 @@ impl RetryPolicy {
             max_retries,
             #[cfg(test)]
             fixed_time: None,
+            #[cfg(test)]
+            skip_backoff: false,
         }
     }
 
@@ -85,6 +89,10 @@ impl RetryPolicy {
                 error = %error,
                 "retrying after transient error"
             );
+            #[cfg(test)]
+            if self.skip_backoff {
+                continue;
+            }
             sleep(Duration::from_millis(delay_ms)).await;
         }
         operation().await

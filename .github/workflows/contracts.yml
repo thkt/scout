@@ -15,6 +15,8 @@ jobs:
   lean:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      KANI_VERSION: "0.68.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -31,9 +33,21 @@ jobs:
             lean +leanprover/lean4:v4.36.0 -DwarningAsError=true "$file"
           done
 
+      - name: Cache Kani launchers
+        id: kani
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}
+
+      - name: Install Kani launchers
+        if: steps.kani.outputs.cache-hit != 'true'
+        run: cargo install --locked kani-verifier --version "$KANI_VERSION"
+
       - name: Check Rust contracts with Kani
         run: |
-          cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
           for file in verification/*.rs; do
             kani "$file" --output-format terse

@@ -8,12 +8,11 @@ const MIN_COUNTED_CHARS: usize = 80;
 const MOJIBAKE: [char; 4] = ['縺', '繝', '繧', 'ｮ'];
 
 pub(super) fn looks_garbled(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
     let (mut total, mut broken, mut hiragana, mut mojibake, mut transitions) = (0, 0, 0, 0, 0);
     let mut controls = 0;
     let mut script_counts: Vec<(&str, usize)> = Vec::new();
     let mut previous = None;
-    for &ch in sample(&chars).into_iter().flatten() {
+    for ch in sample(text) {
         if ch.is_whitespace() {
             previous = None;
             continue;
@@ -65,14 +64,20 @@ pub(super) fn looks_garbled(text: &str) -> bool {
         || (mojibake * 5 >= total && hiragana * 50 < total)
 }
 
-fn sample(chars: &[char]) -> Vec<&[char]> {
-    if chars.len() <= FULL_SCAN_CHARS {
-        return vec![chars];
-    }
-    let step = chars.len() / SAMPLE_COUNT;
-    (0..SAMPLE_COUNT)
-        .map(|k| &chars[k * step..k * step + SAMPLE_CHARS])
-        .collect()
+fn sample(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = text.chars();
+    let count = chars.clone().count();
+    let (windows, width) = if count <= FULL_SCAN_CHARS {
+        (1, count)
+    } else {
+        (SAMPLE_COUNT, SAMPLE_CHARS)
+    };
+    (0..windows).flat_map(move |index| {
+        if index > 0 {
+            chars.nth(count / windows - 1);
+        }
+        chars.clone().take(width)
+    })
 }
 
 fn is_private_use(ch: char) -> bool {

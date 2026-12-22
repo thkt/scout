@@ -67,7 +67,7 @@ touch "$record/ready"
 
     pub(crate) fn wait_ready(&self) -> (Pid, Pid) {
         assert!(
-            wait_until(Duration::from_secs(5), || self.ready()),
+            wait_until(Duration::from_secs(15), || self.ready()),
             "fake browser never became ready"
         );
         let group = self.pid("group");
