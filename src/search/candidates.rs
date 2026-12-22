@@ -210,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn only_query_variants_need_a_readable_body_to_be_compared() {
         let server = mock_server_or_skip!("engine::body_free_comparison");
-        let unreadable = ok_after_secs(0).set_body_bytes(vec![b' '; 10_000_001]);
+        let unreadable = ok_after_secs(0).set_body_raw(vec![b' '; 10_000_001], "text/html");
         mount_get(&server, "/article", unreadable).await;
         let redirect = wiremock::ResponseTemplate::new(302).insert_header("Location", "/article");
         mount_get(&server, "/moved", redirect).await;
@@ -221,17 +221,16 @@ mod tests {
             EgressMode::Direct,
         );
         let article = "https://scout-test.example/article";
-        for (other, expected) in [
-            ("https://scout-test.example/moved", 1),
-            ("https://scout-test.example/article?ref=feed", 2),
+        let moved = "https://scout-test.example/moved";
+        for (urls, expected) in [
+            ([article, moved], 1),
+            ([moved, "https://scout-test.example/moved?ref=feed"], 2),
         ] {
-            let sources = [article, other]
-                .map(|url| search_result(url, "Same"))
-                .into();
+            let sources = urls.map(|url| search_result(url, "Same")).into();
             let deadline = Instant::now() + Duration::from_secs(30);
             let retained = distinct_sources(sources, &fetcher, deadline).await;
             let kept: Vec<_> = retained.iter().map(|s| s.url.as_str()).collect();
-            assert_eq!(kept, [article, other][..expected], "{other}");
+            assert_eq!(kept, urls[..expected], "{urls:?}");
         }
     }
 
