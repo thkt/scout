@@ -619,7 +619,7 @@ mod browser_cleanup;
 #[cfg(unix)]
 #[test]
 fn pdf_page_selection_keeps_source_numbers_and_detects_local_corruption() {
-    use ring::digest::{SHA256, digest};
+    use aws_lc_rs::digest::{SHA256, digest};
     let broken = "�".repeat(120);
     let script = format!(
         r#"[ "$*" = "-f 120 -l 123 -enc UTF-8 - -" ] || exit 2
