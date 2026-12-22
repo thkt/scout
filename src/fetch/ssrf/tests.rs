@@ -16,9 +16,17 @@ fn public_http_and_https_urls_are_accepted() {
 
 #[test]
 fn non_http_schemes_and_unparseable_urls_are_rejected() {
-    for url in ["ftp://example.com", "file:///tmp/test", "not-a-url"] {
-        assert!(validate_url_sync(url).is_err(), "should reject: {url}");
+    for url in ["ftp://example.com", "file:///tmp/test"] {
+        assert_matches!(
+            validate_url_sync(url),
+            Err(FetchError::InvalidScheme),
+            "{url}"
+        );
     }
+    assert_matches!(
+        validate_url_sync("not-a-url"),
+        Err(FetchError::InvalidUrl(_))
+    );
 }
 
 const FQDNS_WITH_TRAILING_DOT: [&str; 5] = [

@@ -15,20 +15,19 @@ fn search_requires_parallel_and_rejects_removed_provider_flag() {
             .unwrap()
             .contains("PARALLEL_API_KEY")
     );
-    let help = common::help_text(scout_with_clean_env().arg("search"));
-    assert!(help.contains("PARALLEL_API_KEY"));
-    assert!(!help.contains("--provider") && !help.contains("BRAVE_SEARCH_API_KEY"));
     let output = scout_with_clean_env()
         .args(["search", "test", "--provider", "brave"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(64));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--provider"));
+    common::assert_failure_status(&output, 64);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--provider'"));
 }
 
 #[test]
-fn joint_announcements_can_be_found_across_publishers() {
+fn search_help_describes_credentials_and_cross_publisher_queries() {
     let help = common::help_text(scout_with_clean_env().arg("search"));
+    assert!(help.contains("PARALLEL_API_KEY"));
+    assert!(!help.contains("--provider") && !help.contains("BRAVE_SEARCH_API_KEY"));
     assert!(help.contains("without a site: filter"), "{help}");
     assert!(help.contains("another signatory"), "{help}");
 }
