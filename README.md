@@ -4,10 +4,10 @@
 
 Search the web for source URLs and read the pages you choose as Markdown.
 
-## Unreleased breaking changes
+## Breaking changes in v6.0.0
 
 - Search now uses Parallel exclusively. Remove `--provider` and set `PARALLEL_API_KEY` if you previously used only Brave.
-- Markdown output from `fetch` no longer stops at 100,000 bytes. Download and PDF text extraction limits still apply.
+- Markdown output from `fetch` no longer stops at 100,000 bytes. Length alone no longer triggers exit code 1. Download and PDF text extraction limits still apply.
 - `--evidence` no longer includes `body_sha256`, `citations[].sha256` or `quality.markdown_truncated`. Citation offsets remain UTF-8 byte offsets.
 
 ## Breaking changes in v5.1.0
