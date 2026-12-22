@@ -21,6 +21,8 @@ jobs:
   test:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     permissions:
       contents: read
 
@@ -39,6 +41,8 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check
         run: cargo check --locked
@@ -54,16 +58,16 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Only library tests must ignore inherited proxies. CLI tests configure their own.
+      # Let nextest fetch test dependencies before the library suite sets an unreachable proxy.
+      - name: Non-library tests without optional features
+        run: cargo nextest run --locked --no-default-features -E 'not kind(lib)' --run-ignored all --profile ci
+
       - name: Unit tests without optional features (unreachable proxy)
         run: cargo nextest run --locked --no-default-features --lib --run-ignored all --profile ci
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
-
-      - name: Remaining tests without optional features
-        run: cargo nextest run --locked --no-default-features -E 'not kind(lib)' --run-ignored all --profile ci
 
       - name: Install Lightpanda for rendering tests
         run: bash .github/scripts/install-test-lightpanda.sh
@@ -176,6 +180,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-deny, cargo-audit, cargo-machete
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
