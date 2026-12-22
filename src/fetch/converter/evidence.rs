@@ -4,8 +4,8 @@ mod signals;
 
 use std::time::SystemTime;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use reqwest::Response;
-use ring::digest::{SHA256, digest};
 use serde::Serialize;
 use url::Url;
 
