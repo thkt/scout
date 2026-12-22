@@ -1,6 +1,5 @@
 mod candidates;
 pub(crate) use candidates::distinct_sources;
-use std::fmt;
 use std::time::Duration;
 
 use url::{Url, form_urlencoded};
@@ -22,21 +21,6 @@ pub(crate) enum Lang {
     Ja,
     En,
     Auto,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Provider {
-    Parallel,
-    Brave,
-}
-
-impl fmt::Display for Provider {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Parallel => "Parallel",
-            Self::Brave => "Brave",
-        })
-    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

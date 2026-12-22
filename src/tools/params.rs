@@ -1,7 +1,7 @@
 use crate::fetch::PdfPages;
 use clap::{Args, Subcommand};
 
-use crate::search::{Lang, Provider};
+use crate::search::Lang;
 
 pub(super) const QUERY: &str = "QUERY";
 pub(super) const URL: &str = "URL";
@@ -14,16 +14,14 @@ pub(crate) enum Command {
   scout search \"状態管理\" --lang ja
   echo \"Rust async patterns\" | scout search
   scout search -
-  scout search \"Rust async patterns\" --provider brave
   scout search \"METR 2025 developer study\" \"METR 2026 follow-up\" --objective \"Find both original METR reports, excluding commentary.\"
 
 If you only find summaries or follow-ups, look in their references for the
 original title and authors. Try the title with pdf, then verify the paper itself.
 
 Environment:
-  PARALLEL_API_KEY      Preferred for search (fast mode).
-  BRAVE_SEARCH_API_KEY  Used when only Brave is configured or explicitly selected.
-  macOS also reads the Keychain item named after each key.
+  PARALLEL_API_KEY      Required for search (fast mode).
+  macOS also reads the Keychain item named PARALLEL_API_KEY.
 
 For joint announcements, search the title or topic and year without a site: filter.
 Check another signatory's site or a press release issued by the same organization.
@@ -56,17 +54,14 @@ impl Command {
 
 #[derive(Args)]
 pub(crate) struct SearchParams {
-    #[arg(value_name = QUERY, num_args = 0..=5, help = "Parallel accepts up to 5 short queries. For comparisons, use one query per source and include its version or year. Brave searches only the first query")]
+    #[arg(value_name = QUERY, num_args = 0..=5, help = "Parallel accepts up to 5 short queries. For comparisons, use one query per source and include its version or year.")]
     pub(super) query: Vec<String>,
     #[arg(
         long,
         value_name = "TEXT",
-        help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Parallel only, up to 4000 characters"
+        help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Up to 4000 characters"
     )]
     pub(super) objective: Option<String>,
-    /// Search only this provider (default: Parallel fast if configured, otherwise Brave)
-    #[arg(long, value_enum)]
-    pub(super) provider: Option<Provider>,
     /// Choose the desired source language (en or ja) before searching. Use auto to leave the language to the provider.
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
@@ -83,7 +78,6 @@ pub(crate) struct SearchParams {
   echo \"https://example.com\" | scout fetch
   scout fetch -
 
-Plain Markdown stops at 100,000 bytes (exit 1). Use --json for the full extraction.
 Even without warnings, check that the page contains the evidence you need.
 If extraction skipped a section, try --raw. If only navigation or a loading
 message appears, check --js availability and compare with the original.")]
@@ -91,7 +85,7 @@ pub(crate) struct FetchParams {
     /// Extract one PDF page or an inclusive 1-based range. Downloads the entire PDF.
     #[arg(long, value_name = "N|START-END", conflicts_with = "output")]
     pub(super) pages: Option<PdfPages>,
-    /// Include per-page provenance, warnings, content hashes and citation locations. Implies --json.
+    /// Include per-page provenance, warnings and citation locations. Implies --json.
     #[arg(long, conflicts_with = "output")]
     pub(super) evidence: bool,
     /// URL to fetch (HTTP or HTTPS). If the initial HTTP request returns 500, retry once over HTTPS.
@@ -135,7 +129,6 @@ mod tests {
                 &[
                     "candidate URLs",
                     "scout fetch",
-                    "BRAVE_SEARCH_API_KEY",
                     "up to 10 sources",
                     "og:url",
                     "tracking",

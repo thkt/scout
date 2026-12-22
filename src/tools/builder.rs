@@ -11,7 +11,7 @@ use crate::fetch::{
 use crate::openalex::OpenAlexClient;
 use crate::secret_source::Secrets;
 #[cfg(test)]
-use crate::secret_source::{SecretSource, fixed_secrets};
+use crate::secret_source::{SecretSource, fixed_key};
 #[cfg(test)]
 use crate::test_support::{real_resolver, test_client_builder};
 use crate::wayback::WaybackClient;
@@ -29,7 +29,6 @@ pub(super) struct ScoutBuilder {
     pub(super) dns: Option<Arc<dyn DnsResolver>>,
     pub(super) egress: EgressMode,
     pub(super) source: Option<SecretSource>,
-    pub(super) brave_endpoint: Option<String>,
     pub(super) parallel_endpoint: Option<String>,
     pub(super) wayback_endpoint: Option<String>,
     pub(super) openalex_endpoint: Option<String>,
@@ -83,8 +82,6 @@ fn build_scout(
         config,
         secrets: Secrets::default(),
         #[cfg(test)]
-        brave_endpoint: None,
-        #[cfg(test)]
         parallel_endpoint: None,
     })
 }
@@ -115,18 +112,10 @@ impl ScoutBuilder {
         .expect("test client init")
     }
 
-    pub(super) fn with_secrets(secrets: &[(&'static str, &'static str)]) -> Self {
-        Self {
-            source: Some(fixed_secrets(secrets)),
-            ..Self::default()
-        }
-    }
-
     pub(super) fn build(self) -> Scout {
         let mut scout = Self::test_scout(self.egress, test_client_builder);
         scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
-        scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_secrets(&[])));
-        scout.brave_endpoint = self.brave_endpoint;
+        scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_key(None)));
         scout.parallel_endpoint = self.parallel_endpoint;
         scout.wayback = scout
             .wayback

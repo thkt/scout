@@ -141,23 +141,6 @@ pub(crate) fn words_over<const N: usize>(alphabet: [char; N], max_len: usize) ->
     words
 }
 
-#[track_caller]
-pub(crate) fn split_truncation(output: &str, total: usize) -> (&str, usize) {
-    let (body, note) = output
-        .rsplit_once("\n\n(truncated: showing ")
-        .expect("truncation note");
-    let (shown, bytes) = note
-        .strip_suffix(" bytes)")
-        .unwrap()
-        .split_once(" / ")
-        .unwrap();
-    assert_eq!(bytes, total.to_string());
-    let count = shown.parse::<usize>().unwrap();
-    assert_eq!(shown, count.to_string());
-    assert!(count < total);
-    (body, count)
-}
-
 pub(crate) fn redirect(location: &'static str) -> ResponseTemplate {
     ResponseTemplate::new(302).insert_header("Location", location)
 }
@@ -259,15 +242,6 @@ pub(crate) async fn expect_sequence(
             .mount(server)
             .await;
     }
-}
-
-pub(crate) async fn expect_retried_get(
-    server: &MockServer,
-    path: &str,
-    first: ResponseTemplate,
-    success: serde_json::Value,
-) {
-    expect_sequence(server, || get_route(path), [first, json_ok(success)]).await;
 }
 
 pub(crate) async fn mount_get(

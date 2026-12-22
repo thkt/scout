@@ -5,19 +5,6 @@ import Std
    supply their inputs. -/
 namespace Scout
 
--- markdown::line_bounded_prefix: the UTF-8 prefix ends at floor; lineEnd is
--- one past the last complete LF, CR or CRLF, or floor when there is none.
--- floor_char_boundary and the ASCII line endings give valid UTF-8 boundaries.
-def cut (length budget lineEnd : Nat) := if length ≤ budget then length else lineEnd
-
-theorem cut_bound (n budget floor lineEnd : Nat)
-    (hf : floor ≤ budget) (hl : lineEnd ≤ floor) : cut n budget lineEnd ≤ budget := by
-  unfold cut
-  split <;> omega
-
--- A numeric bound alone would also admit returning zero for every truncated
--- nonempty input. Which prefix survives depends on the complete line endings and UTF-8 positions.
-
 -- XHTML scanner: none is an ignored/skipped candidate, some n means an edit
 -- ends at positive byte offset n+1. A nonzero cursor records that an edit occurred.
 def copiedThrough (initial : Nat) : List (Option Nat) → Nat
@@ -162,32 +149,6 @@ theorem capped_json_chunking (cap : Nat) (a b : List (List UInt8))
     (readChunks cap [] a).map parse = (readChunks cap [] b).map parse := by
   simp only [complete_body_or_reject cap [] _ (Nat.zero_le _), List.nil_append, sameBytes]
 
--- read_body_snippet applies this step before lossy UTF-8 decoding. Termination
--- additionally needs EOF, a read error, or enough bytes to reach the cap.
-theorem snippet_prefix (body chunk : List α) (cap : Nat) (bounded : body.length ≤ cap) :
-    body ++ chunk.take (cap - body.length) = (body ++ chunk).take cap := by
-  rw [List.take_append, List.take_of_length_le bounded]
-
--- eof distinguishes a clean end from a transport error after the last chunk.
-def readSnippet (room : Nat) (eof : Bool) : List (List UInt8) → Option (List UInt8)
-  | [] => if room = 0 ∨ eof then some [] else none
-  | chunk :: rest => if room = 0 then some [] else
-      (chunk.take room ++ ·) <$> readSnippet (room - chunk.length) eof rest
-
-theorem snippet_before_transport_error (room : Nat) (eof : Bool) (chunks : List (List UInt8)) :
-    readSnippet room eof chunks =
-      if room ≤ chunks.flatten.length ∨ eof then some (chunks.flatten.take room) else none := by
-  induction chunks generalizing room with
-  | nil => simp [readSnippet]
-  | cons chunk rest ih =>
-    by_cases zero : room = 0
-    · simp [zero, readSnippet]
-    · have fits : room - chunk.length ≤ rest.flatten.length ↔
-          room ≤ chunk.length + rest.flatten.length := by omega
-      simp only [readSnippet, zero, ite_false, ih, fits, List.flatten_cons, List.length_append,
-        List.take_append]
-      split <;> rfl
-
 -- A post-copy check can reject an oversized accumulator. UTF-8 loss replacement
 -- can also expand a one-byte diagnostic (U+FFFD is three bytes).
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
@@ -260,15 +221,12 @@ theorem filter_selection (xs : List α) (p : α → Bool) : Selection p xs (xs.f
     · exact .skip h ih
     · exact .keep h ih
 
--- Both providers discard empty URLs and filter CR/LF before search consumes the rows.
--- A missing Brave web object is modeled by none; Parallel supplies a list.
+-- Parallel discards empty URLs and filters CR/LF before search consumes the rows.
 def cleanUrl (u : List UInt8) := !(u.isEmpty || u.contains 13 || u.contains 10)
-def searchResults (web : Option (List (List UInt8))) := (web.getD []).filter cleanUrl
-
-example : searchResults none = searchResults (some []) := rfl
+def searchResults (web : List (List UInt8)) := web.filter cleanUrl
 
 theorem search_retains_in_order (web) :
-    Selection cleanUrl (web.getD []) (searchResults web) := filter_selection _ _
+    Selection cleanUrl web (searchResults web) := filter_selection _ _
 
 private theorem retained_row {web url} (h : url ∈ searchResults web) : url ≠ [] ∧ 10 ∉ url := by
   have guard := (List.mem_filter.mp h).2
@@ -384,10 +342,6 @@ theorem prefix_offsets_preserved (chars : List Char) (k : Nat) (tabs : Bool := f
     | succ k =>
       simp only [normalizedChars, List.take_succ_cons, List.map_cons, ih]
       split <;> simp_all [cr_width] <;> decide
-
--- A slice that already fits can end with a partial line. This witness explains
--- why selecting the last complete line requires a truncation precondition.
-example : cut 3 3 2 ≠ 2 := by decide
 
 -- Lifecycle observations from a connected CDP session. Other messages do
 -- not add a load. Eligibility to read the DOM requires a load from this very

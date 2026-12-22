@@ -96,8 +96,8 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
             args: ["search", "test query"],
             exit: 64,
             code: "USAGE_ERROR",
-            message: "Neither PARALLEL_API_KEY nor BRAVE_SEARCH_API_KEY is configured",
-            hint: "Set PARALLEL_API_KEY or BRAVE_SEARCH_API_KEY in the environment or macOS Keychain",
+            message: "PARALLEL_API_KEY not set. Get one at https://platform.parallel.ai/",
+            hint: "Set PARALLEL_API_KEY, or on macOS add it to the Keychain: security add-generic-password -s PARALLEL_API_KEY -a \"$USER\" -U -w",
         },
     ] {
         let keys: &[Option<&str>] = if case.args[0] == "search" {
@@ -109,7 +109,7 @@ fn invalid_inputs_and_absent_credentials_report_their_full_diagnostic_in_both_fo
             for (prefix, suffix) in [(None, None), (Some("--json"), None), (None, Some("--json"))] {
                 let mut cmd = common::scout_with_clean_env();
                 if let Some(value) = key {
-                    cmd.env("BRAVE_SEARCH_API_KEY", value);
+                    cmd.env("PARALLEL_API_KEY", value);
                 }
                 let output = cmd
                     .args(prefix)
@@ -183,10 +183,7 @@ fn piped_fetch_logs_show_only_enabled_overrides_and_use_plain_text() {
             let output = cmd.args(["fetch", "not-a-valid-url"]).output().unwrap();
             assert_failure_status(&output, 65);
             let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(
-                !stderr.contains('\u{1b}') && !stderr.contains("Brave"),
-                "{stderr}"
-            );
+            assert!(!stderr.contains('\u{1b}'), "{stderr}");
             let mut events = stderr
                 .lines()
                 .filter(|line| line.contains("override applied"));

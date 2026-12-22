@@ -58,7 +58,7 @@ async fn proxied_egress_fetch_returns_the_body_from_the_proxy_without_consulting
 async fn fetch_needs_no_credentials() {
     let server = mock_server_or_skip!("tools::builder_no_secret");
     let scout = ScoutBuilder {
-        source: Some(Box::new(|_| panic!("unexpected credential lookup"))),
+        source: Some(Box::new(|| panic!("unexpected credential lookup"))),
         egress: EgressMode::Proxied(server.uri()),
         ..ScoutBuilder::default()
     }

@@ -5,7 +5,6 @@ use std::path::Path;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
-use crate::brave::client::{BraveClient, BraveError};
 use crate::envelope::{CommandOutput, DegradedReason};
 use crate::fetch::PageRequest::{Archive, Direct};
 use crate::fetch::converter::FetchResult;
@@ -13,9 +12,7 @@ use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelClient, ParallelError, SearchRequest};
-use crate::redacted::Redacted;
-use crate::search::{Provider, SearchResults, distinct_sources, normalize_sources};
-use crate::secret_source::Credential;
+use crate::search::{SearchResults, distinct_sources, normalize_sources};
 use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
 
@@ -41,31 +38,9 @@ fn version_note(version: Option<&str>) -> &'static str {
 }
 
 impl Scout {
-    async fn search_key(
-        &self,
-        requested: Option<Provider>,
-    ) -> Result<(Provider, Redacted), ScoutError> {
-        if requested != Some(Provider::Brave)
-            && let Some(key) = self.secrets.fetch(Credential::Parallel).await?
-        {
-            return Ok((Provider::Parallel, key));
-        }
-        if requested != Some(Provider::Parallel)
-            && let Some(key) = self.secrets.fetch(Credential::Brave).await?
-        {
-            return Ok((Provider::Brave, key));
-        }
-        Err(match requested {
-            Some(Provider::Parallel) => ParallelError::ApiKeyNotSet.into(),
-            Some(Provider::Brave) => BraveError::ApiKeyNotSet.into(),
-            None => ScoutError::missing_search_keys(),
-        })
-    }
-
     pub(super) async fn search(
         &self,
         mut params: SearchParams,
-        selected: &mut Option<Provider>,
         deadline: Instant,
     ) -> Result<CommandOutput, ScoutError> {
         let queries = if params.query.len() > 1 {
@@ -100,35 +75,20 @@ impl Scout {
         };
 
         info!(?queries, ?objective, "search");
-        let (provider, key) = self.search_key(params.provider).await?;
-        *selected = Some(provider);
-        let http = self.search_http.clone();
-        let retry = self.config.retry;
-        let lookup = match provider {
-            Provider::Parallel => {
-                let client = ParallelClient::new(http, key, retry);
-                #[cfg(test)]
-                let client = client.with_test_endpoint(self.parallel_endpoint.as_deref());
-                client.search(&request).await.map_err(ScoutError::from)
-            }
-            Provider::Brave => {
-                if objective.is_some() || queries.len() > 1 {
-                    warn!("Brave ignores --objective and searches only the first query");
-                }
-                let client = BraveClient::new(http, key, retry);
-                #[cfg(test)]
-                let client = client.with_test_endpoint(self.brave_endpoint.as_deref());
-                client
-                    .search(query, params.lang)
-                    .await
-                    .map_err(ScoutError::from)
-            }
-        };
+        let key = self
+            .secrets
+            .fetch()
+            .await?
+            .ok_or(ParallelError::ApiKeyNotSet)?;
+        let client = ParallelClient::new(self.search_http.clone(), key, self.config.retry);
+        #[cfg(test)]
+        let client = client.with_test_endpoint(self.parallel_endpoint.as_deref());
+        let lookup = client.search(&request).await?;
         let results = SearchResults {
             query,
             queries: &queries,
             objective,
-            sources: distinct_sources(normalize_sources(lookup?), &self.fetcher, deadline).await,
+            sources: distinct_sources(normalize_sources(lookup), &self.fetcher, deadline).await,
         };
         info!(sources = results.sources.len(), "search complete");
 

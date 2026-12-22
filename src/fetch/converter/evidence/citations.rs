@@ -8,7 +8,6 @@ use std::ops::Range;
 pub(super) struct Citation {
     kind: &'static str,
     number: usize,
-    sha256: String,
     start_byte: usize,
     end_byte: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,7 +44,6 @@ pub(super) fn locations(
             level,
             start_byte: offset + range.start,
             end_byte: offset + range.end,
-            sha256: super::sha256(&body.as_bytes()[range]),
         });
         true
     };

@@ -1,4 +1,3 @@
-use crate::brave::client::BraveError;
 use crate::fetch::FetchError;
 use crate::test_support::{expect_get, test_client};
 
@@ -43,12 +42,15 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
     ]);
     let parse = serde_json::from_str::<serde_json::Value>("not json").unwrap_err();
     check([
-        (BraveError::ApiKeyNotSet, UsageError),
-        (BraveError::Unauthorized, UsageError),
-        (BraveError::ParseJson(parse), Internal),
-        (BraveError::ResponseTooLarge, Internal),
-        (BraveError::Server(503), TempFailure),
-        (BraveError::RateLimited { retry_after: None }, TempFailure),
+        (ParallelError::ApiKeyNotSet, UsageError),
+        (ParallelError::Unauthorized, UsageError),
+        (ParallelError::ParseJson(parse), Internal),
+        (ParallelError::ResponseTooLarge, Internal),
+        (ParallelError::Http(503), TempFailure),
+        (
+            ParallelError::RateLimited { retry_after: None },
+            TempFailure,
+        ),
     ]);
 }
 
@@ -83,7 +85,6 @@ async fn refused_connections_are_retryable_and_service_clients_redact_the_url() 
         );
         error.assert_kind(ErrorCode::TempFailure);
     }
-    check::<BraveError>("brave", true).await;
     check::<ParallelError>("parallel", true).await;
     check::<FetchError>("fetch_error_http_connection_refused", false).await;
 }
@@ -104,7 +105,7 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         expect_get(
             &server,
             "/",
-            3,
+            2,
             ResponseTemplate::new(200).set_body_string(body),
         )
         .await;
@@ -120,7 +121,6 @@ async fn unclassifiable_reqwest_error_is_unknown_across_backends() {
         };
         for error in [
             ScoutError::from(FetchError::Http(decode_error().await)),
-            BraveError::Network(decode_error().await).into(),
             ParallelError::Network(decode_error().await).into(),
         ] {
             error.assert_kind(ErrorCode::Unknown);

@@ -13,7 +13,7 @@ const HANG_GUARD: Duration = Duration::from_secs(10);
 async fn credential_lookup_time_counts_against_the_command_deadline() {
     let (started, mut lookups) = mpsc::unbounded_channel();
     let mut scout = ScoutBuilder {
-        source: Some(Box::new(move |_| {
+        source: Some(Box::new(move || {
             let (finish, wait) = oneshot::channel();
             started.send(finish).unwrap();
             Box::pin(async move { wait.await.unwrap() })
@@ -22,13 +22,10 @@ async fn credential_lookup_time_counts_against_the_command_deadline() {
     }
     .build();
     scout.config.search_timeout = BUDGET;
-    let err = timeout(
-        HANG_GUARD,
-        scout.run_cli(["search", "rust", "--provider", "brave"]),
-    )
-    .await
-    .expect("command deadline must stop credential lookup")
-    .unwrap_err();
+    let err = timeout(HANG_GUARD, scout.run_cli(["search", "rust"]))
+        .await
+        .expect("command deadline must stop credential lookup")
+        .unwrap_err();
     assert_eq!(err.message(), "search timed out after 0s");
     err.assert_kind(ErrorCode::Timeout);
     assert!(lookups.try_recv().unwrap().is_closed());

@@ -1,8 +1,6 @@
 use super::test_helpers::{article, convert};
 use super::*;
 use crate::fetch::agent_search;
-use crate::tools::MAX_FETCH_OUTPUT_BYTES;
-use crate::yaml::truncate_and_reneutralize;
 
 #[test]
 fn frontmatter_includes_present_metadata_in_order() {
@@ -72,17 +70,8 @@ fn a_title_over_the_cap_still_yields_a_closed_frontmatter_and_a_body() {
     };
 
     let result = convert(&article);
-    let cut = truncate_and_reneutralize(result.markdown().into(), MAX_FETCH_OUTPUT_BYTES);
-    let delimiters = cut.lines().filter(|l| *l == "---").count();
-
-    assert_eq!(
-        delimiters, 2,
-        "the frontmatter must open and close within the cap:\n{cut}"
-    );
-    assert!(
-        cut.contains("body text"),
-        "the body must survive a title that would otherwise fill the cap:\n{cut}"
-    );
+    assert_eq!(result.markdown().lines().filter(|l| *l == "---").count(), 2);
+    assert_eq!(result.external_body(), "body text");
 }
 
 #[test]

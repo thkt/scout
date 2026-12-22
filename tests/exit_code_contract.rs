@@ -619,7 +619,6 @@ mod browser_cleanup;
 #[cfg(unix)]
 #[test]
 fn pdf_page_selection_keeps_source_numbers_and_detects_local_corruption() {
-    use aws_lc_rs::digest::{SHA256, digest};
     let broken = "�".repeat(120);
     let script = format!(
         r#"[ "$*" = "-f 120 -l 123 -enc UTF-8 - -" ] || exit 2
@@ -646,8 +645,13 @@ printf '{}\f\f見出し\f{}\f'"#,
     assert_eq!(e["citations"][0]["number"], 120);
     let page = &e["citations"][3];
     assert_eq!(page["number"], 123);
-    let hash = format!("{:?}", digest(&SHA256, broken.as_bytes()));
-    assert_eq!(page["sha256"], hash.strip_prefix("SHA256:").unwrap());
+    let start = usize::try_from(page["start_byte"].as_u64().unwrap()).unwrap();
+    let end = usize::try_from(page["end_byte"].as_u64().unwrap()).unwrap();
+    assert_eq!(
+        &body["data"]["markdown"].as_str().unwrap()[start..end],
+        broken
+    );
+    assert!(page.get("sha256").is_none());
 }
 
 #[test]
@@ -757,7 +761,7 @@ fn fetch_reports_server_retry_delays_with_or_without_evidence() {
 }
 
 #[test]
-fn only_the_shortened_display_exits_partial_and_json_keeps_the_full_text() {
+fn large_markdown_and_json_keep_the_full_text_without_degradation() {
     let body = "line of readable text\n".repeat(5000);
     for flag in [None, Some("--json"), Some("--evidence")] {
         let mut cmd = common::fetch("http://example.com/");
@@ -768,12 +772,8 @@ fn only_the_shortened_display_exits_partial_and_json_keeps_the_full_text() {
             body.as_bytes()
         ));
         if flag.is_none() {
-            assert_eq!(output.status.code(), Some(1));
-            assert!(
-                String::from_utf8(output.stdout)
-                    .unwrap()
-                    .contains("(truncated: showing")
-            );
+            assert!(output.status.success());
+            assert!(String::from_utf8(output.stdout).unwrap().contains(&body));
         } else {
             assert!(output.status.success());
             let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -785,9 +785,10 @@ fn only_the_shortened_display_exits_partial_and_json_keeps_the_full_text() {
                     .ends_with(&body)
             );
             if flag == Some("--evidence") {
-                assert_eq!(
-                    result["data"]["evidence"]["quality"]["markdown_truncated"],
-                    true
+                assert!(
+                    result["data"]["evidence"]["quality"]
+                        .get("markdown_truncated")
+                        .is_none()
                 );
             }
         }

@@ -4,27 +4,7 @@ use serde::de::DeserializeOwned;
 
 pub(crate) const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
 
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const UNDECLARED_LENGTH_INITIAL_CAPACITY: usize = 8192;
-
-async fn read_body_snippet(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, reqwest::Error> {
-    let mut body = Vec::new();
-    while body.len() < limit
-        && let Some(chunk) = response.chunk().await?
-    {
-        let take = chunk.len().min(limit - body.len());
-        body.extend_from_slice(&chunk[..take]);
-    }
-    Ok(body)
-}
-
-pub(crate) async fn read_error_text(response: reqwest::Response) -> Result<String, reqwest::Error> {
-    let bytes = read_body_snippet(response, MAX_ERROR_BODY_BYTES).await?;
-    Ok(String::from_utf8_lossy_owned(bytes))
-}
 
 pub(crate) async fn read_json_capped<T: DeserializeOwned, E: From<reqwest::Error>>(
     response: reqwest::Response,

@@ -1,7 +1,5 @@
 #[cfg(test)]
 use futures_util::future::{BoxFuture, ready};
-#[cfg(test)]
-use std::collections::HashMap;
 use std::env;
 use std::future::Future;
 use std::io;
@@ -21,29 +19,11 @@ const SECURITY_BIN: &str = "/usr/bin/security";
 const NO_KEYCHAIN_VAR: &str = "SCOUT_NO_KEYCHAIN";
 const SECURITY_ITEM_NOT_FOUND_EXIT: i32 = 44;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Credential {
-    Brave,
-    Parallel,
-}
-
-impl Credential {
-    fn env_name(self) -> &'static str {
-        match self {
-            Self::Parallel => "PARALLEL_API_KEY",
-            Self::Brave => "BRAVE_SEARCH_API_KEY",
-        }
-    }
-
-    fn env_secret<S: Into<String>>(self, read: impl Fn(&str) -> Option<S>) -> Option<Redacted> {
-        Redacted::new(read(self.env_name())?)
-    }
-}
+const KEY: &str = "PARALLEL_API_KEY";
 
 #[derive(Debug, thiserror::Error)]
-#[error("{credential:?} credential lookup failed for {name}: {reason}", name = .credential.env_name())]
+#[error("Parallel credential lookup failed for {KEY}: {reason}")]
 pub(crate) struct SecretLookupError {
-    credential: Credential,
     reason: String,
 }
 
@@ -54,20 +34,16 @@ impl Classify for SecretLookupError {
 }
 
 impl SecretLookupError {
-    pub(crate) fn new(credential: Credential, reason: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: impl Into<String>) -> Self {
         Self {
-            credential,
             reason: reason.into(),
         }
     }
 }
 
 #[cfg(test)]
-pub(crate) type SecretSource = Box<
-    dyn Fn(Credential) -> BoxFuture<'static, Result<Option<Redacted>, SecretLookupError>>
-        + Send
-        + Sync,
->;
+pub(crate) type SecretSource =
+    Box<dyn Fn() -> BoxFuture<'static, Result<Option<Redacted>, SecretLookupError>> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Secrets {
@@ -76,16 +52,12 @@ pub(crate) struct Secrets {
 }
 
 impl Secrets {
-    pub(crate) async fn fetch(
-        &self,
-        credential: Credential,
-    ) -> Result<Option<Redacted>, SecretLookupError> {
+    pub(crate) async fn fetch(&self) -> Result<Option<Redacted>, SecretLookupError> {
         #[cfg(test)]
         if let Some(source) = &self.source {
-            return source(credential).await;
+            return source().await;
         }
         resolve(
-            credential,
             |key| env::var(key).ok(),
             cfg!(target_os = "macos"),
             |mut command| command.output(),
@@ -95,25 +67,20 @@ impl Secrets {
 }
 
 #[cfg(test)]
-pub(crate) fn fixed_secrets(entries: &[(&'static str, &'static str)]) -> SecretSource {
-    let values: HashMap<_, _> = entries.iter().copied().collect();
-    Box::new(move |credential| {
-        let key = credential.env_secret(|name| values.get(name).copied());
-        Box::pin(ready(Ok(key)))
-    })
+pub(crate) fn fixed_key(value: Option<&'static str>) -> SecretSource {
+    Box::new(move || Box::pin(ready(Ok(value.and_then(Redacted::new)))))
 }
 
 async fn resolve<Fut: Future<Output = io::Result<Output>>>(
-    credential: Credential,
     env_reader: impl Fn(&str) -> Option<String>,
     keychain_supported: bool,
     run: impl FnOnce(Command) -> Fut,
 ) -> Result<Option<Redacted>, SecretLookupError> {
-    if let Some(secret) = credential.env_secret(&env_reader) {
+    if let Some(secret) = env_reader(KEY).and_then(Redacted::new) {
         return Ok(Some(secret));
     }
 
-    let name = credential.env_name();
+    let name = KEY;
     if !keychain_supported || env_reader(NO_KEYCHAIN_VAR).is_some_and(|v| v.trim() == "1") {
         return Ok(None);
     }
@@ -154,7 +121,7 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         }
     };
 
-    Err(SecretLookupError::new(credential, reason))
+    Err(SecretLookupError::new(reason))
 }
 
 #[cfg(test)]

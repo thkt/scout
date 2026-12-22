@@ -86,19 +86,6 @@ end Scout.YamlScalar
 
 namespace Scout.YamlMarkers
 
--- truncate_and_reneutralize rewrites from the line
--- where the Markdown parser opened the fence that the cut left unclosed. Selecting lines by position gives the same
--- lines as rewriting the suffix that starts at that line.
-theorem rewrite_from_opener (rewrite : α → α) (before after : List α) :
-    (before ++ after).mapIdx (fun i line => if before.length ≤ i then rewrite line else line) =
-      before ++ after.map rewrite := by
-  rw [List.mapIdx_append]
-  congr 1
-  · exact List.ext_getElem (by simp) fun i h _ => by
-      have : ¬ before.length ≤ i := by simpa using h
-      simp [this]
-  · simp [List.mapIdx_eq_iff]
-
 -- A selected marker consumes its classified span. All other bytes, including
 -- retained suffixes and line endings, form runs of verbatim input.
 inductive Fragment where

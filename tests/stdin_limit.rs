@@ -16,12 +16,12 @@ async fn stdin_overflow_is_reported_before_missing_search_credentials() {
         assert_eq!(error["retryable"], false);
         let message = error["message"].as_str().unwrap();
         if size == 1_048_576 {
-            assert!(message.contains("BRAVE_SEARCH_API_KEY"), "{message}");
+            assert!(message.contains("PARALLEL_API_KEY"), "{message}");
         } else {
             let message = message.to_ascii_lowercase();
             assert!(message.contains("stdin"), "{message}");
             assert!(message.contains("1 mib"), "{message}");
-            assert!(!message.contains("brave_search_api_key"), "{message}");
+            assert!(!message.contains("parallel_api_key"), "{message}");
         }
     }
 }
