@@ -1,3 +1,9 @@
 # Give maintainers time to yank problematic releases.
 [registry]
 global-min-publish-age = "1 day"
+
+# aws-lc gathers CPU jitter entropy on first use, which adds 30-50 ms to every
+# scout process. Without it, aws-lc seeds from the OS and the CPU's random
+# number instructions.
+[env]
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
