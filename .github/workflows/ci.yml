@@ -58,16 +58,16 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Only library tests must ignore inherited proxies. CLI tests configure their own.
+      # Let nextest fetch test dependencies before the library suite sets an unreachable proxy.
+      - name: Non-library tests without optional features
+        run: cargo nextest run --locked --no-default-features -E 'not kind(lib)' --run-ignored all --profile ci
+
       - name: Unit tests without optional features (unreachable proxy)
         run: cargo nextest run --locked --no-default-features --lib --run-ignored all --profile ci
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
-
-      - name: Remaining tests without optional features
-        run: cargo nextest run --locked --no-default-features -E 'not kind(lib)' --run-ignored all --profile ci
 
       - name: Install Lightpanda for rendering tests
         run: bash .github/scripts/install-test-lightpanda.sh
