@@ -17,9 +17,14 @@ pub(crate) async fn distinct_sources(
     let (memberships, mut groups) = comparison_groups(&sources);
     let deadline = command_deadline.min(Instant::now() + Duration::from_secs(3));
     let mut identities = vec![None; sources.len()];
+    let compares_canonicals = |membership: &[usize]| {
+        membership
+            .iter()
+            .any(|&index| groups[index].path_canonicals.is_some())
+    };
     stream::iter(sources.iter().zip(&memberships).zip(&mut identities))
-        .for_each_concurrent(5, |((source, groups), identity)| async move {
-            if groups.is_empty() {
+        .for_each_concurrent(5, |((source, membership), identity)| async move {
+            if membership.is_empty() {
                 return;
             }
             let url = &source.url;
@@ -27,7 +32,8 @@ pub(crate) async fn distinct_sources(
                 debug!(%url, "duplicate check skipped: comparison deadline passed");
                 return;
             }
-            match timeout_at(deadline, fetcher.page_identity(url)).await {
+            let lookup = fetcher.page_identity(url, compares_canonicals(membership));
+            match timeout_at(deadline, lookup).await {
                 Ok(Ok(page)) => *identity = Some(page),
                 Ok(Err(error)) => debug!(%url, %error, "duplicate check failed"),
                 Err(_) => debug!(%url, "duplicate check timed out"),
@@ -199,6 +205,34 @@ mod tests {
             retained,
             [&sources[0].url, &sources[1].url, &sources[2].url]
         );
+    }
+
+    #[tokio::test]
+    async fn only_query_variants_need_a_readable_body_to_be_compared() {
+        let server = mock_server_or_skip!("engine::body_free_comparison");
+        let unreadable = ok_after_secs(0).set_body_bytes(vec![b' '; 10_000_001]);
+        mount_get(&server, "/article", unreadable).await;
+        let redirect = wiremock::ResponseTemplate::new(302).insert_header("Location", "/article");
+        mount_get(&server, "/moved", redirect).await;
+        let http = https_fixture_client(&server, &["scout-test.example"]).await;
+        let fetcher = Fetcher::new(
+            http,
+            Arc::new(StaticDnsResolver::public()),
+            EgressMode::Direct,
+        );
+        let article = "https://scout-test.example/article";
+        for (other, expected) in [
+            ("https://scout-test.example/moved", 1),
+            ("https://scout-test.example/article?ref=feed", 2),
+        ] {
+            let sources = [article, other]
+                .map(|url| search_result(url, "Same"))
+                .into();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let retained = distinct_sources(sources, &fetcher, deadline).await;
+            let kept: Vec<_> = retained.iter().map(|s| s.url.as_str()).collect();
+            assert_eq!(kept, [article, other][..expected], "{other}");
+        }
     }
 
     #[tracing_test::traced_test]

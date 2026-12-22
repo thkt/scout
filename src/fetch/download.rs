@@ -69,8 +69,15 @@ impl Fetcher {
             .then_some(FinalResponse { url, response })
     }
 
-    pub(crate) async fn page_identity(&self, url: &str) -> Result<PageIdentity, FetchError> {
+    pub(crate) async fn page_identity(
+        &self,
+        url: &str,
+        read_canonical: bool,
+    ) -> Result<PageIdentity, FetchError> {
         let download = self.download(url, true).await?;
+        if !read_canonical {
+            return Ok(PageIdentity::new(download.url.as_url(), None));
+        }
         let mime = content_type(&download.response)
             .ok()
             .flatten()
