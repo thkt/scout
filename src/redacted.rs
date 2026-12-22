@@ -42,14 +42,10 @@ mod tests {
     }
 
     #[test]
-    fn new_rejects_empty_input() {
-        assert!(Redacted::new("").is_none());
-    }
-
-    #[test]
-    fn new_rejects_whitespace_only_input() {
-        assert!(Redacted::new("   ").is_none());
-        assert!(Redacted::new("\t\n").is_none());
+    fn new_rejects_blank_secrets() {
+        for input in ["", "   ", "\t\n", "　"] {
+            assert!(Redacted::new(input).is_none(), "{input:?}");
+        }
     }
 
     #[test]

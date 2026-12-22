@@ -220,7 +220,10 @@ mod tests {
         let (cancel, rx) = watch::channel(false);
         let output = CommandOutput::ok(String::from("hi"), serde_json::json!({"markdown": "hi"}));
         let outcome = drive(ready(Ok(output)), pending(), &cancel).await;
-        assert!(outcome.is_ok());
+        let completed = outcome.unwrap();
+        assert_eq!(completed.markdown(), "hi");
+        assert_eq!(completed.data(), &serde_json::json!({"markdown": "hi"}));
+        assert!(!completed.degraded);
         assert!(
             !*rx.borrow(),
             "cancel must not fire when the command completes normally"

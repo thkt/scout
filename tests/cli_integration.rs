@@ -226,10 +226,7 @@ async fn stalled_stdin_counts_against_the_command_deadline() {
 fn missing_positional_error_names_the_argument_as_help_does() {
     use std::process::Stdio;
 
-    for (command, args, value_name) in [
-        ("search", Vec::<&str>::new(), "QUERY"),
-        ("fetch", vec![], "URL"),
-    ] {
+    for (command, value_name, label) in [("search", "QUERY", "query"), ("fetch", "URL", "url")] {
         let help = common::help_text(scout().arg(command));
         let usage = help
             .lines()
@@ -240,16 +237,12 @@ fn missing_positional_error_names_the_argument_as_help_does() {
             "{command} usage must show [{value_name}]: {usage}"
         );
 
-        let output = scout()
-            .arg(command)
-            .args(&args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let output = common::run(scout().arg(command).stdin(Stdio::null()), 64);
+        assert!(output.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(&format!("Pass <{value_name}>")),
-            "{command} {args:?} error must name <{value_name}>:\n{stderr}"
+            stderr.contains(&format!("no {label} provided. Pass <{value_name}>")),
+            "{command} error must name <{value_name}>:\n{stderr}"
         );
     }
 }

@@ -1,6 +1,6 @@
 use crate::test_support::{
-    WINDOWS_1252_HTML, any_path, body_ok, expect_get, expect_route, https_fixture_client, json_ok,
-    mock_server_or_skip, mount_get, ok_after_secs, redirect,
+    WINDOWS_1252_HTML, any_path, body_ok, checked_requests, expect_get, expect_route,
+    https_fixture_client, json_ok, mock_server_or_skip, mount_get, ok_after_secs, redirect,
 };
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -410,18 +410,18 @@ async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_re
         server.reset().await;
         let expected = u64::from(message.is_none());
         expect_auto_search(&server, "words", json_ok(json!({"results":[]})), expected).await;
-        let result = scout.run_cli(args.clone()).await;
-        match message {
-            Some(message) => {
-                let err = result.unwrap_err();
-                assert_eq!(err.message(), message, "{args:?}");
-                err.assert_diagnostic(ErrorCode::UsageError, message, err.next_step(), &[]);
-            }
-            None => {
-                result.unwrap();
-            }
+        let result = scout.run_cli(args).await;
+        if let Some(message) = message {
+            result
+                .unwrap_err()
+                .assert_diagnostic(ErrorCode::UsageError, message, None, &[]);
+            checked_requests(&server, 0).await;
+        } else {
+            result.unwrap();
+            let request = &checked_requests(&server, 1).await[0];
+            let payload: serde_json::Value = request.body_json().unwrap();
+            assert_eq!(payload["objective"], fitting);
         }
-        server.verify().await;
     }
 }
 
