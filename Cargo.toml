@@ -96,3 +96,4 @@ wildcard_imports = "deny"
 codegen-units = 1
 lto = true
 strip = true
+trim-paths = "object"
