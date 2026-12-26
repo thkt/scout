@@ -35,6 +35,9 @@ Results:
   string may differ.
   A shared canonical alone can merge query variants of the same path. Different
   paths require a shared final URL. The higher-ranked result stays.
+  For Google Cloud documentation, matching hl=ja or hl=en variants take
+  the first result's position when requested with --lang. In auto mode,
+  English and untagged URLs take precedence over Japanese variants.
   Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
   msclkid, sc_channel, trk). On anthropic.com they also drop spm, and on
   aws.amazon.com nc1, nc2, hp and sc_*.")]
@@ -62,7 +65,7 @@ pub(crate) struct SearchParams {
         help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Up to 4000 characters"
     )]
     pub(super) objective: Option<String>,
-    /// Choose the desired source language (en or ja) before searching. Use auto to leave the language to the provider.
+    /// Choose the desired source language (en or ja) before searching. Use auto to send no language preference to the provider.
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
 }

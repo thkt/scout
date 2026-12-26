@@ -12,7 +12,7 @@ use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelClient, ParallelError, SearchRequest};
-use crate::search::{SearchResults, distinct_sources, normalize_sources};
+use crate::search::{SearchResults, distinct_sources};
 use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
 
@@ -88,7 +88,7 @@ impl Scout {
             query,
             queries: &queries,
             objective,
-            sources: distinct_sources(normalize_sources(lookup), &self.fetcher, deadline).await,
+            sources: distinct_sources(lookup, request.lang, &self.fetcher, deadline).await,
         };
         info!(sources = results.sources.len(), "search complete");
 
