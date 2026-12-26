@@ -4,7 +4,6 @@ use url::Url;
 
 use super::{DegradedReason, Evidence, FetchResult, LanguageAlternate, Provenance, safe_url};
 use crate::fetch::{converter::structured, document_base, visibility};
-use crate::openalex::doi_of;
 
 fn language_alternates(doc: &Document, url: &Url) -> Vec<LanguageAlternate> {
     let base = document_base(doc, url);
@@ -181,20 +180,8 @@ impl Evidence {
                 let Some((key, value)) = structured::meta_field(node) else {
                     continue;
                 };
-                match key.as_str() {
-                    "article:modified_time" | "dcterms.modified" => p.modified_at = Some(value),
-                    "citation_doi" | "dc.identifier" if p.declared_doi.is_none() => {
-                        p.declared_doi = doi_of(&value).or_else(|| {
-                            (value.starts_with("10.")
-                                && value.contains('/')
-                                && !value.contains(char::is_whitespace))
-                            .then_some(value)
-                        });
-                        if p.doi.is_none() {
-                            p.doi = p.declared_doi.clone();
-                        }
-                    }
-                    _ => {}
+                if matches!(key.as_str(), "article:modified_time" | "dcterms.modified") {
+                    p.modified_at = Some(value);
                 }
             }
         }

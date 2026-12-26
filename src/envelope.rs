@@ -33,10 +33,12 @@ impl Format {
 pub(crate) enum DegradedReason {
     DecodeUncertain,
     AccessWall,
+    PossibleAccessWall,
     TextInImages,
     PdfTextGarbled,
     PdfRangeIncomplete,
     DoiMismatch,
+    AmbiguousDoi,
     Paywall,
     PartialContent,
     EmptyContent,

@@ -26,7 +26,9 @@ pub(crate) struct FetchResult {
     #[serde(skip_serializing)]
     decode_uncertain: bool,
     #[serde(skip_serializing)]
-    access_wall: bool,
+    access_wall: WallSignal,
+    #[serde(skip_serializing)]
+    pub(super) doi_warning: Option<DegradedReason>,
     #[serde(skip_serializing)]
     redirect_notice: Option<Refresh>,
     #[serde(skip_serializing)]
@@ -61,7 +63,8 @@ impl FetchResult {
             extraction,
             body_start_byte,
             decode_uncertain,
-            access_wall: false,
+            access_wall: WallSignal::None,
+            doi_warning: None,
             redirect_notice: None,
             text_in_images: false,
             pdf_garbled: false,
@@ -90,7 +93,7 @@ impl FetchResult {
     }
 
     pub(crate) fn needs_open_access_copy(&self) -> bool {
-        self.access_wall || self.redirect_notice.is_some()
+        self.access_wall == WallSignal::Blocked || self.redirect_notice.is_some()
     }
 
     pub(super) fn immediate_refresh(&self) -> Option<&str> {
@@ -135,19 +138,38 @@ pub(crate) struct PageDegradation {
     pub(crate) fetch_note: &'static str,
 }
 
+const ACCESS_WALL_LABELS: &[&str] = &[
+    "404 not found",
+    "page not found",
+    "access denied",
+    "しばらくお待ちください",
+    "访问被拒绝",
+    "存取被拒絕",
+    "접근이 거부되었습니다",
+    "seite nicht gefunden",
+    "zugriff verweigert",
+    "page introuvable",
+    "accès refusé",
+    "página no encontrada",
+    "acceso denegado",
+    "página não encontrada",
+    "acesso negado",
+    "страница не найдена",
+    "доступ запрещён",
+    "доступ запрещен",
+    "الصفحة غير موجودة",
+    "تم رفض الوصول",
+];
+
 const ACCESS_WALL_PHRASES: &[&str] = &[
     "click the button below to continue shopping",
     "this page couldn’t be found",
     "this page couldn't be found",
     "您访问的页面找不到了",
-    "404 not found",
-    "page not found",
-    "access denied",
     "you do not currently have access",
     "sign in to continue",
     "log in to continue",
     "are you a robot",
-    "captcha",
     "you're not a bot",
     "您访问的页面不存在",
     "您訪問的頁面不存在",
@@ -155,34 +177,17 @@ const ACCESS_WALL_PHRASES: &[&str] = &[
     "請登入後查看",
     "请先登录",
     "請先登入",
-    "访问被拒绝",
-    "存取被拒絕",
     "페이지를 찾을 수 없습니다",
     "로그인이 필요합니다",
-    "접근이 거부되었습니다",
-    "seite nicht gefunden",
-    "zugriff verweigert",
     "bitte melden sie sich an, um fortzufahren",
-    "page introuvable",
-    "accès refusé",
     "veuillez vous connecter pour continuer",
-    "página no encontrada",
-    "acceso denegado",
     "inicia sesión para continuar",
-    "página não encontrada",
-    "acesso negado",
-    "страница не найдена",
-    "доступ запрещён",
-    "доступ запрещен",
     "войдите, чтобы продолжить",
-    "الصفحة غير موجودة",
-    "تم رفض الوصول",
     "just a moment...",
     "checking your browser",
     "verify you are human",
     "cf-chl",
     "attention required! | cloudflare",
-    "しばらくお待ちください",
     "making sure you’re not a bot",
     "protected by anubis",
     "has set up anubis to protect",
@@ -202,16 +207,89 @@ const MISSING_PAGE: &str = "We are sorry, the page you requested cannot be found
 const ACCESS_WALL_SCAN_CHARS: usize = 4_000;
 const ACCESS_WALL_MAX_CHARS: usize = 12_000;
 
-fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WallSignal {
+    None,
+    Possible,
+    Blocked,
+}
+
+fn block_notice(block: &str) -> WallSignal {
+    let normalized = block
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let punctuation = ['.', '!', '。', '！'];
+    let notice = normalized.trim_end_matches(punctuation).trim_end();
+    if ACCESS_WALL_LABELS.contains(&notice) {
+        return WallSignal::Blocked;
+    }
+    let first = notice.split(punctuation).next().unwrap_or_default().trim();
+    let request = first.strip_prefix("please ").unwrap_or(first);
+    let action = request
+        .split_once(" to ")
+        .map_or(request, |(action, _)| action);
+    if matches!(action, "solve the captcha" | "complete the captcha") {
+        return WallSignal::Blocked;
+    }
+    if ACCESS_WALL_LABELS.contains(&first)
+        || first
+            .split_once([':', '：'])
+            .is_some_and(|(label, _)| ACCESS_WALL_LABELS.contains(&label.trim()))
+        || first == "captcha"
+        || (first.contains("captcha") && first.ends_with("to continue"))
+    {
+        return WallSignal::Possible;
+    }
+    WallSignal::None
+}
+
+fn wall_notice(text: &str, title: Option<&str>, content: NodeRef<'_>) -> WallSignal {
+    let title = title.unwrap_or_default().trim();
+    let heading = title
+        .split('|')
+        .map(block_notice)
+        .fold(WallSignal::None, Ord::max);
+    if heading == WallSignal::Blocked || text.trim().eq_ignore_ascii_case("captcha") {
+        return WallSignal::Blocked;
+    }
+    let lower = text.to_lowercase();
+    if !lower.contains("captcha") && !ACCESS_WALL_LABELS.iter().any(|label| lower.contains(label)) {
+        return heading;
+    }
+    let is_block =
+        |node: NodeRef<'_>| matches!(node.node_name().as_deref(), Some("h1" | "p" | "div"));
+    let body = content
+        .descendants_it()
+        .filter(|&node| is_block(node) && !node.children_it(false).any(is_block))
+        .map(html::raw_text)
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| block_notice(&block))
+        .max();
+    if body == Some(WallSignal::Possible) && title.eq_ignore_ascii_case("403 Forbidden") {
+        return WallSignal::Blocked;
+    }
+    heading.max(body.unwrap_or_else(|| block_notice(text)))
+}
+
+fn access_wall_signal(
+    markdown: &str,
+    raw: &str,
+    title: Option<&str>,
+    content: NodeRef<'_>,
+) -> WallSignal {
     if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
-        return false;
+        return WallSignal::None;
     }
     match (title.map(str::trim), raw.trim()) {
         (
             Some("Preparing to download ..." | "Preparing to download…"),
             "" | "HHS Vulnerability Disclosure",
         )
-        | (Some("pubmed.ncbi.nlm.nih.gov"), "HHS Vulnerability Disclosure") => return true,
+        | (Some("pubmed.ncbi.nlm.nih.gov"), "HHS Vulnerability Disclosure") => {
+            return WallSignal::Blocked;
+        }
         _ => {}
     }
     // why-not: counting indentation shifts a linked phrase past the 4,000-character boundary; trim both ends and count internal Unicode whitespace runs as one space
@@ -233,9 +311,9 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
         _ => false,
     };
     if known_error {
-        return true;
+        return WallSignal::Blocked;
     }
-    [markdown, text.trim_end()].into_iter().any(|body| {
+    let challenge = [markdown, text.trim_end()].into_iter().any(|body| {
         let head = body
             .chars()
             .take(ACCESS_WALL_SCAN_CHARS)
@@ -254,7 +332,12 @@ fn looks_like_access_wall(markdown: &str, raw: &str, title: Option<&str>) -> boo
         }) || ACCESS_WALL_PHRASES
             .iter()
             .any(|phrase| head.contains(phrase))
-    })
+    });
+    if challenge {
+        WallSignal::Blocked
+    } else {
+        wall_notice(&text, title, content)
+    }
 }
 
 const TEXT_IN_IMAGES_MAX_CHARS: usize = 1_000;
@@ -331,13 +414,31 @@ fn names_decoration(value: &str) -> bool {
     })
 }
 
-const PAGE_DEGRADATIONS: [PageDegradation; 8] = [
+const PAGE_DEGRADATIONS: [PageDegradation; 11] = [
+    PageDegradation {
+        reason: DegradedReason::AmbiguousDoi,
+        applies_to: |page| matches!(page.doi_warning, Some(DegradedReason::AmbiguousDoi)),
+        markdown: "> Note: The page declares conflicting DOIs. Verify the citation.\n\n",
+        fetch_note: "The page declares conflicting DOIs. Verify the citation.",
+    },
+    PageDegradation {
+        reason: DegradedReason::PossibleAccessWall,
+        applies_to: |page| page.access_wall == WallSignal::Possible,
+        markdown: "> Note: This page may contain an access challenge. Check the extracted text.\n\n",
+        fetch_note: "This page may contain an access challenge. Check the extracted text.",
+    },
+    PageDegradation {
+        reason: DegradedReason::DoiMismatch,
+        applies_to: |page| matches!(page.doi_warning, Some(DegradedReason::DoiMismatch)),
+        markdown: "> Note: The page declares a different DOI from the requested work. Verify the citation.\n\n",
+        fetch_note: "The page declares a different DOI from the requested work. Verify the citation",
+    },
     PageDegradation {
         reason: DegradedReason::EmptyMain,
         applies_to: |page| {
             page.extraction == Extraction::EmptyMain
                 && !blank(page.external_body())
-                && !page.access_wall
+                && page.access_wall != WallSignal::Blocked
         },
         markdown: "> Note: The main content area has no readable text. The remaining text may be site navigation or a footer.\n\n",
         fetch_note: "The main content area has no readable text. The remaining text may be site navigation or a footer.",
@@ -364,7 +465,7 @@ const PAGE_DEGRADATIONS: [PageDegradation; 8] = [
     },
     PageDegradation {
         reason: DegradedReason::AccessWall,
-        applies_to: |page| page.access_wall,
+        applies_to: |page| page.access_wall == WallSignal::Blocked,
         markdown: "> Note: This page looks like a login, access-denied, bot-check or not-found page, not the requested content.\n\n",
         fetch_note: "This page looks like a login, access-denied, bot-check or not-found page, not the requested content. Do not trust it as the requested source.",
     },
@@ -557,11 +658,17 @@ pub(super) fn to_fetch_result(
     } else {
         String::new()
     };
-    let access_wall = html_source && looks_like_access_wall(page.markdown(), &raw, title);
+    let access_wall = if html_source {
+        access_wall_signal(page.markdown(), &raw, title, content)
+    } else {
+        WallSignal::None
+    };
     FetchResult {
         access_wall,
         redirect_notice,
-        text_in_images: html_source && !access_wall && looks_like_text_in_images(content, &raw),
+        text_in_images: html_source
+            && access_wall != WallSignal::Blocked
+            && looks_like_text_in_images(content, &raw),
         ..page
     }
 }

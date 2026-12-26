@@ -90,7 +90,7 @@ When the body is empty and HTML specifies an immediate same-origin refresh, `fet
 
 When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the final copy's URL and capture time when known and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
 
-When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and reads the first readable one. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
+When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and tries up to three. Scout accepts the first readable copy that declares the requested DOI or has no DOI declaration. If only conflicting copies are readable before the deadline, Scout returns the first with a `DOI_MISMATCH` warning. With `--evidence`, skipped conflicting copies have the outcome `doi_mismatch`. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 
@@ -176,6 +176,8 @@ raise SystemExit("No citation matched")
 PY
 ```
 
+- `POSSIBLE_ACCESS_WALL` flags an uncertain challenge and keeps the extracted text. This warning alone does not trigger an OpenAlex lookup.
+- `AMBIGUOUS_DOI` means multiple valid declarations of the same priority disagree. Scout prefers `citation_doi` over `dc.identifier`. When the preferred declarations conflict, Scout leaves `declared_doi` unset and keeps the candidate eligible.
 - `EMPTY_MAIN` warns that all visible `<main>` or `role="main"` regions lacked readable body text while text remained elsewhere, even after rendering. Scout keeps the Markdown for inspection, omits citations and exits 1 even without `--evidence`.
 - For `fetch`, `attempts` records each source type, HTTP status (null if unknown) and outcome in order. On failure see `error.attempts` on stderr. When available, notes identify the submitted, accepted or published version reported by OpenAlex.
 - Empty open-access pages are recorded as `empty_content` and skipped. When a lookup yields no usable candidates, `openalex_lookup` or `wayback_lookup` distinguishes `no_candidates` from HTTP errors, network failures, invalid responses and timeouts.

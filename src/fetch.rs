@@ -40,6 +40,7 @@ pub(crate) use image_format::ImageFormat;
 
 pub(crate) enum PageRequest<'a> {
     Direct(&'a str),
+    OpenAccess(&'a str, &'a str),
     Archive(&'a Snapshot, &'a str),
 }
 
@@ -315,9 +316,10 @@ impl Fetcher {
         request: PageRequest<'_>,
         opts: PageOptions,
     ) -> Result<FetchResult, FetchError> {
-        let (url, link_base) = match request {
-            PageRequest::Direct(url) => (url, None),
-            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base)),
+        let (url, link_base, copy_doi) = match request {
+            PageRequest::Direct(url) => (url, None, None),
+            PageRequest::OpenAccess(url, doi) => (url, None, Some(doi)),
+            PageRequest::Archive(copy, base) => (copy.url.as_str(), Some(base), None),
         };
         #[cfg(not(feature = "js-rendering"))]
         if opts.js {
@@ -329,7 +331,7 @@ impl Fetcher {
         let response = self.download(url, false).await?;
         let status = response.response.status().as_u16();
         let original = self
-            .process_response(url, link_base, opts, response)
+            .process_response(url, link_base, copy_doi, opts, response)
             .await
             .map_err(|error| {
                 if opts.evidence {
@@ -347,7 +349,7 @@ impl Fetcher {
         let follow = async {
             let response = self.download_once(target).await?;
             let next = self
-                .process_response(url, None, opts, response)
+                .process_response(url, None, copy_doi, opts, response)
                 .await
                 .ok()?;
             (!next.has_no_body() && !next.needs_open_access_copy()).then_some(next)
@@ -363,6 +365,7 @@ impl Fetcher {
         &self,
         url: &str,
         link_base: Option<&str>,
+        copy_doi: Option<&str>,
         opts: PageOptions,
         response: download::FinalResponse,
     ) -> Result<FetchResult, FetchError> {
@@ -414,6 +417,11 @@ impl Fetcher {
         };
 
         let document = converter::html::parse(&html);
+        let doi_warning = if format == PageFormat::Html && (opts.evidence || copy_doi.is_some()) {
+            converter::evidence::inspect_doi(&document, copy_doi, evidence.as_mut())
+        } else {
+            None
+        };
         let mut publication = if opts.raw && !opts.evidence {
             Default::default()
         } else {
@@ -439,7 +447,7 @@ impl Fetcher {
         let endpoint = metadata
             .as_ref()
             .and_then(|doc| agent_search::endpoint(doc, final_url.as_url()));
-        let page = to_fetch_result(
+        let mut page = to_fetch_result(
             &article,
             endpoint.as_deref(),
             final_url.as_str().to_owned(),
@@ -451,6 +459,7 @@ impl Fetcher {
         if opts.pages.is_some() && !page.needs_open_access_copy() {
             return Err(FetchError::NotPdf);
         }
+        page.doi_warning = doi_warning;
         let mut page = page.attach(
             evidence,
             metadata

@@ -90,7 +90,7 @@ jq -r '.data.markdown' sorting.json | grep -in -C 2 'stable'
 
 ページが消えている（HTTP 404 か 410）ときは、`scout fetch URL --wayback` で Internet Archive の保存版を代わりに読めます。出力には実際に読んだ保存版の URL と保存時刻（特定できなければ不明） が注記され、終了コードは 1 になります。使える保存版が無いときは、元のエラーを返します。`--wayback` は `--output` と同時に使えません。
 
-論文の DOI の URL（`https://doi.org/...`）が HTTP 401 か 403、ログインや bot 確認の画面を返すときや、転送案内だけが残るときは、`scout fetch URL --oa` で OpenAlex から論文の公開版を探し、読めた最初のものを代わりに読めます。出力には公開版の URL が注記され、終了コードは 1 になります。読める公開版が無いときは、元の結果を返します。`--oa` は `--output` と同時に使えません。
+論文の DOI の URL（`https://doi.org/...`）が HTTP 401 か 403、ログインや bot 確認の画面を返すときや、転送案内だけが残るときは、`scout fetch URL --oa` で OpenAlex から論文の公開版を最大3件試します。読めた候補のうち、指定した DOI と一致するか DOI の記載がない最初のものを採用します。制限時間内に異なる DOI の公開版しか読めなかった場合は、最初の公開版に `DOI_MISMATCH` 警告を付けて返します。`--evidence` では DOI の不一致で見送った候補を `doi_mismatch` と記録します。出力には公開版の URL が注記され、終了コードは 1 になります。読める公開版が無いときは、元の結果を返します。`--oa` は `--output` と同時に使えません。
 
 オプションは `scout <command> --help`、タイムアウトや再試行の設定は `scout --help` で確認できます。
 
@@ -176,6 +176,8 @@ raise SystemExit("No citation matched")
 PY
 ```
 
+- `POSSIBLE_ACCESS_WALL` はアクセス制限の可能性がある場合に本文を残して警告します。この警告だけで OpenAlex の検索を始めることはありません。
+- DOI は有効な `citation_doi` を `dc.identifier` より優先します。優先した項目に複数の異なる DOI がある場合は `AMBIGUOUS_DOI` で警告し、`declared_doi` を未確定のまま候補に残します。
 - `EMPTY_MAIN` は、表示対象の `<main>` や `role="main"` のいずれにも読み取れる本文がなく、ほかの場所にテキストが残った場合の警告です。JavaScript の描画後も起こります。ナビゲーションやフッターを確認できるよう Markdown は残し、引用一覧は空にします。`--evidence` なしでも終了 1 になります。
 - `fetch` の `attempts` は実際に試した取得元の種類、HTTP ステータス（不明なら null）、結果を順に示します。取得失敗時は標準エラーの `error.attempts` に残ります。OpenAlex の版が分かる場合は投稿稿・受理稿・出版版を注記します。
 - 空の公開版は `empty_content` として次の候補に進みます。利用できる候補がなかった場合は `openalex_lookup` または `wayback_lookup` の結果で、`no_candidates`、HTTP エラー、通信障害、応答形式の異常、時間切れを区別します。

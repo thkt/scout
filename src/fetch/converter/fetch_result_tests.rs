@@ -208,6 +208,116 @@ fn html_pages_whose_head_carries_a_wall_phrase_are_flagged_access_wall() {
 }
 
 #[test]
+fn wall_labels_must_describe_the_page_instead_of_appearing_in_prose() {
+    let check = |title: &str, body: &str, blocked| {
+        for extraction in [Extraction::Document, Extraction::RawRequested] {
+            let page = convert(&ExtractedArticle {
+                title: Some(title.into()),
+                extraction,
+                ..article(body)
+            });
+            assert_eq!(
+                page.access_wall == WallSignal::Blocked,
+                blocked,
+                "{title} {body} {extraction:?}"
+            );
+            assert_eq!(page.needs_open_access_copy(), blocked);
+        }
+    };
+    check(
+        "CAPTCHA design",
+        "<p>CAPTCHA is a challenge-response test.</p>",
+        false,
+    );
+    check(
+        "Fixing 404 Not Found",
+        "<p>What does Page not found mean?</p>",
+        false,
+    );
+    check(
+        "CAPTCHA",
+        "<h1>CAPTCHA</h1><p>History and applications</p>",
+        false,
+    );
+    for body in [
+        "<p>This article explains how CAPTCHA works.</p>",
+        "<p>When you see Access denied, retry.</p>",
+        "<p>「しばらくお待ちください」と表示される場合</p>",
+        "<p><a href='/captcha'>Read the guide</a></p>",
+    ] {
+        check("Docs", body, false);
+    }
+    check("Access denied | Example", "<p>Request ID 123</p>", true);
+    check(
+        "403 Forbidden",
+        "<h1>Access Denied: Request blocked</h1>",
+        true,
+    );
+    for body in [
+        "<h1>404 Not Found</h1><p>Try another address.</p>",
+        "<p>Access denied.</p>",
+        "<p>Example.com</p><h1>Access denied</h1>",
+        "<p>Access denied</p><p>Contact support</p>",
+        "<div>Access denied</div><p>Contact support</p>",
+        "<h1>Security check</h1><p>Welcome</p><p>Please solve the CAPTCHA to continue.</p>",
+        "<p>CAPTCHA</p>",
+        "<p>Please complete the CAPTCHA to continue.</p>",
+        "<h1>Security check</h1><p>Please solve the CAPTCHA.</p>",
+        "<h1>Security check</h1>\n<p>Please complete the CAPTCHA.</p>",
+        "<p>Please solve the CAPTCHA to continue.</p>",
+    ] {
+        check("Example", body, true);
+    }
+}
+
+#[test]
+fn explicit_challenges_are_independent_of_block_position() {
+    let intro = "<p>Welcome</p>".repeat(6);
+    for notice in [
+        "<div>Access denied</div>",
+        "<p>Please solve the CAPTCHA to continue.</p>",
+    ] {
+        let page = convert(&article(&format!("{intro}{notice}")));
+        assert_eq!(page.access_wall, WallSignal::Blocked);
+        assert!(page.needs_open_access_copy());
+    }
+}
+
+#[test]
+fn a_colon_in_a_tutorial_title_is_not_enough_to_replace_the_body() {
+    let title = "Access denied: how to fix file permissions";
+    for heading in [String::new(), format!("<h1>{title}</h1>")] {
+        let page = convert(&ExtractedArticle {
+            title: Some(title.into()),
+            ..article(&format!("{heading}<p>File permissions tutorial</p>"))
+        });
+        assert_eq!(reasons(&page), [DegradedReason::PossibleAccessWall]);
+        assert!(!page.needs_open_access_copy());
+        assert!(page.markdown().contains("File permissions tutorial"));
+    }
+}
+
+#[test]
+fn uncertain_challenges_warn_without_triggering_a_copy_lookup() {
+    for text in [
+        "Use this CAPTCHA to continue.",
+        "Access denied. Contact support.",
+        "Access denied. Check permissions.",
+        "访问被拒绝。请检查文件权限。",
+        "Access denied. This error occurs when your file permissions are incorrect.",
+    ] {
+        let page = convert(&article(&format!("<p>{text}</p>")));
+        assert_eq!(
+            reasons(&page),
+            [DegradedReason::PossibleAccessWall],
+            "{text}"
+        );
+        assert!(!page.needs_open_access_copy());
+        assert!(page.markdown().contains(text));
+    }
+}
+
+#[test]
 fn a_wall_phrase_in_the_title_frontmatter_flags_access_wall() {
     let result = convert(&ExtractedArticle {
         title: Some("Just a moment...".into()),
@@ -458,7 +568,7 @@ fn indentation_does_not_shift_the_normalized_wall_boundary() {
             assert!(html::raw_text(html::parse(&html).root()).starts_with(indent));
             let result = convert(&article(&html));
             assert!(!result.markdown().contains("Protected by Anubis"));
-            assert_eq!(result.access_wall, end == 4000);
+            assert_eq!(result.access_wall == WallSignal::Blocked, end == 4000);
         }
     }
 }
@@ -521,7 +631,7 @@ fn interstitials_keep_the_message_without_recommending_images() {
             ..article(&format!("<h1>{body}</h1><img src='/chart.png'>"))
         });
         assert!(page.markdown().contains(title));
-        assert_eq!(page.access_wall, blocked, "{title}");
+        assert_eq!(page.access_wall == WallSignal::Blocked, blocked, "{title}");
         assert_eq!(page.text_in_images, !blocked, "{title}");
     }
 }

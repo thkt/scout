@@ -3,7 +3,9 @@ use std::slice;
 use serde_json::Value;
 use url::{Position, Url};
 
-use super::{ExtractedArticle, Extraction, html, looks_like_access_wall};
+use super::{ExtractedArticle, Extraction, WallSignal, access_wall_signal, html};
+use crate::envelope::DegradedReason;
+use crate::openalex::{doi_of, is_doi, same_doi};
 
 const MIN_BODY: usize = 120;
 
@@ -63,6 +65,41 @@ pub(super) fn meta_field(node: dom_query::NodeRef<'_>) -> Option<(String, String
     let content = node.attr("content")?;
     let value = metadata_value(&content)?;
     Some((key.to_ascii_lowercase(), value.to_owned()))
+}
+
+pub(super) fn declared_doi(doc: &dom_query::Document) -> Result<Option<String>, DegradedReason> {
+    let mut citation: Result<Option<String>, _> = Ok(None);
+    let mut identifier = Ok(None);
+    for (key, value) in doc
+        .root()
+        .descendants_it()
+        .filter(|node| node.has_name("meta"))
+        .filter_map(meta_field)
+    {
+        let declaration = match key.as_str() {
+            "citation_doi" => &mut citation,
+            "dc.identifier" => &mut identifier,
+            _ => continue,
+        };
+        let doi = if is_doi(&value) {
+            value
+        } else if let Some(doi) = doi_of(&value) {
+            doi
+        } else {
+            continue;
+        };
+        match declaration {
+            Ok(None) => *declaration = Ok(Some(doi)),
+            Ok(Some(previous)) if !same_doi(previous, &doi) => {
+                *declaration = Err(DegradedReason::AmbiguousDoi)
+            }
+            _ => {}
+        }
+    }
+    match citation {
+        Ok(None) => identifier,
+        _ => citation,
+    }
 }
 
 #[derive(Default)]
@@ -208,7 +245,7 @@ pub(in crate::fetch) fn recover(
     let raw = html::raw_text(area);
     let title = page.title.as_deref();
     if (!blob && substantial(&raw))
-        || looks_like_access_wall(title.unwrap_or_default(), &raw, title)
+        || access_wall_signal(title.unwrap_or_default(), &raw, title, area) == WallSignal::Blocked
     {
         return None;
     }
@@ -304,6 +341,7 @@ mod tests {
             ("Article", 119, "", false),
             ("Organization", 120, "", false),
             ("NewsArticle", 120, "Access denied", false),
+            ("Article", 120, "A study of CAPTCHA usability", true),
             ("BlogPosting", 120, &"字".repeat(120), false),
         ] {
             let data = serde_json::json!({"@graph":[{"@type":["Thing", kind], "articleBody":"語".repeat(count)}]});
