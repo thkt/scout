@@ -396,8 +396,14 @@ impl Fetcher {
         let html = x_page_content(final_url.as_url(), html)?;
         #[cfg(feature = "js-rendering")]
         let (html, decode_uncertain) = if opts.js {
-            let rendered =
-                fetch_with_cdp(&final_url, false, Arc::clone(&self.dns), &self.cancel).await?;
+            let rendered = fetch_with_cdp(
+                &final_url,
+                false,
+                Arc::clone(&self.dns),
+                &self.cancel,
+                opts.deadline,
+            )
+            .await?;
             if let Some(e) = &mut evidence {
                 e.provenance.render_attempted = true;
                 e.provenance.rendered = true;
