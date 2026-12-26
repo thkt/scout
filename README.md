@@ -21,7 +21,7 @@ Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, 
 - `fetch` no longer starts a browser automatically. For pages that need JavaScript, use `scout fetch --js URL`.
 - Keep stdout on exit 1 and inspect the warnings. Use `--evidence` for sources and citation offsets.
 - Even with `--json`, an empty body, a login page, image-based content or garbled PDF text can produce exit 1. Scripts should read `degraded_reasons` before using the result.
-- Building from source requires Rust 1.100.1 or later.
+- Building from source requires Rust 1.101.0 or later.
 - If you need the earlier behavior, see the [v4.0.2 guide](https://github.com/thkt/scout/blob/v4.0.2/README.md).
 
 ## Install
@@ -43,7 +43,7 @@ To read text from PDFs with `fetch`, install Poppler (`brew install poppler` on 
 
 ### Build from source on Ubuntu 24.04
 
-Install Rust 1.100.1 or later with Cargo. On x86_64 or ARM64, run these commands from the repository root to build with the same features as the release binaries.
+Install Rust 1.101.0 or later with Cargo. On x86_64 or ARM64, run these commands from the repository root to build with the same features as the release binaries.
 
 ```sh
 sudo apt-get update
