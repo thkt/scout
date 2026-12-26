@@ -395,12 +395,9 @@ async fn pdftotext_disowns_poppler() -> bool {
         .output()
         .await
         .is_ok_and(|version| {
-            [version.stdout, version.stderr].iter().all(|stream| {
-                !stream
-                    .to_ascii_lowercase()
-                    .windows(7)
-                    .any(|w| w == b"poppler")
-            })
+            [version.stdout, version.stderr]
+                .iter()
+                .all(|stream| super::find_ascii_ci(stream, b"poppler").is_none())
         })
 }
 
