@@ -24,6 +24,23 @@ struct Location {
     landing_page_url: Option<String>,
 }
 
+pub(crate) fn same_doi(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+pub(crate) fn is_doi(value: &str) -> bool {
+    let Some((prefix, suffix)) = value.strip_prefix("10.").and_then(|s| s.split_once('/')) else {
+        return false;
+    };
+    let mut parts = prefix.split('.');
+    let registrant = parts.next().unwrap_or_default();
+    registrant.len() >= 4
+        && registrant.bytes().all(|b| b.is_ascii_digit())
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && !suffix.is_empty()
+        && !suffix.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
 pub(crate) fn doi_of(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
     let doi_host = matches!(
@@ -33,7 +50,7 @@ pub(crate) fn doi_of(url: &str) -> Option<String> {
     let doi = percent_decode_str(url.path().strip_prefix('/')?)
         .decode_utf8()
         .ok()?;
-    (doi_host && doi.starts_with("10.")).then(|| doi.into_owned())
+    (doi_host && is_doi(&doi)).then(|| doi.into_owned())
 }
 
 fn host_of(url: &str) -> Option<String> {
@@ -52,7 +69,7 @@ fn candidates(work: Work, doi: &str, blocked_hosts: &[String]) -> Vec<Candidate>
         .doi
         .as_deref()
         .and_then(|found| found.strip_prefix(DOI_URL_PREFIX))
-        .is_some_and(|found| found.to_lowercase() == doi.to_lowercase());
+        .is_some_and(|found| same_doi(found, doi));
     if !matches {
         return Vec::new();
     }

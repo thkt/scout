@@ -13,7 +13,7 @@ use tempfile::{Builder, TempDir};
 use tokio::io::{AsyncBufRead, BufReader};
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
 use tokio::sync::watch;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tracing::warn;
 
 use super::{BrowserError, binary, connection, proxy};
@@ -187,9 +187,10 @@ pub(in crate::fetch) async fn fetch_with_cdp(
     https_only: bool,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
+    fetch_deadline: Option<Instant>,
 ) -> Result<String, BrowserError> {
     let browser = binary::resolve_browser_binary()?;
-    fetch_with_cdp_with(url, https_only, &browser, resolver, cancel).await
+    fetch_with_cdp_with(url, https_only, &browser, resolver, cancel, fetch_deadline).await
 }
 
 async fn fetch_with_cdp_with(
@@ -198,6 +199,7 @@ async fn fetch_with_cdp_with(
     browser: &Path,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
+    fetch_deadline: Option<Instant>,
 ) -> Result<String, BrowserError> {
     let (proxy_port, proxy_task) =
         proxy::spawn_ssrf_proxy(Arc::clone(&resolver), cancel.subscribe())
@@ -214,10 +216,12 @@ async fn fetch_with_cdp_with(
         Err(error) => Err(error),
         Ok(mut connection) => {
             rx = cancel.subscribe();
+            let cdp_deadline = Instant::now() + CDP_TIMEOUT;
+            let deadline = fetch_deadline.unwrap_or(cdp_deadline).min(cdp_deadline);
             tokio::select! {
                 biased;
                 _ = rx.wait_for(|&cancelled| cancelled) => Err(BrowserError::Cancelled),
-                r = timeout(CDP_TIMEOUT, connection.navigate(url)) => {
+                r = timeout_at(deadline, connection.navigate(url, deadline)) => {
                     r.unwrap_or(Err(BrowserError::TimedOut))
                 }
             }

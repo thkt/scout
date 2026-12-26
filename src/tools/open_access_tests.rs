@@ -450,6 +450,33 @@ async fn without_a_readable_open_access_copy_the_original_result_is_returned() {
 }
 
 #[tokio::test]
+async fn captcha_research_keeps_the_publisher_body_without_an_openalex_lookup() {
+    let library = library_or_skip!();
+    let scout = library.scout().await;
+    let html =
+        "<title>CAPTCHA usability</title><article>Our study compares CAPTCHA designs.</article>";
+    library
+        .page_returns(DOI_TARGET, body_ok(html, "text/html"))
+        .await;
+    let output = scout
+        .run_cli(["fetch", DOI_URL, "--oa", "--evidence"])
+        .await
+        .unwrap();
+    let (_, envelope) = output.emitted_formats(ExitCode::from(0));
+    assert!(
+        envelope["data"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Our study")
+    );
+    assert_eq!(
+        envelope["data"]["evidence"]["attempts"][0]["outcome"],
+        "selected"
+    );
+    checked_requests(&library.api, 0).await;
+}
+
+#[tokio::test]
 async fn openalex_is_not_asked_without_oa_a_doi_url_or_a_blocked_first_fetch() {
     let library = library_or_skip!();
     let scout = library.scout().await;
@@ -766,38 +793,120 @@ async fn a_candidate_cut_off_by_the_deadline_keeps_its_place_in_the_history() {
     );
 }
 
+async fn landing_with_metadata(library: &Library, metadata: &str, alternatives: &[Value]) {
+    library.reset().await;
+    library
+        .page_returns(DOI_TARGET, ResponseTemplate::new(403))
+        .await;
+    library
+        .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), alternatives)))
+        .await;
+    library
+        .page_returns(
+            LANDING_TARGET,
+            body_ok(format!("{metadata}<p>First copy</p>"), "text/html"),
+        )
+        .await;
+}
+
+const OTHER_DOI: &str = r#"<meta name="citation_doi" content="10.9999/other">"#;
+
+#[tokio::test]
+async fn conflicting_copy_is_kept_only_when_no_better_copy_is_readable() {
+    let library = library_or_skip!();
+    let mut scout = library.scout().await;
+    scout.config.fetch_timeout = Duration::from_millis(500);
+    let matching = r#"<meta name="dc.identifier" content="https://doi.org/10.1234/paper.42">"#;
+    let other = r#"<meta name="citation_doi" content="10.8888/other">"#;
+    let copy = |meta: &str| body_ok(format!("{meta}<p>Second copy</p>"), "text/html");
+    let alternatives = [open(None, Some(PUBLISHER_URL))];
+    for (response, outcome, flag) in [
+        (copy(matching), "selected", "--evidence"),
+        (copy(""), "selected", "--evidence"),
+        (copy(matching), "selected", "--json"),
+        (copy(""), "selected", "--json"),
+        (copy(other), "doi_mismatch", "--evidence"),
+        (ResponseTemplate::new(404), "http_error", "--evidence"),
+        (ResponseTemplate::new(404), "http_error", "--raw"),
+        (
+            landing_page().set_delay(Duration::from_secs(3)),
+            "timeout",
+            "--evidence",
+        ),
+    ] {
+        landing_with_metadata(&library, OTHER_DOI, &alternatives).await;
+        library.page_returns(PUBLISHER_TARGET, response).await;
+        let output = scout
+            .run_cli(["fetch", DOI_URL, "--oa", flag])
+            .await
+            .unwrap();
+        let (markdown, envelope) = output.emitted_formats(ExitCode::from(1));
+        let data = &envelope["data"];
+        let selected = outcome == "selected";
+        if flag == "--evidence" {
+            let attempts = &data["evidence"]["attempts"];
+            assert_eq!(
+                attempts[1]["outcome"],
+                if selected { "doi_mismatch" } else { "selected" }
+            );
+            assert_eq!(attempts[2]["outcome"], outcome);
+        } else {
+            assert!(data.get("evidence").is_none());
+        }
+        if flag == "--raw" {
+            assert!(markdown.contains("different DOI") && markdown.contains("First copy"));
+        }
+        if selected {
+            assert_eq!(data["url"], PUBLISHER_URL);
+            assert_eq!(envelope["degraded_reasons"], json!(["OPEN_ACCESS_COPY"]));
+        } else {
+            assert_eq!(data["url"], LANDING_URL);
+            assert_eq!(
+                envelope["degraded_reasons"],
+                json!(["OPEN_ACCESS_COPY", "DOI_MISMATCH"])
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn declared_doi_is_preserved_and_only_conflicts_warn() {
     let library = library_or_skip!();
     let scout = library.scout().await;
-    for (declared, mismatch) in [("10.9999/other", true), ("10.1234/paper.42", false)] {
-        library.reset().await;
-        library
-            .page_returns(DOI_TARGET, ResponseTemplate::new(403))
-            .await;
-        library
-            .work_returns(json_ok(work(&open(None, Some(LANDING_URL)), &[])))
-            .await;
-        let html = format!(r#"<meta name="citation_doi" content="{declared}"><p>Article body</p>"#);
-        library
-            .page_returns(LANDING_TARGET, body_ok(html, "text/html"))
-            .await;
+    let matching = r#"<meta name="citation_doi" content="10.1234/paper.42">"#;
+    let dc = |value: &str| format!(r#"<meta name="dc.identifier" content="{value}">"#);
+    let expected = Some("10.1234/paper.42");
+    for (metadata, declared, warning) in [
+        (matching.to_owned(), expected, None),
+        (dc("10.0.0.1/path") + matching, expected, None),
+        (dc("10.9999/other") + matching, expected, None),
+        (dc("https://doi.org/10.0.0.1/path"), None, None),
+        (OTHER_DOI.to_owned() + matching, None, Some("AMBIGUOUS_DOI")),
+        (
+            OTHER_DOI.to_owned(),
+            Some("10.9999/other"),
+            Some("DOI_MISMATCH"),
+        ),
+    ] {
+        let alternatives = [open(None, Some(PUBLISHER_URL))];
+        let others = if warning == Some("DOI_MISMATCH") {
+            &[][..]
+        } else {
+            &alternatives
+        };
+        landing_with_metadata(&library, &metadata, others).await;
         let output = scout
             .run_cli(["fetch", DOI_URL, "--oa", "--evidence"])
             .await
             .unwrap();
         let e = &output.data()["evidence"];
         assert_eq!(e["provenance"]["doi"], "10.1234/Paper.42");
-        assert_eq!(e["provenance"]["declared_doi"], declared);
+        assert_eq!(e["provenance"]["declared_doi"], json!(declared));
         let (_, json) = output.emitted_formats(ExitCode::from(1));
-        assert_eq!(
-            json["degraded_reasons"],
-            if mismatch {
-                json!(["OPEN_ACCESS_COPY", "DOI_MISMATCH"])
-            } else {
-                json!(["OPEN_ACCESS_COPY"])
-            }
-        );
+        let mut reasons = vec!["OPEN_ACCESS_COPY"];
+        reasons.extend(warning);
+        assert_eq!(json["degraded_reasons"], json!(reasons));
+        assert_request_targets(&library.pages, &[DOI_TARGET, LANDING_TARGET]).await;
     }
 }
 

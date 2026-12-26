@@ -6,7 +6,7 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
-use tokio::time::{advance, timeout};
+use tokio::time::{advance, timeout, timeout_at};
 use tokio_tungstenite::accept_async;
 
 pub(super) fn fixture_response(event: &PausedRequest) -> Option<Value> {
@@ -192,6 +192,11 @@ async fn navigation_request(peer: &mut Peer, page_ack: Value, lifecycle_ack: Val
     receive(peer, "Page.navigate").await
 }
 
+fn lifecycle(name: &str, frame: &str, loader: &str) -> Value {
+    json!({"sessionId": "page", "method": "Page.lifecycleEvent",
+        "params": {"name": name, "frameId": frame, "loaderId": loader}})
+}
+
 async fn serve_dom(peer: &mut Peer, html: &str) {
     let document = receive(peer, "DOM.getDocument").await;
     assert_eq!(document["params"], json!({"depth":0}));
@@ -206,7 +211,7 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
     for load_before_reply in [false, true] {
         let (mut client, mut peer) = pair().await;
         let url = ValidatedUrl::for_test("https://example.com");
-        let navigate = client.navigate(&url);
+        let navigate = client.navigate(&url, Instant::now() + CDP_TIMEOUT);
         let server = async {
             let navigation = navigation_request(
                 &mut peer,
@@ -231,6 +236,7 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
             let load = json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "main", "loaderId": "navigation"}});
             if load_before_reply {
                 send(&mut peer, load.clone()).await;
+                send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
             }
             reply(&mut peer, &navigation, navigation_result()).await;
             if !load_before_reply {
@@ -243,6 +249,7 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
                     "unrelated loads must not start DOM extraction"
                 );
                 send(&mut peer, load).await;
+                send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
             }
             serve_dom(&mut peer, "<html>rendered</html>").await;
         };
@@ -252,18 +259,148 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
 }
 
 #[tokio::test]
-async fn interception_failure_is_not_hidden_by_a_ready_command_reply() {
+async fn post_load_requests_are_checked_until_the_current_page_is_idle() {
     let (mut client, mut peer) = pair().await;
-    client.session = Some("page".into());
-    let command = client.command::<Value>("Page.navigate", json!({}), true);
+    let url = ValidatedUrl::for_test("https://example.com");
     let server = async {
-        let navigation = receive(&mut peer, "Page.navigate").await;
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+        for name in ["load", "networkIdle", "init", "networkIdle", "load"] {
+            send(&mut peer, lifecycle(name, "main", "navigation")).await;
+        }
+        reply(&mut peer, &navigation, navigation_result()).await;
+        send(&mut peer, lifecycle("networkIdle", "iframe", "navigation")).await;
+        send(&mut peer, lifecycle("networkIdle", "main", "old")).await;
+        send(
+            &mut peer,
+            lifecycle("networkAlmostIdle", "main", "navigation"),
+        )
+        .await;
+        for (resource, command) in [
+            ("https://example.com/posts", "Fetch.continueRequest"),
+            ("http://127.0.0.1/private", "Fetch.failRequest"),
+        ] {
+            send(
+                &mut peer,
+                json!({"sessionId":"page", "method":"Fetch.requestPaused",
+                "params":{"requestId":"late", "request":{"url":resource}}}),
+            )
+            .await;
+            exchange(&mut peer, command, json!({})).await;
+        }
+        send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
+        serve_dom(&mut peer, "<article>Late post</article>").await;
+    };
+    let (html, ()) = timeout(
+        Duration::from_secs(2),
+        drive(client.navigate(&url, Instant::now() + CDP_TIMEOUT), server),
+    )
+    .await
+    .unwrap();
+    assert_eq!(html.unwrap(), "<article>Late post</article>");
+}
+
+#[tokio::test]
+async fn a_page_without_network_idle_still_returns_its_dom() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let server = async {
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+        reply(&mut peer, &navigation, navigation_result()).await;
+        let start = Instant::now();
+        send(&mut peer, lifecycle("load", "main", "navigation")).await;
+        serve_dom(&mut peer, "<p>Live feed</p>").await;
+        assert!(start.elapsed() >= POST_LOAD_WAIT);
+    };
+    let (html, ()) = drive(client.navigate(&url, Instant::now() + CDP_TIMEOUT), server).await;
+    assert_eq!(html.unwrap(), "<p>Live feed</p>");
+}
+
+#[tokio::test]
+async fn short_budget_stops_saturated_dns_checks_without_releasing_requests() {
+    let dns = |_: &str, _| async { pending().await };
+    let (mut client, mut peer) = pair_with(Arc::new(dns)).await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let server = async {
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+        reply(&mut peer, &navigation, navigation_result()).await;
+        send(&mut peer, lifecycle("load", "main", "navigation")).await;
+        for id in 0..=MAX_CONCURRENT_CHECKS {
+            send(&mut peer, json!({"sessionId":"page", "method":"Fetch.requestPaused",
+                "params":{"requestId":id.to_string(),"request":{"url":"https://example.com/slow"}}})).await;
+        }
+        serve_dom(&mut peer, "<p>Available now</p>").await;
+    };
+    let (html, ()) = timeout_at(deadline, drive(client.navigate(&url, deadline), server))
+        .await
+        .unwrap();
+    assert_eq!(html.unwrap(), "<p>Available now</p>");
+}
+
+#[tokio::test]
+async fn missing_interception_ack_does_not_hold_navigation_or_snapshot_replies() {
+    for early_load in [false, true] {
+        let (mut client, mut peer) = pair().await;
+        let url = ValidatedUrl::for_test("https://example.com");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let server = async {
+            let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+            if !early_load {
+                reply(&mut peer, &navigation, navigation_result()).await;
+            }
+            send(&mut peer, lifecycle("load", "main", "navigation")).await;
+            send(&mut peer, json!({"sessionId":"page","method":"Fetch.requestPaused","params":{"requestId":"late","request":{"url":"file:///dummy"}}})).await;
+            let rejected = receive(&mut peer, "Fetch.failRequest").await;
+            assert_eq!(rejected["params"]["requestId"], "late");
+            if early_load {
+                reply(&mut peer, &navigation, navigation_result()).await;
+            }
+            serve_dom(&mut peer, "<p>Available</p>").await;
+        };
+        let (html, ()) = timeout_at(deadline, drive(client.navigate(&url, deadline), server))
+            .await
+            .unwrap();
+        assert_eq!(html.unwrap(), "<p>Available</p>");
+    }
+}
+
+#[tokio::test]
+async fn interception_errors_during_snapshot_are_still_reported() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let server = async {
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+        reply(&mut peer, &navigation, navigation_result()).await;
+        send(&mut peer, lifecycle("load", "main", "navigation")).await;
+        send(&mut peer, json!({"sessionId":"page","method":"Fetch.requestPaused","params":{"requestId":"late","request":{"url":"https://example.com/late"}}})).await;
+        let intercept = receive(&mut peer, "Fetch.continueRequest").await;
+        receive(&mut peer, "DOM.getDocument").await;
+        send(&mut peer, json!({"sessionId":"page","id":intercept["id"],"error":{"code":-32000,"message":"late error"}})).await;
+    };
+    let (result, ()) = drive(client.navigate(&url, deadline), server).await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("intercept execute failed")
+    );
+}
+
+#[tokio::test]
+async fn navigation_reports_interception_failure_after_navigate_reply() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let server = async {
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "r", "request": {"url": "https://example.com"}}})).await;
         let intercept = receive(&mut peer, "Fetch.continueRequest").await;
-        reply(&mut peer, &navigation, json!({})).await;
+        reply(&mut peer, &navigation, navigation_result()).await;
+        send(&mut peer, lifecycle("load", "main", "navigation")).await;
+        send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
         send(&mut peer, json!({"sessionId": "page", "id": intercept["id"], "error": {"code": -32000, "message": "interception failed"}})).await;
     };
-    let (result, ()) = drive(command, server).await;
+    let (result, ()) = drive(client.navigate(&url, Instant::now() + CDP_TIMEOUT), server).await;
     assert!(
         result
             .unwrap_err()
@@ -315,7 +452,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
     };
     let (mut client, mut peer) = pair_with(Arc::new(dns)).await;
     let url = ValidatedUrl::for_test("https://example.com");
-    let navigate = client.navigate(&url);
+    let navigate = client.navigate(&url, Instant::now() + CDP_TIMEOUT);
     let server = async {
         let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Fetch.requestPaused", "params": {"requestId": "one", "request": {"url": "https://one.example/asset"}}})).await;
@@ -324,6 +461,7 @@ async fn navigation_checks_subrequests_concurrently_before_allowing_them() {
         exchange(&mut peer, "Fetch.continueRequest", json!({})).await;
         reply(&mut peer, &navigation, navigation_result()).await;
         send(&mut peer, json!({"sessionId": "page", "method": "Page.lifecycleEvent", "params": {"name": "load", "frameId": "main", "loaderId": "navigation"}})).await;
+        send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
         serve_dom(&mut peer, "<p>Both assets loaded</p>").await;
     };
     let (html, ()) = drive(navigate, server).await;

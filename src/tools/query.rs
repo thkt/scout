@@ -6,13 +6,13 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::envelope::{CommandOutput, DegradedReason};
-use crate::fetch::PageRequest::{Archive, Direct};
+use crate::fetch::PageRequest::{Archive, Direct, OpenAccess};
 use crate::fetch::converter::FetchResult;
 use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
 use crate::fetch::{FetchError, PageOptions, RedactedLogUrl};
 use crate::openalex;
 use crate::parallel::{ParallelClient, ParallelError, SearchRequest};
-use crate::search::{SearchResults, distinct_sources, normalize_sources};
+use crate::search::{SearchResults, distinct_sources};
 use crate::wayback::Snapshot;
 use crate::yaml::write_yaml_str_whole;
 
@@ -88,7 +88,7 @@ impl Scout {
             query,
             queries: &queries,
             objective,
-            sources: distinct_sources(normalize_sources(lookup), &self.fetcher, deadline).await,
+            sources: distinct_sources(lookup, request.lang, &self.fetcher, deadline).await,
         };
         info!(sources = results.sources.len(), "search complete");
 
@@ -135,10 +135,13 @@ impl Scout {
             self.within_fetch_timeout(&url, self.fetcher.page(Direct(&url), original)),
         )
         .await;
-        let fallback = async {
+        let copy = async {
             let last_url = match &first {
                 Err(FetchError::Status(status @ (404 | 410), _, _)) if params.wayback => {
-                    let result = self.archived_copy(&url, opts, &mut attempts).await?;
+                    let result =
+                        timeout_at(deadline, self.archived_copy(&url, opts, &mut attempts))
+                            .await
+                            .ok()??;
                     let time = Snapshot::capture_time(result.url()).map_or_else(
                         || "(capture time unknown)".to_owned(),
                         |stamp| format!("captured at {stamp}"),
@@ -155,10 +158,16 @@ impl Scout {
                 }
                 _ => return None,
             };
-            self.open_access_copy(doi.as_deref()?, &url, last_url, opts, &mut attempts)
-                .await
-        };
-        let copy = timeout_at(deadline, fallback).await.ok().flatten();
+            self.open_access_copy(
+                doi.as_deref()?,
+                [&url, last_url],
+                opts,
+                &mut attempts,
+                deadline,
+            )
+            .await
+        }
+        .await;
         let (mut result, copy_note) = match (copy, first) {
             (Some((page, note, reason)), _) => (page, Some((note, reason))),
             (None, Ok((page, _))) => (page, None),
@@ -173,6 +182,10 @@ impl Scout {
             e.attempts = attempts;
             if let Some((_, reason)) = &copy_note {
                 e.copy_from(&url, *reason);
+            }
+            // why-not: OpenAlex candidates were checked before selection, including without --evidence.
+            if !matches!(copy_note, Some((_, DegradedReason::OpenAccessCopy))) {
+                e.check_doi();
             }
         }
         fetch_output(result, copy_note, self.format)
@@ -208,21 +221,23 @@ impl Scout {
     async fn open_access_copy(
         &self,
         doi: &str,
-        url: &str,
-        last_url: &str,
+        excluded: [&str; 2],
         opts: PageOptions,
         attempts: &mut Vec<Attempt>,
+        deadline: Instant,
     ) -> Option<(FetchResult, String, DegradedReason)> {
-        let candidates = Attempt::lookup(
+        let lookup = Attempt::lookup(
             attempts,
             opts.evidence,
             AttemptSource::OpenalexLookup,
-            self.openalex.open_access_urls(doi, &[url, last_url]),
-        )
-        .await?;
+            self.openalex.open_access_urls(doi, &excluded),
+        );
+        let candidates = timeout_at(deadline, lookup).await.ok()??;
+        let mut deferred = None;
         for candidate in candidates {
             let copy_url = candidate.url;
-            match Attempt::record(
+            let index = attempts.len();
+            let fetch = Attempt::record(
                 attempts,
                 opts.evidence,
                 if candidate.pdf {
@@ -230,14 +245,19 @@ impl Scout {
                 } else {
                     AttemptSource::OpenalexLanding
                 },
-                self.fetcher.page(Direct(&copy_url), opts),
-            )
-            .await
-            {
+                self.fetcher.page(OpenAccess(&copy_url, doi), opts),
+            );
+            let Ok(attempt) = timeout_at(deadline, fetch).await else {
+                break;
+            };
+            match attempt {
                 Ok((_, AttemptOutcome::ContentMismatch)) => {
                     warn!(url = %RedactedLogUrl(&copy_url), "open-access PDF candidate is not a PDF");
                 }
-                Ok((mut result, AttemptOutcome::Selected)) => {
+                Ok((
+                    mut result,
+                    outcome @ (AttemptOutcome::Selected | AttemptOutcome::DoiMismatch),
+                )) => {
                     let version = if let Some(e) = &mut result.evidence {
                         e.provenance.openalex_version = candidate.version;
                         version_note(e.provenance.openalex_version.as_deref())
@@ -247,7 +267,10 @@ impl Scout {
                     let note = format!(
                         "The publisher page was not readable. This is an open-access copy found through OpenAlex{version}: {copy_url}"
                     );
-                    return Some((result, note, DegradedReason::OpenAccessCopy));
+                    if matches!(outcome, AttemptOutcome::Selected) {
+                        return Some((result, note, DegradedReason::OpenAccessCopy));
+                    }
+                    deferred.get_or_insert((result, note, index));
                 }
                 Ok(_) => {
                     warn!(url = %RedactedLogUrl(&copy_url), "open-access copy is empty, blocked or a redirect notice");
@@ -257,7 +280,11 @@ impl Scout {
                 }
             }
         }
-        None
+        let (page, note, index) = deferred?;
+        if let Some(attempt) = attempts.get_mut(index) {
+            attempt.select();
+        }
+        Some((page, note, DegradedReason::OpenAccessCopy))
     }
 
     async fn fetch_image_to(

@@ -60,13 +60,45 @@ fn retain_query(url: &mut Url, keep_name: impl Fn(&str) -> bool) -> bool {
     true
 }
 
-pub(crate) fn normalize_sources(
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LocalePreference {
+    Fallback,
+    Default,
+    Preferred,
+}
+
+fn cloud_docs_preference(key: &mut Url, lang: Lang) -> LocalePreference {
+    use LocalePreference::{Default, Fallback, Preferred};
+
+    if !matches!(
+        key.host_str(),
+        Some("cloud.google.com" | "docs.cloud.google.com")
+    ) {
+        return Default;
+    }
+    let mut locales = key.query_pairs().filter(|(name, _)| name == "hl");
+    let preference = match (locales.next(), locales.next()) {
+        (Some((_, locale)), None) => match (lang, locale.as_ref()) {
+            (Lang::Ja, "ja") | (Lang::En, "en") => Preferred,
+            (Lang::Ja | Lang::Auto, "en") => Default,
+            (Lang::En | Lang::Auto, "ja") => Fallback,
+            _ => return Default,
+        },
+        _ => return Default,
+    };
+    retain_query(key, |name| name != "hl");
+    preference
+}
+
+fn normalize_sources(
     candidates: impl IntoIterator<Item = SearchResult>,
-) -> Vec<SearchResult> {
+    lang: Lang,
+) -> (Vec<SearchResult>, Vec<LocalePreference>) {
     use std::collections::{HashMap, hash_map::Entry};
 
-    let mut replaceable_japanese_ranks = HashMap::new();
+    let mut ranks = HashMap::new();
     let mut sources = Vec::new();
+    let mut preferences = Vec::new();
     for mut source in candidates {
         let Ok(mut key) = Url::parse(&source.url) else {
             continue;
@@ -94,38 +126,23 @@ pub(crate) fn normalize_sources(
         }) {
             source.url = key.as_str().to_owned();
         }
-        let mut english_variant = None;
-        if matches!(
-            key.host_str(),
-            Some("cloud.google.com" | "docs.cloud.google.com")
-        ) {
-            let mut locales = key.query_pairs().filter(|(name, _)| name == "hl");
-            english_variant = match (locales.next(), locales.next()) {
-                (None, _) => Some(true),
-                (Some((_, locale)), None) if locale == "en" || locale == "ja" => {
-                    Some(locale == "en")
-                }
-                _ => None,
-            };
-            if english_variant.is_some() {
-                retain_query(&mut key, |name| name != "hl");
-            }
-        }
-        match replaceable_japanese_ranks.entry(key) {
+        let preference = cloud_docs_preference(&mut key, lang);
+        match ranks.entry(key) {
             Entry::Vacant(slot) => {
-                slot.insert((english_variant == Some(false)).then_some(sources.len()));
+                slot.insert(sources.len());
                 sources.push(source);
+                preferences.push(preference);
             }
-            Entry::Occupied(mut slot) => {
-                if english_variant == Some(true)
-                    && let Some(rank) = slot.get_mut().take()
-                {
+            Entry::Occupied(slot) => {
+                let rank = *slot.get();
+                if preference > preferences[rank] {
                     sources[rank] = source;
+                    preferences[rank] = preference;
                 }
             }
         }
     }
-    sources
+    (sources, preferences)
 }
 
 #[cfg(test)]
@@ -137,10 +154,38 @@ mod tests {
         let rows = queries
             .iter()
             .map(|query| search_result(format!("https://{host}/doc?{query}"), ""));
-        normalize_sources(rows)
+        normalize_sources(rows, Lang::Auto)
+            .0
             .into_iter()
             .map(|row| row.url)
             .collect()
+    }
+
+    #[test]
+    fn cloud_docs_locale_keeps_the_first_rank_and_the_selected_metadata() {
+        use Lang::{Auto, En, Ja};
+        let ja = search_result("https://cloud.google.com/doc?%68l=ja&id=1", "日本語");
+        let en = search_result("https://cloud.google.com/doc?id=1&hl=en", "English");
+        let default = search_result("https://cloud.google.com/doc?id=1", "Default");
+        let other = search_result("https://other.example/page", "Other");
+        for (lang, first, later, expected) in [
+            (Ja, &en, &ja, &ja),
+            (Ja, &ja, &en, &ja),
+            (Ja, &default, &ja, &ja),
+            (En, &ja, &en, &en),
+            (En, &en, &ja, &en),
+            (En, &default, &en, &en),
+            (Auto, &default, &en, &default),
+            (Auto, &ja, &default, &default),
+            (Ja, &en, &en, &en),
+            (En, &ja, &ja, &ja),
+        ] {
+            let rows = [first, &other, later].map(Clone::clone);
+            assert_eq!(
+                normalize_sources(rows, lang).0,
+                [expected.clone(), other.clone()]
+            );
+        }
     }
 
     #[test]
@@ -209,11 +254,14 @@ mod tests {
         let kept = "q=nc2&q=a+b&q=a%20b&path=%2f&nc20=1&hpx=2&sc=x&%256ec2=y";
         let tracked = format!("http://aws.amazon.com/doc?{kept}&N%632=x&%53c_source=y");
         let clean = format!("https://aws.amazon.com/doc?{kept}");
-        let sources = normalize_sources([
-            search_result(tracked, "first"),
-            search_result("https://example.com/other", "second"),
-            search_result(&clean, "duplicate"),
-        ]);
+        let (sources, _) = normalize_sources(
+            [
+                search_result(tracked, "first"),
+                search_result("https://example.com/other", "second"),
+                search_result(&clean, "duplicate"),
+            ],
+            Lang::Auto,
+        );
         assert_eq!(
             sources,
             [

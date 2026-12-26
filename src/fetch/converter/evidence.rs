@@ -13,7 +13,7 @@ use crate::classify::Classify;
 use crate::envelope::{Degradation, DegradedReason, ErrorCode};
 use crate::fetch::FetchError;
 use crate::lookup::LookupError;
-use crate::openalex::doi_of;
+use crate::openalex::{doi_of, same_doi};
 use crate::wayback::Snapshot;
 use citations::Citation;
 
@@ -107,6 +107,7 @@ pub(crate) enum AttemptSource {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AttemptOutcome {
     Selected,
+    DoiMismatch,
     ContentMismatch,
     AccessWall,
     RedirectNotice,
@@ -123,10 +124,13 @@ impl AttemptSource {
     fn outcome(self, page: &FetchResult) -> AttemptOutcome {
         match self {
             Self::OpenalexPdf if !page.pdf() => AttemptOutcome::ContentMismatch,
-            _ if page.access_wall => AttemptOutcome::AccessWall,
+            _ if page.access_wall == super::WallSignal::Blocked => AttemptOutcome::AccessWall,
             _ if page.redirect_notice.is_some() => AttemptOutcome::RedirectNotice,
             Self::OpenalexPdf | Self::OpenalexLanding if page.has_no_body() => {
                 AttemptOutcome::EmptyContent
+            }
+            _ if matches!(page.doi_warning, Some(DegradedReason::DoiMismatch)) => {
+                AttemptOutcome::DoiMismatch
             }
             _ => AttemptOutcome::Selected,
         }
@@ -143,6 +147,10 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
+    pub(crate) fn select(&mut self) {
+        self.outcome = AttemptOutcome::Selected;
+    }
+
     fn start(attempts: &mut Vec<Self>, source: AttemptSource) -> &mut Self {
         attempts.push_mut(Self {
             source,
@@ -218,6 +226,28 @@ impl Attempt {
     }
 }
 
+fn doi_mismatch(requested: Option<&str>, declared: &str) -> bool {
+    requested.is_some_and(|doi| !same_doi(doi, declared))
+}
+
+pub(in crate::fetch) fn inspect_doi(
+    doc: &dom_query::Document,
+    requested: Option<&str>,
+    evidence: Option<&mut Evidence>,
+) -> Option<DegradedReason> {
+    let declared = match super::structured::declared_doi(doc) {
+        Ok(doi) => doi?,
+        Err(reason) => return Some(reason),
+    };
+    let mismatch = doi_mismatch(requested, &declared);
+    if let Some(e) = evidence {
+        let p = &mut e.provenance;
+        p.doi.get_or_insert_with(|| declared.clone());
+        p.declared_doi = Some(declared);
+    }
+    mismatch.then_some(DegradedReason::DoiMismatch)
+}
+
 impl Evidence {
     pub(in crate::fetch) fn start(url: &str, response: &Response) -> Self {
         let header = |name: &str| {
@@ -278,18 +308,12 @@ impl Evidence {
             _ => return,
         };
         self.quality.warnings.insert(0, reason);
-        self.check_doi();
     }
 
-    fn check_doi(&mut self) {
+    pub(crate) fn check_doi(&mut self) {
         let p = &self.provenance;
-        if let (Some(requested), Some(declared)) = (&p.doi, &p.declared_doi)
-            && requested.to_lowercase() != declared.to_lowercase()
-            && !self
-                .quality
-                .warnings
-                .iter()
-                .any(|r| matches!(r, DegradedReason::DoiMismatch))
+        if let Some(declared) = &p.declared_doi
+            && doi_mismatch(p.doi.as_deref(), declared)
         {
             self.warn(
                 DegradedReason::DoiMismatch,
@@ -330,7 +354,6 @@ impl FetchResult {
             .warnings
             .extend(self.degradations().map(|rule| rule.reason));
         e.inspect(&self, html);
-        e.check_doi();
         (e.citations, e.citations_truncated) =
             citations::locations(body, self.body_start_byte, self.extraction, e.first_page);
         self.evidence = Some(Box::new(e));

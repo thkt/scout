@@ -339,6 +339,49 @@ async fn search_prefers_english_cloud_docs_and_removes_anthropic_spm() {
 }
 
 #[tokio::test]
+async fn canonical_dedup_preserves_requested_cloud_docs_language_and_rank() {
+    let server = mock_server_or_skip!("tools::cloud_canonical");
+    let scout = scout_with_pages(&server, &["docs.cloud.google.com"]).await;
+    let fr = json!({"url":"https://docs.cloud.google.com/guide?hl=fr","title":"French"});
+    let ja = json!({"url":"https://docs.cloud.google.com/guide?hl=ja","title":"Japanese"});
+    let en = json!({"url":"https://docs.cloud.google.com/guide?hl=en","title":"English"});
+    let alias = json!({"url":"https://docs.cloud.google.com/old","title":"Japanese"});
+    let other = json!({"url":"https://other.example/news","title":"News"});
+    for (lang, rows, expected) in [
+        ("auto", [&fr, &other, &ja, &en], &fr),
+        ("en", [&fr, &other, &ja, &en], &en),
+        ("ja", [&fr, &other, &ja, &en], &ja),
+        ("ja", [&fr, &other, &ja, &alias], &ja),
+        ("ja", [&fr, &other, &alias, &ja], &ja),
+        ("ja", [&alias, &other, &fr, &ja], &ja),
+    ] {
+        server.reset().await;
+        expect_search_results(&server, "term", rows).await;
+        mount_get(
+            &server,
+            "/guide",
+            body_ok("<link rel='canonical' href='/guide'>", "text/html"),
+        )
+        .await;
+        if rows.contains(&&alias) {
+            mount_get(&server, "/old", redirect("/guide?hl=ja")).await;
+        }
+        let result = scout
+            .run_cli(["search", "term", "--lang", lang])
+            .await
+            .unwrap();
+        assert_eq!(
+            result.markdown(),
+            format!(
+                "{}\nhttps://other.example/news",
+                expected["url"].as_str().unwrap()
+            )
+        );
+        assert_eq!(result.data()["sources"][0]["title"], expected["title"]);
+    }
+}
+
+#[tokio::test]
 async fn search_keeps_the_highest_ranked_alias_and_the_next_distinct_source() {
     let server = mock_server_or_skip!("tools::search_candidates");
     let first = "https://pages.example/guide?highlight=term";

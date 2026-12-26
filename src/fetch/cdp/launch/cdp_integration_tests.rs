@@ -21,6 +21,7 @@ async fn render_with_binary(binary: &Path) -> Result<String, BrowserError> {
         binary,
         Arc::new(TokioDnsResolver),
         &cancel,
+        None,
     )
     .await
 }

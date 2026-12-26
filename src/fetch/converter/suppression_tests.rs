@@ -115,7 +115,7 @@ fn hidden_subtrees_are_absent_from_markdown_and_page_diagnostics() {
             let page = convert(&extract_article(&html, "https://example.org/", raw));
             assert!(page.markdown().contains("Visible"));
             assert!(!page.markdown().contains("Access denied"), "{attr}");
-            assert!(!page.text_in_images && !page.access_wall);
+            assert!(!page.text_in_images && page.access_wall == super::WallSignal::None);
         }
     }
 }

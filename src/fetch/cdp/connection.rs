@@ -3,8 +3,10 @@ mod command_model;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::pending;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
@@ -14,7 +16,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufRead;
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
@@ -186,6 +188,22 @@ struct CheckedRequest {
     blocked_url: Option<String>,
 }
 
+const DOM_RESERVE: Duration = Duration::from_millis(250);
+const POST_LOAD_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadState {
+    Loaded,
+    Idle,
+}
+
+#[derive(PartialEq, Eq)]
+enum Phase {
+    Setup,
+    Navigating,
+    Capturing,
+}
+
 pub(super) struct Connection {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
@@ -194,7 +212,8 @@ pub(super) struct Connection {
     resolver: Arc<dyn DnsResolver>,
     interceptions: HashSet<u64>,
     checks: FuturesUnordered<BoxFuture<'static, CheckedRequest>>,
-    loads: HashSet<(String, String)>,
+    phase: Phase,
+    loads: HashMap<(String, String), LoadState>,
 }
 
 impl Connection {
@@ -217,11 +236,16 @@ impl Connection {
             resolver,
             interceptions: HashSet::new(),
             checks: FuturesUnordered::new(),
-            loads: HashSet::new(),
+            phase: Phase::Setup,
+            loads: HashMap::new(),
         })
     }
 
-    pub(super) async fn navigate(&mut self, url: &ValidatedUrl) -> Result<String, BrowserError> {
+    pub(super) async fn navigate(
+        &mut self,
+        url: &ValidatedUrl,
+        navigation_deadline: Instant,
+    ) -> Result<String, BrowserError> {
         let target: Target = self
             .command("Target.createTarget", json!({"url": "about:blank"}), false)
             .await?;
@@ -242,6 +266,7 @@ impl Connection {
             json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
         )
         .await?;
+        self.phase = Phase::Navigating;
         self.loads.clear();
         let navigation: Navigation = self
             .command("Page.navigate", json!({"url": url.as_str()}), true)
@@ -255,10 +280,24 @@ impl Connection {
         let loader = navigation
             .loader_id
             .ok_or_else(|| failed("CDP navigation reply missing loaderId"))?;
-        let this_navigation_loaded = (navigation.frame_id, loader);
-        while !self.loads.contains(&this_navigation_loaded) {
-            self.receive_and_dispatch().await?;
+        let key = (navigation.frame_id, loader);
+        while !self.loads.contains_key(&key) {
+            self.receive_and_dispatch(pending()).await?;
         }
+        // why-not: sleeping here would stall intercepted requests that populate the page after load.
+        let now = Instant::now();
+        let remaining = navigation_deadline.saturating_duration_since(now);
+        let deadline = now + POST_LOAD_WAIT.min(remaining.saturating_sub(DOM_RESERVE));
+        while Instant::now() < deadline
+            && (self.loads.get(&key) != Some(&LoadState::Idle)
+                || !self.checks.is_empty()
+                || !self.interceptions.is_empty())
+        {
+            self.receive_and_dispatch(sleep_until(deadline)).await?;
+        }
+        // why-not: awaiting more DNS checks delays the snapshot. Unapproved requests stay paused until browser teardown.
+        self.phase = Phase::Capturing;
+        self.checks.clear();
         let document: Document = self
             .command("DOM.getDocument", json!({"depth": 0}), true)
             .await?;
@@ -269,6 +308,12 @@ impl Connection {
                 true,
             )
             .await?;
+        if !self.interceptions.is_empty() {
+            warn!(
+                pending = self.interceptions.len(),
+                "CDP snapshot completed before interception acknowledgements"
+            );
+        }
         Ok(html.outer_html)
     }
 
@@ -294,22 +339,32 @@ impl Connection {
         let id = self.send(method, params, page).await?;
         let mut reply = None;
         loop {
-            if let Some(reply) =
-                take_ready_reply(&mut reply, self.checks.len(), self.interceptions.len())
-            {
+            // why-not: navigation drains interceptions once, within the post-load deadline.
+            let ready = match self.phase {
+                Phase::Setup => {
+                    take_ready_reply(&mut reply, self.checks.len(), self.interceptions.len())
+                }
+                Phase::Navigating | Phase::Capturing => reply.take(),
+            };
+            if let Some(reply) = ready {
                 return serde_json::from_value(reply)
                     .map_err(|error| failed(format!("CDP {method} reply: {error}")));
             }
-            if let Some(message) = self.receive_and_dispatch().await? {
+            if let Some(message) = self.receive_and_dispatch(pending()).await? {
                 let session = self.session.as_deref().filter(|_| page);
                 message.save_for_command(id, session, method, &mut reply)?;
             }
         }
     }
 
-    async fn receive_and_dispatch(&mut self) -> Result<Option<Reply>, BrowserError> {
+    async fn receive_and_dispatch(
+        &mut self,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Reply>, BrowserError> {
+        tokio::pin!(stop);
         let envelope = loop {
             let message = tokio::select! {
+                _ = &mut stop => return Ok(None),
                 Some(checked) = self.checks.next() => {
                     self.complete_check(checked).await?;
                     continue;
@@ -344,6 +399,7 @@ impl Connection {
             return Ok(None);
         }
         match event {
+            Event::Paused(_) if self.phase == Phase::Capturing => {}
             Event::Paused(event) => {
                 #[cfg(test)]
                 if let Some(params) = tests::fixture_response(&event) {
@@ -352,7 +408,10 @@ impl Connection {
                     return Ok(None);
                 }
                 if self.checks.len() == MAX_CONCURRENT_CHECKS {
-                    let checked = self.checks.next().await.expect("checks are non-empty");
+                    let checked = tokio::select! {
+                        _ = &mut stop => return Ok(None),
+                        checked = self.checks.next() => checked.expect("checks are non-empty"),
+                    };
                     self.complete_check(checked).await?;
                 }
                 let resolver = Arc::clone(&self.resolver);
@@ -368,8 +427,22 @@ impl Connection {
                     }
                 }));
             }
-            Event::Lifecycle(event) if event.name == "load" => {
-                self.loads.insert((event.frame_id, event.loader_id));
+            Event::Lifecycle(event) => {
+                let key = (event.frame_id, event.loader_id);
+                match event.name.as_str() {
+                    "init" => {
+                        self.loads.remove(&key);
+                    }
+                    "load" => {
+                        self.loads.insert(key, LoadState::Loaded);
+                    }
+                    "networkIdle" => {
+                        if let Some(state) = self.loads.get_mut(&key) {
+                            *state = LoadState::Idle;
+                        }
+                    }
+                    _ => {}
+                }
             }
             Event::Detached => {
                 return Err(failed("CDP page disconnected"));

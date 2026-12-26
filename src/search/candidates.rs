@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use url::Url;
 
 use crate::fetch::{Fetcher, PageIdentity};
-use crate::search::SearchResult;
+use crate::search::{Lang, LocalePreference, SearchResult, normalize_sources};
 use futures_util::stream::{self, StreamExt};
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
@@ -11,9 +11,11 @@ use tracing::debug;
 
 pub(crate) async fn distinct_sources(
     sources: Vec<SearchResult>,
+    lang: Lang,
     fetcher: &Fetcher,
     command_deadline: Instant,
 ) -> Vec<SearchResult> {
+    let (sources, mut preferences) = normalize_sources(sources, lang);
     let (memberships, mut groups) = comparison_groups(&sources);
     let deadline = command_deadline.min(Instant::now() + Duration::from_secs(3));
     let mut identities = vec![None; sources.len()];
@@ -40,20 +42,19 @@ pub(crate) async fn distinct_sources(
             }
         })
         .await;
-    sources
-        .into_iter()
-        .zip(memberships)
-        .zip(identities)
-        .filter_map(|((source, membership), identity)| {
-            if let Some(identity) = identity {
-                let original = Url::parse(&source.url).expect("validated search URL");
-                if is_duplicate(&mut groups, &membership, &original, &identity) {
-                    return None;
-                }
-            }
-            Some(source)
-        })
-        .collect()
+    let mut ranks = duplicate_ranks(&sources, &identities, &memberships, &mut groups);
+    let mut retained: Vec<Option<SearchResult>> = (0..sources.len()).map(|_| None).collect();
+    for (rank, source) in sources.into_iter().enumerate() {
+        let first = root(&mut ranks, rank);
+        if retained[first].is_none()
+            || (preferences[rank] == LocalePreference::Preferred
+                && preferences[first] != LocalePreference::Preferred)
+        {
+            retained[first] = Some(source);
+            preferences[first] = preferences[rank];
+        }
+    }
+    retained.into_iter().flatten().collect()
 }
 
 fn slug(url: &Url) -> &str {
@@ -67,8 +68,8 @@ fn slug(url: &Url) -> &str {
 #[derive(Default)]
 struct ComparisonGroup {
     slug_only: bool,
-    path_canonicals: Option<HashSet<Url>>,
-    direct_hit_by_destination: HashMap<Url, bool>,
+    path_canonicals: Option<HashMap<Url, usize>>,
+    destinations: HashMap<Url, usize>,
 }
 
 fn comparison_groups(sources: &[SearchResult]) -> (Vec<Vec<usize>>, Vec<ComparisonGroup>) {
@@ -108,48 +109,63 @@ fn comparison_groups(sources: &[SearchResult]) -> (Vec<Vec<usize>>, Vec<Comparis
         }
         groups.push(ComparisonGroup {
             slug_only: matches!(key, Key::Slug(_)),
-            path_canonicals: matches!(key, Key::Path(_)).then(HashSet::new),
+            path_canonicals: matches!(key, Key::Path(_)).then(HashMap::new),
             ..Default::default()
         });
     }
     (memberships, groups)
 }
 
-fn is_duplicate(
+fn root(parents: &mut [usize], mut rank: usize) -> usize {
+    while parents[rank] != rank {
+        parents[rank] = parents[parents[rank]];
+        rank = parents[rank];
+    }
+    rank
+}
+
+fn duplicate_ranks(
+    sources: &[SearchResult],
+    identities: &[Option<PageIdentity>],
+    memberships: &[Vec<usize>],
     groups: &mut [ComparisonGroup],
-    memberships: &[usize],
-    original: &Url,
-    identity: &PageIdentity,
-) -> bool {
-    let served_at_original = original == &identity.final_url;
-    for &index in memberships {
-        let group = &groups[index];
-        let same_destination = group
-            .direct_hit_by_destination
-            .get(&identity.final_url)
-            .is_some_and(|prior_at_destination| {
-                !group.slug_only || served_at_original || *prior_at_destination
-            });
-        let same_canonical = group
-            .path_canonicals
-            .as_ref()
-            .zip(identity.canonical.as_ref())
-            .is_some_and(|(seen, url)| seen.contains(url));
-        if same_destination || same_canonical {
-            return true;
+) -> Vec<usize> {
+    let pages = identities
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, page)| Some((rank, page.as_ref()?)));
+    // why-not: redirects sharing only a slug need a direct hit, even when it ranks last.
+    for (rank, page) in pages.clone() {
+        if Url::parse(&sources[rank].url).is_ok_and(|url| url == page.final_url) {
+            for &index in &memberships[rank] {
+                groups[index]
+                    .destinations
+                    .insert(page.final_url.clone(), rank);
+            }
         }
     }
-    for &index in memberships {
-        let group = &mut groups[index];
-        group
-            .direct_hit_by_destination
-            .entry(identity.final_url.clone())
-            .or_insert(served_at_original);
-        if let (Some(seen), Some(url)) = (&mut group.path_canonicals, &identity.canonical) {
-            seen.insert(url.clone());
+    let mut parents: Vec<_> = (0..sources.len()).collect();
+    for (rank, page) in pages {
+        let mut merge = |prior| {
+            let a = root(&mut parents, rank);
+            let b = root(&mut parents, prior);
+            parents[a.max(b)] = a.min(b);
+        };
+        for &index in &memberships[rank] {
+            let group = &mut groups[index];
+            if let Some(&prior) = group.destinations.get(&page.final_url) {
+                merge(prior);
+            } else if !group.slug_only {
+                group.destinations.insert(page.final_url.clone(), rank);
+            }
+            if let (Some(seen), Some(url)) = (&mut group.path_canonicals, &page.canonical)
+                && let Some(prior) = seen.insert(url.clone(), rank)
+            {
+                merge(prior);
+            }
         }
     }
-    false
+    parents
 }
 
 #[cfg(test)]
@@ -189,17 +205,18 @@ mod tests {
         ]
         .map(|(url, title)| search_result(url, title));
         let (memberships, mut groups) = comparison_groups(&sources);
+        let identities = sources.each_ref().map(|source| {
+            Some(PageIdentity {
+                final_url: Url::parse(&source.url).unwrap(),
+                canonical: Some(Url::parse(&sources[1].url).unwrap()),
+            })
+        });
+        let ranks = duplicate_ranks(&sources, &identities, &memberships, &mut groups);
         let retained: Vec<_> = sources
             .iter()
-            .zip(&memberships)
-            .filter_map(|(source, membership)| {
-                let url = Url::parse(&source.url).unwrap();
-                let identity = PageIdentity {
-                    final_url: url.clone(),
-                    canonical: Some(Url::parse(&sources[1].url).unwrap()),
-                };
-                (!is_duplicate(&mut groups, membership, &url, &identity)).then_some(&source.url)
-            })
+            .enumerate()
+            .filter(|(rank, _)| ranks[*rank] == *rank)
+            .map(|(_, source)| &source.url)
             .collect();
         assert_eq!(
             retained,
@@ -228,7 +245,7 @@ mod tests {
         ] {
             let sources = urls.map(|url| search_result(url, "Same")).into();
             let deadline = Instant::now() + Duration::from_secs(30);
-            let retained = distinct_sources(sources, &fetcher, deadline).await;
+            let retained = distinct_sources(sources, Lang::Auto, &fetcher, deadline).await;
             let kept: Vec<_> = retained.iter().map(|s| s.url.as_str()).collect();
             assert_eq!(kept, urls[..expected], "{urls:?}");
         }
@@ -262,6 +279,7 @@ mod tests {
         ] {
             let retained = distinct_sources(
                 urls.map(|url| search_result(url, "Same")).into(),
+                Lang::Auto,
                 &fetcher,
                 Instant::now() + budget,
             )

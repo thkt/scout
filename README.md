@@ -65,7 +65,7 @@ PDF extraction follows reading order by default. If table labels and values appe
 
 `scout fetch URL --pages 120-135 --evidence` extracts PDF pages 120 through 135 inclusive. Use `--pages 120` for one page. Scout still downloads the entire PDF with the same input limit. Citations retain the original page numbers. If the PDF ends early, Scout returns the available text with `PDF_RANGE_INCOMPLETE` and exit 1. A start page that Poppler reports as out of range yields exit 65. With `--oa --pages`, Scout can follow a DOI access wall or redirect notice to a public copy and accepts only a PDF.
 
-`fetch` reads the downloaded page without running JavaScript. Even without warnings, a page may contain only headings or navigation links. If the text you need is missing, keep the first result and compare it with `scout fetch --js URL`. A rendering failure returns an error.
+`fetch` reads the downloaded page without running JavaScript. Even without warnings, a page may contain only headings or navigation links. If the text you need is missing, keep the first result and compare it with `scout fetch --js URL`. After the page loads, `--js` waits for network activity to stop for up to three more seconds, shortened when the fetch deadline is close. Reading the DOM and closing the browser take additional time within the fetch budget. A rendering failure returns an error.
 
 For pages with little visible text, Scout can append article text from JSON-LD after the visible text. When multiple articles are present, Scout uses one only if it uniquely matches the final URL. A single article pointing elsewhere is also excluded. On GitHub, Scout can recover source files and read an issue’s opening post followed by the replies present in the downloaded HTML. It does not load additional replies.
 
@@ -90,7 +90,7 @@ When the body is empty and HTML specifies an immediate same-origin refresh, `fet
 
 When a page is gone (HTTP 404 or 410), `scout fetch URL --wayback` reads the Internet Archive's closest copy instead. The output notes the final copy's URL and capture time when known and exits 1. Without a usable copy, scout returns the original error. `--wayback` cannot be combined with `--output`.
 
-When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and reads the first readable one. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
+When a paper's DOI URL (`https://doi.org/...`) returns HTTP 401 or 403, a login or bot-check page, or only a redirect notice, `scout fetch URL --oa` asks OpenAlex for open-access copies of the paper and tries up to three. Scout accepts the first readable copy that declares the requested DOI or has no DOI declaration. If only conflicting copies are readable before the deadline, Scout returns the first with a `DOI_MISMATCH` warning. With `--evidence`, skipped conflicting copies have the outcome `doi_mismatch`. The output notes the copy's URL and exits 1. Without a readable copy, scout returns the original result. `--oa` cannot be combined with `--output`.
 
 Use `scout <command> --help` for command options and `scout --help` for timeout and retry settings.
 
@@ -99,6 +99,8 @@ Use `scout <command> --help` for command options and `scout --help` for timeout 
 Set `PARALLEL_API_KEY` to use `search`. Scout uses Parallel in fast mode.
 
 Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective.
+
+When Google Cloud documentation results differ only by the language parameter, Scout prefers `hl=ja` for `--lang ja` and `hl=en` for `--lang en`. If the requested version is missing, Scout keeps an available result. The default `auto` prefers English or untagged URLs over Japanese ones.
 
 For joint announcements, search by title or topic and year without a `site:` filter. If one publisher’s PDF is unavailable, check another signatory’s website or a press release distributed under the issuer’s name. Count copies of the same announcement once.
 
@@ -174,6 +176,8 @@ raise SystemExit("No citation matched")
 PY
 ```
 
+- `POSSIBLE_ACCESS_WALL` flags an uncertain challenge and keeps the extracted text. This warning alone does not trigger an OpenAlex lookup.
+- `AMBIGUOUS_DOI` means multiple valid declarations of the same priority disagree. Scout prefers `citation_doi` over `dc.identifier`. When the preferred declarations conflict, Scout leaves `declared_doi` unset and keeps the candidate eligible.
 - `EMPTY_MAIN` warns that all visible `<main>` or `role="main"` regions lacked readable body text while text remained elsewhere, even after rendering. Scout keeps the Markdown for inspection, omits citations and exits 1 even without `--evidence`.
 - For `fetch`, `attempts` records each source type, HTTP status (null if unknown) and outcome in order. On failure see `error.attempts` on stderr. When available, notes identify the submitted, accepted or published version reported by OpenAlex.
 - Empty open-access pages are recorded as `empty_content` and skipped. When a lookup yields no usable candidates, `openalex_lookup` or `wayback_lookup` distinguishes `no_candidates` from HTTP errors, network failures, invalid responses and timeouts.

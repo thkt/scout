@@ -35,6 +35,9 @@ Results:
   string may differ.
   A shared canonical alone can merge query variants of the same path. Different
   paths require a shared final URL. The higher-ranked result stays.
+  For Google Cloud documentation, matching hl=ja or hl=en variants take
+  the first result's position when requested with --lang. In auto mode,
+  English and untagged URLs take precedence over Japanese variants.
   Printed URLs drop tracking parameters (utm_*, gclid, fbclid,
   msclkid, sc_channel, trk). On anthropic.com they also drop spm, and on
   aws.amazon.com nc1, nc2, hp and sc_*.")]
@@ -62,7 +65,7 @@ pub(crate) struct SearchParams {
         help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Up to 4000 characters"
     )]
     pub(super) objective: Option<String>,
-    /// Choose the desired source language (en or ja) before searching. Use auto to leave the language to the provider.
+    /// Choose the desired source language (en or ja) before searching. Use auto to send no language preference to the provider.
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
 }
@@ -111,7 +114,7 @@ pub(crate) struct FetchParams {
     /// When the URL returns HTTP 404 or 410, ask the Internet Archive's Wayback Machine (archive.org) once for its closest copy and read that copy instead. The output notes the final copy's URL and capture time when known and exits 1; without a usable copy, the original error is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) wayback: bool,
-    /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, a login, access-denied or bot-check page, or only a redirect notice, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and read the first readable one, trying at most 3. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
+    /// When a https://doi.org/, http://doi.org/ or https://dx.doi.org/ URL returns HTTP 401 or 403, a login, access-denied or bot-check page, or only a redirect notice, ask OpenAlex (api.openalex.org) once for open-access copies of that DOI and try up to 3. Use the first readable copy with a matching or undeclared DOI. If all readable copies declare a different DOI, return the first with a warning. The output notes the copy's URL and exits 1; without a readable copy, the original result is returned. Cannot be combined with --output.
     #[arg(long, conflicts_with = "output")]
     pub(super) oa: bool,
 }
