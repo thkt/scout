@@ -42,7 +42,7 @@ tokio = { version = "1", features = [
   "macros",
   "net",
   "process",
-  "rt-multi-thread",
+  "rt",
   "signal",
   "sync",
   "time",
@@ -97,3 +97,13 @@ codegen-units = 1
 lto = true
 strip = true
 trim-paths = "object"
+
+# Keep argument parsing and log filter compilation compact.
+[profile.release.package.clap_builder]
+opt-level = "z"
+
+[profile.release.package.regex-automata]
+opt-level = "z"
+
+[profile.release.package.regex-syntax]
+opt-level = "z"

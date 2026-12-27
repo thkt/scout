@@ -137,7 +137,7 @@ fn fetch_output_preserves_source_headings_after_notes() {
             assert_eq!(
                 fetch_output(page, None, Format::Markdown)
                     .unwrap()
-                    .render(false),
+                    .into_markdown(),
                 format!("{}{input}", prefix.concat())
             );
         }
@@ -235,7 +235,7 @@ fn fetch_output_keeps_plain_text_heading_syntax_and_trailing_blank_lines() {
     assert_eq!(
         fetch_output(result, None, Format::Markdown)
             .unwrap()
-            .render(false),
+            .into_markdown(),
         "---\n---\n\nTitle\n=====\n# comment\n~~~\nbody\n~~~\t\n\n"
     );
 }
@@ -535,7 +535,7 @@ async fn fetch_reports_interstitials_without_image_advice() {
 }
 
 fn assert_evidence_order(output: &CommandOutput) {
-    let line = output.clone().render(true);
+    let line = serde_json::to_string(output).unwrap();
     let sections: Vec<_> = line.split(r#""evidence":{"#).skip(1).collect();
     assert_eq!(sections.len(), 1);
     for section in sections {

@@ -168,7 +168,7 @@ fn plain_text_has_no_html_extraction_or_heading_shift() {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            serde_json::to_value(&result).unwrap(),
+            result.into_json().unwrap(),
             serde_json::json!({
                 "url":"https://example.com", "markdown":"---\n---\n\n# Heading"
             })
@@ -519,6 +519,17 @@ fn text_in_images_counts_non_whitespace_body_chars_below_1000() {
             flagged,
             "{chars} chars"
         );
+    }
+}
+
+#[test]
+fn long_link_targets_do_not_count_as_visible_text() {
+    let target = "x".repeat(12_000);
+    let first = "猫 ".repeat(998);
+    for (label, flagged) in [("犬", true), ("犬鳥", false)] {
+        let html =
+            format!(r#"<p>{first}<br><a href="/{target}">{label}</a></p><img src="/notice.png">"#);
+        assert_eq!(text_in_images(&html), flagged);
     }
 }
 

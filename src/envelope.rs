@@ -104,12 +104,8 @@ impl CommandOutput {
         self.data.sort_all_objects();
     }
 
-    pub(crate) fn render(self, json_mode: bool) -> String {
-        if json_mode {
-            to_json_line(&self)
-        } else {
-            self.markdown
-        }
+    pub(crate) fn into_markdown(self) -> String {
+        self.markdown
     }
 }
 

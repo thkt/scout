@@ -93,15 +93,19 @@ fn fetch_output(
         degradation.push(rule.fetch_note, rule.reason);
     }
     result.evidence_notes(&mut degradation);
-    let data = format.data(&result, "fetch result")?;
-    let markdown = format.markdown(|| {
-        if notes.is_empty() {
-            result.into_markdown()
-        } else {
-            notes.push_str(result.markdown());
-            notes
-        }
-    });
+    let (mut markdown, data) = if format == Format::Markdown {
+        (result.into_markdown(), serde_json::Value::Null)
+    } else {
+        let markdown = format.markdown(|| result.markdown().to_owned());
+        let data = result.into_json().map_err(|e| {
+            ScoutError::internal_bug(format!("failed to serialize fetch result: {e}"))
+        })?;
+        (markdown, data)
+    };
+    if !notes.is_empty() && format != Format::Json {
+        notes.push_str(&markdown);
+        markdown = notes;
+    }
     Ok(CommandOutput::with_degradation(markdown, data, degradation))
 }
 

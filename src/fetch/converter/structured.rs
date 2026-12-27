@@ -245,7 +245,9 @@ pub(in crate::fetch) fn recover(
     let raw = html::raw_text(area);
     let title = page.title.as_deref();
     if (!blob && substantial(&raw))
-        || access_wall_signal(title.unwrap_or_default(), &raw, title, area) == WallSignal::Blocked
+        || (!super::long_page(title.unwrap_or_default())
+            && access_wall_signal(title.unwrap_or_default(), &raw, title, area)
+                == WallSignal::Blocked)
     {
         return None;
     }
