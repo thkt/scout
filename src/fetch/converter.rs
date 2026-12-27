@@ -5,37 +5,26 @@ mod garble;
 pub(super) mod html;
 pub(super) mod structured;
 use dom_query::{Document, NodeRef};
-use serde::Serialize;
+use serde_json::{Map, Value};
 
 use super::extractor::{ExtractedArticle, Extraction};
 use crate::envelope::DegradedReason;
 use crate::yaml::{neutralize_yaml_markers, write_yaml_str, write_yaml_str_whole};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub(crate) struct FetchResult {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<Box<evidence::Evidence>>,
     url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) source: Option<String>,
     markdown: String,
-    #[serde(skip_serializing)]
     extraction: Extraction,
-    #[serde(skip_serializing)]
     body_start_byte: usize,
-    #[serde(skip_serializing)]
     decode_uncertain: bool,
-    #[serde(skip_serializing)]
     access_wall: WallSignal,
-    #[serde(skip_serializing)]
     pub(super) doi_warning: Option<DegradedReason>,
-    #[serde(skip_serializing)]
     redirect_notice: Option<Refresh>,
-    #[serde(skip_serializing)]
     text_in_images: bool,
-    #[serde(skip_serializing)]
     pdf_garbled: bool,
-    #[serde(skip_serializing)]
     pub(super) incomplete_range: bool,
 }
 
@@ -74,6 +63,20 @@ impl FetchResult {
 
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    // why-not: serde_json::to_value(&self) copies both the full source and Markdown. Evidence output also relies on field order.
+    pub(crate) fn into_json(self) -> serde_json::Result<Value> {
+        let mut data = Map::new();
+        if let Some(evidence) = self.evidence {
+            data.insert("evidence".into(), serde_json::to_value(evidence)?);
+        }
+        data.insert("url".into(), Value::String(self.url));
+        if let Some(source) = self.source {
+            data.insert("source".into(), Value::String(source));
+        }
+        data.insert("markdown".into(), Value::String(self.markdown));
+        Ok(Value::Object(data))
     }
 
     pub(crate) fn into_markdown(self) -> String {
@@ -273,15 +276,43 @@ fn wall_notice(text: &str, title: Option<&str>, content: NodeRef<'_>) -> WallSig
     heading.max(body.unwrap_or_else(|| block_notice(text)))
 }
 
+fn long_page(markdown: &str) -> bool {
+    markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some()
+}
+
+fn html_signals(markdown: &str, title: Option<&str>, content: NodeRef<'_>) -> (WallSignal, bool) {
+    let mut remaining = TEXT_IN_IMAGES_MAX_CHARS;
+    let mut enough_text = |text: &str| {
+        remaining -= text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .take(remaining)
+            .count();
+        remaining == 0
+    };
+    // why-not: a long Markdown link can have a short label, so the image check still needs visible text.
+    let (wall, enough) = if long_page(markdown) {
+        (
+            WallSignal::None,
+            html::any_raw_text(content, &mut enough_text),
+        )
+    } else {
+        let raw = html::raw_text(content);
+        let wall = access_wall_signal(markdown, &raw, title, content);
+        (wall, enough_text(&raw))
+    };
+    (
+        wall,
+        wall != WallSignal::Blocked && !enough && has_content_image(content),
+    )
+}
+
 fn access_wall_signal(
     markdown: &str,
     raw: &str,
     title: Option<&str>,
     content: NodeRef<'_>,
 ) -> WallSignal {
-    if markdown.chars().nth(ACCESS_WALL_MAX_CHARS - 1).is_some() {
-        return WallSignal::None;
-    }
     match (title.map(str::trim), raw.trim()) {
         (
             Some("Preparing to download ..." | "Preparing to download…"),
@@ -347,21 +378,17 @@ const DECORATIVE_IMAGE_WORDS: [&str; 7] = [
     "logo", "favicon", "avatar", "emoji", "sprite", "icon", "badge",
 ];
 
-fn looks_like_text_in_images(content: NodeRef<'_>, raw: &str) -> bool {
-    raw.chars()
-        .filter(|ch| !ch.is_whitespace())
-        .nth(TEXT_IN_IMAGES_MAX_CHARS - 1)
-        .is_none()
-        && content.descendants_it().any(|node| {
-            node.has_name("picture")
-                || node.has_name("canvas")
-                || (node.has_name("img") && content_image(node))
-                || (node.has_name("object")
-                    && node.attr("type").is_some_and(|kind| {
-                        kind.get(..6)
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
-                    }))
-        })
+fn has_content_image(content: NodeRef<'_>) -> bool {
+    content.descendants_it().any(|node| {
+        node.has_name("picture")
+            || node.has_name("canvas")
+            || (node.has_name("img") && content_image(node))
+            || (node.has_name("object")
+                && node.attr("type").is_some_and(|kind| {
+                    kind.get(..6)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+                }))
+    })
 }
 
 fn content_image(img: NodeRef<'_>) -> bool {
@@ -606,7 +633,7 @@ pub(super) fn empty_main(document: &Document) -> bool {
         && areas
             .nodes()
             .iter()
-            .all(|area| blank(&html::raw_text(*area)))
+            .all(|area| !html::any_raw_text(*area, &mut |text| !blank(text)))
         && areas
             .select("picture, canvas, svg, object, iframe")
             .is_empty()
@@ -653,22 +680,15 @@ pub(super) fn to_fetch_result(
     };
     let page = FetchResult::new(url, article.extraction, &fields, &body, decode_uncertain);
 
-    let raw = if html_source {
-        html::raw_text(content)
+    let (access_wall, text_in_images) = if html_source {
+        html_signals(page.markdown(), title, content)
     } else {
-        String::new()
-    };
-    let access_wall = if html_source {
-        access_wall_signal(page.markdown(), &raw, title, content)
-    } else {
-        WallSignal::None
+        (WallSignal::None, false)
     };
     FetchResult {
         access_wall,
         redirect_notice,
-        text_in_images: html_source
-            && access_wall != WallSignal::Blocked
-            && looks_like_text_in_images(content, &raw),
+        text_in_images,
         ..page
     }
 }

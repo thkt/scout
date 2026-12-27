@@ -50,11 +50,21 @@ fn suppressed(name: &QualName) -> bool {
 fn children(node: NodeRef<'_>) -> String {
     let mut out = String::new();
     for child in node.children_it(false) {
-        let addition = if child.is_text() {
-            escape_text(&child.text())
-        } else {
-            render_element(child)
-        };
+        if child.is_text() {
+            out.truncate(out.trim_end_matches('\n').len() + 2);
+            child.query(|node| {
+                if let NodeData::Text { contents } = &node.data {
+                    let text = if out.is_empty() || out.ends_with([' ', '\n']) {
+                        contents.trim_ascii_start()
+                    } else {
+                        contents
+                    };
+                    write_escaped_text(text, &mut out);
+                }
+            });
+            continue;
+        }
+        let addition = render_element(child);
         let leading = addition.len() - addition.trim_start_matches('\n').len();
         let end = out.trim_end_matches('\n').len() + 2usize.saturating_sub(leading);
         out.truncate(end);
@@ -146,17 +156,23 @@ fn emphasis(node: NodeRef<'_>, marker: &str) -> String {
 }
 
 pub(super) fn raw_text(node: NodeRef<'_>) -> String {
-    fn write(node: NodeRef<'_>, out: &mut String) {
-        node.query(|tree_node| match &tree_node.data {
-            NodeData::Text { contents } => out.push_str(contents),
-            NodeData::Element(e) if suppressed(&e.name) => {}
-            NodeData::Element(e) if &*e.name.local == "br" => out.push('\n'),
-            _ => node.children_it(false).for_each(|child| write(child, out)),
-        });
-    }
     let mut out = String::new();
-    write(node, &mut out);
+    any_raw_text(node, &mut |text| {
+        out.push_str(text);
+        false
+    });
     out
+}
+
+pub(super) fn any_raw_text(node: NodeRef<'_>, matches: &mut impl FnMut(&str) -> bool) -> bool {
+    node.query_or(false, |tree_node| match &tree_node.data {
+        NodeData::Text { contents } => matches(contents),
+        NodeData::Element(e) if suppressed(&e.name) => false,
+        NodeData::Element(e) if &*e.name.local == "br" => matches("\n"),
+        _ => node
+            .children_it(false)
+            .any(|child| any_raw_text(child, matches)),
+    })
 }
 
 fn code_text(node: NodeRef<'_>) -> String {
@@ -396,6 +412,11 @@ fn block_parts(parts: impl Iterator<Item = impl AsRef<str>>, separator: &str) ->
 
 fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    write_escaped_text(text, &mut out);
+    out
+}
+
+fn write_escaped_text(text: &str, out: &mut String) {
     let body = text.trim_ascii_start();
     let indent = text.len() - body.len();
     let space = |c: char| c.is_ascii_whitespace();
@@ -406,26 +427,39 @@ fn escape_text(text: &str) -> String {
         _ => false,
     };
     let ordered = indent + body.bytes().take_while(u8::is_ascii_digit).count();
-    for (offset, ch) in text.char_indices() {
-        if ch.is_ascii_whitespace() {
+    // why-not: decoding every character is unnecessary because only ASCII bytes split the UTF-8 runs.
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if byte.is_ascii_whitespace() {
+            if byte == b' ' && offset > start && bytes[offset - 1] != b' ' {
+                continue;
+            }
+            out.push_str(&text[start..offset]);
             if !out.ends_with(' ') {
                 out.push(' ');
             }
+            start = offset + 1;
             continue;
         }
-        let suffix = &text[offset + ch.len_utf8()..];
-        let html = ch == '<'
-            && suffix
-                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
-        if (leading && offset == indent)
-            || (ch == '&' && starts_character_reference(suffix))
-            || matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']')
-            || html
-            || (ordered > indent && offset == ordered && ch == '.' && suffix.starts_with(space))
-        {
+        let escape = match byte {
+            b'\\' | b'*' | b'_' | b'`' | b'[' | b']' => true,
+            b'&' => starts_character_reference(&text[offset + 1..]),
+            b'<' => bytes
+                .get(offset + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!' | b'?')),
+            b'.' => {
+                ordered > indent
+                    && offset == ordered
+                    && bytes.get(offset + 1).is_some_and(u8::is_ascii_whitespace)
+            }
+            _ => leading && offset == indent,
+        };
+        if escape {
+            out.push_str(&text[start..offset]);
             out.push('\\');
+            start = offset;
         }
-        out.push(ch);
     }
-    out
+    out.push_str(&text[start..]);
 }

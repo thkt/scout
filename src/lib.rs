@@ -22,7 +22,7 @@ mod yaml;
 const USER_AGENT: &str = concat!("scout/", env!("CARGO_PKG_VERSION"));
 
 use std::env;
-use std::io::{self, ErrorKind, IsTerminal, Write, stderr, stdout};
+use std::io::{self, BufWriter, ErrorKind, IsTerminal, Write, stderr, stdout};
 use std::ops::ControlFlow::{Break, Continue};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -145,15 +145,26 @@ pub async fn run() -> ExitCode {
 
 fn emit_success<W: Write>(output: CommandOutput, json_mode: bool, writer: &mut W) -> ExitCode {
     let completed = ExitCode::from(u8::from(output.degraded));
-    let rendered = output.render(json_mode);
-    let result = match rendered.as_bytes() {
-        [] => Ok(()),
-        bytes @ [.., b'\n'] => writer.write_all(bytes),
-        bytes => writer
-            .write_all(bytes)
-            .and_then(|()| writer.write_all(b"\n")),
+    let result = if json_mode {
+        write_json_line(&output, writer)
+    } else {
+        let rendered = output.into_markdown();
+        match rendered.as_bytes() {
+            [] => Ok(()),
+            bytes @ [.., b'\n'] => writer.write_all(bytes),
+            bytes => writer
+                .write_all(bytes)
+                .and_then(|()| writer.write_all(b"\n")),
+        }
     };
     stdout_exit(result, completed, json_mode)
+}
+
+fn write_json_line(output: &CommandOutput, writer: &mut impl Write) -> io::Result<()> {
+    let mut buffered = BufWriter::new(writer);
+    serde_json::to_writer(&mut buffered, output)?;
+    buffered.write_all(b"\n")?;
+    buffered.flush()
 }
 
 fn stdout_exit(result: io::Result<()>, completed: ExitCode, json_mode: bool) -> ExitCode {
@@ -276,6 +287,34 @@ mod tests {
     }
 
     #[test]
+    fn json_streams_escaped_text_and_flushes_the_final_newline() {
+        #[derive(Default)]
+        struct Sink {
+            bytes: Vec<u8>,
+            writes: usize,
+            flushed: bool,
+        }
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushed = true;
+                Ok(())
+            }
+        }
+        let text = "猫\n\"quoted\"\t".repeat(20_000);
+        let output = CommandOutput::ok(String::new(), serde_json::json!({"markdown": text}));
+        let expected = format!("{}\n", serde_json::to_string(&output).unwrap());
+        let mut sink = Sink::default();
+        assert_eq!(emit_success(output, true, &mut sink), ExitCode::SUCCESS);
+        assert!(sink.flushed && sink.writes > 1);
+        assert_eq!(sink.bytes, expected.as_bytes());
+    }
+
+    #[test]
     fn emit_success_preserves_write_failure_exit_codes() {
         struct FailingWriter {
             remaining: usize,
@@ -297,7 +336,11 @@ mod tests {
         for json_mode in [false, true] {
             let output =
                 CommandOutput::ok("hello".into(), serde_json::json!({"markdown": "hello"}));
-            let body_len = output.clone().render(json_mode).len();
+            let body_len = if json_mode {
+                serde_json::to_vec(&output).unwrap().len()
+            } else {
+                output.markdown().len()
+            };
             for remaining in [0, 2, body_len] {
                 for (kind, expected) in [
                     (io::ErrorKind::BrokenPipe, ExitCode::SUCCESS),

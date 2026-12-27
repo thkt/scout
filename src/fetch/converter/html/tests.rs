@@ -536,3 +536,47 @@ fn math_spans_inside_code_keep_only_their_text() {
         assert_markdown(&format!("{open}{span}{close}"), expected);
     }
 }
+
+#[test]
+#[ignore = "manual HTML conversion benchmark"]
+fn benchmark_html_conversion() {
+    use crate::fetch::{extractor::extract_article, to_fetch_result};
+    use std::{hint::black_box, time::Instant};
+
+    let url = "https://example.org/";
+    for (name, paragraph) in [
+        (
+            "text",
+            "<p>Rust makes it possible to write efficient and reliable software. 日本語の文章も含みます。</p>",
+        ),
+        (
+            "inline",
+            "<p>Read <span>the <strong>guide</strong></span> and <a href='/docs'>docs</a> for details.</p>",
+        ),
+        (
+            "long",
+            &format!(
+                "<p>{}</p>",
+                "日本語の文章です。 Rust &amp; Markdown. ".repeat(40)
+            ),
+        ),
+    ] {
+        let source = format!("<main>{}</main>", paragraph.repeat(1000));
+        let article = extract_article(&source, url, false);
+        for render_only in [true, false] {
+            let mut times = Vec::new();
+            for _ in 0..21 {
+                let start = Instant::now();
+                if render_only {
+                    black_box(markdown(article.document.root()));
+                } else {
+                    let page = extract_article(&source, url, false);
+                    black_box(to_fetch_result(&page, None, url.to_owned(), false, true));
+                }
+                times.push(start.elapsed());
+            }
+            times.sort();
+            eprintln!("{name} render_only={render_only} {:?}", times[10]);
+        }
+    }
+}
