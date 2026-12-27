@@ -34,12 +34,13 @@ fn non_html_source_survives_normal_raw_markdown_and_json() {
             let (markdown, stderr) =
                 crate::loopback_or_return!(fetch(Some(content_type.as_bytes()), body, flags));
             assert_eq!(markdown, format!("---\n---\n\n{body}"));
-            for unexpected in [
-                "trying JS rendering",
-                "extraction yielded too little content",
-                "Readability extraction failed",
-            ] {
-                assert!(!stderr.contains(unexpected), "{unexpected}: {stderr}");
+            if flags.contains(&"--json") {
+                assert!(stderr.is_empty(), "{stderr}");
+            } else {
+                assert!(
+                    stderr.lines().all(|line| line.contains(" INFO ")),
+                    "{stderr}"
+                );
             }
         }
     }
@@ -131,7 +132,6 @@ fn only_explicit_js_requires_lightpanda() {
         if let Some(expected) = expected_body {
             assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
-            assert!(!stderr.contains("using original HTML"));
         } else {
             common::assert_cli_failure(&output, 64, "USAGE_ERROR", "forced JS");
         }

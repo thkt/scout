@@ -4,26 +4,6 @@
 
 Search the web for source URLs and read the pages you choose as Markdown.
 
-## Breaking changes in v6.0.0
-
-- Search now uses Parallel exclusively. Remove `--provider` and set `PARALLEL_API_KEY` if you previously used only Brave.
-- Markdown output from `fetch` no longer stops at 100,000 bytes. Length alone no longer triggers exit code 1. Download and PDF text extraction limits still apply.
-- `--evidence` no longer includes `body_sha256`, `citations[].sha256` or `quality.markdown_truncated`. Citation offsets remain UTF-8 byte offsets.
-
-## Breaking changes in v5.1.0
-
-Scout 5.1.0 removes several commands available in 5.0.0. To replace `research`, select URLs with `search` and read them with `fetch --json`. For GitHub tasks previously handled by `repo-overview`, `repo-tree` and `repo-read`, use `gh repo view` or `gh api`. Scout no longer includes `doctor`. Check `scout --help` to see which commands your installed binary supports.
-
-`fetch` now focuses on the main text and preserves heading levels. For navigation, dates or notices outside the main text, use `fetch --raw`. To read the decoded source, use `fetch --raw --json` and inspect `data.source`.
-
-## Upgrading from v4
-
-- `fetch` no longer starts a browser automatically. For pages that need JavaScript, use `scout fetch --js URL`.
-- Keep stdout on exit 1 and inspect the warnings. Use `--evidence` for sources and citation offsets.
-- Even with `--json`, an empty body, a login page, image-based content or garbled PDF text can produce exit 1. Scripts should read `degraded_reasons` before using the result.
-- Building from source requires Rust 1.101.0 or later.
-- If you need the earlier behavior, see the [v4.0.2 guide](https://github.com/thkt/scout/blob/v4.0.2/README.md).
-
 ## Install
 
 Install with Homebrew and read a web page. This example needs no API key.
@@ -75,7 +55,7 @@ Scout reads the single `main` or `role="main"` region. If neither exists, it use
 
 Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block.
 
-Ordinary HTML now reports `document` in `provenance.extraction`. Scout no longer emits `readability`, `raw_fallback` or the `READABILITY_FALLBACK` warning.
+For ordinary HTML, `provenance.extraction` is `document`.
 
 To choose sources, use `search` to list candidates, then save the full extracted text of each selected URL with `fetch --json`. This example checks the final URL and warnings, then reads the lines about sort stability in the Python guide.
 

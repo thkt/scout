@@ -4,26 +4,6 @@
 
 Web ページを検索し、原文を読むための CLI です。検索結果は URL の一覧で、ページ本文は Markdown で返します。
 
-## v6.0.0 の破壊的変更
-
-- 検索は Parallel 専用です。`--provider` を外し、Brave のキーだけを使っていた場合は `PARALLEL_API_KEY` を設定してください。
-- `fetch` の Markdown 表示で 100,000 バイトを超えても出力を打ち切らなくなりました。表示する本文の長さだけで終了コード 1 になることもありません。取得と PDF テキスト抽出の上限は変わりません。
-- `--evidence` から `body_sha256`、`citations[].sha256`、`quality.markdown_truncated` を削除しました。引用位置は引き続き UTF-8 のバイト単位です。
-
-## v5.1.0 の破壊的変更
-
-Scout 5.1.0 では、5.0.0 で使えたコマンドの一部を廃止しました。`research` の代わりに `search` で候補を選び、`fetch --json` で読みます。GitHub の `repo-overview`、`repo-tree`、`repo-read` に相当する操作には `gh repo view` や `gh api` を使えます。`doctor` は廃止しました。手元のバイナリが対応するコマンドは `scout --help` で確認できます。
-
-`fetch` は本文を抽出し、見出しの階層を保ちます。目次や本文外の日付、注意書きは `fetch --raw` で確認できます。文字コード変換後の原文は `fetch --raw --json` の `data.source` に入ります。
-
-## v4 からの移行
-
-- `fetch` はブラウザーを自動で起動しなくなりました。JavaScript が必要なページでは、`scout fetch --js URL` を実行してください。
-- 終了コード 1 でも標準出力を残し、警告を確認してください。出典と引用位置は `--evidence` で取得できます。
-- `--json` でも、本文が空の場合や、ログイン画面、画像中心のページ、PDF の文字化けを検出した場合は終了コード 1 になることがあります。スクリプトでは結果を使う前に `degraded_reasons` を確認してください。
-- ソースからビルドするには Rust 1.101.0 以降が必要です。
-- 以前の動作は [v4.0.2 のガイド](https://github.com/thkt/scout/blob/v4.0.2/README.ja.md) に記載しています。
-
 ## インストール
 
 Homebrew でインストールし、Web ページを読んでみます。この例には API キーは不要です。
@@ -75,7 +55,7 @@ HTML の原文を確認するには `scout fetch --raw --json URL` を実行し�
 
 セル結合を指定した表は、行と列の対応を保つため HTML のコードブロックで示します。どちらの Markdown でも非表示要素を除き、コードの中にはリンクや強調の記法を入れません。表の外の `pre` では、文字のある別ページへのリンクをブロックの直後に残します。
 
-通常の HTML の `provenance.extraction` は `document` です。従来の `readability`、`raw_fallback` と警告 `READABILITY_FALLBACK` は出力しません。
+通常の HTML の `provenance.extraction` は `document` です。
 
 出典を自分で選ぶときは、`search` で候補を確認し、必要な URL ごとに `fetch --json` で抽出した全文を保存します。次の例は Python 公式ガイドの最終 URL と警告を確認し、ソートの安定性に関する行だけを読みます。
 

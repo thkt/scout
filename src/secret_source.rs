@@ -80,11 +80,10 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         return Ok(Some(secret));
     }
 
-    let name = KEY;
     if !keychain_supported || env_reader(NO_KEYCHAIN_VAR).is_some_and(|v| v.trim() == "1") {
         return Ok(None);
     }
-    let args = ["find-generic-password", "-s", name, "-w"];
+    let args = ["find-generic-password", "-s", KEY, "-w"];
     let mut command = Command::new(SECURITY_BIN);
     command.args(args).kill_on_drop(true);
     let reason = match timeout(LOOKUP_TIMEOUT, run(command)).await {
@@ -100,23 +99,23 @@ async fn resolve<Fut: Future<Output = io::Result<Output>>>(
         Ok(Ok(output)) => {
             let code = output.status.code().unwrap_or(-1);
             if code == SECURITY_ITEM_NOT_FOUND_EXIT {
-                debug!(secret = name, code, "no keychain item; stderr withheld");
+                debug!(secret = KEY, code, "no keychain item; stderr withheld");
                 return Ok(None);
             } else {
                 warn!(
-                    secret = name,
+                    secret = KEY,
                     code, "keychain lookup failed; stderr withheld"
                 );
             }
             format!("credential command exited with code {code}")
         }
         Ok(Err(e)) => {
-            warn!(secret = name, error = %e, "keychain lookup could not start");
+            warn!(secret = KEY, error = %e, "keychain lookup could not start");
             "credential command could not start".into()
         }
         Err(_) => {
             let seconds = LOOKUP_TIMEOUT.as_secs();
-            warn!(secret = name, "keychain lookup timed out after {seconds}s");
+            warn!(secret = KEY, "keychain lookup timed out after {seconds}s");
             format!("credential command timed out after {seconds}s")
         }
     };

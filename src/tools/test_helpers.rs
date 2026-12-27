@@ -22,16 +22,6 @@ impl CommandOutput {
         assert_eq!(json, serde_json::to_value(&self).unwrap());
         (String::from_utf8(emit(self, false)).unwrap(), json)
     }
-
-    #[track_caller]
-    pub(super) fn urls(&self, field: &str) -> Vec<&str> {
-        self.data()[field]
-            .as_array()
-            .expect("array of result rows")
-            .iter()
-            .map(|row| row["url"].as_str().expect("result row URL"))
-            .collect()
-    }
 }
 
 impl Scout {

@@ -318,7 +318,7 @@ mod tests {
     fn write_failure_emits_the_io_diagnostic_in_both_formats() {
         let message = io::Error::from(io::ErrorKind::StorageFull).to_string();
         let err = ScoutError::io_error(&message);
-        err.assert_diagnostic(ErrorCode::IoError, &message, None, &[]);
+        err.assert_diagnostic(ErrorCode::IoError, &message, None);
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
             ),
         ] {
             let err = ScoutError::from(sig);
-            err.assert_diagnostic(kind, message, None, &[]);
+            err.assert_diagnostic(kind, message, None);
         }
     }
 }
