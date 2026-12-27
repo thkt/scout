@@ -115,9 +115,9 @@ mod image_fetch_tests;
 #[cfg(test)]
 mod open_access_tests;
 #[cfg(test)]
-mod provider_tests;
-#[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 mod test_helpers;

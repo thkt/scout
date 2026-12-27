@@ -154,14 +154,11 @@ theorem capped_json_chunking (cap : Nat) (a b : List (List UInt8))
 example : readChunks 4 [1, 2, 3] [[4, 5]] = none := by decide
 example : '�'.utf8Size > 1 := by decide
 
--- Old watch::Sender::send stores nothing at zero receivers. send_replace stores
--- the new value for any receiver count. No transition resets it during a run.
-def signalState (replace : Bool) (receivers : Nat) (old : Bool) :=
-  if replace || receivers != 0 then true else old
+-- send_replace(true) persists cancellation even if all receivers have dropped.
+def interrupt (state : Bool × Nat) := (true, state.2)
 
-example : signalState false 0 false = false := rfl
-theorem sticky_interrupt (receivers : Nat) (old : Bool) :
-    signalState true receivers old = true := by simp [signalState]
+theorem sticky_interrupt (receivers : Nat) (cancelled : Bool) :
+    (interrupt (cancelled, receivers)).1 = true := rfl
 
 -- Each line is either copied or has a recognized three-byte marker and a
 -- suffix whose bytes are kept or discarded. LF separator counts are unchanged.
@@ -470,31 +467,22 @@ theorem loopback_first_response_error (responses : List (Option ε)) (earlier : 
     simp only [List.foldl_cons, ih]
     cases earlier <;> cases response <;> rfl
 
--- Secrets are abstract opaque values. Each entry is the result *after*
--- Redacted::new rejects missing/blank values and trims the rest. The fallback
--- decision here is its resulting value, not a claim the command was executed.
-def firstSecret (fallback : Option α) (values : List (Option α)) :=
-  (values.findSome? id).or fallback
+-- resolve receives the trimmed PARALLEL_API_KEY. The trace records whether
+-- the Keychain command runs, including lookups that fail or return no item.
+def resolveSecret (env : Option α) (macOS disabled : Bool)
+    (keychain : Except ε (Option α)) : Except ε (Option α) × Bool :=
+  match env with
+  | some key => (.ok (some key), false)
+  | none => if macOS && !disabled then (keychain, true) else (.ok none, false)
 
-theorem credential_reads (keys seen : List α) (read : α → Option β) :
-    let lookup (key : α) : StateM (List α) (Option β) := fun trace => (read key, trace ++ [key])
-    (keys.findSomeM? lookup).run seen =
-      (keys.findSome? read, seen ++ keys.take (keys.findIdx (fun k => (read k).isSome) + 1)) := by
-  induction keys generalizing seen with
-  | nil => simp; rfl
-  | cons k ks ih =>
-    cases h : read k <;>
-      simp [List.findSomeM?, List.findSome?, List.findIdx_cons, h, StateT.run, bind,
-        StateT.bind, pure, StateT.pure]
-    simpa [StateT.run, List.append_assoc] using ih (seen ++ [k])
+theorem credential_precedence (key : α) (macOS disabled : Bool)
+    (keychain : Except ε (Option α)) :
+    resolveSecret (some key) macOS disabled keychain = (.ok (some key), false) := rfl
 
-theorem credential_precedence (blank : Nat) (value : α) (rest) (fallback) :
-    firstSecret fallback (List.replicate blank none ++ some value :: rest) = some value := by
-  induction blank <;> simp_all [List.replicate_succ, firstSecret]
-
-theorem credentials_exhausted (blank : Nat) (fallback : Option α) :
-    firstSecret fallback (List.replicate blank none) = fallback := by
-  induction blank <;> simp_all [List.replicate_succ, firstSecret]
+theorem keychain_lookup (macOS disabled : Bool) (keychain : Except ε (Option α)) :
+    resolveSecret none macOS disabled keychain =
+      if macOS = true ∧ disabled = false then (keychain, true) else (.ok none, false) := by
+  cases macOS <;> cases disabled <;> rfl
 
 -- CommandOutput sets degraded from notes and omits the reasons field exactly
 -- when empty. Compose both decisions with the separate append-only trace proof.

@@ -651,7 +651,7 @@ printf '{}\f\f見出し\f{}\f'"#,
         &body["data"]["markdown"].as_str().unwrap()[start..end],
         broken
     );
-    assert!(page.get("sha256").is_none());
+    assert_eq!(page["kind"], "page");
 }
 
 #[test]
@@ -785,11 +785,10 @@ fn large_markdown_and_json_keep_the_full_text_without_degradation() {
                     .ends_with(&body)
             );
             if flag == Some("--evidence") {
-                assert!(
-                    result["data"]["evidence"]["quality"]
-                        .get("markdown_truncated")
-                        .is_none()
-                );
+                let evidence = &result["data"]["evidence"];
+                assert_eq!(evidence["citations_truncated"], true);
+                assert_eq!(evidence["citations"].as_array().unwrap().len(), 4096);
+                assert_eq!(evidence["quality"]["warnings"], serde_json::json!([]));
             }
         }
     }

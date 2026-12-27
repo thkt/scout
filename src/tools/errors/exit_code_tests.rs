@@ -13,7 +13,7 @@ fn service_failures_keep_their_exit_codes_and_json_diagnostics() {
         for (source, kind) in cases {
             let message = source.to_string();
             let error = ScoutError::from(source);
-            error.assert_diagnostic(kind, &message, error.next_step(), &[]);
+            error.assert_diagnostic(kind, &message, error.next_step());
         }
     }
     check([

@@ -65,7 +65,7 @@ pub(crate) struct SearchParams {
         help = "Describe the sources you want (e.g. official docs or firsthand user reports) and what to exclude. Up to 4000 characters"
     )]
     pub(super) objective: Option<String>,
-    /// Choose the desired source language (en or ja) before searching. Use auto to send no language preference to the provider.
+    /// Choose the desired source language (en or ja) before searching. Use auto to send no language preference to Parallel.
     #[arg(short, long, value_enum, default_value_t = Lang::Auto)]
     pub(super) lang: Lang,
 }

@@ -28,25 +28,23 @@ example : [Token.delimiter, .json].contains .json = true ∧
 
 inductive Positional | literal | dash | omitted deriving DecidableEq
 
--- read_args decides once, before resolving any position in argument order.
-def preflight (terminal : Bool) (args : List Positional) : Bool :=
-  args.any fun arg => match arg with
-    | .literal => false
-    | .dash => true
-    | .omitted => !terminal
+-- read_arg handles a single URL or query. A multi-query search rejects
+-- a dash before calling the resolver.
+inductive Input | argument | stdin | missing deriving DecidableEq
 
-theorem read_iff (terminal : Bool) (args : List Positional) :
-    preflight terminal args = true ↔
-    .dash ∈ args ∨ terminal = false ∧ .omitted ∈ args := by
-  induction args with
-  | nil => simp [preflight]
-  | cons arg tail ih =>
-    cases terminal <;> cases arg <;>
-      simp_all [preflight, List.any_cons, or_comm]
+def resolve (terminal : Bool) : Positional → Input
+  | .literal => .argument
+  | .omitted => if terminal then .missing else .stdin
+  | .dash => .stdin
 
--- A terminal omission can precede an explicit stdin consumer. In that
--- resolver state a read failure is observable before the omission diagnostic.
-example : preflight true [.omitted, .dash] = true ∧ preflight true [.omitted] = false := by decide
+theorem read_iff (terminal : Bool) (arg : Positional) :
+    resolve terminal arg = .stdin ↔
+    arg = .dash ∨ terminal = false ∧ arg = .omitted := by
+  cases terminal <;> cases arg <;> decide
+
+theorem missing_iff (terminal : Bool) (arg : Positional) :
+    resolve terminal arg = .missing ↔ terminal = true ∧ arg = .omitted := by
+  cases terminal <;> cases arg <;> decide
 
 -- A validated setting supplies an optional INFO event. from_env_with reads in
 -- declaration order and publishes these events only after the last success.
@@ -73,13 +71,13 @@ theorem first_invalid_discards_overrides (before : List (Option α)) (err : ε)
 
 -- Model the optional fields between message and retryable in a JSON diagnostic.
 -- Text escaping and the literal field names are checked against the Rust serializer.
-inductive DiagnosticField | hint (text : String) | candidates (values : List String)
+inductive DiagnosticField (α : Type) | hint (text : String) | attempts (values : List α)
   deriving DecidableEq
 
-def optionalFields (hint : Option String) (choices : List String) : List DiagnosticField :=
-  (hint.map .hint).toList ++ (if choices.isEmpty then [] else [.candidates choices])
+def optionalFields (hint : Option String) (history : List α) : List (DiagnosticField α) :=
+  (hint.map .hint).toList ++ (if history.isEmpty then [] else [.attempts history])
 
-theorem optional_fields_injective (h k : Option String) (xs ys : List String) :
+theorem optional_fields_injective (h k : Option String) (xs ys : List α) :
     optionalFields h xs = optionalFields k ys ↔ h = k ∧ xs = ys := by
   cases h <;> cases k <;> cases xs <;> cases ys <;> simp [optionalFields]
 

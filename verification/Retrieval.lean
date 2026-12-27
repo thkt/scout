@@ -72,14 +72,6 @@ inductive Copy where
   | archive | openAccess
   deriving DecidableEq
 
-def old (first : Original) (wayback doi : Bool) (archive oa : Option α) :
-    Original ⊕ (Copy × α) :=
-  match first with
-  | .gone => if wayback then archive.elim (.inl .gone) (fun a => .inr (.archive, a)) else .inl first
-  | .denied => if doi then oa.elim (.inl .denied) (fun a => .inr (.openAccess, a)) else .inl first
-  | .wallOrNotice => if doi then oa.elim (.inl first) (fun a => .inr (.openAccess, a)) else .inl first
-  | _ => .inl first
-
 def route (first : Original) (wayback doi : Bool) : Option Copy :=
   match first with
   | .gone => if wayback then some .archive else none
@@ -92,8 +84,13 @@ def choose (first : Original) (wayback doi : Bool) (archive oa : Option α) :
     (match kind with | .archive => archive | .openAccess => oa).map (kind, ·)
   copy.elim (.inl first) Sum.inr
 
-theorem fallback_equivalent (first wayback doi) (archive oa : Option α) :
-    choose first wayback doi archive oa = old first wayback doi archive oa := by
+theorem copy_selection (first wayback doi) (archive oa : Option α) :
+    choose first wayback doi archive oa =
+      match first, wayback, doi, archive, oa with
+      | .gone, true, _, some a, _ => .inr (.archive, a)
+      | .denied, _, true, _, some a
+      | .wallOrNotice, _, true, _, some a => .inr (.openAccess, a)
+      | _, _, _, _, _ => .inl first := by
   cases first <;> cases wayback <;> cases doi <;> cases archive <;> cases oa <;> rfl
 
 theorem no_copy_preserves_original (first wayback doi) :

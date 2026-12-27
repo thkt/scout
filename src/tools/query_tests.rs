@@ -457,7 +457,7 @@ async fn invalid_query_and_objective_combinations_are_usage_errors_before_any_re
         if let Some(message) = message {
             result
                 .unwrap_err()
-                .assert_diagnostic(ErrorCode::UsageError, message, None, &[]);
+                .assert_diagnostic(ErrorCode::UsageError, message, None);
             checked_requests(&server, 0).await;
         } else {
             result.unwrap();
@@ -677,8 +677,7 @@ async fn evidence_separates_source_text_from_signals_and_indexes_utf8_markdown()
     let start = usize::try_from(paragraph["start_byte"].as_u64().unwrap()).unwrap();
     let end = usize::try_from(paragraph["end_byte"].as_u64().unwrap()).unwrap();
     assert!(markdown[start..end].starts_with("本"));
-    assert!(paragraph.get("sha256").is_none());
-    assert!(e.get("body_sha256").is_none());
+    assert_eq!(paragraph["kind"], "paragraph");
 }
 
 #[tokio::test]

@@ -163,18 +163,18 @@ fn help_and_version_report_other_stdout_failures() {
 }
 
 #[test]
-fn removed_commands_are_not_advertised_or_accepted() {
+fn root_help_lists_public_commands_and_rejects_unknown_commands() {
     let help = help_text(&mut scout());
-    for command in [
-        "research",
-        "doctor",
-        "repo-overview",
-        "repo-tree",
-        "repo-read",
-    ] {
-        assert!(!help.to_ascii_lowercase().contains(command));
-        let output = run(scout().args([command, "--help"]), 64);
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
-    }
+    let commands = help
+        .split_once("Commands:\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<Vec<_>>();
+    assert_eq!(commands, ["search", "fetch", "help"]);
+    let output = run(scout().args(["unknown-command", "--help"]), 64);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
 }

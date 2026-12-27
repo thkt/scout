@@ -117,13 +117,7 @@ impl<E: Classify> From<E> for ScoutError {
 #[cfg(test)]
 impl ScoutError {
     #[track_caller]
-    pub(crate) fn assert_diagnostic(
-        &self,
-        kind: ErrorCode,
-        message: &str,
-        hint: Option<&str>,
-        candidates: &[&str],
-    ) {
+    pub(crate) fn assert_diagnostic(&self, kind: ErrorCode, message: &str, hint: Option<&str>) {
         use serde_json::{Value, json};
 
         self.assert_kind(kind);
@@ -132,9 +126,6 @@ impl ScoutError {
         let mut fields = json!({"code": tag, "message": message, "retryable": retryable});
         if let Some(hint) = hint {
             fields["next_step"] = json!(hint);
-        }
-        if !candidates.is_empty() {
-            fields["candidates"] = json!(candidates);
         }
         let actual: Value = serde_json::from_str(&self.diagnostic_line(true)).unwrap();
         assert_eq!(actual, json!({"error": fields}));

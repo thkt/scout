@@ -69,7 +69,7 @@ fn parallel_page(route: &str) -> Value {
 #[tokio::test]
 async fn parallel_merges_query_variants_only_when_page_identity_matches() {
     let server = mock_server_or_skip!("parallel_search");
-    let pages = mock_server_or_skip!("provider_tests::duplicates");
+    let pages = mock_server_or_skip!("search_tests::duplicates");
     let fixture = https_fixture_client(&pages, &["articles.example"]).await;
     let variant = parallel_page("repo?from_theconsensus=1");
     let others: Vec<_> = (2..=9)
@@ -115,7 +115,13 @@ async fn parallel_merges_query_variants_only_when_page_identity_matches() {
             .map(|source| source["url"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(result.markdown(), expected.join("\n"), "{head}");
-        assert_eq!(result.urls("sources"), expected, "{head}");
+        let urls: Vec<_> = result.data()["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(urls, expected, "{head}");
         checked_requests(&server, 1).await;
         checked_requests(&pages, 2).await;
     }
