@@ -26,7 +26,7 @@ async fn follow(
 ) -> Result<FinalResponse, FetchError> {
     let url = ValidatedUrl::for_test(&format!("{}{path}", server.uri()));
     Fetcher::new(no_redirect_client(), Arc::new(resolver), mode)
-        .follow_redirects(url, limit, false)
+        .follow_redirects(url, limit, DownloadMode::Standard)
         .await
 }
 
@@ -146,7 +146,10 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
             expect_route(server, route, 1, reply).await;
         }
         let result = fetcher
-            .download(&format!("http://article.example{route}?id=12"), false)
+            .download(
+                &format!("http://article.example{route}?id=12"),
+                DownloadMode::Standard,
+            )
             .await;
         match route {
             "/article" => {
@@ -164,7 +167,9 @@ async fn initial_http_500_retries_the_same_resource_once_over_https() {
     expect_get(&https, "/next", 0, ResponseTemplate::new(200)).await;
     let url = ValidatedUrl::for_test("http://article.example/at-cap");
     assert_matches!(
-        fetcher.follow_redirects(url, 0, false).await,
+        fetcher
+            .follow_redirects(url, 0, DownloadMode::Standard)
+            .await,
         Err(FetchError::TooManyRedirects(0))
     );
 }
@@ -304,5 +309,36 @@ async fn gzip_and_deflate_responses_are_decompressed_before_charset_decoding() {
         .await;
         let (_, _, body) = download_default(&server, route).await.unwrap();
         assert_eq!(body.text, html, "{coding}");
+    }
+}
+
+#[tokio::test]
+async fn only_rendering_prefers_html_on_the_first_request() {
+    use crate::test_support::get_route;
+    use wiremock::matchers::headers;
+
+    let server = mock_server_or_skip!("fetch::download");
+    let fetcher = Fetcher::new(
+        no_redirect_client(),
+        Arc::new(public_resolver()),
+        ssrf::EgressMode::Direct,
+    );
+    for (path, mode, accept) in [
+        ("/plain", DownloadMode::Standard, vec!["*/*"]),
+        (
+            "/app",
+            DownloadMode::Render,
+            vec!["text/html", "application/xhtml+xml", "*/*;q=0.8"],
+        ),
+    ] {
+        expect_route(
+            &server,
+            get_route(path).and(headers("accept", accept)),
+            1,
+            ResponseTemplate::new(200),
+        )
+        .await;
+        let url = ValidatedUrl::for_test(&format!("{}{path}", server.uri()));
+        fetcher.follow_redirects(url, 0, mode).await.unwrap();
     }
 }

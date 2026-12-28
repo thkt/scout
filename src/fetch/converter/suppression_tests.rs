@@ -271,3 +271,46 @@ fn mathml_keeps_explicit_tex_for_structured_expressions() {
         ),
     ]);
 }
+
+#[test]
+fn rendered_consent_dialog_preserves_only_the_app_background_boundary() {
+    let source = r#"<div aria-hidden="true"><main><article>Documentation
+        <span aria-hidden="true">Draft</span><p hidden>Secret</p>
+        <p style="display:none">Private</p></article></main></div>
+        <div aria-hidden="true">Unrelated</div>
+        <aside><div role="dialog" aria-modal="true">Cookie preferences</div></aside>"#;
+    let rendered = super::html::parse_page(source, true);
+    assert_eq!(
+        super::html::markdown(rendered.select("main").nodes()[0]),
+        "Documentation"
+    );
+    assert!(!rendered.root().text().contains("Unrelated"));
+    assert!(
+        !super::html::parse(source)
+            .root()
+            .text()
+            .contains("Documentation")
+    );
+    for other in [
+        source.replace("Cookie preferences", "Sign in"),
+        source.replace(
+            "Cookie preferences",
+            "Sign in<script>Cookie settings</script>",
+        ),
+        source.replace("Cookie preferences", "<span hidden>Cookie consent</span>"),
+        source.replace("aria-modal", "data-modal"),
+        source.replace("<aside>", "<aside hidden>"),
+        source.replace("<aside>", "<aside><main>Another main</main>"),
+        source.replace("<div aria-hidden", "<div style='display:none' aria-hidden"),
+        source.replace("<div aria-hidden", "<div hidden aria-hidden"),
+        source.replace("<main>", "<main aria-hidden='true'>"),
+    ] {
+        assert!(
+            !super::html::parse_page(&other, true)
+                .root()
+                .text()
+                .contains("Documentation"),
+            "{other}"
+        );
+    }
+}

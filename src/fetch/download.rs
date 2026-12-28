@@ -1,5 +1,5 @@
 use reqwest::Response;
-use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION, ToStrError};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue, LOCATION, ToStrError};
 use tracing::{debug, warn};
 
 use super::image_format::{ImageFormat, LONGEST_SIGNATURE_BYTES};
@@ -47,22 +47,42 @@ pub(super) struct FinalResponse {
     pub(super) response: Response,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DownloadMode {
+    Standard,
+    HttpsOnly,
+    Render,
+}
+
 impl Fetcher {
+    fn request(&self, url: &ValidatedUrl, mode: DownloadMode) -> reqwest::RequestBuilder {
+        let request = self.client.get(url.as_url().clone());
+        match mode {
+            DownloadMode::Render => {
+                request.header(ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
+            }
+            DownloadMode::Standard | DownloadMode::HttpsOnly => request,
+        }
+    }
+
     pub(super) async fn download(
         &self,
         url: &str,
-        https_only: bool,
+        mode: DownloadMode,
     ) -> Result<FinalResponse, FetchError> {
         let url = ssrf_check(url, self.dns.as_ref(), &self.egress).await?;
-        self.follow_redirects(url, FETCH_MAX_REDIRECTS, https_only)
-            .await
+        self.follow_redirects(url, FETCH_MAX_REDIRECTS, mode).await
     }
 
-    pub(super) async fn download_once(&self, target: &str) -> Option<FinalResponse> {
+    pub(super) async fn download_once(
+        &self,
+        target: &str,
+        mode: DownloadMode,
+    ) -> Option<FinalResponse> {
         let url = ssrf_check(target, self.dns.as_ref(), &self.egress)
             .await
             .ok()?;
-        let response = self.client.get(url.as_url().clone()).send().await.ok()?;
+        let response = self.request(&url, mode).send().await.ok()?;
         response
             .status()
             .is_success()
@@ -74,7 +94,7 @@ impl Fetcher {
         url: &str,
         read_canonical: bool,
     ) -> Result<PageIdentity, FetchError> {
-        let download = self.download(url, true).await?;
+        let download = self.download(url, DownloadMode::HttpsOnly).await?;
         if !read_canonical {
             return Ok(PageIdentity::new(download.url.as_url(), None));
         }
@@ -93,13 +113,14 @@ impl Fetcher {
         &self,
         mut current_url: ValidatedUrl,
         max_redirects: usize,
-        mut https_only: bool,
+        mode: DownloadMode,
     ) -> Result<FinalResponse, FetchError> {
+        let mut https_only = matches!(mode, DownloadMode::HttpsOnly);
         for hop in 0..=max_redirects {
             if https_only && current_url.as_url().scheme() != "https" {
                 return Err(FetchError::HttpsRequired);
             }
-            let mut response = self.client.get(current_url.as_url().clone()).send().await?;
+            let mut response = self.request(&current_url, mode).send().await?;
             if hop == 0
                 && current_url.as_url().scheme() == "http"
                 && response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR
@@ -112,7 +133,7 @@ impl Fetcher {
                 current_url =
                     ssrf_check(upgraded.as_str(), self.dns.as_ref(), &self.egress).await?;
                 https_only = true;
-                response = self.client.get(current_url.as_url().clone()).send().await?;
+                response = self.request(&current_url, mode).send().await?;
             }
 
             let status = response.status();

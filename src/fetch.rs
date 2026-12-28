@@ -35,7 +35,7 @@ use cdp::launch::fetch_with_cdp;
 use converter::evidence::Evidence;
 use converter::{FetchResult, pdf_text_result, plain_text_result, to_fetch_result};
 pub(crate) use download::DownloadedImage;
-use download::PageFormat;
+use download::{DownloadMode, PageFormat};
 pub(crate) use image_format::ImageFormat;
 
 pub(crate) enum PageRequest<'a> {
@@ -308,7 +308,10 @@ impl Fetcher {
     }
 
     pub(crate) async fn image(&self, url: &str, js: bool) -> Result<DownloadedImage, FetchError> {
-        self.download(url, false).await?.image(js).await
+        self.download(url, DownloadMode::Standard)
+            .await?
+            .image(js)
+            .await
     }
 
     pub(crate) async fn page(
@@ -328,7 +331,12 @@ impl Fetcher {
             ));
         }
 
-        let response = self.download(url, false).await?;
+        let mode = if opts.js {
+            DownloadMode::Render
+        } else {
+            DownloadMode::Standard
+        };
+        let response = self.download(url, mode).await?;
         let status = response.response.status().as_u16();
         let original = self
             .process_response(url, link_base, copy_doi, opts, response)
@@ -347,7 +355,7 @@ impl Fetcher {
             return Ok(original);
         };
         let follow = async {
-            let response = self.download_once(target).await?;
+            let response = self.download_once(target, mode).await?;
             let next = self
                 .process_response(url, None, copy_doi, opts, response)
                 .await
@@ -399,6 +407,7 @@ impl Fetcher {
         let html = x_page_content(final_url.as_url(), html)?;
         #[cfg(feature = "js-rendering")]
         let (html, decode_uncertain) = if opts.js {
+            drop(html);
             let rendered = fetch_with_cdp(
                 &final_url,
                 false,
@@ -416,7 +425,7 @@ impl Fetcher {
             (html, decode_uncertain)
         };
 
-        let document = converter::html::parse(&html);
+        let document = converter::html::parse_page(&html, opts.js);
         let doi_warning = if format == PageFormat::Html && (opts.evidence || copy_doi.is_some()) {
             converter::evidence::inspect_doi(&document, copy_doi, evidence.as_mut())
         } else {

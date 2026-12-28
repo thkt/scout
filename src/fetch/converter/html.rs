@@ -13,9 +13,13 @@ use crate::fetch::visibility;
 use crate::markdown::{backtick_runs, escape_md_inline, fenced, starts_character_reference};
 
 pub(in crate::fetch) fn parse(source: &str) -> Document {
+    parse_page(source, false)
+}
+
+pub(in crate::fetch) fn parse_page(source: &str, rendered: bool) -> Document {
     let source = xhtml::close_self_closed_raw_text_tags(source);
     let doc = parse_document(Document::default(), ParseOpts::default()).one(&*source);
-    visibility::prune(&doc);
+    visibility::prune(&doc, rendered);
     super::prepare_mathml(&doc);
     doc
 }

@@ -123,7 +123,7 @@ fn only_explicit_js_requires_lightpanda() {
         ));
         let stderr = str::from_utf8(&output.stderr).unwrap();
         for text in [
-            "https://github.com/lightpanda-io/browser/releases/tag/1.0.6",
+            "https://github.com/lightpanda-io/browser/releases/tag/1.0.11",
             "PATH",
             "SCOUT_LIGHTPANDA",
         ] {

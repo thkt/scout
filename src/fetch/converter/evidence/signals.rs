@@ -130,7 +130,7 @@ impl Evidence {
         }
         let mut suspicious = instruction(body);
         if let Some((doc, publication)) = html {
-            let hidden = visibility::hidden_nodes(&doc);
+            let hidden = visibility::hidden_nodes(&doc, self.provenance.rendered);
             self.quality.hidden_elements_removed = hidden.len();
             for node in hidden.into_iter().rev() {
                 node.remove_from_parent();

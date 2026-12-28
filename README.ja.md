@@ -15,7 +15,7 @@ scout fetch https://doc.rust-lang.org/book/
 
 macOS と Linux 用のバイナリは [Releases](https://github.com/thkt/scout/releases) から入手できます。ソースからはリポジトリ直下で `cargo install --locked --path .` を実行します。JavaScript を描画するには、ソースからのインストール時に `--features js-rendering` を付けてください。配布バイナリではこの機能が有効です。
 
-[Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) を別途インストールし、実行ファイルを `lightpanda` という名前で `PATH` の通ったディレクトリに置いてください。これで `scout fetch --js URL` を実行できます。別の場所に置く場合は、環境変数 `SCOUT_LIGHTPANDA` に実行ファイルのパスを指定してください。
+[Lightpanda 1.0.11](https://github.com/lightpanda-io/browser/releases/tag/1.0.11) を別途インストールし、実行ファイルを `lightpanda` という名前で `PATH` の通ったディレクトリに置いてください。これで `scout fetch --js URL` を実行できます。別の場所に置く場合は、環境変数 `SCOUT_LIGHTPANDA` に実行ファイルのパスを指定してください。
 
 `fetch` で PDF のテキストを読むには Poppler が必要です。macOS では `brew install poppler`、Debian や Ubuntu では `apt install poppler-utils` でインストールできます。画像だけの PDF は、先に OCR でテキストに変換してください。
 
@@ -46,6 +46,8 @@ PDF は通常、読み順に沿ってテキストを抽出します。表の項�
 `scout fetch URL --pages 120-135 --evidence` は PDF の 120〜135 ページを抽出します。1 ページだけなら `--pages 120` と指定します。PDF 全体をダウンロードするため、通信量と入力上限は変わりません。引用には元のページ番号を使います。指定した末尾より前に PDF が終わった場合は、抽出できた本文と `PDF_RANGE_INCOMPLETE` を返し、終了 1 になります。Poppler が開始ページの範囲外を報告した場合は終了 65 です。`--oa --pages` は DOI の確認画面や転送案内を経由しても、PDF だけを採用します。
 
 `fetch` は通常、JavaScript を実行せずに取得したページを読みます。警告が出なくても、見出しやリンクしか取れていない場合があります。必要な本文が見当たらなければ、初回の結果を残し、`scout fetch --js URL` で再取得した結果と比較してください。`--js` はページの読み込み後、通信が落ち着くまで最大3秒待ちます。取得期限が近い場合は待機を短縮します。DOM の読み取りとブラウザーの終了にも取得時間の一部を使います。描画に失敗するとエラーを返します。
+
+`--js` では最初のリクエストから HTML を優先します。Cookie やプライバシーの設定画面によってアプリ全体に `aria-hidden` が付いていても、本文領域が1つに特定できれば読み取ります。Scout が設定画面を操作したり、Cookie の利用に同意したりすることはありません。
 
 画面上の本文が短い場合、Scout は JSON-LD から記事本文を探し、ページの文言を残したまま末尾に補います。JSON-LD に複数の記事がある場合は、取得先の最終 URL と一致する記事を一つに絞れたときだけ使います。記事が一つでも、別の URL を指す場合は使いません。GitHub ではファイルのソースコードを復元します。Issue では元の投稿と取得した HTML に含まれる返信を順に読み取ります。追加読み込みが必要な返信は含みません。
 
