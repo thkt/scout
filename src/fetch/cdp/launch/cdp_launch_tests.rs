@@ -110,6 +110,7 @@ async fn permission_denied_is_quiet_only_after_wait_and_a_confirmed_absent_group
         let pgid = Pid::from_raw(42 + i32::try_from(index).unwrap()).unwrap();
         let waited = Cell::new(false);
         let mut armed = true;
+        let started = Instant::now();
         reap_group(
             pgid,
             &mut armed,
@@ -131,6 +132,7 @@ async fn permission_denied_is_quiet_only_after_wait_and_a_confirmed_absent_group
             },
         )
         .await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
         assert_eq!(armed, probe_result != Err(Errno::SRCH));
         assert_eq!(logs_contain(&format!("pgid={pgid}")), armed);
     }

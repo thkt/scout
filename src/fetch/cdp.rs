@@ -9,6 +9,9 @@ mod proxy;
 
 use super::FetchError;
 
+#[cfg(feature = "js-rendering")]
+pub(super) use connection::InitialDocument;
+
 #[cfg_attr(not(feature = "js-rendering"), allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BrowserError {

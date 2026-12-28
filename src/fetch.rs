@@ -22,6 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
+#[cfg(feature = "js-rendering")]
+use reqwest::StatusCode;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 use tracing::debug;
@@ -380,6 +382,11 @@ impl Fetcher {
         let mut evidence = opts
             .evidence
             .then(|| Evidence::start(url, &response.response));
+        #[cfg(feature = "js-rendering")]
+        let headers = (opts.js
+            && matches!(self.egress, EgressMode::Direct)
+            && response.response.status() == StatusCode::OK)
+            .then(|| response.response.headers().clone());
         let (final_url, format, body) = response.page_with_options(opts).await?;
         let html = body.text;
         let decode_uncertain = body.uncertain;
@@ -407,9 +414,12 @@ impl Fetcher {
         let html = x_page_content(final_url.as_url(), html)?;
         #[cfg(feature = "js-rendering")]
         let (html, decode_uncertain) = if opts.js {
-            drop(html);
+            let document = headers
+                .filter(|_| format == PageFormat::Html && !decode_uncertain)
+                .and_then(|headers| cdp::InitialDocument::new(final_url.as_url(), &headers, html));
             let rendered = fetch_with_cdp(
                 &final_url,
+                document,
                 false,
                 Arc::clone(&self.dns),
                 &self.cancel,

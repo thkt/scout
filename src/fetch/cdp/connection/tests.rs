@@ -11,7 +11,6 @@ use tokio_tungstenite::accept_async;
 
 pub(super) fn fixture_response(event: &PausedRequest) -> Option<Value> {
     use crate::test_support::BROWSER_FIXTURE;
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     BROWSER_FIXTURE
         .try_with(|(url, html)| {
@@ -207,6 +206,48 @@ async fn serve_dom(peer: &mut Peer, html: &str) {
 }
 
 #[tokio::test]
+async fn only_the_first_matching_document_can_use_the_downloaded_html() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com/#section");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "content-type",
+        "text/html; charset=shift_jis".parse().unwrap(),
+    );
+    headers.insert("content-length", "500".parse().unwrap());
+    client.initial_document = InitialDocument::new(url.as_url(), &headers, "本文".into());
+    let navigate = client.navigate(&url, Instant::now() + CDP_TIMEOUT);
+    let server = async {
+        let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
+        for expected in ["Fetch.fulfillRequest", "Fetch.continueRequest"] {
+            send(
+                &mut peer,
+                json!({"sessionId":"page","method":"Fetch.requestPaused",
+                "params":{"requestId":expected,"resourceType":"Document",
+                "request":{"method":"GET","url":"https://example.com/"}}}),
+            )
+            .await;
+            let intercepted = receive(&mut peer, expected).await;
+            if expected == "Fetch.fulfillRequest" {
+                assert_eq!(intercepted["params"]["body"], STANDARD.encode("本文"));
+                assert_eq!(
+                    intercepted["params"]["responseHeaders"],
+                    json!([{"name":"content-type","value":"text/html; charset=utf-8"}])
+                );
+            }
+            reply(&mut peer, &intercepted, json!({})).await;
+        }
+        reply(&mut peer, &navigation, navigation_result()).await;
+        for name in ["load", "settled"] {
+            send(&mut peer, lifecycle(name, "main", "navigation")).await;
+        }
+        serve_dom(&mut peer, "<html>本文</html>").await;
+    };
+    let (html, ()) = drive(navigate, server).await;
+    assert_eq!(html.unwrap(), "<html>本文</html>");
+}
+
+#[tokio::test]
 async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
     for load_before_reply in [false, true] {
         let (mut client, mut peer) = pair().await;
@@ -259,17 +300,23 @@ async fn navigation_gates_subrequests_and_extracts_html_in_either_load_order() {
 }
 
 #[tokio::test]
-async fn post_load_requests_are_checked_until_the_current_page_is_idle() {
+async fn post_load_requests_are_checked_until_settled_or_network_idle() {
+    for ready in ["settled", "networkIdle"] {
+        check_post_load_requests(ready).await;
+    }
+}
+
+async fn check_post_load_requests(ready: &str) {
     let (mut client, mut peer) = pair().await;
     let url = ValidatedUrl::for_test("https://example.com");
     let server = async {
         let navigation = navigation_request(&mut peer, json!({}), json!({})).await;
-        for name in ["load", "networkIdle", "init", "networkIdle", "load"] {
+        for name in ["load", ready, "init", ready, "load"] {
             send(&mut peer, lifecycle(name, "main", "navigation")).await;
         }
         reply(&mut peer, &navigation, navigation_result()).await;
-        send(&mut peer, lifecycle("networkIdle", "iframe", "navigation")).await;
-        send(&mut peer, lifecycle("networkIdle", "main", "old")).await;
+        send(&mut peer, lifecycle(ready, "iframe", "navigation")).await;
+        send(&mut peer, lifecycle(ready, "main", "old")).await;
         send(
             &mut peer,
             lifecycle("networkAlmostIdle", "main", "navigation"),
@@ -287,7 +334,7 @@ async fn post_load_requests_are_checked_until_the_current_page_is_idle() {
             .await;
             exchange(&mut peer, command, json!({})).await;
         }
-        send(&mut peer, lifecycle("networkIdle", "main", "navigation")).await;
+        send(&mut peer, lifecycle(ready, "main", "navigation")).await;
         serve_dom(&mut peer, "<article>Late post</article>").await;
     };
     let (html, ()) = timeout(

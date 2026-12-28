@@ -8,9 +8,11 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
+use reqwest::header::HeaderMap;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -122,6 +124,7 @@ fn decode_event<'de, D: Deserializer<'de>>(input: D) -> Result<(Option<String>, 
 #[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "camelCase")]
 struct PausedRequest {
+    resource_type: Option<String>,
     request_id: String,
     request: RequestUrl,
 }
@@ -129,6 +132,7 @@ struct PausedRequest {
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Debug))]
 struct RequestUrl {
+    method: Option<String>,
     url: String,
 }
 
@@ -183,7 +187,47 @@ struct Html {
 
 const MAX_CONCURRENT_CHECKS: usize = 5;
 
+pub(in crate::fetch) struct InitialDocument {
+    url: String,
+    headers: Vec<Value>,
+    html: String,
+}
+
+impl InitialDocument {
+    pub(in crate::fetch) fn new(url: &url::Url, headers: &HeaderMap, html: String) -> Option<Self> {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        let mut fields = Vec::new();
+        for (name, value) in headers {
+            match name.as_str() {
+                "content-length" | "content-encoding" | "transfer-encoding" | "connection" => {
+                    continue;
+                }
+                "content-type" => {
+                    let mime = value.to_str().ok()?.split(';').next()?.trim();
+                    fields.push(
+                        json!({"name": name.as_str(), "value":format!("{mime}; charset=utf-8")}),
+                    );
+                }
+                _ => fields.push(json!({"name":name.as_str(), "value":value.to_str().ok()?})),
+            }
+        }
+        Some(Self {
+            url: url.into(),
+            headers: fields,
+            html,
+        })
+    }
+
+    fn matches(&self, event: &PausedRequest) -> bool {
+        event.resource_type.as_deref() == Some("Document")
+            && event.request.method.as_deref() == Some("GET")
+            && event.request.url == self.url
+    }
+}
+
 struct CheckedRequest {
+    document: Option<InitialDocument>,
     request_id: String,
     blocked_url: Option<String>,
 }
@@ -194,7 +238,7 @@ const POST_LOAD_WAIT: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadState {
     Loaded,
-    Idle,
+    Ready,
 }
 
 #[derive(PartialEq, Eq)]
@@ -205,6 +249,7 @@ enum Phase {
 }
 
 pub(super) struct Connection {
+    pub(super) initial_document: Option<InitialDocument>,
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
     https_only: bool,
@@ -229,6 +274,7 @@ impl Connection {
             .await
             .map_err(|error| failed(format!("browser connect: {error}")))?;
         Ok(Self {
+            initial_document: None,
             socket,
             next_id: 0,
             https_only,
@@ -289,7 +335,7 @@ impl Connection {
         let remaining = navigation_deadline.saturating_duration_since(now);
         let deadline = now + POST_LOAD_WAIT.min(remaining.saturating_sub(DOM_RESERVE));
         while Instant::now() < deadline
-            && (self.loads.get(&key) != Some(&LoadState::Idle)
+            && (self.loads.get(&key) != Some(&LoadState::Ready)
                 || !self.checks.is_empty()
                 || !self.interceptions.is_empty())
         {
@@ -414,6 +460,10 @@ impl Connection {
                     };
                     self.complete_check(checked).await?;
                 }
+                let document = self
+                    .initial_document
+                    .take()
+                    .filter(|d| self.phase == Phase::Navigating && d.matches(&event));
                 let resolver = Arc::clone(&self.resolver);
                 let https_only = self.https_only;
                 self.checks.push(Box::pin(async move {
@@ -422,6 +472,7 @@ impl Connection {
                             || event.request.url.starts_with("ws:")))
                         && check_browser_request(&event.request.url, resolver.as_ref()).await;
                     CheckedRequest {
+                        document,
                         request_id: event.request_id,
                         blocked_url: (!allowed).then_some(event.request.url),
                     }
@@ -436,9 +487,9 @@ impl Connection {
                     "load" => {
                         self.loads.insert(key, LoadState::Loaded);
                     }
-                    "networkIdle" => {
+                    "settled" | "networkIdle" => {
                         if let Some(state) = self.loads.get_mut(&key) {
-                            *state = LoadState::Idle;
+                            *state = LoadState::Ready;
                         }
                     }
                     _ => {}
@@ -458,6 +509,14 @@ impl Connection {
             (
                 "Fetch.failRequest",
                 json!({"requestId": checked.request_id, "errorReason": "BlockedByClient"}),
+            )
+        } else if let Some(doc) = checked.document {
+            (
+                "Fetch.fulfillRequest",
+                json!({
+                    "requestId": checked.request_id, "responseCode": 200,
+                    "responseHeaders": doc.headers, "body": STANDARD.encode(doc.html)
+                }),
             )
         } else {
             (
