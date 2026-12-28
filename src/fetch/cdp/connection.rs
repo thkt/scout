@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufRead;
 use tokio::net::TcpStream;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::warn;
@@ -104,6 +104,8 @@ struct WireEvent {
 enum Event {
     Paused(PausedRequest),
     Lifecycle(Lifecycle),
+    ApiStarted(String),
+    RequestEnded(String),
     Detached,
     Other,
 }
@@ -113,6 +115,14 @@ fn decode_event<'de, D: Deserializer<'de>>(input: D) -> Result<(Option<String>, 
     let wire = WireEvent::deserialize(input)?;
     let event = match wire.method.as_str() {
         "Fetch.requestPaused" => serde_json::from_value(wire.params).map(Event::Paused),
+        "Network.requestWillBeSent"
+            if matches!(wire.params["type"].as_str(), Some("Fetch" | "XHR")) =>
+        {
+            String::deserialize(&wire.params["requestId"]).map(Event::ApiStarted)
+        }
+        "Network.loadingFinished" | "Network.loadingFailed" => {
+            String::deserialize(&wire.params["requestId"]).map(Event::RequestEnded)
+        }
         "Page.lifecycleEvent" => serde_json::from_value(wire.params).map(Event::Lifecycle),
         "Inspector.detached" | "Inspector.targetCrashed" => Ok(Event::Detached),
         _ => Ok(Event::Other),
@@ -238,7 +248,8 @@ const POST_LOAD_WAIT: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadState {
     Loaded,
-    Ready,
+    Settled,
+    Idle,
 }
 
 #[derive(PartialEq, Eq)]
@@ -258,6 +269,7 @@ pub(super) struct Connection {
     interceptions: HashSet<u64>,
     checks: FuturesUnordered<BoxFuture<'static, CheckedRequest>>,
     phase: Phase,
+    pending_api: HashSet<String>,
     loads: HashMap<(String, String), LoadState>,
 }
 
@@ -283,6 +295,7 @@ impl Connection {
             interceptions: HashSet::new(),
             checks: FuturesUnordered::new(),
             phase: Phase::Setup,
+            pending_api: HashSet::new(),
             loads: HashMap::new(),
         })
     }
@@ -306,6 +319,12 @@ impl Connection {
         let mut enable =
             async |method, params| self.command::<IgnoredAny>(method, params, true).await;
         enable("Page.enable", json!({})).await?;
+        // why-not: we need request events only. Lightpanda treats a zero POST limit as unlimited.
+        enable(
+            "Network.enable",
+            json!({"maxResourceBufferSize": 0, "maxPostDataSize": 1}),
+        )
+        .await?;
         enable("Page.setLifecycleEventsEnabled", json!({"enabled": true})).await?;
         enable(
             "Fetch.enable",
@@ -314,6 +333,7 @@ impl Connection {
         .await?;
         self.phase = Phase::Navigating;
         self.loads.clear();
+        self.pending_api.clear();
         let navigation: Navigation = self
             .command("Page.navigate", json!({"url": url.as_str()}), true)
             .await?;
@@ -335,11 +355,14 @@ impl Connection {
         let remaining = navigation_deadline.saturating_duration_since(now);
         let deadline = now + POST_LOAD_WAIT.min(remaining.saturating_sub(DOM_RESERVE));
         while Instant::now() < deadline
-            && (self.loads.get(&key) != Some(&LoadState::Ready)
+            && (matches!(self.loads.get(&key), None | Some(LoadState::Loaded))
                 || !self.checks.is_empty()
                 || !self.interceptions.is_empty())
         {
             self.receive_and_dispatch(sleep_until(deadline)).await?;
+        }
+        if self.loads.get(&key) == Some(&LoadState::Settled) && !self.pending_api.is_empty() {
+            self.wait_for_body(deadline).await?;
         }
         // why-not: awaiting more DNS checks delays the snapshot. Unapproved requests stay paused until browser teardown.
         self.phase = Phase::Capturing;
@@ -361,6 +384,29 @@ impl Connection {
             );
         }
         Ok(html.outer_html)
+    }
+
+    async fn wait_for_body(&mut self, deadline: Instant) -> Result<(), BrowserError> {
+        const POLL_INTERVAL: Duration = Duration::from_millis(40);
+        while Instant::now() < deadline {
+            let params = json!({
+                "expression": r#"/^(?:\s*\S){400}/.test(document.body?.innerText || '')"#,
+                "returnByValue": true,
+            });
+            let probe = self.command::<Value>("Runtime.evaluate", params, true);
+            let Ok(reply) = timeout_at(deadline, probe).await else {
+                break;
+            };
+            if reply?["result"]["value"].as_bool() != Some(false) {
+                break;
+            }
+            // why-not: stopping on loadingFinished can miss the subsequent DOM update.
+            let next = deadline.min(Instant::now() + POLL_INTERVAL);
+            while Instant::now() < next {
+                self.receive_and_dispatch(sleep_until(next)).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn send(&mut self, method: &str, params: Value, page: bool) -> Result<u64, BrowserError> {
@@ -478,6 +524,12 @@ impl Connection {
                     }
                 }));
             }
+            Event::ApiStarted(id) if self.phase == Phase::Navigating => {
+                self.pending_api.insert(id);
+            }
+            Event::RequestEnded(id) => {
+                self.pending_api.remove(&id);
+            }
             Event::Lifecycle(event) => {
                 let key = (event.frame_id, event.loader_id);
                 match event.name.as_str() {
@@ -488,8 +540,12 @@ impl Connection {
                         self.loads.insert(key, LoadState::Loaded);
                     }
                     "settled" | "networkIdle" => {
-                        if let Some(state) = self.loads.get_mut(&key) {
-                            *state = LoadState::Ready;
+                        if let Some(state @ LoadState::Loaded) = self.loads.get_mut(&key) {
+                            *state = if event.name == "settled" {
+                                LoadState::Settled
+                            } else {
+                                LoadState::Idle
+                            };
                         }
                     }
                     _ => {}

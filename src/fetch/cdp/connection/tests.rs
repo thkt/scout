@@ -149,7 +149,9 @@ fn envelope_selection_preserves_wire_shapes_and_error_text() {
                     Event::Lifecycle(e) => format!("{} {} {}", e.name, e.frame_id, e.loader_id),
                     Event::Detached => "detached".into(),
                     Event::Other => "other".into(),
-                    Event::Paused(_) => panic!("unexpected paused request"),
+                    Event::ApiStarted(_) | Event::RequestEnded(_) | Event::Paused(_) => {
+                        panic!("unexpected request event")
+                    }
                 };
                 format!("{} {kind}", session.as_deref().unwrap_or("root"))
             }
@@ -181,6 +183,7 @@ async fn navigation_request(peer: &mut Peer, page_ack: Value, lifecycle_ack: Val
     );
     reply(peer, &attach, json!({"sessionId": "page"})).await;
     exchange(peer, "Page.enable", page_ack).await;
+    exchange(peer, "Network.enable", json!({})).await;
     exchange(peer, "Page.setLifecycleEventsEnabled", lifecycle_ack).await;
     let enable = receive(peer, "Fetch.enable").await;
     assert_eq!(
@@ -334,6 +337,13 @@ async fn check_post_load_requests(ready: &str) {
             .await;
             exchange(&mut peer, command, json!({})).await;
         }
+        start_request(&mut peer, "Fetch").await;
+        if ready == "settled" {
+            end_request(&mut peer, "Fetch", "Network.loadingFailed").await;
+            start_request(&mut peer, "XHR").await;
+            end_request(&mut peer, "XHR", "Network.loadingFinished").await;
+            start_request(&mut peer, "Script").await;
+        }
         send(&mut peer, lifecycle(ready, "main", "navigation")).await;
         serve_dom(&mut peer, "<article>Late post</article>").await;
     };
@@ -344,6 +354,80 @@ async fn check_post_load_requests(ready: &str) {
     .await
     .unwrap();
     assert_eq!(html.unwrap(), "<article>Late post</article>");
+}
+
+async fn start_request(peer: &mut Peer, kind: &str) {
+    send(
+        peer,
+        json!({"sessionId":"page","method":"Network.requestWillBeSent",
+        "params":{"requestId":kind,"type":kind}}),
+    )
+    .await;
+}
+
+async fn end_request(peer: &mut Peer, kind: &str, method: &str) {
+    send(
+        peer,
+        json!({"sessionId":"page","method":method,"params":{"requestId":kind}}),
+    )
+    .await;
+}
+
+async fn settle_with_pending_api(peer: &mut Peer, kind: &str) {
+    let navigation = navigation_request(peer, json!({}), json!({})).await;
+    reply(peer, &navigation, navigation_result()).await;
+    send(peer, lifecycle("load", "main", "navigation")).await;
+    start_request(peer, kind).await;
+    send(peer, lifecycle("settled", "main", "navigation")).await;
+}
+
+#[tokio::test]
+async fn settled_with_a_pending_api_waits_for_text_even_after_the_response_arrives() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let server = async {
+        settle_with_pending_api(&mut peer, "XHR").await;
+        exchange(
+            &mut peer,
+            "Runtime.evaluate",
+            json!({"result":{"value":false}}),
+        )
+        .await;
+        end_request(&mut peer, "XHR", "Network.loadingFinished").await;
+        exchange(
+            &mut peer,
+            "Runtime.evaluate",
+            json!({"result":{"value":true}}),
+        )
+        .await;
+        serve_dom(&mut peer, "<article>Loaded</article>").await;
+    };
+    let (html, ()) = drive(client.navigate(&url, Instant::now() + CDP_TIMEOUT), server).await;
+    assert_eq!(html.unwrap(), "<article>Loaded</article>");
+}
+
+#[tokio::test]
+async fn a_stalled_body_probe_preserves_the_dom_reserve() {
+    let (mut client, mut peer) = pair().await;
+    let url = ValidatedUrl::for_test("https://example.com");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let server = async {
+        settle_with_pending_api(&mut peer, "Fetch").await;
+        let probe = receive(&mut peer, "Runtime.evaluate").await;
+        let document = receive(&mut peer, "DOM.getDocument").await;
+        reply(&mut peer, &probe, json!({"result":{"value":false}})).await;
+        reply(&mut peer, &document, json!({"root":{"nodeId":1}})).await;
+        exchange(
+            &mut peer,
+            "DOM.getOuterHTML",
+            json!({"outerHTML":"<p>Available</p>"}),
+        )
+        .await;
+    };
+    let (html, ()) = timeout_at(deadline, drive(client.navigate(&url, deadline), server))
+        .await
+        .unwrap();
+    assert_eq!(html.unwrap(), "<p>Available</p>");
 }
 
 #[tokio::test]
