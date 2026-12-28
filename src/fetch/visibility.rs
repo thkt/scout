@@ -66,8 +66,6 @@ fn consent_dialog(dialog: &NodeRef<'_>) -> bool {
         })
 }
 
-// Consent modals can take the entire application out of the accessibility tree.
-// Keep CSS/HTML hiding and all nested aria-hidden boundaries intact.
 fn consent_background(document: &Document) -> Option<NodeRef<'_>> {
     if !document.body()?.children_it(false).any(aria_hidden) {
         return None;

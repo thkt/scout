@@ -57,7 +57,6 @@ pub(super) enum DownloadMode {
 impl Fetcher {
     fn request(&self, url: &ValidatedUrl, mode: DownloadMode) -> reqwest::RequestBuilder {
         let request = self.client.get(url.as_url().clone());
-        // Some SPA routes return 404 for */* but serve a document for HTML navigation.
         match mode {
             DownloadMode::Render => {
                 request.header(ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
