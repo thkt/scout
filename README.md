@@ -15,7 +15,7 @@ scout fetch https://doc.rust-lang.org/book/
 
 Prebuilt macOS and Linux binaries are available from [Releases](https://github.com/thkt/scout/releases). To build from source, run `cargo install --locked --path .` in the repository root. Add `--features js-rendering` to render JavaScript with Lightpanda. Prebuilt binaries include this feature.
 
-Install [Lightpanda 1.0.6](https://github.com/lightpanda-io/browser/releases/tag/1.0.6) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
+Install [Lightpanda 1.0.11](https://github.com/lightpanda-io/browser/releases/tag/1.0.11) separately and put the executable on your `PATH` as `lightpanda`. Then run `scout fetch --js URL`. To use an executable in another location, set `SCOUT_LIGHTPANDA` to its path.
 
 To read text from PDFs with `fetch`, install Poppler (`brew install poppler` on macOS or `apt install poppler-utils` on Debian/Ubuntu). Image-only PDFs require OCR.
 
@@ -46,6 +46,8 @@ PDF extraction follows reading order by default. If table labels and values appe
 `scout fetch URL --pages 120-135 --evidence` extracts PDF pages 120 through 135 inclusive. Use `--pages 120` for one page. Scout still downloads the entire PDF with the same input limit. Citations retain the original page numbers. If the PDF ends early, Scout returns the available text with `PDF_RANGE_INCOMPLETE` and exit 1. A start page that Poppler reports as out of range yields exit 65. With `--oa --pages`, Scout can follow a DOI access wall or redirect notice to a public copy and accepts only a PDF.
 
 `fetch` reads the downloaded page without running JavaScript. Even without warnings, a page may contain only headings or navigation links. If the text you need is missing, keep the first result and compare it with `scout fetch --js URL`. After the page loads, `--js` waits for network activity to stop for up to three more seconds, shortened when the fetch deadline is close. Reading the DOM and closing the browser take additional time within the fetch budget. A rendering failure returns an error.
+
+With `--js`, Scout requests HTML preferentially so sites that serve different formats can return the page for a browser. If a cookie or privacy settings dialog marks the application as `aria-hidden`, Scout can still read its single main content area. Scout does not click the dialog or accept cookies.
 
 For pages with little visible text, Scout can append article text from JSON-LD after the visible text. When multiple articles are present, Scout uses one only if it uniquely matches the final URL. A single article pointing elsewhere is also excluded. On GitHub, Scout can recover source files and read an issue’s opening post followed by the replies present in the downloaded HTML. It does not load additional replies.
 
