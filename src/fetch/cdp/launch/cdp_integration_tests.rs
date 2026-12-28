@@ -17,6 +17,7 @@ async fn render_with_binary(binary: &Path) -> Result<String, BrowserError> {
     let (cancel, _rx) = watch::channel(false);
     fetch_with_cdp_with(
         &ValidatedUrl::for_test("https://example.com"),
+        None,
         false,
         binary,
         Arc::new(TokioDnsResolver),

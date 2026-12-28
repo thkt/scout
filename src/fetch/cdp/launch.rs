@@ -13,7 +13,7 @@ use tempfile::{Builder, TempDir};
 use tokio::io::{AsyncBufRead, BufReader};
 use tokio::process::{Child as TokioChild, ChildStderr, Command as TokioCommand};
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::warn;
 
 use super::{BrowserError, binary, connection, proxy};
@@ -77,8 +77,10 @@ async fn reap_group(
     armed: &mut bool,
     wait: impl Future<Output = io::Result<ExitStatus>>,
     mut signal: impl FnMut(Pid, Signal) -> Result<(), Errno>,
-    probe: impl FnOnce(Pid) -> Result<(), Errno>,
+    mut probe: impl FnMut(Pid) -> Result<(), Errno>,
 ) {
+    tokio::pin!(wait);
+    let mut exited = None;
     let mut kill_error = None;
     match signal(pgid, Signal::TERM) {
         Err(Errno::SRCH) => *armed = false,
@@ -86,12 +88,20 @@ async fn reap_group(
             if let Err(e) = term {
                 warn!(error = %e, pgid = %pgid, "killpg SIGTERM failed");
             }
-            sleep(PGROUP_SIGTERM_GRACE).await;
+            exited = timeout(PGROUP_SIGTERM_GRACE, &mut wait).await.ok();
+            if matches!(exited, Some(Ok(_))) && probe(pgid) == Err(Errno::SRCH) {
+                *armed = false;
+                return;
+            }
             kill_error = signal(pgid, Signal::KILL).err();
             *armed = !matches!(kill_error, None | Some(Errno::SRCH));
         }
     }
-    match timeout(CHILD_EXIT_TIMEOUT, wait).await {
+    let outcome = match exited {
+        Some(result) => Ok(result),
+        None => timeout(CHILD_EXIT_TIMEOUT, wait).await,
+    };
+    match outcome {
         Ok(Ok(_)) => {
             if kill_error == Some(Errno::PERM) && probe(pgid) == Err(Errno::SRCH) {
                 *armed = false;
@@ -184,17 +194,28 @@ pub(crate) const CDP_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(in crate::fetch) async fn fetch_with_cdp(
     url: &ValidatedUrl,
+    document: Option<connection::InitialDocument>,
     https_only: bool,
     resolver: Arc<dyn ssrf::DnsResolver>,
     cancel: &watch::Sender<bool>,
     fetch_deadline: Option<Instant>,
 ) -> Result<String, BrowserError> {
     let browser = binary::resolve_browser_binary()?;
-    fetch_with_cdp_with(url, https_only, &browser, resolver, cancel, fetch_deadline).await
+    fetch_with_cdp_with(
+        url,
+        document,
+        https_only,
+        &browser,
+        resolver,
+        cancel,
+        fetch_deadline,
+    )
+    .await
 }
 
 async fn fetch_with_cdp_with(
     url: &ValidatedUrl,
+    document: Option<connection::InitialDocument>,
     https_only: bool,
     browser: &Path,
     resolver: Arc<dyn ssrf::DnsResolver>,
@@ -215,6 +236,7 @@ async fn fetch_with_cdp_with(
     let result = match connection {
         Err(error) => Err(error),
         Ok(mut connection) => {
+            connection.initial_document = document;
             rx = cancel.subscribe();
             let cdp_deadline = Instant::now() + CDP_TIMEOUT;
             let deadline = fetch_deadline.unwrap_or(cdp_deadline).min(cdp_deadline);

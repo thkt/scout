@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/thkt/scout"
 
 [dependencies]
+base64 = { version = "0.23", optional = true }
 bytes = "1"
 chardetng = "1"
 clap = { version = "4", features = ["derive"] }
@@ -53,10 +54,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
 [features]
-js-rendering = ["futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
+js-rendering = ["dep:base64", "futures-util/sink", "rustix", "tempfile", "tokio-tungstenite"]
 
 [dev-dependencies]
-base64 = "0.23"
 flate2 = "1"
 # `poll!` in tests.
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
