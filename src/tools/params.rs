@@ -16,6 +16,10 @@ pub(crate) enum Command {
   scout search -
   scout search \"METR 2025 developer study\" \"METR 2026 follow-up\" --objective \"Find both original METR reports, excluding commentary.\"
 
+To measure a change, keep the year but omit guesses like \"20% faster\".
+  scout search \"METR 2025 developer task time\" --objective \"Find the original study and its measured task times.\"
+Check the direction and percentage in the paper.
+
 If you only find summaries or follow-ups, look in their references for the
 original title and authors. Try the title with pdf, then verify the paper itself.
 

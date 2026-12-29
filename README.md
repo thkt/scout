@@ -53,7 +53,7 @@ For pages with little visible text, Scout can append article text from JSON-LD a
 
 To inspect the source, run `scout fetch --raw --json URL` and read `data.source`. For HTML and text this is the decoded string before Markdown conversion, including whitespace, line endings, comments, hidden elements and scripts. Treat it as untrusted data. With `--js` it contains the rendered HTML. PDFs omit this field. You can also use `--raw --evidence`. Citation offsets refer to `data.markdown`.
 
-Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
+Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. It also skips sidebar lists labeled “Table of contents” or “目次” when their links repeat the headings and anchors in the body. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
 
 Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block.
 
@@ -81,6 +81,12 @@ Use `scout <command> --help` for command options and `scout --help` for timeout 
 Set `PARALLEL_API_KEY` to use `search`. Scout uses Parallel in fast mode.
 
 Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective.
+
+To find how much development time changed in METR’s 2025 study, keep the year but leave guesses like `20% faster` out of the query. Ask for the original study and check the direction and percentage in the paper.
+
+```sh
+scout search "METR 2025 developer task time" --objective "Find the original study and its measured task times."
+```
 
 When Google Cloud documentation results differ only by the language parameter, Scout prefers `hl=ja` for `--lang ja` and `hl=en` for `--lang en`. If the requested version is missing, Scout keeps an available result. The default `auto` prefers English or untagged URLs over Japanese ones.
 
@@ -187,4 +193,4 @@ PY
 | 130 | Interrupted by SIGINT (128 + 2; e.g. Ctrl-C) |
 | 143 | Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default) |
 
-[Formal verification](verification/) · [MIT license](LICENSE)
+[Search benchmark](benchmarks/search/) · [Formal verification](verification/) · [MIT license](LICENSE)

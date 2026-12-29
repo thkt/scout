@@ -1,12 +1,12 @@
 use super::{FetchResult, to_fetch_result};
-use crate::fetch::extractor::{ExtractedArticle, Extraction};
+use crate::fetch::extractor::{ArticleBody, ExtractedArticle, Extraction};
 
 pub(super) fn article(html: &str) -> ExtractedArticle {
     ExtractedArticle {
         title: None,
         byline: None,
         published_time: None,
-        document: super::html::parse(html),
+        body: ArticleBody::select(super::html::parse(html)),
         extraction: Extraction::Document,
     }
 }

@@ -1,16 +1,17 @@
-use dom_query::{Document, NodeRef};
+use dom_query::{Document, NodeId, NodeRef};
 use serde::Serialize;
 use url::Url;
 
 use super::converter::{html, structured};
 
 mod byline;
+mod toc;
 
 pub(super) struct ExtractedArticle {
     pub(super) title: Option<String>,
     pub(super) byline: Option<String>,
     pub(super) published_time: Option<String>,
-    pub(super) document: Document,
+    pub(super) body: ArticleBody,
     pub(super) extraction: Extraction,
 }
 
@@ -42,7 +43,11 @@ pub(super) fn extract_document(
             title,
             byline: None,
             published_time: None,
-            document,
+            body: if raw {
+                ArticleBody::whole(document)
+            } else {
+                ArticleBody::select(document)
+            },
             extraction: if empty {
                 Extraction::EmptyMain
             } else {
@@ -56,27 +61,41 @@ pub(super) fn extract_document(
         .or_else(|| byline::article_signature(&document));
 
     document.select("nav").remove();
-    document.root().normalize();
     let base = super::document_base(&document, url);
     let base = base.as_ref().unwrap_or(url);
-    for (selector, attr) in [("a[href]", "href"), ("img[src]", "src")] {
-        for node in document.select(selector).nodes() {
-            if let Some(value) = node.attr(attr)
-                && !value.starts_with('#')
-                && !value.is_empty()
-                && Url::parse(&value).is_err()
-                && let Ok(target) = base.join(&value)
-                && matches!(target.scheme(), "http" | "https")
-            {
-                node.set_attr(attr, target.as_str());
-            }
+    let body = ArticleBody::select(document);
+    let area = body.reading_area();
+    area.normalize();
+    let mut links = Vec::new();
+    let mut indexes = Vec::new();
+    for node in area.descendants_it() {
+        let Some(name) = node.qual_name_ref() else {
+            continue;
+        };
+        match name.local.as_ref() {
+            "ol" | "ul" => indexes.extend(toc::sidebar_index(node)),
+            "a" => links.push((node, "href")),
+            "img" => links.push((node, "src")),
+            _ => {}
+        }
+    }
+    toc::remove_repeated_indexes(area, indexes);
+    for (node, attr) in links {
+        if let Some(value) = node.attr(attr)
+            && !value.starts_with('#')
+            && !value.is_empty()
+            && Url::parse(&value).is_err()
+            && let Ok(target) = base.join(&value)
+            && matches!(target.scheme(), "http" | "https")
+        {
+            node.set_attr(attr, target.as_str());
         }
     }
     ExtractedArticle {
         title,
         byline,
         published_time: publication.date.clone(),
-        document,
+        body,
         extraction: Extraction::Document,
     }
 }
@@ -89,27 +108,57 @@ pub(super) fn extract_article(html: &str, url: &str, raw: bool) -> ExtractedArti
     extract_document(doc, &url, raw, &publication)
 }
 
+pub(super) struct ArticleBody {
+    document: Document,
+    area: NodeId,
+}
+
+impl ArticleBody {
+    pub(super) fn whole(document: Document) -> Self {
+        Self {
+            area: document.root().id,
+            document,
+        }
+    }
+
+    pub(super) fn select(document: Document) -> Self {
+        for selector in ["main, [role=main i]", "article"] {
+            match document.select(selector).nodes() {
+                [node] => {
+                    return Self {
+                        area: node.id,
+                        document,
+                    };
+                }
+                [] => continue,
+                _ => break,
+            }
+        }
+        Self::whole(document)
+    }
+
+    pub(super) fn reading_area(&self) -> NodeRef<'_> {
+        self.document
+            .tree
+            .get(&self.area)
+            .expect("selected reading area")
+    }
+}
+
 impl ExtractedArticle {
+    pub(super) fn document(&self) -> &Document {
+        &self.body.document
+    }
+
     pub(super) fn content(&self) -> NodeRef<'_> {
         if matches!(
             self.extraction,
             Extraction::RawRequested | Extraction::EmptyMain
         ) {
-            self.document.root()
+            self.document().root()
         } else {
-            self.reading_area()
+            self.body.reading_area()
         }
-    }
-
-    pub(super) fn reading_area(&self) -> NodeRef<'_> {
-        for selector in ["main, [role=main i]", "article"] {
-            match self.document.select(selector).nodes() {
-                [node] => return *node,
-                [] => continue,
-                _ => break,
-            }
-        }
-        self.document.root()
     }
 
     #[cfg(test)]
@@ -285,6 +334,62 @@ mod tests {
     }
 
     #[test]
+    fn only_repeated_sidebar_indexes_are_omitted() {
+        let url = "https://example.org/guide";
+        let links = r##"<li><a href="#one">One</a></li><li><a href="#two">Two</a></li>"##;
+        let source = format!(
+            r#"<main><h2 id="one">One</h2><p>First rule</p>
+            <h2 id="two">Two</h2><aside><p>Exception</p><div>目次</div>
+            <div><ol>{links}</ol></div></aside></main>"#
+        );
+        let render = |html: &str, raw| {
+            let article = extract_article(html, url, raw);
+            to_fetch_result(&article, None, url.into(), false, true)
+        };
+        let page = render(&source, false);
+        assert_eq!(page.external_body().matches("One").count(), 1);
+        assert!(page.external_body().contains("Exception"));
+        assert!(!page.external_body().contains("目次"));
+        assert!(
+            render(&source, true)
+                .external_body()
+                .contains("[One](#one)")
+        );
+        for other in [
+            source.replace("Two</a>", "Additional rule</a>"),
+            source.replace("#two", "#missing"),
+            source.replace("#two", "https://example.org/#two"),
+            source.replace("<a href", "<a title='Details' href"),
+            source.replace("Two</a>", "<em>Two</em></a>"),
+            source.replace("<div><ol>", "<div>Important<ol>"),
+            source.replace(r##"<li><a href="#two">Two</a></li>"##, ""),
+            source.replace("</li>", " condition</li>"),
+            source.replace("aside>", "section>"),
+            source.replace("目次", "Related"),
+            source.replace("Two</h2>", "Other</h2>"),
+            source.replace("<ol>", "<ol><li><img src='diagram.png'></li>"),
+        ] {
+            assert!(
+                render(&other, false)
+                    .external_body()
+                    .contains("[One](#one)"),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_index_with_an_adjacent_label_keeps_the_original_headings() {
+        let url = "https://example.org/guide";
+        let html = r##"<article><aside><span>Table of contents</span>
+            <ul><li><a href="#a">A</a><ul><li><a href="#b">B</a></li></ul></li></ul>
+            </aside><h2 id="a">A</h2><h3 id="b">B</h3></article>"##;
+        let article = extract_article(html, url, false);
+        let page = to_fetch_result(&article, None, url.into(), false, true);
+        assert_eq!(page.external_body(), "## A\n\n### B");
+    }
+
+    #[test]
     fn visible_asides_stay_in_the_body() {
         let html = readable_article(
             "Guide",
@@ -368,7 +473,7 @@ mod tests {
             <section class="related"><h2>Related articles</h2><a href="/news">Latest news</a></section></main>"#
         );
         let article = extract_article(&html, "https://example.org/news", false);
-        let text = article.document.root().text();
+        let text = article.document().root().text();
         assert!(text.contains("What about refunds?"));
         assert!(text.contains("Annual plans qualify."));
         assert!(text.contains("Latest news"));

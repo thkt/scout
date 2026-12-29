@@ -1,0 +1,102 @@
+{
+  "known": [
+    {
+      "query": "tokio select macro cancellation safety",
+      "target": "Tokio select! マクロ公式リファレンス"
+    },
+    {
+      "query": "serde field attributes deserialize_with",
+      "target": "Serde Field attributes 公式ページ"
+    },
+    {
+      "query": "rust lang tracking issue async closures 62290",
+      "target": "rust-lang/rust issues/62290"
+    },
+    {
+      "query": "react strictmode useeffect runs twice issue 24502",
+      "target": "facebook/react issues/24502"
+    },
+    {
+      "query": "Python ソート 安定性 ソート HOWTO",
+      "target": "docs.python.org 日本語 sorting HOWTO"
+    },
+    {
+      "query": "TypeScript satisfies 演算子 4.9 リリースノート",
+      "target": "TypeScript 4.9 公式リリースノートまたは公式発表"
+    },
+    {
+      "query": "Anthropic introducing Claude Code GitHub Actions",
+      "target": "Anthropic Claude Code GitHub Actions 公式ドキュメントまたは発表・公式リポジトリ"
+    },
+    {
+      "query": "OpenAI introducing codex research preview",
+      "target": "OpenAI Introducing Codex 公式発表"
+    },
+    {
+      "query": "Attention Is All You Need Vaswani",
+      "target": "Attention Is All You Need 原論文 arXiv または NeurIPS"
+    },
+    {
+      "query": "SWE-bench Can Language Models Resolve Real-World GitHub Issues",
+      "target": "SWE-bench 原論文 arXiv または OpenReview"
+    }
+  ],
+  "explore": [
+    {
+      "queries": [
+        "AI coding assistants developer productivity studies",
+        "AI coding assistants slower experienced developers METR",
+        "GitHub Copilot randomized trial software developers productivity"
+      ],
+      "objective": "Find primary empirical studies on coding assistant productivity including gains and slowdowns. Prefer original study reports over news and commentary.",
+      "criteria": [
+        "作業時間短縮の実測",
+        "作業時間増加の実測",
+        "実業務での完了件数の実測",
+        "自己評価と実測の比較"
+      ]
+    },
+    {
+      "queries": [
+        "flaky tests CI mitigation engineering",
+        "flaky tests quarantine engineering case study",
+        "flaky tests retries masking failures CI root causes"
+      ],
+      "objective": "Find engineering accounts of managing flaky CI tests with concrete mechanisms, costs, and root causes. Prefer firsthand reports or tool docs.",
+      "criteria": [
+        "再試行の弱点",
+        "隔離する仕組み",
+        "不安定さの原因の具体例",
+        "修復担当や隔離解除の手順"
+      ]
+    },
+    {
+      "queries": [
+        "monorepo remote build cache tradeoffs",
+        "remote build cache slower network overhead monorepo",
+        "remote cache poisoning CI build security mitigations"
+      ],
+      "objective": "Find engineering accounts and official documentation on remote build caching, including measured benefits, latency costs, invalidation, and protection from untrusted writes.",
+      "criteria": [
+        "速度改善の定量例",
+        "転送コストや遅延の不利益",
+        "キャッシュキーに含む入力の具体例",
+        "書込制限や署名検証"
+      ]
+    },
+    {
+      "queries": [
+        "日本語 RAG 検索精度 改善 検証",
+        "日本語 RAG ハイブリッド検索 リランキング 比較",
+        "RAG チャンクサイズ 検索精度 評価 日本語"
+      ],
+      "objective": "日本語のRAGで検索精度を比較した検証記事・原著を探す。ハイブリッド検索、リランキング、チャンク分割、評価指標の具体的な実験を優先。",
+      "criteria": [
+        "ハイブリッドと単独の比較結果",
+        "再ランキング有無の比較結果",
+        "分割条件による比較結果",
+        "評価データと検索指標の明示"
+      ]
+    }
+  ]
+}

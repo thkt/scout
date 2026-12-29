@@ -9,10 +9,14 @@ const ENDPOINT_NAME: &[u8] = b"agent:endpoint";
 
 fn may_contain_endpoint_name(markup: &str) -> bool {
     let bytes = markup.as_bytes();
-    bytes
-        .iter()
-        .enumerate()
-        .any(|(i, b)| matches!(b, b'a' | b'A' | b'&') && starts_with_endpoint_name(&bytes[i..]))
+    // why-not: only numeric references can encode the initial a or g, so skip other prefixes.
+    bytes.iter().enumerate().any(|(i, b)| match b {
+        b'a' | b'A' if matches!(bytes.get(i + 1), Some(b'g' | b'G' | b'&')) => {
+            starts_with_endpoint_name(&bytes[i..])
+        }
+        b'&' if bytes.get(i + 1) == Some(&b'#') => starts_with_endpoint_name(&bytes[i..]),
+        _ => false,
+    })
 }
 
 fn starts_with_endpoint_name(mut markup: &[u8]) -> bool {

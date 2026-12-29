@@ -221,15 +221,29 @@ fn article_metadata_belongs_to_the_requested_url() {
 }
 
 #[test]
-fn multiline_signatures_stay_with_the_body_below_the_heading() {
-    let html = format!(
-        r#"<main><div class="Article"><h1>Title</h1><p class="author">Writer<br>4 August 2010</p><div class="markdown">{}</div></div></main>"#,
-        format!("<p>{POST}</p>").repeat(20)
-    );
-    let result = extract_article(&html, "https://example.com", false);
+fn article_signatures_require_one_short_single_line_name() {
+    for (signature, expected) in [
+        ("Writer<br>4 August 2010".to_owned(), None),
+        ("  ".to_owned(), None),
+        ("a".repeat(513), None),
+        ("猫".repeat(171), None),
+        ("b".repeat(512), Some("b".repeat(512))),
+        ("  Jane   Roe ".to_owned(), Some("Jane Roe".to_owned())),
+    ] {
+        let html = format!(r#"<article><h1>Title</h1><p class="author">{signature}</p></article>"#);
+        let result = extract_article(&html, "https://example.com", false);
+        assert_eq!(result.byline, expected, "{signature}");
+        assert!(result.content_html().contains(&signature));
+    }
+}
+
+#[test]
+fn ambiguous_signatures_remain_in_the_article_without_becoming_a_byline() {
+    let source = r#"<article><p class="author">First</p><a rel="author">Second</a></article>"#;
+    let result = extract_article(source, "https://example.com", false);
     assert_eq!(result.byline, None);
-    assert!(result.content_html().contains("Writer"));
-    assert!(result.content_html().contains("4 August 2010"));
+    let body = result.content_html();
+    assert!(body.contains("First") && body.contains("Second"));
 }
 
 #[test]
