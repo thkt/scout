@@ -4,7 +4,8 @@ use dom_query::NodeRef;
 use serde_json::Value;
 use url::{Position, Url};
 
-use super::{ExtractedArticle, Extraction, WallSignal, access_wall_signal, html};
+use super::signals::{WallSignal, access_wall_signal, long_page};
+use super::{ExtractedArticle, Extraction, html};
 use crate::envelope::DegradedReason;
 use crate::fetch::extractor::ArticleBody;
 use crate::openalex::{doi_of, is_doi, same_doi};
@@ -249,7 +250,7 @@ pub(in crate::fetch) fn recover(
     let raw = html::raw_text(area);
     let title = page.title.as_deref();
     if (!blob && substantial(&raw))
-        || (!super::long_page(title.unwrap_or_default())
+        || (!long_page(title.unwrap_or_default())
             && access_wall_signal(title.unwrap_or_default(), &raw, title, area)
                 == WallSignal::Blocked)
     {

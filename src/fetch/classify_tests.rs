@@ -1,4 +1,6 @@
-use super::*;
+use super::FetchError;
+use crate::classify::Classify;
+use crate::envelope::ErrorCode;
 
 #[test]
 fn dns_resolution_is_temp_failure_with_dns_hint() {

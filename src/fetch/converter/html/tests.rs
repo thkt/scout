@@ -1,3 +1,6 @@
+mod links;
+mod markdown_syntax;
+
 use super::{document_title, markdown, parse};
 
 fn convert(html: &str) -> String {
@@ -241,31 +244,6 @@ fn representative_inline_and_block_tags_render_the_compatibility_corpus() {
 }
 
 #[test]
-fn renders_non_http_scheme_links_as_inert_text() {
-    for (href, label, expected) in [
-        ("javascript:alert(1)", "x", r"x (javascript:alert\(1\))"),
-        (
-            " JaVa&#9;Script:alert(1)",
-            "x",
-            r"x (JaVaScript:alert\(1\))",
-        ),
-        ("data:text/html,hi", "x", "x (data:text/html,hi)"),
-        ("mailto:a@example.com", "x", "x (mailto:a@example.com)"),
-        ("javascript:alert(1)", "", ""),
-        (
-            "x:<javascript:alert`1`>",
-            "t",
-            "t (x:%3Cjavascript:alert%601%60%3E)",
-        ),
-        ("HTTPS://example.com/", "x", "[x](HTTPS://example.com/)"),
-        ("/docs/a:b", "x", "[x](/docs/a:b)"),
-        ("#frag", "x", "[x](#frag)"),
-    ] {
-        assert_markdown(&format!(r#"<a href="{href}">{label}</a>"#), expected);
-    }
-}
-
-#[test]
 fn raw_title_handles_missing_empty_attributed_and_multibyte_elements() {
     assert_eq!(
         document_title(&parse("<svg><title>Diagram only</title></svg>")),
@@ -331,101 +309,6 @@ fn head_noscript_keeps_its_image_out_of_the_rendered_body() {
 }
 
 #[test]
-fn raw_math_requires_one_class_and_exactly_one_text_child() {
-    for (extra, children, expected) in [
-        ("", " ", "$ $"),
-        ("", "a_b", "$a_b$"),
-        (" title=x", "a_b", r"a\_b"),
-        ("", "a<!-- split -->_b", r"a\_b"),
-        ("", "<em>x</em>", "*x*"),
-    ] {
-        let html = format!("<span class='math math-inline'{extra}>{children}</span>");
-        assert_markdown(&html, expected);
-    }
-}
-
-#[test]
-fn inline_code_uses_the_first_missing_width_only_away_from_a_backtick_edge() {
-    for a in 0..=4 {
-        for b in 0..=4 {
-            for c in 0..=4 {
-                let widths = [a, b, c];
-                let core = widths.map(|w| "`".repeat(w)).join("x");
-                for (left, right) in [("x", "x"), (" ", " "), ("", ""), ("猫", "")] {
-                    let content = format!("{left}{core}{right}");
-                    let edge = content.starts_with('`') || content.ends_with('`');
-                    for ordinary in [true, false] {
-                        let width = if ordinary && !edge {
-                            (1..).find(|w| !widths.contains(w)).unwrap()
-                        } else {
-                            widths.into_iter().max().unwrap() + 1
-                        };
-                        let delimiter = "`".repeat(width);
-                        let pad = if edge || (ordinary && left == " " && right == " ") {
-                            " "
-                        } else {
-                            ""
-                        };
-                        assert_eq!(
-                            super::inline_code(&content, ordinary),
-                            format!("{delimiter}{pad}{content}{pad}{delimiter}")
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn block_parts_frame_only_nonempty_output_and_keep_separators_between_parts() {
-    for a in ["", "x", "\n", "> ", "猫"] {
-        for b in ["", " ", "犬", "x\ny", "\r\n"] {
-            for c in ["", "```\n\n```", "> ", "x"] {
-                for separator in ["", "\n", "\n\n"] {
-                    let parts = [a, b, c];
-                    let joined = parts
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(separator);
-                    let expected = if joined.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n\n{joined}\n\n")
-                    };
-                    assert_eq!(super::block_parts(parts.into_iter(), separator), expected);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn markdown_escapes_use_collapsed_ascii_whitespace() {
-    for ws in [" ", "\t", "\n", "\r", "\x0c", "\r\n", "\t \n"] {
-        for (input, expected) in [
-            (" ~~", r" \~~"),
-            (" + item", r" \+ item"),
-            ("### title", r"\### title"),
-            (" 123. 猫", r" 123\. 猫"),
-            (" a. x", " a. x"),
-            ("< tag [x] &amp;", r"< tag \[x\] \&amp;"),
-            ("<tag> # x ", r"\<tag> # x "),
-        ] {
-            let raw = input.replace(' ', ws);
-            assert_eq!(super::escape_text(&raw), expected, "{raw:?}");
-        }
-    }
-    for other in ['\x0b', '\u{00a0}', '\u{3000}'] {
-        for marker in ["-", "+", "##", "123."] {
-            let text = format!("{marker}{other}猫");
-            assert_eq!(super::escape_text(&text), text);
-        }
-    }
-}
-
-#[test]
 fn endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles() {
     use crate::fetch::agent_search::endpoint;
     use url::Url;
@@ -445,95 +328,6 @@ fn endpoint_discovery_and_markdown_require_distinct_trees_for_some_raw_articles(
             advertised
         );
         assert_eq!(parse(&html).select("meta").length(), converter_metas);
-    }
-}
-
-#[test]
-fn scheme_decisions_ignore_ascii_controls_and_space_at_every_boundary() {
-    for (href, inert) in [
-        ("HtTp://e/猫", false),
-        ("hTtPs://e:2", false),
-        ("p/q:a", false),
-        ("a#b:c", false),
-        ("1x:y", false),
-        (":z", false),
-        ("猫:x", false),
-        ("x+1.2-y:猫:a", true),
-        ("httpx:q", true),
-        ("a:b", true),
-        ("x\u{00a0}:a", false),
-        ("x:\u{00a0}猫", true),
-        ("relative", false),
-    ] {
-        for noise in (0u8..=32).chain([127]) {
-            for at in href.char_indices().map(|(at, _)| at).chain([href.len()]) {
-                let mut input = href.to_owned();
-                input.insert(at, char::from(noise));
-                assert_eq!(
-                    super::non_http_scheme_href(&input).as_deref(),
-                    inert.then_some(href),
-                    "{input:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn adjacent_destination_escapes_and_title_placement() {
-    let document = parse("<img title='  A&#13;&#10;B  '>");
-    let selection = document.select_single("img");
-    let titled = Some(selection.nodes()[0]);
-    let fragments = [
-        ("", ""),
-        ("雪", "雪"),
-        (" ", " "),
-        ("\t", "\t"),
-        ("\r", ""),
-        ("\n", ""),
-        ("\\", "\\\\"),
-        ("&", "\\&"),
-        ("(", "\\("),
-        (")", "\\)"),
-        ("<", "%3C"),
-        (">", "%3E"),
-        ("%3C", "%3C"),
-    ];
-    for (a, x) in fragments {
-        for (b, y) in fragments {
-            let value = format!("{a}{b}");
-            let expected = if value.contains(' ') {
-                format!("<{x}{y}>")
-            } else {
-                format!("{x}{y}")
-            };
-            assert_eq!(super::link_target(&value, None), expected);
-            assert_eq!(
-                super::link_target(&value, titled),
-                format!("{expected} \"A B\"")
-            );
-        }
-    }
-}
-
-#[test]
-fn math_spans_inside_code_keep_only_their_text() {
-    let span = "<span class='math math-inline'>a_b</span>";
-    for (open, close, expected) in [
-        ("<code>", "</code>", "`a_b`"),
-        ("<pre><ul><li>", "</li></ul></pre>", "```\na_b\n```"),
-        (
-            "<pre><table><tr><td>",
-            "</td></tr></table></pre>",
-            "```\na_b\n```",
-        ),
-        (
-            "<table><tr><td><pre><code>",
-            "</code></pre></td></tr></table>",
-            "|  |\n| --- |\n| `a_b` |",
-        ),
-    ] {
-        assert_markdown(&format!("{open}{span}{close}"), expected);
     }
 }
 
