@@ -1,10 +1,12 @@
 use std::slice;
 
+use dom_query::NodeRef;
 use serde_json::Value;
 use url::{Position, Url};
 
 use super::{ExtractedArticle, Extraction, WallSignal, access_wall_signal, html};
 use crate::envelope::DegradedReason;
+use crate::fetch::extractor::ArticleBody;
 use crate::openalex::{doi_of, is_doi, same_doi};
 
 const MIN_BODY: usize = 120;
@@ -116,10 +118,10 @@ pub(in crate::fetch) fn publication(doc: &dom_query::Document, url: &Url) -> Pub
     let mut names = Vec::new();
     let mut published = None;
     for (key, value) in doc
-        .select("head meta[content]")
-        .nodes()
+        .head()
         .iter()
-        .copied()
+        .flat_map(NodeRef::descendants_it)
+        .filter(|node| node.has_name("meta"))
         .filter_map(meta_field)
     {
         match key.as_str() {
@@ -205,11 +207,13 @@ fn escape(text: &str) -> String {
 }
 
 fn github_issue(page: &mut ExtractedArticle) -> Option<Extraction> {
-    page.document
+    page.document()
         .select("#issue-body-viewer [data-testid=markdown-body]")
         .nodes()
         .first()?;
-    let scripts = page.document.select("script[type='application/ld+json' i]");
+    let scripts = page
+        .document()
+        .select("script[type='application/ld+json' i]");
     let data = scripts.nodes().iter().find_map(|node| {
         let data: Value = serde_json::from_str(&node.text()).ok()?;
         (data["@type"] == "DiscussionForumPosting").then_some(data)
@@ -241,7 +245,7 @@ pub(in crate::fetch) fn recover(
     if !blob && text.is_none() {
         return None;
     }
-    let area = page.reading_area();
+    let area = page.body.reading_area();
     let raw = html::raw_text(area);
     let title = page.title.as_deref();
     if (!blob && substantial(&raw))
@@ -253,7 +257,7 @@ pub(in crate::fetch) fn recover(
     }
     if blob {
         let (code, mut data) = page
-            .document
+            .document()
             .select("script[data-target='react-app.embeddedData']")
             .nodes()
             .iter()
@@ -264,7 +268,10 @@ pub(in crate::fetch) fn recover(
         publication.github_route = data
             .pointer_mut("/payload/codeViewBlobLayoutRoute")
             .map(Value::take);
-        page.document = html::parse(&format!("<pre><code>{}</code></pre>", escape(&code)));
+        page.body = ArticleBody::whole(html::parse(&format!(
+            "<pre><code>{}</code></pre>",
+            escape(&code)
+        )));
         return Some(Extraction::GithubBlob);
     }
     area.append_html(format!("<p>{}</p>", escape(text?)));

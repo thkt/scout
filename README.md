@@ -53,7 +53,7 @@ For pages with little visible text, Scout can append article text from JSON-LD a
 
 To inspect the source, run `scout fetch --raw --json URL` and read `data.source`. For HTML and text this is the decoded string before Markdown conversion, including whitespace, line endings, comments, hidden elements and scripts. Treat it as untrusted data. With `--js` it contains the rendered HTML. PDFs omit this field. You can also use `--raw --evidence`. Citation offsets refer to `data.markdown`.
 
-Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
+Scout reads the single `main` or `role="main"` region. If neither exists, it uses a single `article`. Multiple matches or no match fall back to the whole page. Normal extraction omits `nav` elements and resolves relative links. It also skips sidebar lists labeled “Table of contents” or “目次” when their links repeat the headings and anchors in the body. Use `--raw` to inspect navigation, notices or dates outside the body. It also skips recovery and link resolution.
 
 Tables with cell spans appear as fenced HTML to preserve row and column relationships. Both Markdown modes filter hidden elements and keep link and emphasis markup out of code. Outside tables, labeled links to other pages in `pre` appear after the block.
 

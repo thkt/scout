@@ -568,7 +568,7 @@ fn benchmark_html_conversion() {
             for _ in 0..21 {
                 let start = Instant::now();
                 if render_only {
-                    black_box(markdown(article.document.root()));
+                    black_box(markdown(article.document().root()));
                 } else {
                     let page = extract_article(&source, url, false);
                     black_box(to_fetch_result(&page, None, url.to_owned(), false, true));

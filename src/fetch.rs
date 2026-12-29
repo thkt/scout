@@ -497,8 +497,10 @@ pub(crate) struct PageIdentity {
 }
 
 fn document_base(doc: &dom_query::Document, final_url: &url::Url) -> Option<url::Url> {
-    doc.select("head base[href]")
-        .attr("href")
+    doc.head()?
+        .descendants_it()
+        .filter(|node| node.has_name("base"))
+        .find_map(|node| node.attr("href"))
         .and_then(|href| final_url.join(&href).ok())
 }
 

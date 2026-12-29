@@ -652,7 +652,7 @@ pub(super) fn to_fetch_result(
     decode_uncertain: bool,
     html_source: bool,
 ) -> FetchResult {
-    let document = &article.document;
+    let document = article.document();
     let title = article.title.as_deref();
     let mut fields = String::new();
 
