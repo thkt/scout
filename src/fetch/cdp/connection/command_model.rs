@@ -1,6 +1,5 @@
 use super::{Reply, take_ready_reply};
 use serde_json::Value;
-use stateright::{Checker, Model, Property};
 use std::collections::HashSet;
 
 const COMMAND: u64 = 1;
@@ -39,7 +38,6 @@ struct State {
     saw_success_reply: bool,
     saved: Option<Value>,
     outcome: Outcome,
-    agrees: bool,
 }
 
 impl State {
@@ -50,35 +48,16 @@ impl State {
             .filter_map(|(id, request)| (request == Request::AwaitingAck).then_some(id))
             .collect()
     }
-}
 
-struct CommandWait;
-
-impl Model for CommandWait {
-    type State = State;
-    type Action = Action;
-
-    fn init_states(&self) -> Vec<State> {
-        vec![State {
-            requests: [Request::Idle; 2],
-            saw_success_reply: false,
-            saved: None,
-            outcome: Outcome::Waiting,
-            agrees: true,
-        }]
-    }
-
-    fn actions(&self, state: &State, actions: &mut Vec<Action>) {
-        if state.outcome != Outcome::Waiting {
-            return;
-        }
+    fn actions(&self) -> Vec<Action> {
+        let mut actions = Vec::new();
         for ok in [false, true] {
-            if !state.saw_success_reply {
+            if !self.saw_success_reply {
                 actions.push(Action::CommandReply(ok));
             }
             actions.extend([Action::WrongId(ok), Action::WrongSession(ok)]);
         }
-        for (slot, request) in state.requests.iter().enumerate() {
+        for (slot, request) in self.requests.iter().enumerate() {
             match request {
                 Request::Idle => actions.push(Action::Pause(slot)),
                 Request::Checking => actions.push(Action::CheckFinished(slot)),
@@ -91,11 +70,12 @@ impl Model for CommandWait {
                 Request::Done => {}
             }
         }
+        actions
     }
 
-    fn next_state(&self, state: &State, action: Action) -> Option<State> {
-        let mut next = state.clone();
-        let mut pending = state.awaiting_acks();
+    fn step(&self, action: Action) -> Self {
+        let mut next = self.clone();
+        let mut pending = self.awaiting_acks();
         let wire = match action {
             Action::Pause(i) => {
                 next.requests[i] = Request::Checking;
@@ -163,48 +143,45 @@ impl Model for CommandWait {
         } else {
             Outcome::Waiting
         };
-        next.agrees = next.outcome == expected
-            && pending == next.awaiting_acks()
-            && (expected != Outcome::Waiting
-                || next.saved == next.saw_success_reply.then_some(Value::Bool(true)));
-        Some(next)
-    }
-
-    fn properties(&self) -> Vec<Property<Self>> {
-        vec![
-            Property::always(
-                "reply and outstanding work agree with peer events",
-                |_, s: &State| s.agrees,
-            ),
-            Property::sometimes(
-                "a saved success waits for both a DNS check and an interception acknowledgment",
-                |_, s: &State| {
-                    s.saved.is_some()
-                        && s.requests.contains(&Request::Checking)
-                        && s.requests.contains(&Request::AwaitingAck)
-                        && s.outcome == Outcome::Waiting
-                },
-            ),
-            Property::sometimes(
-                "interception fails after a saved command reply",
-                |_, s: &State| s.saw_success_reply && s.outcome == Outcome::Failed,
-            ),
-            Property::sometimes(
-                "both interceptions acknowledged before return",
-                |_, s: &State| {
-                    s.requests == [Request::Done; 2] && matches!(s.outcome, Outcome::Returned(_))
-                },
-            ),
-        ]
+        assert_eq!(next.outcome, expected, "{self:?} + {action:?}");
+        assert_eq!(pending, next.awaiting_acks(), "{self:?} + {action:?}");
+        if expected == Outcome::Waiting {
+            assert_eq!(
+                next.saved,
+                next.saw_success_reply.then_some(Value::Bool(true)),
+                "{self:?} + {action:?}"
+            );
+        }
+        next
     }
 }
 
 #[test]
 fn command_reply_event_orderings() {
-    let checker = CommandWait.checker().threads(1).spawn_bfs().join();
-    checker.assert_properties();
-    eprintln!(
-        "{} reachable command-wait states",
-        checker.unique_state_count()
+    let mut work = vec![State {
+        requests: [Request::Idle; 2],
+        saw_success_reply: false,
+        saved: None,
+        outcome: Outcome::Waiting,
+    }];
+    let mut seen = HashSet::new();
+    while let Some(state) = work.pop() {
+        if seen.insert(state.clone()) && state.outcome == Outcome::Waiting {
+            work.extend(state.actions().into_iter().map(|action| state.step(action)));
+        }
+    }
+
+    assert!(seen.iter().any(|s| s.saved.is_some()
+        && s.requests.contains(&Request::Checking)
+        && s.requests.contains(&Request::AwaitingAck)
+        && s.outcome == Outcome::Waiting));
+    assert!(
+        seen.iter()
+            .any(|s| s.saw_success_reply && s.outcome == Outcome::Failed)
     );
+    assert!(
+        seen.iter()
+            .any(|s| s.requests == [Request::Done; 2] && matches!(s.outcome, Outcome::Returned(_)))
+    );
+    assert_eq!(seen.len(), 55, "reachable command-wait states");
 }
