@@ -193,4 +193,4 @@ PY
 | 130 | Interrupted by SIGINT (128 + 2; e.g. Ctrl-C) |
 | 143 | Interrupted by SIGTERM (128 + 15; e.g. shell timeout, kill default) |
 
-[Formal verification](verification/) · [MIT license](LICENSE)
+[Search benchmark](benchmarks/search/) · [Formal verification](verification/) · [MIT license](LICENSE)

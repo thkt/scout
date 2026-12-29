@@ -1,0 +1,284 @@
+{
+  "started": "2026-12-30T00:30:51+09:00",
+  "version": "scout 6.1.4",
+  "known": [
+    {
+      "urls": [
+        "https://docs.rs/tokio/latest/tokio/macro.select.html",
+        "https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html",
+        "https://tokio.rs/tokio/tutorial/select",
+        "https://github.com/tokio-rs/tokio/blob/master/tokio/src/macros/select.rs",
+        "https://codeloopback.dev/articles/tokio-select-macro"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://serde.rs/field-attrs.html",
+        "https://levelup.gitconnected.com/rust-custom-serde-fields-deserialization-d446d4240943",
+        "https://github.com/serde-rs/serde/blob/master/serde_derive/src/internals/attr.rs",
+        "https://brokenco.de/2020/08/03/serde-deserialize-with-string.html",
+        "https://deepwiki.com/serde-rs/serde/4.2-field-level-attributes"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://github.com/rust-lang/rust/issues/62290",
+        "https://github.com/rust-lang/rfcs/blob/main/text/3668-async-closures.md",
+        "https://github.com/rust-lang/rust/issues/128129",
+        "https://github.com/rust-lang/rust/pull/132706",
+        "https://github.com/rust-lang/rust/issues/127227"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://github.com/facebook/react/issues/24502",
+        "https://react.dev/reference/react/useEffect",
+        "https://react.dev/reference/react/StrictMode",
+        "https://blog.openreplay.com/useeffect-runs-twice",
+        "https://react.dev/learn/synchronizing-with-effects"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://docs.python.org/ja/3/howto/sorting.html",
+        "https://www.r-jc.jp/news-blog/1952/python-sortedsort%E3%81%AEkey%E6%8C%87%E5%AE%9A%E8%A4%87%E6%95%B0%E3%82%AD%E3%83%BC%E9%99%8D%E9%A0%86%E6%B7%B7%E5%9C%A8%E3%81%AE%E3%82%B3%E3%83%94%E3%83%9A%E4%BE%8B",
+        "https://knuth256.com/ja/2021/08/12/python-%E3%82%BD%E3%83%BC%E3%83%88%E3%81%AE%E5%AE%89%E5%AE%9A%E6%80%A7",
+        "https://gumi.ink/ja/posts/2026-12-02-stable-sort-and-tie-breakers",
+        "https://papanda925.com/?p=3004"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://www.typescriptlang.org/ko/docs/handbook/release-notes/typescript-4-9.html",
+        "https://www.heise.de/news/Programmiersprache-TypeScript-4-9-prueft-Voraussetzungen-mit-satisfies-Operator-7275304.html",
+        "https://juejin.cn/post/7170574133019803655",
+        "https://3chome.net/typescript-satisfies",
+        "https://devblogs.microsoft.com/typescript/announcing-typescript-4-9"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://github.com/anthropics/claude-code-action",
+        "https://code.claude.com/docs/en/github-actions",
+        "https://github.com/anthropics/claude-code-action/releases?plain=1",
+        "https://code.claude.com/docs/en/github-actions-cloud-providers",
+        "https://github.com/anthropics/claude-code-action/blob/main/examples/claude.yml"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://openai.com/index/introducing-codex",
+        "https://x.com/OpenAI/status/1923416740073033873",
+        "https://www.techmonitor.ai/digital-economy/ai-and-automation/openai-introduces-codex",
+        "https://www.youtube.com/watch?v=hhdpnbfH6NU",
+        "https://www.theverge.com/ai-artificial-intelligence/668469/openais-next-low-key-research-preview-is-codex-an-ai-coding-agent"
+      ],
+      "rank": 1
+    },
+    {
+      "urls": [
+        "https://research.google/blog/transformer-a-novel-neural-network-architecture-for-language-understanding?hl=pl",
+        "https://arxiv.org/abs/1706.03762",
+        "https://research.google/pubs/attention-is-all-you-need",
+        "https://hexis.ltd/en/articles/attention-is-all-you-need",
+        "https://proceedings.neurips.cc/paper/7181-attention-is-all-you-need.pdf"
+      ],
+      "rank": 2
+    },
+    {
+      "urls": [
+        "https://proceedings.iclr.cc/paper_files/paper/2024/hash/edac78c3e300629acfe6cbe9ca88fb84-Abstract-Conference.html",
+        "https://www.swebench.com/original",
+        "https://proceedings.iclr.cc/paper_files/paper/2024/file/edac78c3e300629acfe6cbe9ca88fb84-Paper-Conference.pdf",
+        "https://pli.dais.princeton.edu/blog/2023/swe-bench-can-language-models-resolve-real-world-github-issues",
+        "https://github.com/SWE-bench/SWE-bench"
+      ],
+      "rank": null
+    }
+  ],
+  "explore": [
+    [
+      {
+        "url": "https://dl.acm.org/doi/10.1145/3772318.3791176",
+        "failure": "USAGE_ERROR: fetch failed: status 403"
+      },
+      {
+        "url": "https://dl.acm.org/doi/full/10.1145/3744916.3787811",
+        "failure": "USAGE_ERROR: fetch failed: status 403"
+      },
+      {
+        "url": "https://arxiv.org/html/2606.00438v2",
+        "source": "copilot-pr",
+        "criteria": [],
+        "note": "PR 作成数を測定。完了件数とは区別し、引用先の実験も除外"
+      },
+      {
+        "url": "https://metr.org/Early_2025_AI_Experienced_OS_Devs_Study-paper.pdf",
+        "source": "metr",
+        "criteria": [
+          2,
+          4
+        ],
+        "note": "完了時間と開発者の予測・事後評価"
+      },
+      {
+        "url": "https://dl.acm.org/doi/full/10.1145/3793302.3793349",
+        "failure": "USAGE_ERROR: fetch failed: status 403"
+      }
+    ],
+    [
+      {
+        "url": "https://dropbox.tech/infrastructure/athena-our-automated-build-health-management-system",
+        "source": "dropbox",
+        "criteria": [
+          2,
+          3,
+          4
+        ],
+        "note": "Athena の隔離、ホストの遅延、所有者への通知"
+      },
+      {
+        "url": "https://www.microsoft.com/en-us/research/wp-content/uploads/2019/11/LamETAL19RootFinder.pdf",
+        "source": "rootfinder",
+        "criteria": [
+          1,
+          3
+        ],
+        "note": "再実行の誤判定、スレッドと外部 I/O"
+      },
+      {
+        "url": "https://blog.github.com/engineering/engineering-principles/reducing-flaky-builds-by-18x",
+        "source": "github",
+        "criteria": [
+          1,
+          3,
+          4
+        ],
+        "note": "再実行条件、時刻・順序依存、CODEOWNER"
+      },
+      {
+        "url": "https://slack.engineering/handling-flaky-tests-at-scale-auto-detection-suppression",
+        "source": "slack",
+        "criteria": [
+          1,
+          2,
+          4
+        ],
+        "note": "再実行の負担、自動抑制とチーム割当"
+      },
+      {
+        "url": "https://camel.apache.org/blog/2026/11/camel-core-ci-improvements",
+        "source": "camel",
+        "criteria": [
+          1,
+          3
+        ],
+        "note": "再試行が障害を隠す例と並列実行の干渉"
+      }
+    ],
+    [
+      {
+        "url": "https://stripe.dev/blog/fast-secure-builds-choose-two",
+        "source": "stripe",
+        "criteria": [
+          4
+        ],
+        "note": "信頼したワーカーに書き込みを限定"
+      },
+      {
+        "url": "https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching",
+        "source": "actions",
+        "criteria": [
+          3
+        ],
+        "note": "OS と lockfile のハッシュ"
+      },
+      {
+        "url": "https://engineering.mercari.com/en/blog/entry/20260216-turborepo-remote-cache-accelerating-ci-to-move-fast",
+        "source": "mercari",
+        "criteria": [
+          1,
+          2
+        ],
+        "note": "Turbo の所要時間と日米間の転送費用"
+      },
+      {
+        "url": "https://vercel.com/blog/turborepo-remote-cache-nextjs-publish-times-80-percent",
+        "source": "vercel",
+        "criteria": [
+          1,
+          3
+        ],
+        "note": "公開時間とソース・依存関係"
+      },
+      {
+        "url": "https://bazel.build/remote/caching",
+        "source": "bazel",
+        "criteria": [
+          2,
+          3,
+          4
+        ],
+        "note": "帯域、アクション入力、CI のみ書込可"
+      }
+    ],
+    [
+      {
+        "url": "https://tamesuke-ai-lab.com/blog/ja-rag-chunking",
+        "source": "tamesuke",
+        "criteria": [
+          3,
+          4
+        ],
+        "note": "段落と固定長、Recall@5"
+      },
+      {
+        "url": "https://zenn.dev/dowjapan/articles/rag-accuracy-is-a-lie",
+        "source": "tatsu",
+        "criteria": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "note": "同一文字数で4手法と分割条件を比較"
+      },
+      {
+        "url": "https://www.anlp.jp/proceedings/annual_meeting/2025/pdf_dir/C5-3.pdf",
+        "source": "mhi",
+        "criteria": [
+          1,
+          2,
+          4
+        ],
+        "note": "製造業文書の構成別評価"
+      },
+      {
+        "url": "https://tamesuke-ai-lab.com/blog/ja-rag-reranker",
+        "source": "tamesuke",
+        "criteria": [
+          2,
+          4
+        ],
+        "note": "同じ評価系列の再ランキング比較"
+      },
+      {
+        "url": "https://zenn.dev/nttdata_tech/articles/5cbfbc3cac5857",
+        "source": "nttdata",
+        "criteria": [
+          1,
+          2,
+          4
+        ],
+        "note": "契約書の6条件と Recall@5"
+      }
+    ]
+  ]
+}

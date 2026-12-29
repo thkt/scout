@@ -193,4 +193,4 @@ PY
 | 130 | SIGINT による中断（128 + 2、例: Ctrl-C） |
 | 143 | SIGTERM による中断（128 + 15、例: シェルの timeout、kill デフォルト） |
 
-[形式検証](verification/) · [MIT ライセンス](LICENSE)
+[検索品質の測定](benchmarks/search/) · [形式検証](verification/) · [MIT ライセンス](LICENSE)
