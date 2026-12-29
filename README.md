@@ -82,6 +82,12 @@ Set `PARALLEL_API_KEY` to use `search`. Scout uses Parallel in fast mode.
 
 Pass up to five short queries to Parallel. Use `--objective` when the kind of source matters. For specifications, ask for official documentation. For problems people encountered, try `--objective "Find firsthand accounts of what users tried and what went wrong. Exclude ads and official guides."` `--lang` appends its language preference to the objective.
 
+To find how much development time changed in METR’s 2025 study, keep the year but leave guesses like `20% faster` out of the query. Ask for the original study and check the direction and percentage in the paper.
+
+```sh
+scout search "METR 2025 developer task time" --objective "Find the original study and its measured task times."
+```
+
 When Google Cloud documentation results differ only by the language parameter, Scout prefers `hl=ja` for `--lang ja` and `hl=en` for `--lang en`. If the requested version is missing, Scout keeps an available result. The default `auto` prefers English or untagged URLs over Japanese ones.
 
 For joint announcements, search by title or topic and year without a `site:` filter. If one publisher’s PDF is unavailable, check another signatory’s website or a press release distributed under the issuer’s name. Count copies of the same announcement once.
