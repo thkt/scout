@@ -67,6 +67,9 @@ impl Classification {
         if e.is_timeout() {
             return Self::timeout_retry();
         }
+        if e.proxy_url().is_some() {
+            return ErrorCode::TempFailure.with_hint("Check your proxy settings and connectivity");
+        }
         if e.is_connect()
             || (e.is_decode()
                 && successors(e.source(), |&cause| cause.source())
