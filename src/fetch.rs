@@ -113,7 +113,6 @@ impl Fetcher {
         }
     }
 
-    // Redirects and concurrent identity checks share one connection pool.
     pub(crate) async fn client(&self) -> reqwest::Result<&Client> {
         self.client
             .get_or_try_init(|| async { (self.build_client)() })

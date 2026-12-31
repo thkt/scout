@@ -64,6 +64,7 @@ pub(crate) struct SearchRequest<'a> {
     pub(crate) queries: &'a [String],
     pub(crate) objective: Option<&'a str>,
     pub(crate) lang: Lang,
+    pub(crate) include_descriptions: bool,
 }
 
 pub(crate) struct ParallelClient {
@@ -119,7 +120,12 @@ impl ParallelClient {
             .map(|result| SearchResult {
                 url: result.url,
                 title: result.title.unwrap_or_default(),
-                description: result.excerpts.join("\n\n"),
+                description: match result.excerpts.len() {
+                    _ if !request.include_descriptions => String::new(),
+                    0 => String::new(),
+                    1 => result.excerpts.into_iter().next().unwrap_or_default(),
+                    _ => result.excerpts.join("\n\n"),
+                },
             })
             .collect();
         Ok(sources)

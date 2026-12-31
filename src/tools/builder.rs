@@ -42,8 +42,7 @@ fn build_scout(
     format: Format,
 ) -> Result<Scout, ScoutError> {
     let fetcher = match &egress {
-        // reqwest validates the proxy scheme at build time. Preserve the
-        // startup error even if the command never needs to fetch a page.
+        // why-not: deferring proxy validation would change the startup error for unsupported schemes.
         EgressMode::Proxied(url) => {
             let proxy = Proxy::all(url)
                 .map_err(|e| ScoutError::io_error(format!("proxy init failed: {e}")))?;

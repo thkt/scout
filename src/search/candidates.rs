@@ -16,6 +16,9 @@ pub(crate) async fn distinct_sources(
     command_deadline: Instant,
 ) -> Vec<SearchResult> {
     let (sources, mut preferences) = normalize_sources(sources, lang);
+    if sources.len() < 2 {
+        return sources;
+    }
     let (memberships, mut groups) = comparison_groups(&sources);
     if groups.is_empty() {
         return sources;
@@ -79,35 +82,44 @@ fn comparison_groups(sources: &[SearchResult]) -> (Vec<Vec<usize>>, Vec<Comparis
     #[derive(PartialEq, Eq, Hash)]
     enum Key<'a> {
         Title(&'a str),
-        Path(String),
-        Slug(String),
+        Path(&'a str),
+        Slug(&'a str),
     }
-    let mut candidates: HashMap<_, (bool, Vec<usize>)> = HashMap::new();
+    let mut urls = Vec::with_capacity(sources.len());
     for (rank, source) in sources.iter().enumerate() {
-        let Ok(url) = Url::parse(&source.url) else {
-            continue;
-        };
-        let title = source.title.trim();
-        let last = slug(&url);
+        if let Ok(url) = Url::parse(&source.url) {
+            urls.push((rank, url.origin(), url));
+        }
+    }
+    let mut candidates = HashMap::with_capacity(urls.len() * 3);
+    for &(rank, ref origin, ref url) in &urls {
+        let title = sources[rank].title.trim();
+        let last = slug(url);
         let keys = [
             (!title.is_empty()).then_some((Key::Title(title), true)),
-            Some((Key::Path(url.path().into()), url.query().is_some())),
-            (!last.is_empty()).then(|| (Key::Slug(last.into()), true)),
+            Some((Key::Path(url.path()), url.query().is_some())),
+            (!last.is_empty()).then_some((Key::Slug(last), true)),
         ];
         for (key, eligible) in keys.into_iter().flatten() {
-            let (enabled, ranks) = candidates.entry((url.origin(), key)).or_default();
+            let (enabled, first, others) =
+                candidates
+                    .entry((origin, key))
+                    .or_insert((false, rank, Vec::new()));
             *enabled |= eligible;
-            ranks.push(rank);
+            if *first != rank {
+                others.push(rank);
+            }
         }
     }
 
     let mut memberships = vec![Vec::new(); sources.len()];
     let mut groups = Vec::new();
-    for ((_, key), (enabled, ranks)) in candidates {
-        if !enabled || ranks.len() < 2 {
+    for ((_, key), (enabled, first, others)) in candidates {
+        if !enabled || others.is_empty() {
             continue;
         }
-        for rank in ranks {
+        memberships[first].push(groups.len());
+        for rank in others {
             memberships[rank].push(groups.len());
         }
         groups.push(ComparisonGroup {

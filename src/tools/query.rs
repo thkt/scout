@@ -5,7 +5,7 @@ use std::path::Path;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{info, warn};
 
-use crate::envelope::{CommandOutput, DegradedReason};
+use crate::envelope::{CommandOutput, DegradedReason, Format};
 use crate::fetch::PageRequest::{Archive, Direct, OpenAccess};
 use crate::fetch::converter::FetchResult;
 use crate::fetch::converter::evidence::{Attempt, AttemptOutcome, AttemptSource};
@@ -72,6 +72,7 @@ impl Scout {
             queries: &queries,
             objective,
             lang: params.lang,
+            include_descriptions: self.format != Format::Markdown,
         };
 
         info!(?queries, ?objective, "search");
