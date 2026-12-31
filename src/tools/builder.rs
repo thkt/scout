@@ -41,52 +41,93 @@ fn build_scout(
     config: RuntimeConfig,
     format: Format,
 ) -> Result<Scout, ScoutError> {
-    let client = || {
-        base()
-            .user_agent(crate::USER_AGENT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(HTTP_TIMEOUT)
-    };
-    let build = |builder: ClientBuilder| {
-        builder
-            .build()
-            .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))
-    };
-    let api = build(client().redirect(Policy::limited(MAX_REDIRECTS)))?;
-    let search = build(client().redirect(Policy::custom(|attempt| {
-        if attempt
-            .previous()
-            .first()
-            .is_some_and(|first| first.origin() == attempt.url().origin())
-        {
-            Policy::limited(MAX_REDIRECTS).redirect(attempt)
-        } else {
-            attempt.error("cross-origin search redirect refused")
+    let fetcher = match &egress {
+        // why-not: deferring proxy validation would change the startup error for unsupported schemes.
+        EgressMode::Proxied(url) => {
+            let proxy = Proxy::all(url)
+                .map_err(|e| ScoutError::io_error(format!("proxy init failed: {e}")))?;
+            let http = client(base)
+                .redirect(Policy::none())
+                .proxy(proxy)
+                .build()
+                .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))?;
+            Fetcher::new(http, dns, egress)
         }
-    })))?;
-    let fetch_builder = client().redirect(Policy::none());
-    let fetch_builder = match &egress {
-        EgressMode::Proxied(url) => fetch_builder.proxy(
-            Proxy::all(url).map_err(|e| ScoutError::io_error(format!("proxy init failed: {e}")))?,
-        ),
-        EgressMode::Direct => fetch_builder
-            .no_proxy()
-            .dns_resolver(Arc::new(SsrfResolver(dns.clone()))),
+        EgressMode::Direct => {
+            let resolver = Arc::new(SsrfResolver(dns.clone()));
+            Fetcher::with_client_factory(
+                move || {
+                    client(base)
+                        .redirect(Policy::none())
+                        .no_proxy()
+                        .dns_resolver(resolver.clone())
+                        .build()
+                },
+                dns,
+                egress,
+            )
+        }
     };
     Ok(Scout {
         format,
-        wayback: WaybackClient::new(api.clone()),
-        openalex: OpenAlexClient::new(api),
-        search_http: search,
-        fetcher: Fetcher::new(build(fetch_builder)?, dns, egress),
+        client_builder: base,
+        fetcher,
         config,
         secrets: Secrets::default(),
         #[cfg(test)]
         parallel_endpoint: None,
+        #[cfg(test)]
+        wayback_endpoint: None,
+        #[cfg(test)]
+        openalex_endpoint: None,
     })
 }
 
+fn client(base: fn() -> ClientBuilder) -> ClientBuilder {
+    base()
+        .user_agent(crate::USER_AGENT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(HTTP_TIMEOUT)
+}
+
 impl Scout {
+    pub(super) fn search_client(&self) -> Result<Client, ScoutError> {
+        client(self.client_builder)
+            .redirect(Policy::custom(|attempt| {
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == attempt.url().origin())
+                {
+                    Policy::limited(MAX_REDIRECTS).redirect(attempt)
+                } else {
+                    attempt.error("cross-origin search redirect refused")
+                }
+            }))
+            .build()
+            .map_err(|e| ScoutError::io_error(format!("HTTP client init failed: {e}")))
+    }
+
+    fn lookup_client(&self) -> reqwest::Result<Client> {
+        client(self.client_builder)
+            .redirect(Policy::limited(MAX_REDIRECTS))
+            .build()
+    }
+
+    pub(super) fn wayback(&self) -> reqwest::Result<WaybackClient> {
+        let client = WaybackClient::new(self.lookup_client()?);
+        #[cfg(test)]
+        let client = client.with_test_endpoint(self.wayback_endpoint.as_deref());
+        Ok(client)
+    }
+
+    pub(super) fn openalex(&self) -> reqwest::Result<OpenAlexClient> {
+        let client = OpenAlexClient::new(self.lookup_client()?);
+        #[cfg(test)]
+        let client = client.with_test_endpoint(self.openalex_endpoint.as_deref());
+        Ok(client)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "each client has its own proxy policy"
@@ -117,12 +158,8 @@ impl ScoutBuilder {
         scout.fetcher.set_test_overrides(self.dns, self.fetch_http);
         scout.secrets.source = Some(self.source.unwrap_or_else(|| fixed_key(None)));
         scout.parallel_endpoint = self.parallel_endpoint;
-        scout.wayback = scout
-            .wayback
-            .with_test_endpoint(self.wayback_endpoint.as_deref());
-        scout.openalex = scout
-            .openalex
-            .with_test_endpoint(self.openalex_endpoint.as_deref());
+        scout.wayback_endpoint = self.wayback_endpoint;
+        scout.openalex_endpoint = self.openalex_endpoint;
         scout
     }
 }
@@ -142,10 +179,48 @@ mod tests {
         test_client_builder().proxy(Proxy::all(CLOSED_PROXY).expect("static proxy URL is valid"))
     }
 
+    #[tokio::test]
+    async fn only_requested_clients_are_built_and_page_requests_share_a_pool() {
+        use crate::secret_source::fixed_key;
+        use std::ptr;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        fn counted() -> ClientBuilder {
+            BUILDS.fetch_add(1, Ordering::Relaxed);
+            test_client_builder()
+        }
+
+        let server = mock_server_or_skip!("builder::lazy_clients");
+        let rows = serde_json::json!({"results":[{"url":"https://example.org/", "excerpts":[]}]});
+        expect_route(
+            &server,
+            any_path("POST"),
+            1,
+            ResponseTemplate::new(200).set_body_json(rows),
+        )
+        .await;
+        let mut scout = ScoutBuilder::test_scout(EgressMode::Direct, counted);
+        scout.secrets.source = Some(fixed_key(None));
+        assert!(scout.run_cli(["search", "test"]).await.is_err());
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 0);
+
+        scout.secrets.source = Some(fixed_key(Some("fixture")));
+        scout.parallel_endpoint = Some(server.uri());
+        scout.run_cli(["search", "test"]).await.unwrap();
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 1);
+        let first = scout.fetcher.client().await.unwrap();
+        let second = scout.fetcher.client().await.unwrap();
+        assert!(ptr::eq(first, second));
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 2);
+    }
+
     async fn fetch_status(scout: &Scout, server: &MockServer) -> StatusCode {
         scout
             .fetcher
-            .test_client()
+            .client()
+            .await
+            .unwrap()
             .get(server.uri())
             .send()
             .await

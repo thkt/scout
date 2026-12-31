@@ -24,7 +24,7 @@ use std::sync::Arc;
 use reqwest::Client;
 #[cfg(feature = "js-rendering")]
 use reqwest::StatusCode;
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
@@ -87,7 +87,8 @@ impl FromStr for PdfPages {
 }
 
 pub(crate) struct Fetcher {
-    client: Client,
+    client: OnceCell<Client>,
+    build_client: Box<dyn Fn() -> reqwest::Result<Client> + Send + Sync>,
     dns: Arc<dyn DnsResolver>,
     egress: EgressMode,
     cancel: watch::Sender<bool>,
@@ -108,18 +109,28 @@ impl Fetcher {
             self.dns = dns;
         }
         if let Some(client) = client {
-            self.client = client;
+            self.client = OnceCell::new_with(Some(client));
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_client(&self) -> &Client {
-        &self.client
+    pub(crate) async fn client(&self) -> reqwest::Result<&Client> {
+        self.client
+            .get_or_try_init(|| async { (self.build_client)() })
+            .await
     }
 
     pub(crate) fn new(client: Client, dns: Arc<dyn DnsResolver>, egress: EgressMode) -> Self {
+        Self::with_client_factory(move || Ok(client.clone()), dns, egress)
+    }
+
+    pub(crate) fn with_client_factory(
+        build: impl Fn() -> reqwest::Result<Client> + Send + Sync + 'static,
+        dns: Arc<dyn DnsResolver>,
+        egress: EgressMode,
+    ) -> Self {
         Self {
-            client,
+            client: OnceCell::new(),
+            build_client: Box::new(build),
             dns,
             egress,
             cancel: watch::channel(false).0,

@@ -33,6 +33,7 @@ async fn search(
         queries: &queries,
         objective,
         lang,
+        include_descriptions: true,
     };
     client.search(&request).await
 }
@@ -165,4 +166,21 @@ async fn every_keyword_query_is_sent_in_the_given_order() {
         .unwrap();
     let payload: serde_json::Value = checked_requests(&server, 1).await[0].body_json().unwrap();
     assert_eq!(payload["search_queries"], json!(queries));
+}
+
+#[tokio::test]
+async fn url_only_search_keeps_titles_for_deduplication_without_building_descriptions() {
+    let server = mock_server_or_skip!("parallel::url_only");
+    let rows =
+        json!({"results":[{"url":"https://docs.example/", "title":"Docs", "excerpts":["a","b"]}]});
+    expect_post(&server, 1, json_ok(rows)).await;
+    let request = SearchRequest {
+        queries: &["docs".into()],
+        objective: None,
+        lang: Lang::Auto,
+        include_descriptions: false,
+    };
+    let results = client_at(&server.uri()).search(&request).await.unwrap();
+    assert_eq!(results[0].title, "Docs");
+    assert!(results[0].description.is_empty());
 }
