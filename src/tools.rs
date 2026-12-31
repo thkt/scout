@@ -13,28 +13,25 @@ pub(crate) use params::Command;
 use builder::ScoutBuilder;
 use config::RuntimeConfig;
 
-use reqwest::Client;
+use reqwest::ClientBuilder;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use crate::envelope::{CommandOutput, Degradation, Format};
+use crate::envelope::{CommandOutput, Degradation, DegradedReason, Format};
 use crate::fetch::Fetcher;
 use crate::fetch::converter::FetchResult;
-use crate::openalex::OpenAlexClient;
-
 use crate::secret_source::Secrets;
-use crate::wayback::WaybackClient;
-
-use crate::envelope::DegradedReason;
 
 pub(crate) struct Scout {
     format: Format,
-    search_http: Client,
+    client_builder: fn() -> ClientBuilder,
     fetcher: Fetcher,
     #[cfg(test)]
     parallel_endpoint: Option<String>,
-    wayback: WaybackClient,
-    openalex: OpenAlexClient,
+    #[cfg(test)]
+    wayback_endpoint: Option<String>,
+    #[cfg(test)]
+    openalex_endpoint: Option<String>,
     config: RuntimeConfig,
     secrets: Secrets,
 }

@@ -17,6 +17,9 @@ pub(crate) async fn distinct_sources(
 ) -> Vec<SearchResult> {
     let (sources, mut preferences) = normalize_sources(sources, lang);
     let (memberships, mut groups) = comparison_groups(&sources);
+    if groups.is_empty() {
+        return sources;
+    }
     let deadline = command_deadline.min(Instant::now() + Duration::from_secs(3));
     let mut identities = vec![None; sources.len()];
     let compares_canonicals = |membership: &[usize]| {

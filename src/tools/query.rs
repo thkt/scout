@@ -80,7 +80,7 @@ impl Scout {
             .fetch()
             .await?
             .ok_or(ParallelError::ApiKeyNotSet)?;
-        let client = ParallelClient::new(self.search_http.clone(), key, self.config.retry);
+        let client = ParallelClient::new(self.search_client()?, key, self.config.retry);
         #[cfg(test)]
         let client = client.with_test_endpoint(self.parallel_endpoint.as_deref());
         let lookup = client.search(&request).await?;
@@ -201,7 +201,7 @@ impl Scout {
             attempts,
             opts.evidence,
             AttemptSource::WaybackLookup,
-            self.wayback.closest(url),
+            async { self.wayback()?.closest(url).await },
         )
         .await?;
         Attempt::record(
@@ -230,7 +230,7 @@ impl Scout {
             attempts,
             opts.evidence,
             AttemptSource::OpenalexLookup,
-            self.openalex.open_access_urls(doi, &excluded),
+            async { self.openalex()?.open_access_urls(doi, &excluded).await },
         );
         let candidates = timeout_at(deadline, lookup).await.ok()??;
         let mut deferred = None;

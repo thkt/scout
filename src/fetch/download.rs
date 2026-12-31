@@ -55,14 +55,18 @@ pub(super) enum DownloadMode {
 }
 
 impl Fetcher {
-    fn request(&self, url: &ValidatedUrl, mode: DownloadMode) -> reqwest::RequestBuilder {
-        let request = self.client.get(url.as_url().clone());
-        match mode {
+    async fn request(
+        &self,
+        url: &ValidatedUrl,
+        mode: DownloadMode,
+    ) -> reqwest::Result<reqwest::RequestBuilder> {
+        let request = self.client().await?.get(url.as_url().clone());
+        Ok(match mode {
             DownloadMode::Render => {
                 request.header(ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
             }
             DownloadMode::Standard | DownloadMode::HttpsOnly => request,
-        }
+        })
     }
 
     pub(super) async fn download(
@@ -82,7 +86,7 @@ impl Fetcher {
         let url = ssrf_check(target, self.dns.as_ref(), &self.egress)
             .await
             .ok()?;
-        let response = self.request(&url, mode).send().await.ok()?;
+        let response = self.request(&url, mode).await.ok()?.send().await.ok()?;
         response
             .status()
             .is_success()
@@ -120,7 +124,7 @@ impl Fetcher {
             if https_only && current_url.as_url().scheme() != "https" {
                 return Err(FetchError::HttpsRequired);
             }
-            let mut response = self.request(&current_url, mode).send().await?;
+            let mut response = self.request(&current_url, mode).await?.send().await?;
             if hop == 0
                 && current_url.as_url().scheme() == "http"
                 && response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR
@@ -133,7 +137,7 @@ impl Fetcher {
                 current_url =
                     ssrf_check(upgraded.as_str(), self.dns.as_ref(), &self.egress).await?;
                 https_only = true;
-                response = self.request(&current_url, mode).send().await?;
+                response = self.request(&current_url, mode).await?.send().await?;
             }
 
             let status = response.status();
