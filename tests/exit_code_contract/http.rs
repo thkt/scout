@@ -55,18 +55,29 @@ fn non_http_proxy_response_exits_104_unknown() {
 }
 
 #[test]
-fn unparsable_http_proxy_value_exits_74_io_error() {
+fn invalid_proxy_configuration_exits_74_io_error() {
+    for proxy in ["not a url with spaces", "ftp://proxy.example"] {
+        let output = fetch_command().env("HTTP_PROXY", proxy).output().unwrap();
+        assert_cli_failure(&output, 74, "IO_ERROR", proxy);
+    }
+}
+
+#[test]
+fn refused_proxy_connection_reports_proxy_hint_without_credentials() {
+    let listener = crate::loopback_or_return!(common::loopback::bind_loopback("refused_proxy"));
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
     let output = fetch_command()
-        .env("HTTP_PROXY", "not a url with spaces")
+        .env("HTTP_PROXY", format!("http://user:proxy-secret@{addr}"))
         .output()
         .unwrap();
-
-    assert_cli_failure(
-        &output,
-        74,
-        "IO_ERROR",
-        "an HTTP_PROXY value reqwest::Proxy::all cannot parse",
+    let error = assert_cli_failure(&output, 75, "TEMP_FAILURE", "refused proxy");
+    assert_eq!(
+        error["next_step"],
+        "Check your proxy settings and connectivity"
     );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("proxy-secret"));
 }
 
 #[test]

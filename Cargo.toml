@@ -23,7 +23,7 @@ httpdate = "1"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 # Omit charset because scout decodes response bytes itself.
-reqwest = { version = "0.13", default-features = false, features = [
+reqwest = { version = "0.13.6", default-features = false, features = [
   "brotli",
   "default-tls",
   "deflate",
@@ -62,7 +62,7 @@ flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 # `Response::json` is banned in production (clippy.toml); tests use it to produce real reqwest errors.
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["json"] }
 shlex = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
